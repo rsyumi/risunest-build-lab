@@ -8763,8 +8763,8 @@
     {
       "path": "src-tauri/src/screen_capture/macos.rs",
       "mode": "100644",
-      "bytes": 6999,
-      "sha256": "27a71453d22c8618ff99139afae6aa89ce7f61329cbdf8f20bef07199736b40b"
+      "bytes": 4447,
+      "sha256": "f36b23640b99ae15ce13e416fc849c28dc9570ade6c3dd02671ca553786675ba"
     },
     {
       "path": "src-tauri/src/screen_capture/mod.rs",
@@ -16329,14 +16329,14 @@
     {
       "path": "src/ts/process/scriptDisplayRefresh.test.ts",
       "mode": "100644",
-      "bytes": 19813,
-      "sha256": "3e3718153eb3494916b5038ba62c19308ff0f1e01df479161b02b97c97d42f0e"
+      "bytes": 20233,
+      "sha256": "b07ea632d47ab98fcabfffac83cc573c4a806591e0c2dc8a35e95d55ad51400a"
     },
     {
       "path": "src/ts/process/scriptDisplayRefresh.ts",
       "mode": "100644",
-      "bytes": 4104,
-      "sha256": "9d162dab0e4020475e29330562900468ca65d2c098266cb2751225e7c805d028"
+      "bytes": 4504,
+      "sha256": "c0e894f3ae4088bed374c282f7c80968bac1a1d3e06418e2fce2cd3b0755f699"
     },
     {
       "path": "src/ts/process/scriptTimeoutNotice.ts",
