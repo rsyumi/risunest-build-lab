@@ -276,6 +276,8 @@ fn write_projected_risum(
     let object = module
         .as_object_mut()
         .ok_or_else(|| invalid_input("pinned root module must be an object"))?;
+    // The update base is an asset key of this device; it means nothing in the file.
+    object.remove("updateBase");
     let assets = object
         .get_mut("assets")
         .map(|value| {
@@ -299,7 +301,7 @@ fn write_projected_risum(
             let tuple = asset
                 .as_array_mut()
                 .ok_or_else(|| invalid_input(format!("RISUM asset {position} must be a tuple")))?;
-            if tuple.len() < 3 {
+            if tuple.len() < 2 {
                 return Err(invalid_input(format!(
                     "RISUM asset {position} tuple is incomplete"
                 )));
@@ -308,7 +310,11 @@ fn write_projected_risum(
                 .as_str()
                 .ok_or_else(|| invalid_input(format!("RISUM asset {position} key is invalid")))?
                 .to_owned();
-            if !tuple[0].is_string() || !tuple[2].is_string() {
+            // The importer reads an absent or null extension as one that was never set.
+            let extension_is_valid = tuple
+                .get(2)
+                .is_none_or(|extension| extension.is_string() || extension.is_null());
+            if !tuple[0].is_string() || !extension_is_valid {
                 return Err(invalid_input(format!(
                     "RISUM asset {position} tuple is invalid"
                 )));
@@ -342,6 +348,11 @@ fn write_projected_risum(
             }
             descriptors.push((hash, size));
             tuple[1] = Value::String(String::new());
+            // RisuAI writes an extension that was never set as null, and released importers
+            // refuse a tuple without the element.
+            if tuple.len() == 2 {
+                tuple.push(Value::Null);
+            }
         }
     }
     let metadata = serde_json::to_vec_pretty(&json!({"module": module, "type": "risuModule"}))
@@ -510,6 +521,13 @@ mod tests {
 
     /// A module with one asset; the last value is that asset's payload hash.
     fn publication_fixture() -> (TempDir, PersistentStore, i64, String) {
+        publication_fixture_with(|key| json!([["asset", key, "bin"]]))
+    }
+
+    /// A module whose asset tuples `tuples` builds from the stored asset's key.
+    fn publication_fixture_with(
+        tuples: impl Fn(&str) -> Value,
+    ) -> (TempDir, PersistentStore, i64, String) {
         let directory = TempDir::new().unwrap();
         let mut store = PersistentStore::open(directory.path()).unwrap();
         let cas = PayloadCas::new(directory.path()).unwrap();
@@ -519,9 +537,7 @@ mod tests {
         store
             .replace_put_root(
                 &staging,
-                &json!({"modules": [{"name": "Module", "id": "module-0", "assets": [
-                    ["asset", asset.key, "bin"]
-                ]}]}),
+                &json!({"modules": [{"name": "Module", "id": "module-0", "assets": tuples(&asset.key)}]}),
             )
             .unwrap();
         store.replace_put_presets(&staging, &[]).unwrap();
@@ -680,7 +696,7 @@ mod tests {
             .unwrap();
         let root = json!({"modules": [
             {"name": "wrong", "id": "module-0"},
-            {"name": "selected", "id": "module-1", "assets": [
+            {"name": "selected", "id": "module-1", "updateBase": "assets/base.json", "updateLineage": "author-module", "assets": [
                 ["first", shared.key, "BIN", {"tail": 1}],
                 ["second", shared.key, "bin", null],
                 ["empty", empty.key, "bin", "tail"]
@@ -740,6 +756,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed.metadata["module"]["name"], "selected");
+        assert!(parsed.metadata["module"].get("updateBase").is_none());
+        assert_eq!(parsed.metadata["module"]["updateLineage"], "author-module");
         assert_eq!(
             parsed.metadata["module"]["assets"][0][3],
             json!({"tail": 1})
@@ -756,5 +774,53 @@ mod tests {
             fs::read(parse_root.join(&parsed.assets[2].payload.staged_name)).unwrap(),
             b""
         );
+    }
+
+    #[test]
+    fn native_risum_writer_keeps_an_asset_whose_extension_was_never_set() {
+        let (directory, mut store, revision, _) = publication_fixture_with(|key| {
+            json!([["null extension", key, null], ["no extension", key]])
+        });
+        let prepared = store.prepare_risu_save_export(revision).unwrap();
+        let owned = directory.path().join("owned");
+        let chosen = directory.path().join("chosen");
+        fs::create_dir(&owned).unwrap();
+        fs::create_dir(&chosen).unwrap();
+        let destination = chosen.join("module.risum");
+        let job = JobRegistry::default()
+            .create(JobKind::ExportRisuModule)
+            .unwrap();
+        export_risu_module(
+            prepared,
+            0,
+            &owned,
+            &directory.path().join("handoffs"),
+            Some(&destination),
+            &job,
+        )
+        .unwrap();
+
+        // Both tuples are written with a null extension, which the parser reads as none.
+        let parse_root = directory.path().join("parse");
+        fs::create_dir(&parse_root).unwrap();
+        let staging = JobStaging::open(&parse_root).unwrap();
+        let parsed = parse_risum(
+            &mut fs::File::open(destination).unwrap(),
+            &staging,
+            &crate::native_file_jobs::content::risum_import_limits(),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.metadata["module"]["assets"],
+            json!([["null extension", "", null], ["no extension", "", null]])
+        );
+        for asset in &parsed.assets {
+            assert_eq!(asset.declared_extension, "");
+            assert_eq!(
+                fs::read(parse_root.join(&asset.payload.staged_name)).unwrap(),
+                b"module asset"
+            );
+        }
     }
 }

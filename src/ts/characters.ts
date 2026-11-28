@@ -1,6 +1,7 @@
 import { imageAliases, imageFormatFromBytes, stripImageExtension } from './media/imageFormats'
 import { offerHtmlClipboardExport } from './htmlClipboardExport'
 import { defaultChatToggleBinding } from './toggleBindings'
+import { normalizePocketChat } from './drive/pocketRisuFeatures'
 import { materializeAuthorNote } from './authorNotePresets'
 import DOMPurify from 'dompurify'
 import { get, writable } from "svelte/store";
@@ -321,7 +322,7 @@ export async function exportChat(page:number){
             const stringl = Buffer.from(JSON.stringify({
                 type: 'risuChat',
                 ver: 2,
-                data: materializeAuthorNote(db.authorNotePresets, chat),
+                data: exportedChat(db.authorNotePresets, chat),
                 folders: folders
             }), 'utf-8')
     
@@ -545,6 +546,8 @@ export async function importChat(){
                             chat.folderId = folderIdMap[chat.folderId]
                         }
                         chat.id = v4()
+                        // PocketRisu and RisuBard chats carry their preset binding and swipes in their own fields.
+                        normalizePocketChat(chat, chat.id)
                     })
                     character.chats.unshift(...chats)
                     return null
@@ -638,7 +641,7 @@ export async function exportAllChats() {
             : null
         if (!char) throw new Error('Character was not found')
         const date = new Date().toISOString().replace(/[:.]/g, "-")
-        const allChats = char.chats.map((chat) => materializeAuthorNote(db.authorNotePresets, chat))
+        const allChats = char.chats.map((chat) => exportedChat(db.authorNotePresets, chat))
         const allFolders = char.chatFolders
         const stringl = Buffer.from(JSON.stringify({
             type: 'risuAllChats',
@@ -651,6 +654,13 @@ export async function exportAllChats() {
     } catch (error) {
         alertError(error)
     }
+}
+
+/** A chat as a chat file holds it. A preset binding an earlier import left under PocketRisu's name is not the chat's. */
+function exportedChat(authorNotePresets: readonly unknown[] | undefined, chat: Chat): Chat {
+    const copy: Chat & { bindedBotPreset?: unknown } = materializeAuthorNote(authorNotePresets, chat)
+    delete copy.bindedBotPreset
+    return copy
 }
 
 function formatTavernChat(chat:string, charName:string){
@@ -731,7 +741,16 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
     cha.backgroundHTML ??= ''
     cha.backgroundCSS ??= ''
     cha.creation_date ??= Date.now()
-    cha.globalLore = updateLorebooks(cha.globalLore)
+    // A character restored from another app's backup can lack the fields below, and an imported
+    // card can hold something other than a list where a list belongs.
+    cha.firstMessage ??= ''
+    cha.viewScreen ??= 'none'
+    cha.emotionImages ??= []
+    cha.bias ??= []
+    cha.desc ??= ''
+    if(!Array.isArray(cha.triggerscript)) cha.triggerscript = []
+    if(!Array.isArray(cha.customscript)) cha.customscript = []
+    cha.globalLore = updateLorebooks(Array.isArray(cha.globalLore) ? cha.globalLore : [])
     if(!cha.newGenData){
         cha = updateInlayScreen(cha)
     }
@@ -868,12 +887,25 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
             requireChecked: true,
         })).confirmed) return
     }
+    await removeConfirmedCharacter(targetId, type)
+}
+
+/**
+ * Removes a character without asking, closing the open character first. Resolves
+ * 'blocked' when the open character cannot be closed and 'missing' when no such
+ * character is stored; nothing is removed in either case.
+ */
+export async function removeConfirmedCharacter(
+    targetId: string,
+    type: 'normal'|'permanent'|'permanentForce',
+): Promise<'removed' | 'missing' | 'blocked'> {
+    const liveDatabase = getDatabase()
     const selected = liveDatabase.characters[get(selectedCharID)]
     const targetTrashTime = liveDatabase.characters.find(
         (character) => character.chaId === targetId,
     )?.trashTime
     const selectedCharacterId = selected?.chaId ?? null
-    if (!await deactivateActiveWorkingSet()) return
+    if (!await deactivateActiveWorkingSet()) return 'blocked'
     const deactivatedGeneration = getPersistentNavigationGeneration()
     // Releasing the selected character clears the selection, so an empty
     // selection still belongs to this removal unless navigation moved on.
@@ -963,7 +995,7 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
     }
     if (!changed) {
         await restoreSelectionAfterFailedMutation()
-        return
+        return 'missing'
     }
     if (type !== 'normal') {
         void forgetDisplayRecovery((target) => target.characterId === targetId)
@@ -971,6 +1003,7 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
     } else {
         clearSelectionAfterCommittedDetail()
     }
+    return 'removed'
 }
 
 export async function addCharacter(arg:{

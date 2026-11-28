@@ -15,7 +15,8 @@ const h = vi.hoisted(() => ({
     busy: true,
 }))
 vi.mock('src/ts/alert', () => ({ alertError: h.alertError }))
-vi.mock('src/ts/importIntake/openResult', () => ({ openImportResult: h.openImportResult }) satisfies typeof import('src/ts/importIntake/openResult'))
+vi.mock('src/ts/stores.svelte', async () => ({ alertStore: (await import('svelte/store')).writable({ type: 'none', msg: '' }) }))
+vi.mock('src/ts/importIntake/openResult', () => ({ openImportResult: h.openImportResult, canOpenImportResult: () => true }) satisfies typeof import('src/ts/importIntake/openResult'))
 vi.mock('src/ts/storage/sync/serverSyncProduction', () => ({
     getServerSyncController: () => ({ assertFileOperationAvailable() { if (h.busy) throw Object.assign(new Error('server-sync-busy'), { code: 'server-sync-busy' }) } }),
 }))
@@ -207,8 +208,11 @@ describe('file operation error details', () => {
         expect(get(nativeFileOperationOutcome)).toBeNull()
     })
 
-    it('offers nothing to open while onboarding is on screen', async () => {
-        nativeFileJobHost.set('onboarding')
+    it.each([
+        ['onboarding is on screen', 'onboarding', true],
+        ['the result cannot be opened over the screen', 'dialog', false],
+    ] as const)('offers nothing to open while %s', async (_, host, openable) => {
+        nativeFileJobHost.set(host)
         try {
             nativeFileOperationOutcome.set({
                 kind: 'import', format: 'content', state: 'succeeded', startedAt: 0, finishedAt: 1, observedStages: [], warningCodes: [],
@@ -216,7 +220,7 @@ describe('file operation error details', () => {
             })
             target = document.createElement('div')
             document.body.append(target)
-            component = mount(NativeFileJobDialog, { target })
+            component = mount(NativeFileJobDialog, { target, props: { canOpen: () => openable } })
             await tick()
             expect(target.querySelector('[role="status"]')?.textContent).toContain(language.risuNest.importIntake.locationCharacter)
             expect(buttonLabels()).toEqual([language.risuNest.importDialog.close])
@@ -227,6 +231,19 @@ describe('file operation error details', () => {
 })
 
 describe('result text', () => {
+    it('closes a finished result with Escape', async () => {
+        nativeFileOperationOutcome.set({
+            kind: 'import', format: 'content', state: 'succeeded', startedAt: 0, finishedAt: 1,
+            observedStages: [], warningCodes: [], partialWritesPossible: false, source: { name: 'Harbor.json', bytes: 10 },
+        })
+        target = document.createElement('div')
+        document.body.append(target)
+        component = mount(NativeFileJobDialog, { target })
+        await tick()
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await vi.waitFor(() => expect(get(nativeFileOperationOutcome)).toBeNull())
+    })
+
     it('uses the language chosen after the result was first shown', async () => {
         const outcome = {
             kind: 'import', format: 'content', state: 'succeeded', startedAt: 0, finishedAt: 1,

@@ -75,6 +75,7 @@ mod regex_shadow;
 #[cfg(not(target_os = "android"))]
 mod renderer_recovery;
 mod server_sync;
+mod screen_capture;
 mod async_worker;
 mod slow_log;
 mod sqlite_open;
@@ -742,6 +743,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         app_lock::app_lock_authenticate,
         app_lock::app_lock_set_policy,
         app_lock::app_lock_ready,
+        screen_capture::screen_capture_snapshot,
         app_lock_record::app_lock_read_record,
         app_lock_record::app_lock_write_record,
         app_cleanup::app_cleanup_status,
@@ -920,6 +922,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         device_backup::native_device_backup_bootstrap,
         device_backup::native_device_backup_recovery_complete,
         native_file_jobs::native_content_source_metadata,
+        native_file_jobs::native_content_update_base_read,
         native_file_jobs::native_file_job_status,
         native_file_jobs::native_file_job_prepared_content,
         native_file_jobs::native_file_job_stage_inline_asset,

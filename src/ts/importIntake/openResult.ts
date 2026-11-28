@@ -1,4 +1,4 @@
-import { get } from 'svelte/store'
+import { fromStore, get } from 'svelte/store'
 import { showRealmInfoStore } from '../characterCards'
 import type { NativeFileOperationImportLocation } from '../storage/nativeFileJobManager'
 import {
@@ -18,6 +18,7 @@ import {
     openPresetList,
     popUpEditorStore,
     QuickSettings,
+    selectedCharID,
     settingsOpen,
     SettingsMenuIndex,
     ShowRealmFrameStore,
@@ -30,6 +31,7 @@ const LOREBOOK_TAB = 3
 
 /** Goes to what an import added: the character, the module settings, the preset list or a character's lorebook. */
 export function openImportResult(location: NativeFileOperationImportLocation): void {
+    if (!canOpenImportResult(location)) return
     switch (location.kind) {
         case 'module':
         case 'module-from-charx':
@@ -49,11 +51,23 @@ export function openImportResult(location: NativeFileOperationImportLocation): v
     }
 }
 
-/** Closes the lists and panels that show over every screen and lose nothing when closed. */
+/**
+ * Whether what an import added can be opened now. The HypaV3 summaries, the Realm upload, EasyPanel,
+ * loadouts and Iris work on the selected character until they close, so no other character opens over them.
+ * Read while a dialog draws, it follows the stores it depends on.
+ */
+export function canOpenImportResult(location: NativeFileOperationImportLocation): boolean {
+    if (!('chaId' in location) || location.chaId === DBState.db.characters?.[fromStore(selectedCharID).current]?.chaId) return true
+    return ![fromStore(hypaV3ModalOpen).current, fromStore(ShowRealmFrameStore).current, easyPanelStore.open, loadoutModalStore.open, irisStore.open].some(Boolean)
+}
+
+/**
+ * Closes the lists and menus that show over every screen. Screens that keep unsaved work only while
+ * open, such as the HypaV3 summaries or the Realm upload, stay open.
+ */
 function closeOverlays(): void {
-    for (const open of [openPresetList, openPersonaList, bookmarkListOpen, moduleScopeMenuOpen, hypaV3ModalOpen]) open.set(false)
-    for (const panel of [easyPanelStore, popUpEditorStore, loadoutModalStore, irisStore, customSideBarConfigDialogStore]) panel.open = false
-    ShowRealmFrameStore.set('')
+    for (const open of [openPresetList, openPersonaList, bookmarkListOpen, moduleScopeMenuOpen]) open.set(false)
+    for (const panel of [popUpEditorStore, customSideBarConfigDialogStore]) panel.open = false
     showRealmInfoStore.set(null)
 }
 

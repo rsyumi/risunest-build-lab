@@ -34,6 +34,9 @@ import {
 import { captureGenerationConversationOperation } from './generationConversationOperation'
 import { createChatParserDependencyStamp } from '../chatRenderIdentity'
 import { alertConfirm, alertNormal, alertToast } from '../alert'
+import { alertStore } from '../alertQueue'
+import { LuaWorkerExecutor } from './luaWorkerExecutor'
+import outputLuaWasmUrl from './lua/worker.wasm?url'
 import { language } from '../../lang'
 import { DisplayReadRecord, recordAmbientChatVariableReads, registerDisplayRow } from './scriptVariableReads'
 import { pluginV2 } from '../plugins/plugins.svelte'
@@ -82,8 +85,8 @@ vi.mock('./luaRuntime', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./luaRuntime')>()
   return {
     ...actual,
-    async createLuaFactory() {
-      const factory = await actual.createLuaFactory()
+    async createLuaFactory(...args: Parameters<typeof actual.createLuaFactory>) {
+      const factory = await actual.createLuaFactory(...args)
       const createEngine = factory.createEngine.bind(factory)
       factory.createEngine = async (options) => {
         createdLuaEngineOptions.push(options)
@@ -158,7 +161,10 @@ function installOperationCharacterFixture(
 
 beforeAll(async () => {
   jsonLuaSource = await readFile(resolve(process.cwd(), 'public/lua/json.lua'), 'utf8')
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(jsonLuaSource, { status: 200 })))
+  const outputLuaWasm = await readFile(resolve(process.cwd(), 'src/ts/process/lua/worker.wasm'))
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => String(url) === outputLuaWasmUrl
+    ? new Response(new Uint8Array(outputLuaWasm), { headers: { 'Content-Type': 'application/wasm' } })
+    : new Response(jsonLuaSource, { status: 200 })))
   const scriptings = await import('./scriptings')
   runScripted = scriptings.runScripted
 })
@@ -757,6 +763,65 @@ test('records nil, null, false, arrays, and JSON round trips', async () => {
     data: { nullValue: null } as never,
     mode: 'editInput',
   })).resolves.toMatchObject({ res: {}, stopSending: false })
+})
+
+/** The error dialogs opened until `restore`. */
+function watchErrorDialogs() {
+  const set = vi.spyOn(alertStore, 'set')
+  return {
+    messages: () => set.mock.calls.flatMap(([value]) => value.type === 'error' ? [value.msg] : []),
+    restore: () => set.mockRestore(),
+  }
+}
+
+test.each([
+  { mode: 'editInput', code: `listenEdit('editInput', function(id, value) local missing = nil; return missing.value end)` },
+  { mode: 'onButtonClick', code: `function onButtonClick(id, data) local missing = nil; return missing.value end` },
+  { mode: 'editDisplay', code: `listenEdit('editDisplay', function(id, value) local missing = nil; return missing.value end)` },
+  { mode: 'display', code: `function display(id) local missing = nil; return missing.value end` },
+])('reports a failing $mode handler in an error dialog only outside display', async ({ mode, code }) => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const dialogs = watchErrorDialogs()
+  try {
+    await runScripted(code, {
+      char: { chaId: `handler-error-dialog-${mode}` } as never,
+      chat: { message: [] } as never,
+      data: 'text',
+      mode,
+    })
+    expect(dialogs.messages()).toEqual(mode === 'editInput' || mode === 'onButtonClick'
+      ? [`Lua (${mode})\n[string "..."]:1: attempt to index a nil value (local 'missing')`]
+      : [])
+  } finally {
+    dialogs.restore()
+    errors.mockRestore()
+  }
+})
+
+test.each([
+  { code: 'local ok = 1\nlocal broken = = 1', message: `[string "..."]:2: unexpected symbol near '='` },
+  // A line the compiler names inside its message counts from the script too.
+  { code: 'local ok = 1\nfunction broken()', message: `[string "..."]:3: 'end' expected (to close 'function' at line 2) near <eof>` },
+])('numbers a load error from the first line of the script: $message', async ({ code, message }) => {
+  await expect(runScripted(code, {
+    char: { chaId: 'load-error-line' } as never,
+    chat: { message: [] } as never,
+    mode: 'start',
+  })).rejects.toHaveProperty('message', message)
+})
+
+test.runIf(inject('luaWorker') === true)('rejects with the abort reason when a script stops while loading', async () => {
+  const reason = new DOMException('stopped', 'AbortError')
+  const initialize = vi.spyOn(LuaWorkerExecutor.prototype, 'initialize').mockRejectedValueOnce(reason)
+  try {
+    await expect(runScripted('local ok = 1', {
+      char: { chaId: 'load-abort' } as never,
+      chat: { message: [] } as never,
+      mode: 'start',
+    })).rejects.toBe(reason)
+  } finally {
+    initialize.mockRestore()
+  }
 })
 
 test('records sparse arrays as a current-runtime handler error', async () => {
@@ -2358,6 +2423,7 @@ test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change
     return new Promise<boolean>((resolve) => { confirm = resolve })
   })
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const dialogs = watchErrorDialogs()
   const { runLuaInteractionTrigger } = await import('./scriptings')
   try {
     const click = runLuaInteractionTrigger('button', fixture.char, 'click')
@@ -2382,8 +2448,10 @@ test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change
       : { data: 'external' })
     expect(fixture.chat.scriptstate).toEqual({ $asked: 'yes', $answered: 'yes' })
     expect(fixture.session.activePinReasons).toEqual([])
+    expect(dialogs.messages()).toEqual([])
   } finally {
     confirm?.(true)
+    dialogs.restore()
     errors.mockRestore()
     continuationRuntime.session = null
     vi.mocked(alertConfirm).mockReset()
@@ -2561,6 +2629,7 @@ test('stops a Lua handler at the next wait once its conversation is no longer cu
     .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve }) as never)
     .mockResolvedValue({ type: 'success', result: 'second' } as never)
   const { runLuaInteractionTrigger } = await import('./scriptings')
+  const dialogs = watchErrorDialogs()
   try {
     const settled = runLuaInteractionTrigger('button', fixture.char, 'click').then(
       () => null,
@@ -2574,7 +2643,9 @@ test('stops a Lua handler at the next wait once its conversation is no longer cu
     expect(requestChatData).toHaveBeenCalledOnce()
     expect(fixture.chat.scriptstate).toEqual({ $before: '1' })
     expect(other.chat.scriptstate).toBeUndefined()
+    expect(dialogs.messages()).toEqual([])
   } finally {
+    dialogs.restore()
     vi.mocked(requestChatData).mockReset()
     continuationRuntime.session = null
   }

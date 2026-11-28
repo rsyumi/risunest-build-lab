@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { mount, tick, unmount } from 'svelte'
+import { mount, settled as domSettled, unmount } from 'svelte'
 import { languageEnglish } from '../../lang/en'
 import { DBState } from 'src/ts/stores.svelte'
 import { stubDragEvent, touch } from 'src/ts/gui/htmlTouchDrag.testSupport'
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     cardExport: vi.fn(async () => ({ type: '', type2: '' })),
     download: vi.fn(async () => ({ data: {}, buf: null })),
     diff: vi.fn(),
+    diffClose: vi.fn(),
     close: vi.fn(),
 }))
 vi.mock('src/ts/stores.svelte', async () => {
@@ -28,8 +29,11 @@ vi.mock('src/ts/alert', () => ({
 }))
 vi.mock('src/ts/process/templates/templates', () => ({ prebuiltPresets: { OAI2: {} } }))
 vi.mock('../Others/PromptDiffModal.svelte', () => ({
-    default: (_anchor: unknown, props: { firstPreset: { name: string }; secondPreset: { name: string } }) =>
-        mocks.diff([props.firstPreset.name, props.secondPreset.name]),
+    default: (_anchor: unknown, props: { firstPreset: { name: string }; secondPreset: { name: string }; onClose(): void }) => {
+        mocks.diff([props.firstPreset.name, props.secondPreset.name])
+        // Its close button saves the view settings, then closes.
+        return { handleClose: () => { mocks.diffClose(); props.onClose() } }
+    },
 }))
 vi.mock('src/ts/storage/database.svelte', async () => {
     const { DBState } = await import('src/ts/stores.svelte')
@@ -66,13 +70,13 @@ const choose = (name: string) => row(name).querySelector('button')!
 const byText = (text: string) => [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === text)!
 async function openActions(name: string) {
     row(name).querySelector<HTMLButtonElement>(`button[title="${languageEnglish.presetActions}"]`)!.click()
-    await tick()
+    await domSettled()
 }
 async function search(value: string) {
     const input = document.querySelector<HTMLInputElement>(`input[placeholder="${languageEnglish.search}"]`)!
     input.value = value
     input.dispatchEvent(new Event('input', { bubbles: true }))
-    await tick()
+    await domSettled()
 }
 async function open(props: Partial<PresetManagerProps> = {}, names = fixture, extra: Record<string, unknown> = {}) {
     if (instance) await unmount(instance)
@@ -82,7 +86,7 @@ async function open(props: Partial<PresetManagerProps> = {}, names = fixture, ex
         ...extra,
     } as any
     instance = mount(PresetManager, { target: document.body, props: { close: mocks.close, ...props } })
-    await tick()
+    await domSettled()
 }
 
 beforeEach(async () => {
@@ -145,7 +149,7 @@ it('renames, duplicates, moves and deletes presets in the stored list', async ()
     await openActions('Gamma')
     byText(languageEnglish.deletePreset).click()
     await vi.waitFor(() => expect(mocks.confirm).toHaveBeenLastCalledWith(`${languageEnglish.removeConfirm}Gamma`))
-    await tick()
+    await domSettled()
     expect(order()).toContain('Gamma')
     byText(languageEnglish.deletePreset).click()
     await vi.waitFor(() => expect(order()).toEqual(['Bravo', 'Alpha', 'Delta', 'Alpha Copy']))
@@ -161,12 +165,15 @@ it('compares two picked presets without changing the selection when prompt compa
     expect(byText(text.compare)).toBeUndefined()
     await open({}, fixture, { showPromptComparison: true })
     byText(text.compare).click()
-    await tick()
+    await domSettled()
     choose('Alpha').click()
-    await tick()
+    await domSettled()
     choose('Gamma').click()
     await vi.waitFor(() => expect(mocks.diff).toHaveBeenCalledWith(['Alpha', 'Gamma']))
     expect(DBState.db.botPresetsId).toBe(0)
+    // Escape closes the comparison as its close button does, leaving the preset list open.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(mocks.diffClose).toHaveBeenCalled()
     expect(mocks.close).not.toHaveBeenCalled()
 })
 
@@ -196,11 +203,12 @@ it('binds in bind mode without changing the selection, and unbinds through the i
     onBind.mockResolvedValueOnce(false as never)
     inherit().click()
     await vi.waitFor(() => expect(onBind).toHaveBeenLastCalledWith(null))
-    await tick()
+    await domSettled()
     expect(mocks.close).toHaveBeenCalledTimes(1)
 })
 
 it('moves a held preset by touch to the gap it is dropped on without selecting it', async () => {
+    await openActions('Gamma')
     const alpha = [...document.querySelectorAll('button[draggable="true"] span')].find(span => span.textContent === 'Alpha')!
     const end = rows().at(-1)!
     let entered = undefined as Event | undefined
@@ -212,6 +220,11 @@ it('moves a held preset by touch to the gap it is dropped on without selecting i
     touch(alpha, 'touchend', 30, 160)
     alpha.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
     await vi.waitFor(() => expect(order()).toEqual(['Beta', 'Gamma', 'Delta', 'Alpha']))
+    // The menu that was open stays with its preset.
+    await domSettled()
+    const menu = (name: string) => row(name).querySelector(`button[title="${languageEnglish.movePresetDown}"]`)
+    expect(menu('Gamma')).not.toBeNull()
+    expect(menu('Delta')).toBeNull()
     // Drag implementations that follow the HTML specification drop only where dragenter was cancelled.
     expect(entered?.defaultPrevented).toBe(true)
     expect(mocks.close).not.toHaveBeenCalled()

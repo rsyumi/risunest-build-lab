@@ -108,14 +108,17 @@
             .filter(({ preset }) => !filter || filter(preset)),
     )
     let sortable = $derived(!!dragType && movable)
-    let dialog = $state<HTMLElement>()
+    /** The dialog's height as last laid out. */
+    let dialogHeight = $state(0)
     /** The dialog's height when filtering began, kept so a search does not move the dialog under the field. */
     let filteringHeight = $state<number | null>(null)
     $effect.pre(() => {
         const filtering = listScroll && visible.length < (presets?.length ?? 0)
+        // The list has already left the filtered rows out of the DOM here, so the height comes
+        // from the layout before this update rather than from measuring now.
         untrack(() => {
             if (!filtering) filteringHeight = null
-            else if (filteringHeight === null && dialog) filteringHeight = dialog.offsetHeight
+            else if (filteringHeight === null && dialogHeight > 0) filteringHeight = dialogHeight
         })
     })
     let dragged: T | null = null
@@ -228,6 +231,13 @@
         const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
         dropAt = event.clientY < bounds.top + bounds.height / 2 ? index : index + 1
     }
+    /** Where the row at `index` sits once the row at `from` moves into the gap `to`, so an open menu stays with its row. */
+    function movedIndex(index: number, from: number, to: number) {
+        if (index === from) return to > from ? to - 1 : to
+        if (index > from && index < to) return index - 1
+        if (index < from && index >= to) return index + 1
+        return index
+    }
     async function drop(event: DragEvent) {
         if (!accepts(event)) return
         event.preventDefault()
@@ -240,12 +250,13 @@
         if (from < 0 || to === null || to === from || to === from + 1) return
         if (actions) {
             await guarded(async () => {
-                await actions.move(from, to)
+                if (await actions.move(from, to) && openMenu !== null) openMenu = movedIndex(openMenu, from, to)
             })
             return
         }
         const [moved] = current.splice(from, 1)
         current.splice(to > from ? to - 1 : to, 0, moved)
+        if (openMenu !== null) openMenu = movedIndex(openMenu, from, to)
     }
     /** Whether the gap would move the dragged row, so a gap next to it shows nothing. */
     const movesTo = (gap: number) => dragFrom !== null && gap !== dragFrom && gap !== dragFrom + 1
@@ -259,7 +270,7 @@
 
 <div class="{layer} bg-black/50 flex justify-center items-center p-4" use:modalNavigation={{ close: dismiss }}>
     <div
-        bind:this={dialog}
+        bind:offsetHeight={dialogHeight}
         class="relative z-10 bg-darkbg text-textcolor rounded-md flex flex-col {width} max-w-full max-h-full"
         style:min-height={filteringHeight === null ? null : `min(${filteringHeight}px, 100%)`}
         role="dialog"
@@ -280,9 +291,9 @@
                 </div>
             {/if}
             {#if !presets?.length}
-                {#if empty}<p class="text-textcolor2 text-sm m-0">{empty}</p>{/if}
+                {#if empty}<p class="text-subtext text-sm m-0">{empty}</p>{/if}
             {:else if visible.length === 0}
-                <p class="text-textcolor2 text-sm m-0 {listScroll ? 'flex-1' : ''}">{emptyFiltered ?? empty}</p>
+                <p class="text-subtext text-sm m-0 {listScroll ? 'flex-1' : ''}">{emptyFiltered ?? empty}</p>
             {:else}
                 <div
                     class="flex flex-col gap-1 {listScroll ? 'overflow-y-auto min-h-0 flex-1' : ''} {dragType ? 'py-1 -my-1' : ''}"
@@ -338,7 +349,7 @@
                                     {@render rowLeading?.(preset, index)}
                                     <span class="min-w-0 flex-1">
                                         {#if subtitle}
-                                            <span class="block text-xs text-textcolor2 truncate">{subtitle(preset)}</span>
+                                            <span class="block text-xs text-subtext truncate">{subtitle(preset)}</span>
                                         {/if}
                                         <span class="block truncate {isSelected ? 'font-medium' : ''}">{preset.name}</span>
                                     </span>

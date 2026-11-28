@@ -504,6 +504,13 @@ select optgroup {
   z-index: 100;
 }
 
+/* Floating plugin windows: above every screen and in-screen layer (up to 170), below the z-[1000]
+   work dialogs and a fullscreen plugin frame. The window code sets it inline from
+   floatingWindowGeometry.ts, counting up from here so the window shown or pressed last is on top. */
+@utility z-floating-plugin-window {
+  z-index: 500;
+}
+
 /* Alerts, confirmations, permission prompts, and other full-screen modals. Sits above the
    z-[1000] work dialogs (import progress, screenshot) so errors and confirmations stay visible. */
 @utility z-app-lock {
@@ -529,6 +536,12 @@ select optgroup {
 
 @utility z-work-dialog-recovery {
   z-index: 1100;
+}
+
+/* The character and module update dialog asks during an import, so it covers the import
+   dialog. Alerts stay above it, and the working-set recovery covers it. */
+@utility z-work-dialog-content-update {
+  z-index: 1050;
 }
 
 /* The plugin install dialog opens over the import sheet, and the drop overlay shows over every

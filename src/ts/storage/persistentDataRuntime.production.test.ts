@@ -11,7 +11,9 @@ vi.mock('../gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings:
 const pluginRuntime = vi.hoisted(() => ({ load: vi.fn(async () => undefined) }))
 vi.mock('../plugins/plugins.svelte', async (importOriginal) => ({ ...await importOriginal<typeof import('../plugins/plugins.svelte')>(), requestPluginReloadAfterSync: pluginRuntime.load }))
 import { createBrowserPluginDeviceBackend, getPluginDeviceKeyspace } from '../plugins/pluginDeviceKeyspace'
-import { selectedCharID, settingsOpen } from '../stores.svelte'
+import { ReloadChatPointer, selectedCharID, settingsOpen } from '../stores.svelte'
+import { registerDisplayRow } from '../process/scriptVariableReads'
+import { writeAuthorNote } from '../authorNotePresets'
 import { doingChat } from '../process/generationState'
 import { getRuntimePerformanceBudgets } from '../runtimePerformanceProfile'
 import {
@@ -19,10 +21,10 @@ import {
     registerPluginStorageLifecycle,
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
-import type { Chat, Database } from './database.svelte'
+import type { Chat, Database, PresetSource } from './database.svelte'
 import type { PersistentDataStore, PersistentUnitMutation, WorkingSetCommit } from './persistentDataStore'
 import { createStoreStub } from './persistentDataStore.testSupport'
-import { applyConversationPresetBinding, captureCurrentPreset, carryPresetBinding, fillRootFieldDefaults, getDatabase, getEffectivePresetId, normalizeDatabaseDefaults, setDatabase, setDatabaseLite, setEffectivePresetOverride, setPreset } from './database.svelte'
+import { applyConversationPresetBinding, captureCurrentPreset, carryPresetBinding, carryPresetOverride, fillRootFieldDefaults, getDatabase, getEffectivePresetId, normalizeDatabaseDefaults, setDatabase, setDatabaseLite, setEffectivePresetOverride, setPreset } from './database.svelte'
 import { createPresetWorkingSetController } from './presetWorkingSetOperations'
 import { presetEditorDBState } from './presetEditor.svelte'
 import {
@@ -34,11 +36,15 @@ import {
     isCatalogCharacterStub,
     isCatalogPresetWorkingSet,
     projectCompleteScalableWorkingSet,
+    projectPinnedScalableWorkingSet,
+    projectScalableWorkingSetAtRevision,
 } from './workingSetCatalog'
 import { workingSetResidency } from './workingSetResidency'
-import { canonicalJson, SaveCoordinator, type PersistentCharacterAssetOwnerHead } from './saveCoordinator'
+import { canonicalJson, PersistentMutationFencedError, SaveCoordinator, type PersistentCharacterAssetOwnerHead } from './saveCoordinator'
 import { capturePersistentRoot, createPersistentDataRuntime } from './persistentDataRuntime'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
+import { prepareUpstreamImport } from './importedIdentity'
+import { preparePersistentRootForWorkingSet } from './databasePreparation'
 import { observePersistentSaveChanges } from './persistentSaveObserver.svelte'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
 import { clearStreamingConversation, setStreamingConversation } from './streamingConversationRegistry'
@@ -1158,26 +1164,132 @@ describe('preset chain override across a whole working-set replacement', () => {
         setEffectivePresetOverride('preset-b')
         expect(getDatabase().mainPrompt).toBe('Prompt B')
         const replacement = resident ? structuredClone(initial) : projectCompleteScalableWorkingSet(initial, null, revision, new Set())
-        createProductionStateAdapter({ readPreset: (id) => store.readPreset(id) }).replaceDatabase(replacement, new Set(), false)
-        await vi.waitFor(() => expect(getEffectivePresetId()).toBe('preset-b'))
+        createProductionStateAdapter().replaceDatabase(replacement, new Set(), false)
+        expect(getEffectivePresetId()).toBe('preset-b')
         expect(getDatabase().mainPrompt).toBe('Prompt B')
         expect(getDatabase().botPresets.find((preset) => preset.id === 'preset-a')!.mainPrompt).toBe('Prompt A')
     })
 
-    it.each([true, false])('keeps the applied conversation binding (resident=%s)', async (resident) => {
+    it.each([[true, true], [false, true], [true, false], [false, false]])('keeps the applied conversation binding only while a request runs (resident=%s, generating=%s)', async (resident, generating) => {
         const initial = presetDatabase()
-        const store = new IndexedDbPersistentDataStore(`binding-carry-${resident}`, new IDBFactory(), IDBKeyRange)
+        const store = new IndexedDbPersistentDataStore(`binding-carry-${resident}-${generating}`, new IDBFactory(), IDBKeyRange)
         await store.open()
         const { revision } = await store.replaceFromDatabase(initial)
         setDatabase(structuredClone(initial))
         selectedCharID.set(-1)
         await applyConversationPresetBinding(getDatabase(), { id: 'chat', promptPresetId: 'preset-b' } as Chat)
         expect(getDatabase().mainPrompt).toBe('Prompt B')
+        // A running request reads the mirrors as soon as the replacement is installed. Otherwise
+        // the conversation the replacement selects, here none, gives the binding.
+        doingChat.set(generating)
         const replacement = resident ? structuredClone(initial) : projectCompleteScalableWorkingSet(initial, null, revision, new Set())
-        createProductionStateAdapter({ readPreset: (id) => store.readPreset(id) }).replaceDatabase(replacement, new Set(), false)
-        await vi.waitFor(() => expect(getEffectivePresetId()).toBe('preset-b'))
-        expect(getDatabase().mainPrompt).toBe('Prompt B')
+        createProductionStateAdapter().replaceDatabase(replacement, new Set(), false)
+        expect(getEffectivePresetId()).toBe(generating ? 'preset-b' : 'preset-a')
+        expect(getDatabase().mainPrompt).toBe(generating ? 'Prompt B' : 'Prompt A')
         expect(getDatabase().botPresetsId).toBe(0)
+    })
+
+    it.each([false, true])('reads the body of a binding the replacement holds as a summary, reporting no fenced read (fenced=%s)', async (fenced) => {
+        const initial = presetDatabase()
+        const store = new IndexedDbPersistentDataStore(`binding-carry-read-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
+        await store.open()
+        const { revision } = await store.replaceFromDatabase(initial)
+        setDatabase(structuredClone(initial))
+        selectedCharID.set(-1)
+        // Projected before the request applied its binding.
+        const replacement = projectCompleteScalableWorkingSet(initial, null, revision, new Set())
+        await applyConversationPresetBinding(getDatabase(), { id: 'chat', promptPresetId: 'preset-b' } as Chat)
+        doingChat.set(true)
+        const backgroundErrors: unknown[] = []
+        configurePersistentDataRuntime({ onBackgroundError: (error) => { backgroundErrors.push(error) } })
+        let refused = false
+        const presets: PresetSource = { store, withPausedPersistentWrites: fenced
+            ? () => { refused = true; throw new PersistentMutationFencedError() }
+            : (_reason, operation) => operation({ revision, mutationGeneration: 0 }) }
+        try {
+            createProductionStateAdapter({ presets: () => presets }).replaceDatabase(replacement, new Set(), false)
+            if (fenced) {
+                expect(refused).toBe(true)
+                await new Promise((resolve) => setTimeout(resolve, 0))
+            } else {
+                await vi.waitFor(() => expect(getEffectivePresetId()).toBe('preset-b'))
+                expect(getDatabase().mainPrompt).toBe('Prompt B')
+            }
+            expect(backgroundErrors).toEqual([])
+        } finally {
+            configurePersistentDataRuntime({ onBackgroundError: undefined })
+        }
+    })
+
+    it('keeps the applied conversation binding across a working set projected from the store', async () => {
+        const initial = presetDatabase()
+        const store = new IndexedDbPersistentDataStore(`binding-carry-pinned-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
+        await store.open()
+        const { revision } = await store.replaceFromDatabase(initial)
+        setDatabase(projectCompleteScalableWorkingSet(initial, null, revision, new Set()))
+        selectedCharID.set(-1)
+        await carryPresetBinding('preset-b', {store, withPausedPersistentWrites: (_reason, operation) => operation({revision, mutationGeneration: 0})})
+        expect(getDatabase().mainPrompt).toBe('Prompt B')
+        doingChat.set(true)
+        const replacement = await projectScalableWorkingSetAtRevision(store, revision, { selectedCharacterId: null })
+        createProductionStateAdapter().replaceDatabase(replacement, new Set(), false)
+        expect(getEffectivePresetId()).toBe('preset-b')
+        expect(getDatabase().mainPrompt).toBe('Prompt B')
+    })
+
+    it.each([['queryCharacters', 'binding'], ['preset-a', 'binding'], ['preset-a', 'override'], ['preset-c', 'binding']] as const)('keeps the preset a request applied while the replacement was read (paused on %s, %s)', async (paused, applied) => {
+        const initial = presetDatabase()
+        initial.botPresets.push({ ...structuredClone(initial.botPresets[0]), id: 'preset-c', name: 'Preset C', mainPrompt: 'Prompt C' })
+        const store = new IndexedDbPersistentDataStore(`binding-during-projection-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
+        await store.open()
+        const { revision } = await store.replaceFromDatabase(initial)
+        setDatabase(projectCompleteScalableWorkingSet(initial, null, revision, new Set()))
+        selectedCharID.set(-1)
+        const source: PresetSource = {store, withPausedPersistentWrites: (_reason, operation) => operation({revision, mutationGeneration: 0})}
+        // The chain applied C before the replacement, so the projection reads it after the selection.
+        if (paused === 'preset-c') await carryPresetOverride('preset-c', source)
+        const lease = await store.acquireRevision(revision)
+        let reading!: () => void
+        const characterRead = new Promise<void>((resolve) => { reading = resolve })
+        let resume!: () => void
+        const resumed = new Promise<void>((resolve) => { resume = resolve })
+        // The projection waits on a read while the request applies its preset.
+        const reader = new Proxy(lease, { get: (target, key, receiver) => {
+            const value = Reflect.get(target, key, receiver)
+            return key === 'queryCharacters' || key === 'readPreset' ? async (...args: unknown[]) => {
+                if (key === paused || args[0] === paused) { reading(); await resumed }
+                return value.apply(target, args)
+            } : value
+        } })
+        const projection = projectPinnedScalableWorkingSet(reader, { selectedCharacterId: null })
+        await characterRead
+        doingChat.set(true)
+        await (applied === 'binding' ? carryPresetBinding : carryPresetOverride)('preset-b', source)
+        expect(getDatabase().mainPrompt).toBe('Prompt B')
+        resume()
+        const replacement = await projection
+        await lease.release()
+        createProductionStateAdapter().replaceDatabase(replacement, new Set(), false)
+        expect(getEffectivePresetId()).toBe('preset-b')
+        expect(getDatabase().mainPrompt).toBe('Prompt B')
+    })
+
+    it('reads the selected body when the projected selection fell back to a catalog summary', async () => {
+        const initial = presetDatabase()
+        initial.botPresetsId = 1
+        initial.mainPrompt = 'Prompt B'
+        const store = new IndexedDbPersistentDataStore(`selection-fallback-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
+        await store.open()
+        const { revision } = await store.replaceFromDatabase(initial)
+        setDatabase(structuredClone(initial))
+        selectedCharID.set(-1)
+        // The selected preset was removed on another device.
+        const removed = await store.commit({ expectedRevision: revision, unitMutations: [{ key: '["root","botPresetsId"]', type: 'set', value: 'preset-removed' }] })
+        const replacement = await projectScalableWorkingSetAtRevision(store, removed.revision, { selectedCharacterId: null })
+        createProductionStateAdapter().replaceDatabase(replacement, new Set(), false)
+        expect(getDatabase().mainPrompt).toBe('Prompt A')
+        expect(getDatabase().botPresetsId).toBe(0)
+        expect(getDatabase().botPresets[0].mainPrompt).toBe('Prompt A')
     })
 
     it('clears the override when its preset is gone', () => {
@@ -1444,6 +1556,40 @@ describe('detail mutations of a catalog character', () => {
         await expectEditedCatalogCharacter(store, runtime, saveFailures)
     })
 
+    it('renders the messages of the open conversation again for a stored edit of its character or itself, and not of another', async () => {
+        const chats = ['live-chat', 'live-other'].map((id) => ({ id, name: 'Chat', note: '', localLore: [], message: [] }))
+        const { runtime, saveFailures } = await catalogRuntime(false, ['live'], { chats })
+        const row = registerDisplayRow(() => 0)
+        const reloads = async () => { await Promise.resolve(); return get(ReloadChatPointer)[0] }
+        try {
+            const before = await reloads()
+            await editOther(runtime)
+            expect(await reloads()).toBe(before)
+            await runtime.mutatePersistentCharacterDetail('live', 'import-character-regex', ({ character }) => { character.desc = 'Open character edit' })
+            const edited = await reloads()
+            expect(edited).not.toBe(before)
+            // A content import over the open character replaces it whole.
+            await runtime.upsertPersistentCompleteCharacter('live', 'native-content-import', (current) => ({ ...current!, desc: 'Imported over the open character' }))
+            const imported = await reloads()
+            expect(imported).not.toBe(edited)
+            // The author's note input writes the conversation in memory, which the next save stores.
+            const writeNote = async (index: number, note: string) => {
+                const open = getDatabase().characters[get(selectedCharID)]
+                writeAuthorNote(getDatabase().authorNotePresets, open.chats[index], note)
+                runtime.markPersistentDataDirty(1)
+                await runtime.flushPendingDataLocally('author-note')
+            }
+            await writeNote(1, 'Other conversation note')
+            expect(await reloads()).toBe(imported)
+            await writeNote(0, 'Open conversation note')
+            expect(await reloads()).not.toBe(imported)
+            expect((await runtime.store.readConversationMetadata('live', 'live-other'))?.value.conversation.note).toBe('Other conversation note')
+            expect(saveFailures).toEqual([])
+        } finally {
+            row.dispose()
+        }
+    })
+
     it('publishes only catalog fields to a released character that kept its baseline', async () => {
         const { store, runtime, saveFailures } = await catalogRuntime(true, ['live', 'other'])
         expect(workingSetResidency.releaseCharacterToCatalog(getDatabase(), 'other')).toBe(true)
@@ -1550,7 +1696,7 @@ describe('preset list operations', () => {
         expect(ids).toContain('first-preset')
 
         // A removed plugin provider leaves every stored body, also those behind catalog stubs.
-        await controller.clearPluginProvider('removed-plugin')
+        await controller.clearPluginProvider(['removed-plugin'])
         const providers = await Promise.all(ids.map(async (id) => (await store.readPreset(id))!.value.currentPluginProvider))
         expect(providers).toEqual(['', ''])
         expect(getDatabase().currentPluginProvider).toBe('')
@@ -1583,7 +1729,7 @@ describe('preset list operations', () => {
             mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
         })
         // The chat lifecycle reads a bound catalog stub through the runtime this test does not install.
-        await carryPresetBinding('preset-b', (id) => store.readPreset(id))
+        await carryPresetBinding('preset-b', runtime)
         expect(getDatabase().mainPrompt).toBe('Prompt B')
         const storedPrompts = async () => Promise.all(['a', 'b', 'c'].map(async (id) => (await store.readPreset(`preset-${id}`))!.value.mainPrompt))
 
@@ -1615,6 +1761,33 @@ describe('preset list operations', () => {
             dispose()
         }
         expect(getDatabase().mainPrompt).toBe('Prompt B')
+    })
+
+    it('applies selections called back to back in the order they were called', async () => {
+        const initial = normalizeDatabaseDefaults({} as Database)
+        Object.assign(initial.botPresets[0], { id: 'preset-a', name: 'A', mainPrompt: 'Prompt A' })
+        initial.botPresets.push({ ...structuredClone(initial.botPresets[0]), id: 'preset-b', name: 'B', mainPrompt: 'Prompt B' })
+        initial.mainPrompt = 'Prompt A'
+        initial.personas[0].id = 'persona'
+        const store = new IndexedDbPersistentDataStore(`preset-selection-order-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
+        await store.open()
+        await store.replaceFromDatabase(initial)
+        setDatabaseLite(structuredClone(initial))
+        selectedCharID.set(-1)
+        const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value})
+        await runtime.initializeActiveWorkingSet(getDatabase())
+        const controller = createPresetWorkingSetController({
+            getDatabase, captureCurrentPreset, getEffectivePresetId,
+            applyPreset: (root, preset) => setPreset(root as Database, preset),
+            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+        })
+
+        // Two number hotkeys pressed quickly: the second selection comes while the first is still saving.
+        await Promise.all([controller.changeToPreset(1), controller.changeToPreset(0)])
+
+        expect(getDatabase().botPresetsId).toBe(0)
+        expect(getDatabase().mainPrompt).toBe('Prompt A')
+        expect((await store.readRoot()).value.botPresetsId).toBe('preset-a')
     })
 })
 
@@ -1758,10 +1931,12 @@ describe('received persona replacement', () => {
 })
 
 describe('received preset selection', () => {
+    // A preset left bound would stay loaded in the next test's working set.
+    afterEach(() => applyConversationPresetBinding(getDatabase(), undefined))
     async function presetRuntime(catalog: boolean) {
         const initial = normalizeDatabaseDefaults({} as Database)
         const preset = initial.botPresets[0]
-        initial.botPresets = [{...structuredClone(preset), id: 'preset-a', name: 'A'}, {...structuredClone(preset), id: 'preset-b', name: 'B'}]
+        initial.botPresets = ['A', 'B', 'C'].map((name) => ({...structuredClone(preset), id: `preset-${name.toLowerCase()}`, name, mainPrompt: `Prompt ${name}`}))
         initial.botPresetsId = 1
         initial.personas[0].id = 'persona'
         const store = new IndexedDbPersistentDataStore(`received-preset-selection-${catalog}-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
@@ -1771,7 +1946,7 @@ describe('received preset selection', () => {
         selectedCharID.set(-1)
         const saveFailures: unknown[] = []
         const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
-            onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) }})
+            prepareRoot: (root) => preparePersistentRootForWorkingSet(root), onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) }})
         await runtime.initializeActiveWorkingSet(getDatabase())
         getDatabase().classicMaxWidth = true
         await runtime.flushPendingDataLocally('received-preset-selection-settle')
@@ -1786,14 +1961,31 @@ describe('received preset selection', () => {
         return mutations
     }
 
-    it.each([false, true])('does not write back a fallback for a received selection naming a preset this device does not hold (catalog=%s)', async (catalog) => {
+    it.each([
+        [false, false, 'preset-elsewhere', false], [true, false, 'preset-elsewhere', false], [true, true, 'preset-elsewhere', false],
+        [true, false, 'preset-elsewhere', true], [true, false, undefined, false], [true, false, 2, false], [true, false, 0, true],
+    ])('selects the stored body of a received selection without saving it back (catalog=%s, refresh=%s, selection=%s, reorder=%s)', async (catalog, refresh, received, reorder) => {
         const {store, runtime, saveFailures} = await presetRuntime(catalog)
-        const selection = {key: JSON.stringify(['root', 'botPresetsId']), type: 'set' as const, value: 'preset-elsewhere'}
-        await receiveCommit(store, runtime, {unitMutations: [selection]}, [selection.key])
-        expect(getDatabase().botPresets[getDatabase().botPresetsId]).toBeDefined()
+        const selectionKey = JSON.stringify(['root', 'botPresetsId'])
+        const unitMutations: PersistentUnitMutation[] = [received === undefined ? {key: selectionKey, type: 'delete'} : {key: selectionKey, type: 'set', value: received}]
+        // The first preset after the receive is a summary on this device.
+        if (reorder) unitMutations.push({key: JSON.stringify(['order', 'presets']), type: 'set', value: ['preset-c', 'preset-a', 'preset-b']})
+        // An index names the preset at that position after the receive; any other selection this device cannot resolve falls back to the first.
+        const fallback = (reorder ? ['C', 'A', 'B'] : ['A', 'B', 'C'])[typeof received === 'number' ? received : 0]
+        if (refresh) {
+            const {revision} = await store.commit({expectedRevision: runtime.revision, unitMutations})
+            const fence = await runtime.acquireCommittedWorkingSetRefreshFence()
+            try {
+                await expect(fence.refreshCommittedWorkingSet(revision)).resolves.toMatchObject({projection: 'applied'})
+            } finally {
+                fence.release()
+            }
+        } else await receiveCommit(store, runtime, {unitMutations}, unitMutations.map((value) => value.key))
+        expect(getDatabase().botPresets[getDatabase().botPresetsId]).toMatchObject({name: fallback, mainPrompt: `Prompt ${fallback}`})
+        expect(getDatabase().mainPrompt).toBe(`Prompt ${fallback}`)
         const mutations = await savedMutations(store, runtime)
         expect(mutations.map((value) => value.key)).toEqual(['classicMaxWidth'])
-        expect((await store.readRoot()).value.botPresetsId).toBe('preset-elsewhere')
+        expect((await store.readRoot()).value.botPresetsId).toBe(received)
         expect(saveFailures).toEqual([])
     })
 
@@ -1805,6 +1997,122 @@ describe('received preset selection', () => {
         runtime.markPersistentDataDirty(1)
         await runtime.flushPendingDataLocally('after-local-preset-selection')
         expect((await store.readRoot()).value.botPresetsId).toBe('preset-b')
+        expect(saveFailures).toEqual([])
+    })
+
+    it('binds the stored body of a catalog stub that received a field and saves it whole', async () => {
+        const {store, runtime, saveFailures} = await presetRuntime(true)
+        const temperature = {key: JSON.stringify(['preset', 'preset-a', 'temperature']), type: 'set' as const, value: 3}
+        await receiveCommit(store, runtime, {unitMutations: [temperature]}, [temperature.key])
+        await carryPresetBinding('preset-a', runtime)
+        expect(getEffectivePresetId()).toBe('preset-a')
+        expect(getDatabase().mainPrompt).toBe('Prompt A')
+        expect(getDatabase().temperature).toBe(3)
+        // Reading the body is no edit of the preset.
+        expect((await savedMutations(store, runtime)).filter((value) => value.key.startsWith('["preset",'))).toEqual([])
+        const controller = createPresetWorkingSetController({
+            getDatabase, captureCurrentPreset, getEffectivePresetId,
+            applyPreset: (root, preset) => setPreset(root as Database, preset),
+            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+        })
+        await controller.saveCurrentPreset()
+        expect((await store.readPreset('preset-a'))!.value).toMatchObject({mainPrompt: 'Prompt A', temperature: 3})
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([[false, 'preset-c'], [true, 'preset-b']] as const)('keeps a preset a request applied while a refresh released its revision unless it removed it (removed=%s)', async (removed, applied) => {
+        const {store, runtime, saveFailures} = await presetRuntime(true)
+        // C holds what the selection B holds, so applying it leaves the captured root as it was.
+        const copy = {key: JSON.stringify(['preset', 'preset-c', 'mainPrompt']), type: 'set' as const, value: 'Prompt B'}
+        await receiveCommit(store, runtime, {unitMutations: [copy]}, [copy.key])
+        // C is loaded on this device but applied nowhere when the refresh reads the presets.
+        await carryPresetOverride('preset-c', runtime)
+        setEffectivePresetOverride(null)
+        const temperature = {key: JSON.stringify(['preset', 'preset-a', 'temperature']), type: 'set' as const, value: 3}
+        const removal: PersistentUnitMutation[] = removed ? [{key: JSON.stringify(['exists', 'preset', 'preset-c']), type: 'delete'},
+            {key: JSON.stringify(['order', 'presets']), type: 'set', value: ['preset-a', 'preset-b']}] : []
+        const {revision} = await store.commit({expectedRevision: runtime.revision, unitMutations: [temperature, ...removal]})
+        let releasing!: () => void
+        const released = new Promise<void>((resolve) => { releasing = resolve })
+        let resume!: () => void
+        const resumed = new Promise<void>((resolve) => { resume = resolve })
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async (value) => new Proxy(await acquire(value), { get: (target, key, receiver) => {
+            const member = Reflect.get(target, key, receiver)
+            return key === 'release' ? async () => { releasing(); await resumed; return member.call(target) } : member
+        } }))
+        const fence = await runtime.acquireCommittedWorkingSetRefreshFence()
+        try {
+            const refresh = fence.refreshCommittedWorkingSet(revision)
+            await released
+            doingChat.set(true)
+            await carryPresetBinding('preset-c', runtime)
+            expect(getEffectivePresetId()).toBe('preset-c')
+            resume()
+            await expect(refresh).resolves.toMatchObject({projection: 'applied'})
+        } finally {
+            resume()
+            fence.release()
+        }
+        expect(getEffectivePresetId()).toBe(applied)
+        expect(saveFailures).toEqual([])
+    })
+
+    it('keeps a field received while the body of a catalog stub was read', async () => {
+        const {store, runtime, saveFailures} = await presetRuntime(true)
+        const temperature = {key: JSON.stringify(['preset', 'preset-a', 'temperature']), type: 'set' as const, value: 3}
+        let carried!: Promise<void>
+        await receiveCommit(store, runtime, {unitMutations: [temperature]}, [temperature.key], () => {
+            carried = carryPresetBinding('preset-a', {withPausedPersistentWrites: runtime.withPausedPersistentWrites, store: {readPreset: async (id) => {
+                const value = await store.readPreset(id)
+                // The read finishes once the receive has applied the field.
+                await vi.waitFor(() => expect(getDatabase().botPresets[0].temperature).toBe(3))
+                return value
+            }}})
+        })
+        await carried
+        expect(getDatabase().botPresets[0]).toMatchObject({mainPrompt: 'Prompt A', temperature: 3})
+        // The receive applied no binding for the selected conversation; the preset is bound again.
+        await carryPresetBinding('preset-a')
+        expect(getDatabase().temperature).toBe(3)
+        const controller = createPresetWorkingSetController({
+            getDatabase, captureCurrentPreset, getEffectivePresetId,
+            applyPreset: (root, preset) => setPreset(root as Database, preset),
+            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+        })
+        await controller.saveCurrentPreset()
+        expect((await store.readPreset('preset-a'))!.value).toMatchObject({mainPrompt: 'Prompt A', temperature: 3})
+        expect(saveFailures).toEqual([])
+    })
+
+    it('does not save the mirrors a restore derives for root fields its backup did not hold', async () => {
+        const {store, runtime, saveFailures} = await presetRuntime(true)
+        const backup = normalizeDatabaseDefaults({} as Database)
+        backup.botPresets = [{...structuredClone(backup.botPresets[0]), id: 'preset-c', name: 'C', extractJson: 'json-c'}]
+        backup.botPresetsId = 0
+        delete (backup as Partial<Database>).extractJson
+        backup.personas[0].id = 'persona'
+        await runtime.replacePersistentDatabase(prepareUpstreamImport(backup), 'restore')
+        expect(getDatabase().extractJson).toBe('json-c')
+        expect((await savedMutations(store, runtime)).map((value) => value.key)).toEqual(['classicMaxWidth'])
+        expect(saveFailures).toEqual([])
+    })
+
+    it('selects the stored body of a catalog stub that received a field when a received deletion removes the selection', async () => {
+        const {store, runtime, saveFailures} = await presetRuntime(true)
+        const temperature = {key: JSON.stringify(['preset', 'preset-a', 'temperature']), type: 'set' as const, value: 3}
+        await receiveCommit(store, runtime, {unitMutations: [temperature]}, [temperature.key])
+        const keys = [JSON.stringify(['exists', 'preset', 'preset-b']), JSON.stringify(['order', 'presets'])]
+        await receiveCommit(store, runtime, {unitMutations: [{key: keys[0], type: 'delete'}, {key: keys[1], type: 'set', value: ['preset-a']}]}, keys)
+        expect(getDatabase().botPresets[getDatabase().botPresetsId]).toMatchObject({id: 'preset-a', mainPrompt: 'Prompt A', temperature: 3})
+        expect(getDatabase().mainPrompt).toBe('Prompt A')
+        const controller = createPresetWorkingSetController({
+            getDatabase, captureCurrentPreset, getEffectivePresetId,
+            applyPreset: (root, preset) => setPreset(root as Database, preset),
+            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+        })
+        await controller.saveCurrentPreset()
+        expect((await store.readPreset('preset-a'))!.value).toMatchObject({mainPrompt: 'Prompt A', temperature: 3})
         expect(saveFailures).toEqual([])
     })
 })

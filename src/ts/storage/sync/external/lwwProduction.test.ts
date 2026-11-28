@@ -486,8 +486,18 @@ describe('native external LWW adapter', () => {
         await vi.advanceTimersByTimeAsync(15_000); await settle()
         expect(fixture.invoke.mock.calls.filter(call => call[0] === 'external_lww_publish')).toHaveLength(1)
     })
-    it('flushes once on background entry and suspends all timed work', async () => {
-        dispose = await installExternalLwwAdapters(state()); await settle(); fixture.invoke.mockClear()
+    it.each(['on screen', 'hidden and shown as it begins'] as const)('flushes once on background entry after a start %s and suspends all timed work', async start => {
+        if (start === 'on screen') dispose = await installExternalLwwAdapters(state())
+        else {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+            let listened!: () => void
+            fixture.listen.mockImplementationOnce(() => new Promise(resolve => { listened = () => resolve(() => {}) }))
+            const installing = installExternalLwwAdapters(state()).then(value => { dispose = value })
+            await settle()
+            Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }); document.dispatchEvent(new Event('visibilitychange'))
+            listened(); await installing
+        }
+        await settle(); fixture.invoke.mockClear()
         Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange'))
         await settle(); expect(fixture.invoke.mock.calls.filter(call => call[0] === 'external_lww_publish')).toHaveLength(1)
         document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(600_000); await settle()
@@ -707,6 +717,7 @@ describe('bounded production calls and lifecycle ownership', () => {
         // Running out of background time ends the run as cancelled, not as a sync failure.
         const runs = fixture.diagnostic.mock.calls.map(([, args]) => args.event as Record<string, unknown>).filter(event => event.kind === 'sync-run')
         expect(runs).toEqual([expect.objectContaining({ operation: 'receive', outcome: 'cancelled' })])
+        expect(runs[0].more).toBeUndefined()
     })
     it('expires a hide-time publication waiting behind a receive without sending it', async () => {
         const expiration = new AbortController()
@@ -807,10 +818,12 @@ describe('bounded production calls and lifecycle ownership', () => {
         // Android's own start, which a page it keeps running off screen hears without becoming visible again.
         const returnToApp = () => window.dispatchEvent(new CustomEvent('risu-native-lifecycle', { detail: { reason: 'start' } }))
         // Lets routine sync run, then tells whether it sent, received and downloaded since the last check.
+        let resumes = 0
         const synced = async () => {
             for (let i = 0; i < 6; i++) await settle()
             await vi.advanceTimersByTimeAsync(600_000)
             const commands = fixture.invoke.mock.calls.map(([command]) => command)
+            resumes = commands.filter(command => command === 'external_lww_resume').length
             const ran = commands.some(command => command === 'external_lww_publish' || command === 'external_lww_receive') && fixture.download.mock.calls.length > 0
             fixture.invoke.mockClear(); fixture.download.mockClear()
             return ran
@@ -853,22 +866,73 @@ describe('bounded production calls and lifecycle ownership', () => {
             if (order === 'hidden away and back while it waits') show('visible')
             checked(); release(); await resumed
             if (!backBeforeItEnds) {
-                expect(await synced()).toBe(false)
+                // Nothing more starts natively while the app stays away.
+                expect(await synced()).toBe(false); expect(resumes).toBe(1)
                 if (android) returnToApp(); else show('visible')
             }
             expect(await synced()).toBe(true)
         })
-        it('keeps routine sync stopped after its own hold expires away, also when the network returns, until the app returns', async () => {
+        it('keeps routine sync stopped after its own hold expires away, also when the network returns or the page is hidden, until the app returns', async () => {
             fixture.os = 'android'
             const expire = expiringHolds()
             dispose = await installExternalLwwAdapters(state()); for (let i = 0; i < 6; i++) await settle()
             const release = gate('external_lww_receive')
             fixture.revision!(13, 'local'); await vi.advanceTimersByTimeAsync(600_000)
             expire(); release(); await synced()
-            window.dispatchEvent(new Event('online'))
-            expect(await synced()).toBe(false)
-            returnToApp()
+            vi.mocked(beginDeferredMobileBackgroundTask).mockClear()
+            Object.defineProperty(navigator, 'onLine', { configurable: true, value: false }); window.dispatchEvent(new Event('offline'))
+            Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }); window.dispatchEvent(new Event('online'))
+            expect(await synced()).toBe(false); expect(resumes).toBe(0)
+            expect(beginDeferredMobileBackgroundTask).not.toHaveBeenCalled()
+            // Android stops keeping the page shortly after, while the app stays away.
+            show('hidden'); for (let i = 0; i < 6; i++) await settle()
+            expect(fixture.invoke.mock.calls.some(([command]) => command === 'external_lww_publish')).toBe(false)
+            show('visible'); returnToApp()
             expect(await synced()).toBe(true)
+        })
+        it.each([
+            ['stays', 1],
+            ['is kept away until its time runs out', 2],
+            ['leaves the screen', 2],
+        ] as const)('resumes routine sync after the return to the screen when the app %s while it resumes', async (away, passes) => {
+            fixture.os = 'android'
+            const expire = expiringHolds()
+            dispose = await installExternalLwwAdapters(state()); for (let i = 0; i < 6; i++) await settle()
+            show('hidden'); for (let i = 0; i < 6; i++) await settle()
+            fixture.invoke.mockClear()
+            // Android tells a return from a hidden page twice: the page becomes visible, and the app starts.
+            const release = gate('external_lww_receive')
+            show('visible'); returnToApp(); for (let i = 0; i < 6; i++) await settle()
+            if (away === 'is kept away until its time runs out') { expire(); returnToApp() }
+            if (away === 'leaves the screen') { show('hidden'); show('visible'); returnToApp() }
+            release(); for (let i = 0; i < 6; i++) await settle()
+            expect(fixture.invoke.mock.calls.filter(([command]) => command === 'external_lww_resume')).toHaveLength(passes)
+            fixture.invoke.mockClear()
+            fixture.revision!(14, 'local'); await vi.advanceTimersByTimeAsync(600_000)
+            expect(fixture.invoke.mock.calls.some(([command]) => command === 'external_lww_publish')).toBe(true)
+        })
+        it.each(['the app returns after its time ran out', 'the network returns', 'a file operation ends'] as const)('starts routine sync when %s while the start finishes', async event => {
+            fixture.os = 'android'
+            const expire = expiringHolds()
+            const admission = await import('../../libraryFileOperation')
+            const reserved = event === 'a file operation ends' ? admission.reserveLibraryFileOperation() : undefined
+            if (event === 'the network returns') Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+            // The start still runs after the binding resumed.
+            let finish!: () => void
+            const finishing = new Promise<void>(resolve => { finish = resolve })
+            const resume = fixture.resumeCurrent.getMockImplementation()!
+            fixture.resumeCurrent.mockImplementation(async target => { await resume(target); await finishing })
+            // The time runs out while the binding resumes, so the start leaves sync stopped.
+            const release = event === 'the app returns after its time ran out' ? gate('external_lww_resume') : undefined
+            const installing = installExternalLwwAdapters(state()).then(value => { dispose = value })
+            for (let i = 0; i < 6; i++) await settle()
+            if (release) { expire(); release(); for (let i = 0; i < 6; i++) await settle(); returnToApp() }
+            if (event === 'the network returns') { Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }); window.dispatchEvent(new Event('online')) }
+            reserved?.()
+            finish(); await installing
+            fixture.invoke.mockClear()
+            fixture.revision!(14, 'local'); await vi.advanceTimersByTimeAsync(600_000)
+            expect(fixture.invoke.mock.calls.some(([command]) => command === 'external_lww_publish')).toBe(true)
         })
         it('while a cancelled exit waits to resume sync', async () => {
             const held = track()

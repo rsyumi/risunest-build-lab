@@ -1,12 +1,14 @@
 <script lang="ts">
     import { CbsHistoryDependencies, hasCbsHistoryChanges } from 'src/ts/cbsHistoryAccess'
     import type { character, Message, StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte'
-    import { mount, onDestroy, onMount, tick, unmount, untrack } from 'svelte'
+    // settled() resolves once the DOM update commits; tick() would also wait for a frame or timer.
+    import { mount, onDestroy, onMount, settled as domSettled, unmount, untrack } from 'svelte'
     import { get } from 'svelte/store'
     import Chat from './Chat.svelte'
     import { chatScreenState } from 'src/ts/ui/chatScreenState.svelte'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import ChatConversationStart from './ChatConversationStart.svelte'
+    import { chatWindowLayerContext } from './ChatWindowLayer.svelte'
     import { getCharImage } from 'src/ts/characters'
     import { createSimpleCharacter, DBState, selectedCharID, ReloadChatPointer, ReloadGUIPointer } from 'src/ts/stores.svelte'
     import {
@@ -110,6 +112,7 @@
         hasNewUnreadMessage?: boolean
         onScrollMove?: () => void
     } = $props()
+    const windowLayerContext = chatWindowLayerContext()
 
     const ESTIMATED_MESSAGE_HEIGHT = 256
     const VIEWPORT_OVERSCAN = 8
@@ -1314,6 +1317,7 @@
                             : null
                         const instance: ChatInstance = mount(Chat, {
                             target: element,
+                            context: windowLayerContext,
                             props: {
                                 restoredEditor: restoredEditor ?? undefined,
                                 onEditorOpen: () => holdOpenedEditor(instance),
@@ -1738,6 +1742,7 @@
             parserCharacterStamp,
             get(ReloadGUIPointer),
             [historySnapshot?.storeRevision, historySnapshot?.historyVersion ?? 0],
+            get(ReloadChatPointer)[-1] ?? 0,
         ])
         const previousSignature = element.dataset.chatConversationStartSignature
         if (previousSignature && previousSignature !== signature && mountInstances.has(key)) {
@@ -1747,9 +1752,13 @@
             previousInputs[9] = nextInputs[9]
             previousInputs[11] = nextInputs[11]
             previousInputs[12] = nextInputs[12]
+            previousInputs[13] = nextInputs[13]
             if (JSON.stringify(previousInputs) === signature) {
                 element.dataset.chatConversationStartSignature = signature
-                const forced = JSON.parse(previousSignature)[11] !== nextInputs[11]
+                // The greeting parser keeps the settings, preset and character values it was
+                // prepared with, so a display refresh of the greeting prepares it again.
+                const previous = JSON.parse(previousSignature)
+                const forced = previous[11] !== nextInputs[11] || previous[13] !== nextInputs[13]
                 untrack(() => mountInstances.get(key)?.refreshConversationStartParser?.(totalMessages, historySnapshot, forced))
                 return
             }
@@ -1780,6 +1789,7 @@
                 element.replaceChildren()
                 const instance = mount(ChatConversationStart, {
                     target: element,
+                    context: windowLayerContext,
                     props: {
                         currentCharacter: character,
                         resolvedImage: resolvedCharacterImage ?? '',
@@ -1831,7 +1841,7 @@
         blurredEditorPins.add(key)
         if (!draft.caret) return
         const caret = draft.caret
-        void tick().then(() => {
+        void domSettled().then(() => {
             const focused = document.activeElement
             if (focused && focused !== document.body && !element.contains(focused)) return
             const editor = element.querySelector<HTMLTextAreaElement>('textarea.message-edit-area')
@@ -1872,6 +1882,17 @@
         if (!conversationId) return
         for (const draft of pendingEditorDrafts(currentCharacter.chaId, conversationId)) {
             if (relocatingDrafts.has(draft)) continue
+            if (draft.intent?.windowedEditor) {
+                const position = draft.intent.windowedEditor.location()
+                if (position === undefined) {
+                    relocatingDrafts.add(draft)
+                    const settled = () => { relocatingDrafts.delete(draft); if (!destroyed) reconcileViewport() }
+                    void draft.intent.windowedEditor.controller.then(settled, settled)
+                    continue
+                }
+                if (position === null) { discardEditorDraft(currentCharacter.chaId, conversationId, draft); continue }
+                draft.index = position
+            }
             const key = currentMessageKey(draft.index, sourceSnapshot)
             if (key === undefined) {
                 relocateEditorDraft(conversationId, draft)
@@ -1883,7 +1904,7 @@
             blurredEditorPins.add(key)
             const message = sourceSnapshot ? sourceSnapshot.rowAt(draft.index)?.message : messages?.[draft.index]
             if (!message) continue
-            if (!isEqual(message, draft.evidence)) {
+            if (!draft.intent?.windowedEditor && !isEqual(message, draft.evidence)) {
                 relocateEditorDraft(conversationId, draft)
                 continue
             }
@@ -1963,7 +1984,7 @@
         const anchor = chatScreenState.readAnchor({ characterId, conversationId })
         if (!anchor || anchor.latest) return
         const generation = navigationGeneration
-        void tick().then(async () => {
+        void domSettled().then(async () => {
             const current = () => !destroyed && generation === navigationGeneration &&
                 currentCharacter.chaId === characterId &&
                 currentCharacter.chats[currentCharacter.chatPage]?.id === conversationId
@@ -1996,7 +2017,7 @@
         const draft = pendingConversationDrafts()[0]
         if (!draft) return
         const generation = navigationGeneration
-        void tick().then(() => {
+        void domSettled().then(() => {
             if (destroyed || generation !== navigationGeneration) return
             // The pinned row may already have taken the draft; a discarded one is not followed.
             if (!restoredDrafts.has(draft) && !pendingConversationDrafts().includes(draft)) return
@@ -2672,7 +2693,7 @@
 
     async function waitForLayout(): Promise<void> {
         const generation = navigationGeneration
-        await tick()
+        await domSettled()
         if (destroyed || generation !== navigationGeneration) return
         await new Promise<void>((resolve) => {
             if (typeof requestAnimationFrame !== 'function') {
@@ -2759,7 +2780,7 @@
                             reason: 'jump',
                             signal: controller.signal,
                         })
-                        await tick()
+                        await domSettled()
                     } catch {
                         if (
                             currentPendingJump() === jump &&

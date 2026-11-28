@@ -243,10 +243,34 @@ internal class BackNavigationPolicy(
   }
 }
 
+// The cache copy is named `<hash>-<index>-<name>` with marker suffixes, which must fit a 255-byte file name.
+private const val MAX_OPENED_FILE_NAME_BYTES = 150
+
+/** The leaf of an opened file's name, kept readable in any script and bounded for its cache copy. */
 internal fun sanitizeOpenedFileName(name: String): String {
   val leaf = name.substringAfterLast('/').substringAfterLast('\\')
-  val safe = leaf.replace(Regex("[^A-Za-z0-9._-]"), "_")
-  return safe.ifBlank { "opened-file" }
+  val safe = java.text.Normalizer.normalize(leaf, java.text.Normalizer.Form.NFC)
+    .filterNot { it.isISOControl() || it in '‪'..'‮' || it in '⁦'..'⁩' }
+    .replace(Regex("[:*?\"<>|]"), "_")
+    .trim()
+  if (safe.isEmpty() || safe == "." || safe == "..") return "opened-file"
+  if (safe.toByteArray(Charsets.UTF_8).size <= MAX_OPENED_FILE_NAME_BYTES) return safe
+  val extension = safe.substringAfterLast('.', "")
+    .takeIf { it.length in 1..16 && it.all { char -> char in 'a'..'z' || char in 'A'..'Z' || char in '0'..'9' } }
+    ?.let { ".$it" } ?: ""
+  val budget = MAX_OPENED_FILE_NAME_BYTES - extension.length
+  val base = StringBuilder()
+  var bytes = 0
+  var index = 0
+  while (index < safe.length - extension.length) {
+    val codePoint = safe.codePointAt(index)
+    val width = String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8).size
+    if (bytes + width > budget) break
+    base.appendCodePoint(codePoint)
+    bytes += width
+    index += Character.charCount(codePoint)
+  }
+  return base.toString() + extension
 }
 
 /**
@@ -267,23 +291,27 @@ internal fun openedFilesEventScript(files: List<OpenedFileEntry>): String {
 }
 
 /**
- * What the page receives for one opened intent. When the intent also had files to spool, its other
- * files travel inside the spool batch with the [order] they were opened in, so the page sees every
- * file of the intent as one delivery.
+ * What the page receives for one opened intent, whose files [displayNames] lists in opening order.
+ * [handedOff] holds what became of each spooled file, in the same order. When the intent spooled
+ * files, its copied files travel inside the spool batch with that order, so the page sees every file
+ * of the intent as one delivery and each failure in the place of its own file.
  */
 internal fun openedIntentScripts(
   requestId: String,
-  batch: SafSpoolBatch,
+  displayNames: List<String>,
+  handedOff: List<SafSpoolBatch>,
   openedFiles: List<OpenedFileEntry>,
-  order: List<String>,
-  spooled: Boolean,
-): List<String> = if (spooled) {
-  listOf(androidSpoolBatchScript(requestId, batch, openedFiles, order))
-} else {
-  listOfNotNull(
-    openedFiles.takeIf { it.isNotEmpty() }?.let(::openedFilesEventScript),
-    androidSpoolBatchScript(requestId, batch),
-  )
+): List<String> {
+  val batch = SafSpoolBatch(handedOff.flatMap { it.ready }, handedOff.flatMap { it.failures })
+  if (handedOff.isEmpty()) {
+    return listOfNotNull(openedFiles.takeIf { it.isNotEmpty() }?.let(::openedFilesEventScript), androidSpoolBatchScript(requestId, batch))
+  }
+  val spools = handedOff.map { it.ready.firstOrNull()?.token ?: it.failures.firstOrNull()?.displayName }.iterator()
+  val copies = openedFiles.map(::openedFileOrderKey).iterator()
+  val order = displayNames.mapNotNull { name ->
+    if (shouldUseNativeFileJobSpool(name)) spools.next() else copies.takeIf { it.hasNext() }?.next()
+  }
+  return listOf(androidSpoolBatchScript(requestId, batch, openedFiles, order))
 }
 
 /**
@@ -297,13 +325,17 @@ internal class OpenedFileReservation(
   private val paths = ConcurrentHashMap.newKeySet<String>()
   private val tokens = ConcurrentHashMap.newKeySet<String>()
 
-  fun reservePath(path: String) {
-    if (handedOffPaths.add(path)) paths.add(path)
-  }
+  /** False when the page already holds [path] for another opening. */
+  fun reservePath(path: String): Boolean = handedOffPaths.add(path).also { if (it) paths.add(path) }
 
-  fun reserveToken(token: String) {
-    if (handedOffTokens.add(token)) tokens.add(token)
-  }
+  /** False when the page already holds [token] for another opening. */
+  fun reserveToken(token: String): Boolean = handedOffTokens.add(token).also { if (it) tokens.add(token) }
+
+  /** Gives back [path] when its copy failed, so the next opening of the file can take it. */
+  fun releasePath(path: String) { if (paths.remove(path)) handedOffPaths.remove(path) }
+
+  /** Gives back [token] when its spool failed. */
+  fun releaseToken(token: String) { if (tokens.remove(token)) handedOffTokens.remove(token) }
 
   fun ownsPath(path: String): Boolean = path in paths
 
@@ -544,6 +576,56 @@ internal fun replayLegacyOpenedFiles(directory: File, handedOff: Set<String>): L
   return LegacyOpenedFileReplay(deliver, interrupted)
 }
 
+/**
+ * Copies each opened file into [directory] in order, or names the ones that could not be copied.
+ * [reservation] takes each copy's path before anything is written to it, so no replay or other opening
+ * can offer it, and gets it back when the copy fails. A copy an interrupted earlier opening left is reused.
+ */
+internal fun copyLegacyOpenedSources(
+  directory: File,
+  sources: List<SafInputSource>,
+  reservation: OpenedFileReservation,
+  publisher: SafAtomicPublisher = AndroidSafAtomicPublisher,
+): List<OpenedFileEntry> {
+  if (sources.isEmpty()) return emptyList()
+  directory.mkdirs()
+  cleanupLegacyOpenedFiles(directory)
+  return sources.mapIndexed { index, source ->
+    var reserved: File? = null
+    try {
+      val earlier = File(directory, "${source.operationId}-$index-${source.displayName}")
+      val claimed = reservation.reservePath(earlier.absolutePath)
+      if (claimed && earlier.isFile && File("${earlier.absolutePath}.pending").isFile) {
+        File("${earlier.absolutePath}.delivered").delete()
+        return@mapIndexed OpenedFileEntry.Copied(earlier.absolutePath)
+      }
+      // Another opening holds the earlier copy or is still writing it, so this one gets a copy of its own.
+      val target = if (claimed) earlier else File(directory,
+        "${openedFileIntentFingerprint(null, listOf(UUID.randomUUID().toString()))}-$index-${source.displayName}")
+        .also { reservation.reservePath(it.absolutePath) }
+      reserved = target
+      val copy = File(directory, "${target.name}.partial")
+      source.open().use { input -> copy.outputStream().use { output -> input.copyTo(output); output.fd.sync() } }
+      publisher.publish(copy, target)
+      val marker = File("${target.absolutePath}.pending")
+      if (!marker.isFile) publishLegacyMarker(marker, publisher)
+      OpenedFileEntry.Copied(target.absolutePath)
+    } catch (error: Exception) {
+      reserved?.let {
+        File(directory, "${it.name}.partial").delete()
+        reservation.releasePath(it.absolutePath)
+      }
+      OpenedFileEntry.Failed(source.displayName, "source-copy-failed")
+    }
+  }
+}
+
+private fun publishLegacyMarker(marker: File, publisher: SafAtomicPublisher = AndroidSafAtomicPublisher) {
+  val temporary = File("${marker.absolutePath}.tmp")
+  temporary.outputStream().use { it.fd.sync() }
+  publisher.publish(temporary, marker)
+}
+
 internal fun androidSafDestinationScriptForRecord(
   record: SafDestinationRecord,
   message: String?,
@@ -623,6 +705,15 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
 
   @androidx.annotation.Keep
   fun appLockCommand(id: Long, operation: String, payload: String) = appLock.command(id, operation, payload)
+
+  @androidx.annotation.Keep
+  private external fun screenCaptureReply(id: Long, png: ByteArray?)
+
+  private val screenCapture = AndroidScreenCapture(this, ::screenCaptureReply)
+
+  @androidx.annotation.Keep
+  fun screenCaptureCommand(id: Long, webView: WebView, x: Double, y: Double, width: Double, height: Double): Unit =
+    screenCapture.command(id, webView, x, y, width, height)
 
   private val backNavigationPolicy = BackNavigationPolicy()
   private var lifecycleWebView: WebView? = null
@@ -2471,22 +2562,17 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
           shouldUseNativeFileJobSpool(source.displayName)
         }
         val legacyFiles = withContext(Dispatchers.IO) {
-          copyLegacyOpenedFiles(legacySources.map { it.uri }, openedIntent?.action, reservation::reservePath)
-        }
-        val store = safSpoolStore()
-        val sources = withContext(Dispatchers.IO) {
-          store.cleanupStale()
-          nativeJobSources.map { source ->
-            contentResolverSource(source.uri, source.displayName, source.totalBytes,
-              openedFileIntentFingerprint(openedIntent?.action, listOf(source.uri.toString())))
-          }
+          copyLegacyOpenedFiles(legacySources.map { it.uri }, openedIntent?.action, reservation)
         }
         val copyContext = currentCoroutineContext()
-        // One source at a time, so each file's spool or failure keeps its place in the intent.
-        val spooled = sources.map { source ->
-          spoolOpenedFilesOnIo(
-            store,
-            listOf(source),
+        val spooled = withContext(Dispatchers.IO) {
+          val store = safSpoolStore()
+          store.cleanupStale()
+          store.spoolEach(
+            nativeJobSources.map { source ->
+              contentResolverSource(source.uri, source.displayName, source.totalBytes,
+                openedFileIntentFingerprint(openedIntent?.action, listOf(source.uri.toString())))
+            },
             isCancelled = { cancellation.get() || !copyContext.isActive },
             onProgress = { progress ->
               dispatchSafProgress(
@@ -2499,27 +2585,23 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
                 isActive = { safSourceCancellations[requestId] === cancellation },
               )
             },
-            beforePublish = reservation::reserveToken,
+            reserve = reservation::reserveToken,
+            release = reservation::releaseToken,
           )
         }
-        val batch = SafSpoolBatch(spooled.flatMap { it.ready }, spooled.flatMap { it.failures })
-        val nativeKeys = spooled.map { it.ready.firstOrNull()?.token ?: it.failures.firstOrNull()?.displayName.orEmpty() }
-          .iterator()
-        val legacyKeys = legacyFiles.map(::openedFileOrderKey).iterator()
-        val order = openedSources.map { source ->
-          if (shouldUseNativeFileJobSpool(source.displayName)) nativeKeys.next() else legacyKeys.next()
-        }
-        if (batch.failures.isEmpty() && legacyFiles.all { it is OpenedFileEntry.Copied }) {
+        if (spooled.all { it.failures.isEmpty() } && legacyFiles.all { it is OpenedFileEntry.Copied }) {
           markOpenedIntentStaged(openedIntent, uris)
         } else {
           Toast.makeText(this@MainActivity, R.string.opened_file_prepare_failed, Toast.LENGTH_LONG).show()
         }
         ready.await()
         if (!copyContext.isActive || lifecycleWebView !== webView) return@launch
-        val spools = handOffSpools(batch, reservation::ownsToken)
+        val handedOff = withContext(Dispatchers.IO) {
+          markOpenedSpoolsDelivered(safSpoolStore(), spooled, reservation::ownsToken)
+        }
         val openedFiles = markLegacyOpenedFilesDelivered(legacyFiles, reservation::ownsPath)
         if (lifecycleWebView !== webView) return@launch
-        openedIntentScripts(requestId, spools, openedFiles, order, spooled = nativeJobSources.isNotEmpty())
+        openedIntentScripts(requestId, openedSources.map { it.displayName }, handedOff, openedFiles)
           .forEach { script -> webView.evaluateJavascript(script, null) }
         delivered = true
       } finally {
@@ -2552,14 +2634,11 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
 
   /**
    * Records each spool as received by the current WebView before it is dispatched, so a later start
-   * reports an unconsumed spool instead of importing it again. [owned] keeps the spools this
-   * WebView has not received yet, or that an opened intent reserved for itself.
+   * reports an unconsumed spool instead of importing it again. A spool this WebView already
+   * received is left out.
    */
-  private suspend fun handOffSpools(
-    batch: SafSpoolBatch,
-    owned: (String) -> Boolean = deliveredSpoolTokens::add,
-  ): SafSpoolBatch {
-    val fresh = batch.ready.filter { owned(it.token) }
+  private suspend fun handOffSpools(batch: SafSpoolBatch): SafSpoolBatch {
+    val fresh = batch.ready.filter { deliveredSpoolTokens.add(it.token) }
     if (fresh.isEmpty()) return batch.copy(ready = fresh)
     return withContext(Dispatchers.IO) {
       markSpoolBatchDelivered(safSpoolStore(), batch.copy(ready = fresh))
@@ -2630,24 +2709,33 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     openedIntent: Intent? = intent,
   ) {
     if (uris.isEmpty()) return
+    val reservation = OpenedFileReservation(deliveredLegacyPaths, deliveredSpoolTokens)
     safScope.launch {
+      var delivered = false
       try {
         val openedFiles = withContext(Dispatchers.IO) {
-          copyLegacyOpenedFiles(uris, openedIntent?.action)
+          copyLegacyOpenedFiles(uris, openedIntent?.action, reservation)
         }
         if (openedFiles.all { it is OpenedFileEntry.Copied }) markOpenedIntentStaged(openedIntent, uris)
         else Toast.makeText(this@MainActivity, R.string.opened_file_prepare_failed, Toast.LENGTH_LONG).show()
         if (openedFiles.isEmpty()) return@launch
         ready.await()
-        if (lifecycleWebView === webView) deliverLegacyOpenedFiles(webView, openedFiles)
+        if (lifecycleWebView !== webView) return@launch
+        deliverLegacyOpenedFiles(webView, openedFiles, reservation::ownsPath)
+        delivered = true
       } finally {
+        if (!delivered) reservation.release()
         releaseOpenedIntentClaim(openedIntent, uris)
       }
     }
   }
 
-  private suspend fun deliverLegacyOpenedFiles(webView: WebView, files: List<OpenedFileEntry>) {
-    val fresh = markLegacyOpenedFilesDelivered(files)
+  private suspend fun deliverLegacyOpenedFiles(
+    webView: WebView,
+    files: List<OpenedFileEntry>,
+    owned: (String) -> Boolean = deliveredLegacyPaths::add,
+  ) {
+    val fresh = markLegacyOpenedFilesDelivered(files, owned)
     if (fresh.isNotEmpty() && lifecycleWebView === webView) {
       webView.evaluateJavascript(openedFilesEventScript(fresh), null)
     }
@@ -2659,7 +2747,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
    */
   private suspend fun markLegacyOpenedFilesDelivered(
     files: List<OpenedFileEntry>,
-    owned: (String) -> Boolean = deliveredLegacyPaths::add,
+    owned: (String) -> Boolean,
   ): List<OpenedFileEntry> {
     val fresh = files.filter { it !is OpenedFileEntry.Copied || owned(it.path) }
     // An unmarked file is still delivered; at worst it is offered once more after a restart.
@@ -2680,60 +2768,15 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     }
   }
 
-  private fun markLegacyFileReady(file: File) {
-    val marker = File("${file.absolutePath}.pending")
-    if (marker.isFile) return
-    publishLegacyMarker(marker)
-  }
-
-  private fun publishLegacyMarker(marker: File) {
-    val temporary = File("${marker.absolutePath}.tmp")
-    temporary.outputStream().use { it.fd.sync() }
-    AndroidSafAtomicPublisher.publish(temporary, marker)
-  }
-
-  /**
-   * Copies each file in order, or names the ones that could not be copied. [beforeReady] runs for
-   * each copy before a replay can offer it.
-   */
   private fun copyLegacyOpenedFiles(
     uris: List<Uri>,
     action: String?,
-    beforeReady: (String) -> Unit = {},
-  ): List<OpenedFileEntry> {
-    if (uris.isEmpty()) return emptyList()
-    val directory = File(cacheDir, "opened_files")
-    directory.mkdirs()
-    val stamp = System.currentTimeMillis()
-    cleanupLegacyOpenedFiles(directory, stamp)
-    return uris.mapIndexed { index, uri ->
-      var target: File? = null
-      val displayName = runCatching { resolveLegacyDisplayName(uri) }
-        .getOrElse { sanitizeOpenedFileName(uri.lastPathSegment ?: "opened-file") }
-      try {
-        val sourceId = openedFileIntentFingerprint(action, listOf(uri.toString()))
-        val openedTarget = File(directory, "$sourceId-$index-$displayName")
-        if (openedTarget.isFile && File("${openedTarget.absolutePath}.pending").isFile) {
-          beforeReady(openedTarget.absolutePath)
-          File("${openedTarget.absolutePath}.delivered").delete()
-          markLegacyFileReady(openedTarget)
-          return@mapIndexed OpenedFileEntry.Copied(openedTarget.absolutePath)
-        }
-        val partial = File(directory, "${openedTarget.name}.partial")
-        target = partial
-        contentResolver.openInputStream(uri)?.use { input ->
-          partial.outputStream().use { output -> input.copyTo(output); output.fd.sync() }
-        } ?: throw IOException("Opened file has no content")
-        AndroidSafAtomicPublisher.publish(partial, openedTarget)
-        beforeReady(openedTarget.absolutePath)
-        markLegacyFileReady(openedTarget)
-        OpenedFileEntry.Copied(openedTarget.absolutePath)
-      } catch (error: Exception) {
-        target?.delete()
-        OpenedFileEntry.Failed(displayName, "source-copy-failed")
-      }
-    }
-  }
+    reservation: OpenedFileReservation,
+  ): List<OpenedFileEntry> = copyLegacyOpenedSources(File(cacheDir, "opened_files"), uris.map { uri ->
+    val displayName = runCatching { resolveLegacyDisplayName(uri) }
+      .getOrElse { sanitizeOpenedFileName(uri.lastPathSegment ?: "opened-file") }
+    contentResolverSource(uri, displayName, null, openedFileIntentFingerprint(action, listOf(uri.toString())))
+  }, reservation)
 
   private fun resolveLegacyDisplayName(uri: Uri): String {
     if (uri.scheme == ContentResolver.SCHEME_CONTENT) {

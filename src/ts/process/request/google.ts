@@ -844,7 +844,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
             
             const tool = tools.find((t) => t.name === functionName)
             if(tool){
-                const result = (await callTool(tool.name, functionArgs)).filter((r) => {
+                const result = (await callTool(tool.name, functionArgs, arg.pluginDispatch)).filter((r) => {
                     return r.type === 'text'
                 })
                 if(result.length === 0){
@@ -979,10 +979,11 @@ function getTranStream(args:{
     saveSignature:boolean
 }):TransformStream<Uint8Array, StreamResponseChunk> {
     let buffer = '';
+    const decoder = new TextDecoder()
     const { modelInfo, saveSignature } = args
     return new TransformStream<Uint8Array, StreamResponseChunk>({
         transform(chunk, control) {
-            buffer += new TextDecoder().decode(chunk);
+            buffer += decoder.decode(chunk, { stream: true });
             const lines = buffer.split('\n');
 
             let readed = initStreamState();
@@ -1157,7 +1158,7 @@ function wrapToolStream(
                             const functionArgs = call.args
                             const tool = tools.find((t) => t.name === functionName)
                             if(tool){
-                                const result = (await callTool(tool.name, functionArgs)).filter((r) => {
+                                const result = (await callTool(tool.name, functionArgs, arg.pluginDispatch)).filter((r) => {
                                     return r.type === 'text'
                                 })
                                 if(result.length === 0){

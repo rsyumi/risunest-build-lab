@@ -486,8 +486,18 @@ class MainActivityBehaviorTest {
   fun `opened file names keep only a safe leaf name`() {
     assertEquals("a.charx", sanitizeOpenedFileName("a.charx"))
     assertEquals("b.risum", sanitizeOpenedFileName("primary:Download/b.risum"))
-    assertEquals("c_d.risup", sanitizeOpenedFileName("c d.risup"))
+    assertEquals("c d.risup", sanitizeOpenedFileName("c d.risup"))
+    assertEquals("한국어 프리셋.risup", sanitizeOpenedFileName("한국어 프리셋.risup"))
+    assertEquals("a_b.risup", sanitizeOpenedFileName("a:b.risup"))
     assertEquals("opened-file", sanitizeOpenedFileName("///"))
+    assertEquals("opened-file", sanitizeOpenedFileName(".."))
+  }
+
+  @Test
+  fun `a long opened file name is cut to fit its cache copy and keeps its extension`() {
+    val name = sanitizeOpenedFileName("가".repeat(80) + ".risup")
+    assertTrue(name.toByteArray(Charsets.UTF_8).size <= 150)
+    assertEquals("가".repeat(48) + ".risup", name)
   }
 
   @Test
@@ -507,9 +517,7 @@ class MainActivityBehaviorTest {
       ),
     )
 
-    assertEquals(true, script.contains("window.tauriOpenedFileSpools="))
-    assertEquals(true, script.contains("window.tauriOpenedFileSpools?.ready"))
-    assertEquals(true, script.contains("window.tauriOpenedFileSpools?.failures"))
+    assertEquals(true, script.startsWith("window.tauriOpenedFileSpools=[...(window.tauriOpenedFileSpools??[]),{"))
     assertEquals(true, script.contains("\"requestId\":\"request-1\""))
     assertEquals(true, script.contains("11111111-1111-4111-8111-111111111111"))
     assertEquals(true, script.contains("a\\\"b\\\\c\\nd.risudat"))
@@ -531,27 +539,26 @@ class MainActivityBehaviorTest {
       "\"totalBytes\":9,\"importDestination\":null}]"
     val failuresJson = "[{\"displayName\":\"broken.png\",\"code\":\"source-copy-failed\"}]"
     val openedJson = "[\"$preset\",{\"name\":\"lost.risup\",\"code\":\"source-copy-failed\"}]"
-    val order = listOf(preset, spool.token, "lost.risup", "broken.png")
     val orderJson = "[\"$preset\",\"${spool.token}\",\"lost.risup\",\"broken.png\"]"
 
-    val joined = openedIntentScripts("request-1", SafSpoolBatch(listOf(spool), listOf(failure)), opened, order, spooled = true)
+    val joined = openedIntentScripts(
+      "request-1",
+      listOf("preset.risup", "backup.risunest", "lost.risup", "broken.png"),
+      listOf(SafSpoolBatch(listOf(spool), emptyList()), SafSpoolBatch(emptyList(), listOf(failure))),
+      opened,
+    )
 
     assertEquals(1, joined.size)
     assertEquals(false, joined.single().contains("risu-opened-files"))
+    val detail = "{\"requestId\":\"request-1\"," +
+      "\"ready\":$readyJson,\"failures\":$failuresJson,\"openedFiles\":$openedJson,\"order\":$orderJson}"
+    // A late listener reads the same batch after any earlier undrained ones, each still a delivery of its own.
     assertEquals(
-      true,
-      joined.single().contains(
-        "new CustomEvent('risu-android-spool-ready',{detail:{\"requestId\":\"request-1\"," +
-          "\"ready\":$readyJson,\"failures\":$failuresJson,\"openedFiles\":$openedJson,\"order\":$orderJson}})",
-      ),
+      "window.tauriOpenedFileSpools=[...(window.tauriOpenedFileSpools??[]),$detail];" +
+        "window.dispatchEvent(new CustomEvent('risu-android-spool-ready',{detail:$detail}));",
+      joined.single(),
     )
-    // A late listener reads the same files and order from the startup value, after any earlier undrained ones.
-    assertEquals(
-      true,
-      joined.single().contains("\"openedFiles\":[...(window.tauriOpenedFileSpools?.openedFiles??[]),...$openedJson]"),
-    )
-    assertEquals(true, joined.single().contains("\"order\":[...(window.tauriOpenedFileSpools?.order??[]),...$orderJson]"))
-    // A batch without an opening order lists its files as the page groups them, so undrained batches stay in sequence.
+    // A batch without an opening order lists its files as the page groups them.
     assertEquals(
       true,
       androidSpoolBatchScript("replay", SafSpoolBatch(listOf(spool), listOf(failure)), opened)
@@ -559,7 +566,7 @@ class MainActivityBehaviorTest {
     )
 
     // An intent without spooled files keeps its own opened-files event.
-    val copiedOnly = openedIntentScripts("request-2", SafSpoolBatch(emptyList(), emptyList()), opened, listOf(preset, "lost.risup"), spooled = false)
+    val copiedOnly = openedIntentScripts("request-2", listOf("preset.risup", "lost.risup"), emptyList(), opened)
     assertEquals(listOf(openedFilesEventScript(opened), androidSpoolBatchScript("request-2", SafSpoolBatch(emptyList(), emptyList()))), copiedOnly)
     assertEquals(false, copiedOnly.last().contains(preset))
   }
@@ -832,6 +839,52 @@ class MainActivityBehaviorTest {
     val again = replayLegacyOpenedFiles(directory, emptySet())
     assertEquals(listOf(waiting.absolutePath), again.deliver)
     assertEquals(listOf("current.risup"), again.interrupted)
+  }
+
+  @Test
+  fun `an opening copies a file another opening holds or is still copying to a path of its own`() {
+    val directory = temporaryFolder.newFolder("claimed-legacy")
+    val handedOff = mutableSetOf<String>()
+    val publisher = SafAtomicPublisher { temporary, target ->
+      java.nio.file.Files.move(temporary.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    fun source(whileCopying: () -> Unit) = object : SafInputSource {
+      override val operationId = "a".repeat(64)
+      override val displayName = "preset.risup"
+      override val totalBytes: Long? = null
+      override fun open(): java.io.InputStream {
+        whileCopying()
+        return ByteArrayInputStream("synthetic".toByteArray())
+      }
+    }
+    fun open(reservation: OpenedFileReservation, whileCopying: () -> Unit = {}): String {
+      val copied = copyLegacyOpenedSources(directory, listOf(source(whileCopying)), reservation, publisher).single()
+      return (copied as OpenedFileEntry.Copied).path.also { assertEquals(true, reservation.ownsPath(it)) }
+    }
+    // An opening that cannot read the file keeps no path for it, whether it took the earlier path or one of its own.
+    fun failToOpen() {
+      val before = handedOff.toSet()
+      val unreadable = source { throw java.io.IOException("gone") }
+      assertEquals(listOf(OpenedFileEntry.Failed("preset.risup", "source-copy-failed")),
+        copyLegacyOpenedSources(directory, listOf(unreadable), OpenedFileReservation(handedOff, mutableSetOf()), publisher))
+      assertEquals(before, handedOff)
+    }
+    val openings = List(4) { OpenedFileReservation(handedOff, mutableSetOf()) }
+
+    failToOpen()
+
+    lateinit var second: String
+    // The second opening runs to the end while the first is still copying.
+    val first = open(openings[0]) { second = open(openings[1]) }
+    // The third arrives while the page still holds the first copy.
+    val third = open(openings[2])
+
+    assertEquals(3, setOf(first, second, third).size)
+    assertEquals(listOf("synthetic", "synthetic", "synthetic"), listOf(first, second, third).map { java.io.File(it).readText() })
+    // A copy its opening gave back undelivered is taken over by the next opening of the same file.
+    openings[0].release()
+    assertEquals(first, open(openings[3]))
+    failToOpen()
   }
 
   @Test

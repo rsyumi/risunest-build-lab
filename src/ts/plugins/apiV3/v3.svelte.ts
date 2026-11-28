@@ -19,6 +19,7 @@ import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import { language } from "src/lang";
 import { checkCharOrder, downloadFile, forageStorage, getFetchLogs } from "src/ts/globalApi.svelte";
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
+import { isThemeExcluded } from "src/ts/gui/receivedDisplaySettings";
 import { isTauri } from "src/ts/platform";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
@@ -51,6 +52,7 @@ import {
     assertPersistentMutationAllowed,
     getPersistentStorageAuthorityEpoch,
     acquireCompleteConversation,
+    getPersistentDataRuntime,
     captureSelectedConversationTarget,
     getActiveConversationSession,
     getPersistentNavigationGeneration,
@@ -77,11 +79,13 @@ import {
     type PluginFullObjectCallContext,
 } from "../pluginDatabaseAccess";
 import { createRisunestPrivateApi } from './risunestPrivateApi';
+import { createRisunestHostMethods } from '../risunestHostMethods';
 import { chatViewEvents } from '../chatViewHost.svelte';
 import { generationEndEvents } from '../generationEndHost';
 import { conversationPatchAccess } from '../conversationPatchHost';
 import { hostToolBridge, registerOwnedPluginMCP } from '../hostToolHost';
 import { additionalMessageButtons, normalizeMessageButtonRoles, type MessageButtonDef, type MessageButtonTarget } from '../messageButtons.svelte';
+import { recordPluginProvider } from '../pluginProviderOwners';
 
 /*
     V3 API for RisuAI Plugins
@@ -130,6 +134,7 @@ function getPluginDatabaseAccess(owner: string, storage: PluginOwnerStorage): Pl
         getCompatibilityDatabase: () => DBState.db,
         getSelectedCharacterId: () =>
             getDatabase().characters[get(selectedCharID)]?.chaId ?? null,
+        getLiveRuntime: () => getPersistentDataRuntime(),
         captureSelectedConversationTarget,
         acquireCompleteConversation,
         refreshSelectedConversationAfterReplacement,
@@ -168,6 +173,11 @@ class SafeElement {
 
     protected setEventTarget(target: EventTarget): void {
         this.#eventTarget = target;
+    }
+
+    /** The live element behind a SafeElement or SafeDocument, for host-side readers. */
+    static unwrap(value: unknown): HTMLElement | null {
+        return value instanceof SafeElement ? value.#element : null;
     }
 
     public appendChild(child: SafeElement) {
@@ -664,11 +674,11 @@ const unloadV3Plugin = async (pluginName: string) => {
     }
 }
 
-type PluginPermission = 'fetchLogs' | 'db' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools'
+type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools' | 'screenCapture'
 
 const permissionWrites = new Mutex()
 let permissionEpoch = 0
-const periodicPermissions = new Set<PluginPermission>(['db', 'replacer', 'provider', 'inlay', 'hostTools'])
+const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools', 'screenCapture'])
 const permissionReconfirmInterval = 7 * 24 * 60 * 60 * 1000
 interface PluginPermissionContext {
     name: string
@@ -718,12 +728,14 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
     const alertTitle =
         permissionDesc === 'fetchLogs' ? language.fetchLogConsent.replace("{}", pluginName)
         : permissionDesc === 'db' ? language.getFullDatabaseConsent.replace("{}", pluginName)
+        : permissionDesc === 'dbWrite' ? language.dbWriteConsent.replace("{}", pluginName)
         : permissionDesc === 'mainDom' ? language.mainDomAccessConsent.replace("{}", pluginName)
         : permissionDesc === 'replacer' ? language.replacerPermissionConsent.replace("{}", pluginName)
         : permissionDesc === 'provider' ? language.providerPermissionConsent.replace("{}", pluginName)
         : permissionDesc === 'sendChat' ? language.sendChatConsent.replace("{}", pluginName)
         : permissionDesc === 'inlay' ? language.inlayPermissionConsent.replace("{}", pluginName)
         : permissionDesc === 'hostTools' ? language.hostToolPermissionConsent.replace("{}", pluginName)
+        : permissionDesc === 'screenCapture' ? language.screenCaptureConsent.replace("{}", pluginName)
         : null
     if (!alertTitle || context.signal.aborted || epoch !== permissionEpoch) return false
     const granted = await alertConfirm(alertTitle)
@@ -744,10 +756,10 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
 const urlBlacklist = ['risuai.xyz', 'risuai.net', 'sionyw.com']
 
 function assertPluginRequestUrlAllowed(url: string): void {
-    // A trailing DNS root dot does not change the destination domain.
+    // Trailing DNS root dots do not change the destination domain.
     const hostname = new URL(url, document.baseURI).hostname
         .toLowerCase()
-        .replace(/\.$/, '')
+        .replace(/\.+$/, '')
     const blocked = urlBlacklist.find(
         (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
     )
@@ -790,6 +802,20 @@ const makeRisuaiAPIV3 = (
         epoch: permissionEpoch,
         decisions: new Map(),
     }
+    // An unload waits for the write calls in flight, so they stop waiting for the answer when it starts.
+    const hasDatabaseWritePermission = async () => {
+        const authority = getPersistentStorageAuthorityEpoch()
+        const granted = await new Promise<boolean>((resolve, reject) => {
+            const unloaded = () => resolve(false)
+            pluginLifetime.signal.addEventListener('abort', unloaded, { once: true })
+            getPluginPermission(permissionContext, 'dbWrite', 'periodically')
+                .then(resolve, reject)
+                .finally(() => pluginLifetime.signal.removeEventListener('abort', unloaded))
+        })
+        if (!granted || pluginLifetime.signal.aborted) return false
+        assertPersistentMutationAllowed(authority)
+        return true
+    }
     const risunest = createRisunestPrivateApi({
         databaseAccess,
         patchAccess: conversationPatchAccess,
@@ -797,8 +823,21 @@ const makeRisuaiAPIV3 = (
         chatView: chatViewEvents.forOwner(plugin.name),
         generationEnd: generationEndEvents.forOwner(plugin.name),
         hasDatabasePermission: () => getPluginPermission(permissionContext, 'db', 'periodically'),
+        hasDatabaseWritePermission,
         hasHostToolPermission: () => getPluginPermission(permissionContext, 'hostTools', 'periodically'),
         lifetimeSignal: pluginLifetime.signal,
+    })
+    const risunestHost = createRisunestHostMethods({
+        pluginName: plugin.name,
+        databaseAccess,
+        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db', 'periodically'),
+        hasDatabaseWritePermission,
+        lifetimeSignal: pluginLifetime.signal,
+        iframe,
+        resolveElement: (value) => SafeElement.unwrap(value),
+        hasMainDomPermission: () => getPluginPermission(permissionContext, 'mainDom'),
+        hasScreenCapturePermission: () => getPluginPermission(permissionContext, 'screenCapture', 'periodically'),
+        hasFetchLogsPermission: () => getPluginPermission(permissionContext, 'fetchLogs'),
     })
     const fullObjectContext = (): PluginFullObjectCallContext => ({
         pluginName: plugin.name,
@@ -806,11 +845,17 @@ const makeRisuaiAPIV3 = (
     })
     const getCompleteCurrentCharacter = () =>
         databaseAccess.getFullObjectSnapshotStream({}, fullObjectContext())
-    const setCompleteCurrentCharacter = (character: unknown) =>
+    // A write the user declines is skipped, and the call still resolves.
+    const withDbWrite = <A extends unknown[]>(write: (...args: A) => unknown) =>
+        async (...args: A): Promise<void> => {
+            if (!(await hasDatabaseWritePermission())) return
+            await write(...args)
+        }
+    const setCompleteCurrentCharacter = withDbWrite((character: unknown) =>
         databaseAccess.setCurrentCharacter(
             character as any,
             fullObjectContext(),
-        )
+        ))
     addPluginUnloadCallback(plugin.name, () => {
         pluginLifetime.abort()
         databaseAccess.closeReadBaselines?.()
@@ -848,10 +893,19 @@ const makeRisuaiAPIV3 = (
         addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<{ success: boolean, content: string | ReadableStream<string> }>, options?: PluginV3ProviderOptions) => {
             console.warn(`[WARN] addProvider is a powerful API that can potentially be unsafe if used incorrectly. addProvider's functionality might be limited or changed in future updates to ensure security. please use other APIs if possible.`);
             if (pluginLifetime.signal.aborted) return
-            const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal) => {
+            const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal, admit) => {
+               const epoch = permissionEpoch
                const allowed = await getPluginPermission(permissionContext, 'provider', 'periodically');
                if(!allowed || pluginLifetime.signal.aborted){
                    return { success: false, content: language.pluginProviderPermissionDenied };
+               }
+               abortSignal?.throwIfAborted()
+               if (admit) {
+                   await admit()
+                   abortSignal.throwIfAborted()
+                   if (pluginLifetime.signal.aborted || epoch !== permissionEpoch) {
+                       return { success: false, content: language.pluginProviderPermissionDenied }
+                   }
                }
                //mode is overridden to v3, due to vulnerabilities using mode.
                //Alternative to mode will be added in future
@@ -860,6 +914,7 @@ const makeRisuaiAPIV3 = (
             }
             pluginV2.providers.set(name, provider)
             pluginV2.providerOptions.set(name, options ?? {})
+            recordPluginProvider(name, plugin.name)
             customProviderStore.update((names) => names.includes(name) ? names : [...names, name])
 
             const modelData:LLMModel = {
@@ -930,10 +985,10 @@ const makeRisuaiAPIV3 = (
             if (mode !== 'output') throw (`chat listener mode ${mode} not found`)
             removeChatOutputListener(pluginV2.chatOutput, func as ChatOutputListener)
         },
-        setDatabaseLite: (database: Record<string, unknown>) =>
-            databaseAccess.setDatabaseLite(database, allowedDbKeys),
-        setDatabase: (database: Record<string, unknown>) =>
-            databaseAccess.setDatabase(database, allowedDbKeys),
+        setDatabaseLite: withDbWrite((database: Record<string, unknown>) =>
+            databaseAccess.setDatabaseLite(database, allowedDbKeys)),
+        setDatabase: withDbWrite((database: Record<string, unknown>) =>
+            databaseAccess.setDatabase(database, allowedDbKeys)),
         loadPlugins: oldApis.loadPlugins,
         readImage: (path: string) => oldApis.readImage(path, { background: true }),
         readInlay: async (id: string) => {
@@ -995,6 +1050,7 @@ const makeRisuaiAPIV3 = (
             risunest.onChatView(callback),
         risunestOnGenerationEnd: (callback?: unknown) =>
             risunest.onGenerationEnd(callback),
+        ...risunestHost.methods,
 
         installPlugin: (plugins: RisuPlugin[]) => handlePluginInstallViaPlugin(plugins, plugin.name, 'installPlugin'),
 
@@ -1037,7 +1093,7 @@ const makeRisuaiAPIV3 = (
             }
             const db = DBState.db
             db.textTheme = name
-            updateTextThemeAndCSS()
+            if (!isThemeExcluded()) updateTextThemeAndCSS()
         },
         setCustomTextTheme: (theme: {
             FontColorStandard: string,
@@ -1058,7 +1114,7 @@ const makeRisuaiAPIV3 = (
             const db = DBState.db
             db.textTheme = 'custom'
             db.customTextTheme = theme
-            updateTextThemeAndCSS()
+            if (!isThemeExcluded()) updateTextThemeAndCSS()
         },
         getTextTheme: () => {
             const db = DBState.db
@@ -1108,13 +1164,13 @@ const makeRisuaiAPIV3 = (
                 { characterIndex: index }, fullObjectContext(),
             )
         },
-        setCharacterToIndex: (index:number, char:any) => {
+        setCharacterToIndex: withDbWrite((index:number, char:any) => {
             return databaseAccess.setCharacterToIndex(
                 index,
                 char,
                 fullObjectContext(),
             )
-        },
+        }),
         getChatFromIndex: (characterIndex:number, chatIndex:number) => {
             return databaseAccess.getFullObjectSnapshotStream(
                 { characterIndex, chatIndex },
@@ -1123,14 +1179,14 @@ const makeRisuaiAPIV3 = (
         },
         parseRisuChat: (text: string, options?: Parameters<typeof parseRisuChat>[1]) =>
             parseRisuChat(text, options, pluginLifetime.signal),
-        setChatToIndex: (characterIndex:number, chatIndex:number, chat:any) => {
+        setChatToIndex: withDbWrite((characterIndex:number, chatIndex:number, chat:any) => {
             return databaseAccess.setChatToIndex(
                 characterIndex,
                 chatIndex,
                 chat,
                 fullObjectContext(),
             )
-        },
+        }),
         getCurrentCharacterIndex: () => {
             const selected = get(selectedCharID)
             if (selected < 0) return selected
@@ -1168,6 +1224,7 @@ const makeRisuaiAPIV3 = (
             //more types may be added in future
             type: 'fullscreen' = 'fullscreen'
         ) => {
+            risunestHost.floating.stop();
             iframe.style.display = "block";
             
             switch(type) {
@@ -1193,6 +1250,7 @@ const makeRisuaiAPIV3 = (
             }
         },
         hideContainer: () => {
+            risunestHost.floating.stop();
             iframe.style.display = "none";
         },
         getRootDocument: async () => {
