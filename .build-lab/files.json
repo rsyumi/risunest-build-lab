@@ -8763,8 +8763,8 @@
     {
       "path": "src-tauri/src/screen_capture/macos.rs",
       "mode": "100644",
-      "bytes": 3269,
-      "sha256": "c71679bd5ea9387476d384b710e04880c8796f5f903d42919f4fda4790b4ec4f"
+      "bytes": 6999,
+      "sha256": "27a71453d22c8618ff99139afae6aa89ce7f61329cbdf8f20bef07199736b40b"
     },
     {
       "path": "src-tauri/src/screen_capture/mod.rs",
@@ -9423,14 +9423,14 @@
     {
       "path": "src/lib/ChatScreens/BackgroundDom.refresh.test.ts",
       "mode": "100644",
-      "bytes": 10071,
-      "sha256": "71d6ff67cc69fb367c5d69f3bd9c6e126fb8d14e34aec983d7761827db6c0972"
+      "bytes": 11707,
+      "sha256": "44f0e802314c8587b00eec8ca612dd5cb9bc6192db2f631fbb856b303e0f6d02"
     },
     {
       "path": "src/lib/ChatScreens/BackgroundDom.svelte",
       "mode": "100644",
-      "bytes": 2499,
-      "sha256": "7183b32dce4d63f0536bb7a6ce1c8c2940e7a746bd7ebb8d18a43fb41c2c4e4f"
+      "bytes": 2585,
+      "sha256": "6e1aa30becabd78974c80275114af60b996b4c295f1f82a7038b6a417249fad1"
     },
     {
       "path": "src/lib/ChatScreens/Chat.capturePresentation.test.ts",
@@ -9459,20 +9459,20 @@
     {
       "path": "src/lib/ChatScreens/ChatBody.inlayLifecycle.test.ts",
       "mode": "100644",
-      "bytes": 79479,
-      "sha256": "6abfb28973903b2b784cc39b82f76ae11b16d98abfe38537bb73712532f8c0ee"
+      "bytes": 79846,
+      "sha256": "a3944a8b47d984b4b9e94665f28eb58fd46aa4907ba3f4aaa69f98bb084fb41e"
     },
     {
       "path": "src/lib/ChatScreens/ChatBody.liveTranslation.svelte.test.ts",
       "mode": "100644",
-      "bytes": 7033,
-      "sha256": "2369b7d83a5911ccc288fe00e6a7df1803fafbbacd89b136e8c5fa3c80ae231b"
+      "bytes": 7554,
+      "sha256": "62cdabf31841f6c6497bd20ed9bef855e9a22247afa749dd6a40df2109bb6991"
     },
     {
       "path": "src/lib/ChatScreens/ChatBody.svelte",
       "mode": "100644",
-      "bytes": 36403,
-      "sha256": "6206c334a0b3b889f43359c8f4ec3bbb20ca3ff4410713cf64610dd4f23ba172"
+      "bytes": 39333,
+      "sha256": "d3c3f490e302e23617e32edd434e63272b276cc103cbd623cbcb0d517a772ebe"
     },
     {
       "path": "src/lib/ChatScreens/ChatBodyCaptureProbe.test.svelte",
@@ -9589,6 +9589,12 @@
       "sha256": "8cd35d4ce94271a4ed2358ffa99dc3366478b0333cc8d79415752a4aadc5021d"
     },
     {
+      "path": "src/lib/ChatScreens/Chats.displayRenderWait.test.ts",
+      "mode": "100644",
+      "bytes": 9297,
+      "sha256": "30c0f58b464650d2d81faee55775dfb67453d2c9e9c85b089d1a4b4ec7bea965"
+    },
+    {
       "path": "src/lib/ChatScreens/Chats.luaInitialization.test.ts",
       "mode": "100644",
       "bytes": 30099,
@@ -9669,8 +9675,8 @@
     {
       "path": "src/lib/ChatScreens/LiveDisplayParserBoundary.svelte",
       "mode": "100644",
-      "bytes": 5262,
-      "sha256": "347309e329ae1a57857bf8128dd2c5bd531fed88b6ceb175dc8821c8acdb3efa"
+      "bytes": 5776,
+      "sha256": "467ccfbf6a6c0d033f7b2244d0895a4279b0624ed2ab021cf7672bf167c115d9"
     },
     {
       "path": "src/lib/ChatScreens/LiveDisplayParserBoundary.test.ts",
@@ -11877,8 +11883,8 @@
     {
       "path": "src/lib/UI/DeferredMarkdown.svelte",
       "mode": "100644",
-      "bytes": 5322,
-      "sha256": "4d441032809ba5a8f4163dd3e9c0b3d7d1b391aac1ff3bd822b4a0f7f4eb00a7"
+      "bytes": 6259,
+      "sha256": "9b27e8b363c8434a61220683a70b9dca89740ec1417729ffbf3ad2e98c9ef1b5"
     },
     {
       "path": "src/lib/UI/DeferredMarkdown.test.ts",
@@ -15001,10 +15007,16 @@
       "sha256": "85ab4edc2382b80f9d305210a90227ddc459721a148be3e452b799b0b9b13f9e"
     },
     {
+      "path": "src/ts/plugins/risunestScreenCapture.test.ts",
+      "mode": "100644",
+      "bytes": 8995,
+      "sha256": "2db40404085668a02cc4b7fdeb92564e63d8bf421dc9c7e9b1d897b604d7dae2"
+    },
+    {
       "path": "src/ts/plugins/risunestScreenCapture.ts",
       "mode": "100644",
-      "bytes": 1098,
-      "sha256": "7a7b1ff012ebe18b532fbb303f29195cf1b7ecf22b14d799951c78f828441865"
+      "bytes": 15167,
+      "sha256": "de243193fbb508066114dad6bbe64f1bde7604238c2edb664e6a8e36dacafc57"
     },
     {
       "path": "src/ts/plugins/risunestScreenContext.ts",
@@ -15199,10 +15211,16 @@
       "sha256": "4bc1291e80f7737bcb47d984875bb00ca57fc15aee70e4449e175f99e6937135"
     },
     {
+      "path": "src/ts/process/displayRenderActivity.test.ts",
+      "mode": "100644",
+      "bytes": 1801,
+      "sha256": "6976f3b29ff24294a20aa885488590f0899d825ea9302653f208afd1e812a7c9"
+    },
+    {
       "path": "src/ts/process/displayRenderActivity.ts",
       "mode": "100644",
-      "bytes": 684,
-      "sha256": "bf04b2b1e884ddc961052f77ca67abe4fbfdcee2ba225f01c08e361f29639113"
+      "bytes": 3632,
+      "sha256": "8a2fe73082bf664056fb22ada9000b603e1bda28c21114d7d1a1158b61b99fac"
     },
     {
       "path": "src/ts/process/dynamicutils/pdf.ts",
@@ -16317,8 +16335,8 @@
     {
       "path": "src/ts/process/scriptDisplayRefresh.ts",
       "mode": "100644",
-      "bytes": 3756,
-      "sha256": "f0759e5c10d147e88bed77bc4b50c7f5d2c0a432bfd59e15419ec332b0ac1419"
+      "bytes": 4104,
+      "sha256": "9d162dab0e4020475e29330562900468ca65d2c098266cb2751225e7c805d028"
     },
     {
       "path": "src/ts/process/scriptTimeoutNotice.ts",
@@ -20619,8 +20637,8 @@
     {
       "path": "tests/browser/fixture.ts",
       "mode": "100644",
-      "bytes": 1998,
-      "sha256": "404a99b308e91959808c13cf943c743a641c19a3109a65b12ef068b3fda6b29a"
+      "bytes": 2036,
+      "sha256": "0f6409c1900f16475e45773df7665a12abec8ee824f0a75b612460d4c4ee6ef5"
     },
     {
       "path": "tests/browser/hostAdapters.ts",
@@ -20751,8 +20769,8 @@
     {
       "path": "tests/browser/playwright.config.ts",
       "mode": "100644",
-      "bytes": 2021,
-      "sha256": "2d10a53ec47c8dc15e669372ac78867e888065362f8245974f12309c056462fc"
+      "bytes": 2057,
+      "sha256": "eff633f27d424cf38b231429546fb3e8d0d5630c03b3bddf21ebd9b24833d887"
     },
     {
       "path": "tests/browser/pluginIframe.browser.spec.ts",
@@ -20783,6 +20801,24 @@
       "mode": "100644",
       "bytes": 183,
       "sha256": "6ac49fee1dd96565f24cdeef2b05b1d5867f1002b8b3af346a4d6175c2ef4c6a"
+    },
+    {
+      "path": "tests/browser/screenCapture.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 9929,
+      "sha256": "7d6d31df7bb47d39629659618fcbd7c422392148a5ec21de5923abfc12616e64"
+    },
+    {
+      "path": "tests/browser/screenCapture.html",
+      "mode": "100644",
+      "bytes": 276,
+      "sha256": "c63ec6775cd67aa2c6fc252c574754715d4dcc4d94d4fd3253001281337a1dfd"
+    },
+    {
+      "path": "tests/browser/screenCaptureMain.ts",
+      "mode": "100644",
+      "bytes": 6717,
+      "sha256": "0ccdcc217dc20db793a96ad32a556e6a3ecbb282e8f1e43af3eb445971ca1cdd"
     },
     {
       "path": "tests/browser/settingsKeyboard.browser.spec.ts",
@@ -20871,8 +20907,8 @@
     {
       "path": "tests/browser/vite.config.ts",
       "mode": "100644",
-      "bytes": 6555,
-      "sha256": "4eac4c193c810aed43b295931d5eba7cd8520c8cb07ba4a093869ef555da22b8"
+      "bytes": 6607,
+      "sha256": "2e358414a5ac44fda292ad58f87847b53cc1eb98a9a14650759543475a4bccdb"
     },
     {
       "path": "tests/browser/youtubeEmbed.browser.spec.ts",
