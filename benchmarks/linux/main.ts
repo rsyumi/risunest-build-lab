@@ -357,7 +357,7 @@ async function app() {
     assetAliases: [],
   });
   const { runtime, DBState, index } = await mountProduct();
-  const { tick } = await import("svelte");
+  const { settled: domSettled } = await import("svelte");
   const lease = await runtime.acquireCompleteConversation("edit-message");
   let conversationId: string;
   try {
@@ -384,7 +384,7 @@ async function app() {
   } finally {
     lease.release();
   }
-  await tick();
+  await domSettled();
   await runtime.flushPendingData("linux-ui-smoke");
   await until(
     () => document.getElementById("app")!.textContent!.includes(productMarker),
@@ -451,6 +451,14 @@ async function streaming() {
   return result;
 }
 
+// Returns a failed probe as a result, so the runner can save its checks before it fails the phase.
+async function screenCapture() {
+  await guard();
+  await showNativeHarness();
+  const { runScreenCaptureProbe } = await import("../screenCaptureProbe");
+  return runScreenCaptureProbe("linux");
+}
+
 async function appLock(phase: string) {
   await guard();
   const events: { stage: string; result: unknown }[] = [];
@@ -463,5 +471,5 @@ async function appLock(phase: string) {
 }
 
 Object.assign(window, {
-  __RISUNEST_LINUX_BENCHMARK__: { persistence, reload, regex, startupAppearance, app, appRestart, streaming, appLock, failureRecord },
+  __RISUNEST_LINUX_BENCHMARK__: { persistence, reload, regex, startupAppearance, app, appRestart, streaming, screenCapture, appLock, failureRecord },
 });

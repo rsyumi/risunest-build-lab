@@ -11,7 +11,9 @@ vi.mock('../gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings:
 const pluginRuntime = vi.hoisted(() => ({ load: vi.fn(async () => undefined) }))
 vi.mock('../plugins/plugins.svelte', async (importOriginal) => ({ ...await importOriginal<typeof import('../plugins/plugins.svelte')>(), requestPluginReloadAfterSync: pluginRuntime.load }))
 import { createBrowserPluginDeviceBackend, getPluginDeviceKeyspace } from '../plugins/pluginDeviceKeyspace'
-import { selectedCharID, settingsOpen } from '../stores.svelte'
+import { ReloadChatPointer, selectedCharID, settingsOpen } from '../stores.svelte'
+import { registerDisplayRow } from '../process/scriptVariableReads'
+import { writeAuthorNote } from '../authorNotePresets'
 import { doingChat } from '../process/generationState'
 import { getRuntimePerformanceBudgets } from '../runtimePerformanceProfile'
 import {
@@ -1554,6 +1556,40 @@ describe('detail mutations of a catalog character', () => {
         await expectEditedCatalogCharacter(store, runtime, saveFailures)
     })
 
+    it('renders the messages of the open conversation again for a stored edit of its character or itself, and not of another', async () => {
+        const chats = ['live-chat', 'live-other'].map((id) => ({ id, name: 'Chat', note: '', localLore: [], message: [] }))
+        const { runtime, saveFailures } = await catalogRuntime(false, ['live'], { chats })
+        const row = registerDisplayRow(() => 0)
+        const reloads = async () => { await Promise.resolve(); return get(ReloadChatPointer)[0] }
+        try {
+            const before = await reloads()
+            await editOther(runtime)
+            expect(await reloads()).toBe(before)
+            await runtime.mutatePersistentCharacterDetail('live', 'import-character-regex', ({ character }) => { character.desc = 'Open character edit' })
+            const edited = await reloads()
+            expect(edited).not.toBe(before)
+            // A content import over the open character replaces it whole.
+            await runtime.upsertPersistentCompleteCharacter('live', 'native-content-import', (current) => ({ ...current!, desc: 'Imported over the open character' }))
+            const imported = await reloads()
+            expect(imported).not.toBe(edited)
+            // The author's note input writes the conversation in memory, which the next save stores.
+            const writeNote = async (index: number, note: string) => {
+                const open = getDatabase().characters[get(selectedCharID)]
+                writeAuthorNote(getDatabase().authorNotePresets, open.chats[index], note)
+                runtime.markPersistentDataDirty(1)
+                await runtime.flushPendingDataLocally('author-note')
+            }
+            await writeNote(1, 'Other conversation note')
+            expect(await reloads()).toBe(imported)
+            await writeNote(0, 'Open conversation note')
+            expect(await reloads()).not.toBe(imported)
+            expect((await runtime.store.readConversationMetadata('live', 'live-other'))?.value.conversation.note).toBe('Other conversation note')
+            expect(saveFailures).toEqual([])
+        } finally {
+            row.dispose()
+        }
+    })
+
     it('publishes only catalog fields to a released character that kept its baseline', async () => {
         const { store, runtime, saveFailures } = await catalogRuntime(true, ['live', 'other'])
         expect(workingSetResidency.releaseCharacterToCatalog(getDatabase(), 'other')).toBe(true)
@@ -1725,6 +1761,33 @@ describe('preset list operations', () => {
             dispose()
         }
         expect(getDatabase().mainPrompt).toBe('Prompt B')
+    })
+
+    it('applies selections called back to back in the order they were called', async () => {
+        const initial = normalizeDatabaseDefaults({} as Database)
+        Object.assign(initial.botPresets[0], { id: 'preset-a', name: 'A', mainPrompt: 'Prompt A' })
+        initial.botPresets.push({ ...structuredClone(initial.botPresets[0]), id: 'preset-b', name: 'B', mainPrompt: 'Prompt B' })
+        initial.mainPrompt = 'Prompt A'
+        initial.personas[0].id = 'persona'
+        const store = new IndexedDbPersistentDataStore(`preset-selection-order-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
+        await store.open()
+        await store.replaceFromDatabase(initial)
+        setDatabaseLite(structuredClone(initial))
+        selectedCharID.set(-1)
+        const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value})
+        await runtime.initializeActiveWorkingSet(getDatabase())
+        const controller = createPresetWorkingSetController({
+            getDatabase, captureCurrentPreset, getEffectivePresetId,
+            applyPreset: (root, preset) => setPreset(root as Database, preset),
+            mutatePersistentPresets: (reason, mutate) => runtime.mutatePersistentPresets(reason, mutate),
+        })
+
+        // Two number hotkeys pressed quickly: the second selection comes while the first is still saving.
+        await Promise.all([controller.changeToPreset(1), controller.changeToPreset(0)])
+
+        expect(getDatabase().botPresetsId).toBe(0)
+        expect(getDatabase().mainPrompt).toBe('Prompt A')
+        expect((await store.readRoot()).value.botPresetsId).toBe('preset-a')
     })
 })
 
