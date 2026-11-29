@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "lane": "macos",
-  "source_commit": "b50208b698a5fc79966ad68587df6d479d2fd4ad",
-  "source_tree": "903c8bfe082aee631069da992151fd29e9c014ab",
-  "file_list_sha256": "cf69bd6469a5787a2c52b02f8663bc8534f743a88bf2e679cd057d8d79b9dc2b",
+  "source_commit": "3b507d9c556c1c12ce9a5660191c4da7f6f654ff",
+  "source_tree": "025dd0d68aa04e2ebef836e82083e5a0ed63134d",
+  "file_list_sha256": "984a6a3b18313259a3ac413e1674b55400a469d018dde785527711fa030b3541",
   "exclusion_rules_version": "risunest-build-inputs-v3"
 }

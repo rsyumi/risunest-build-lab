@@ -15009,14 +15009,14 @@
     {
       "path": "src/ts/plugins/risunestScreenCapture.test.ts",
       "mode": "100644",
-      "bytes": 8995,
-      "sha256": "2db40404085668a02cc4b7fdeb92564e63d8bf421dc9c7e9b1d897b604d7dae2"
+      "bytes": 12343,
+      "sha256": "b9988017403b5fbecd4a593fa684313df58339c5d453ccfc133d402203c79422"
     },
     {
       "path": "src/ts/plugins/risunestScreenCapture.ts",
       "mode": "100644",
-      "bytes": 13990,
-      "sha256": "165417398a773a7ff369ecf03f28d4c6efe6db6f97cfc3b1295ddda177c2ca9e"
+      "bytes": 15263,
+      "sha256": "ec23e1d5f13c0d3d4d09132bb84f57f90739b295f865e9cfe1cf5a207357366e"
     },
     {
       "path": "src/ts/plugins/risunestScreenContext.ts",
