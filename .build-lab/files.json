@@ -969,8 +969,8 @@
     {
       "path": "benchmarks/screenCaptureProbe.ts",
       "mode": "100644",
-      "bytes": 21499,
-      "sha256": "8c1f57be2a224449430a2253917d288d6808c9c891b651c9abcc2d0e915bfdf3"
+      "bytes": 21722,
+      "sha256": "2a94464b290ea4d935c9918de080ccad53794d2271c01ccd6304d21a2326e8c3"
     },
     {
       "path": "benchmarks/sidebar-touch/fixture.ts",
@@ -2451,8 +2451,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/IosNativePlugin.swift",
       "mode": "100644",
-      "bytes": 45298,
-      "sha256": "33331cadc5f5f081d85ce5e7ab920eee9e137ac027db2074e03a239a2606aee4"
+      "bytes": 45381,
+      "sha256": "de3c325e50620230ebf884540f3e631bffbe68d32468a2274b92d2983490d1c3"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/NativeFileState.swift",
@@ -2469,8 +2469,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/ScreenCaptureSnapshot.swift",
       "mode": "100644",
-      "bytes": 2797,
-      "sha256": "b61e15d6dd4bb7f4d7d3fc8b05f8713828013a3f4342c5913880c593f82de01f"
+      "bytes": 3296,
+      "sha256": "5d740866196497313b336bcb1e51d53f862596397ec5798a706184da9c42faf8"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Tests/AppLockStateTests.swift",
@@ -5253,8 +5253,8 @@
     {
       "path": "src-tauri/gen/android/app/src/main/java/io/github/rsyumi/risunest/AndroidScreenCapture.kt",
       "mode": "100644",
-      "bytes": 6380,
-      "sha256": "475ee858990f9ef2d36506730981379b3501ca3088c343d637f327f3331418c7"
+      "bytes": 6756,
+      "sha256": "d2cc3ce7e045bbcf97797f97a5ad08dfd0a4c35f287792d070425dc46f03a6d6"
     },
     {
       "path": "src-tauri/gen/android/app/src/main/java/io/github/rsyumi/risunest/AndroidWebviewCleanup.kt",
@@ -8745,32 +8745,32 @@
     {
       "path": "src-tauri/src/screen_capture/android.rs",
       "mode": "100644",
-      "bytes": 2831,
-      "sha256": "b5fb80eb5efb51657273e0304f7883a2d17f3992bd6db27611f4bd6bcfc32856"
+      "bytes": 2965,
+      "sha256": "8f5cb0148a74bf6d8be1a3863a7cb636337dacc5d315e11a333b6e3ff537137b"
     },
     {
       "path": "src-tauri/src/screen_capture/ios.rs",
       "mode": "100644",
-      "bytes": 647,
-      "sha256": "845eccfe94ab7d88f1611b307b59eea84d300d65d4842ddc92b50fc2ea1a5012"
+      "bytes": 717,
+      "sha256": "a78a7a5875df29e4802897f3890708cb9b6a53a336ae98d29edf65c8f5112523"
     },
     {
       "path": "src-tauri/src/screen_capture/linux.rs",
       "mode": "100644",
-      "bytes": 2148,
-      "sha256": "d3042c338ca37710105991e10103a14b59023239c748fd292a3d2d89d14ed9b6"
+      "bytes": 2277,
+      "sha256": "5c4092aaa4e71e55f728c5f3c4a2a330d22097b504c4717de71f7aa65f639b93"
     },
     {
       "path": "src-tauri/src/screen_capture/macos.rs",
       "mode": "100644",
-      "bytes": 4397,
-      "sha256": "e390411f1bbec8f83e264ed51de09d6ad534972c5aa74958ba0c51492c16ebe4"
+      "bytes": 4556,
+      "sha256": "1784a5cafdb7121ecf98d6cba40e68bc061ac5cc7e0cfdb406548746a889fb4d"
     },
     {
       "path": "src-tauri/src/screen_capture/mod.rs",
       "mode": "100644",
-      "bytes": 12376,
-      "sha256": "a37dcca95c685f5275da16a90620b17243c92cdf4a62db7028055a6d82a4a3b8"
+      "bytes": 12972,
+      "sha256": "2dd2df8354b37471d8231ee532587d10da201ed8d838dfda0d3c38c14c35efb1"
     },
     {
       "path": "src-tauri/src/screen_capture/windows.rs",
@@ -14343,14 +14343,14 @@
     {
       "path": "src/ts/platform.testSupport.ts",
       "mode": "100644",
-      "bytes": 1872,
-      "sha256": "e2307d0bd5a90cf1787fcd797d845f3926da7f5665abb378146412ec0d3545ce"
+      "bytes": 1947,
+      "sha256": "dfbe4d73026cbcead40e5fbe10d4ccbb86a33e7db3d94fcf1845f1faed5b495f"
     },
     {
       "path": "src/ts/platform.ts",
       "mode": "100644",
-      "bytes": 5382,
-      "sha256": "22980b9f686bc6d1f6cb0b9fb0ae0f94e920b11170d1e76717b7e5eb8248a160"
+      "bytes": 5473,
+      "sha256": "a8356d2e9991fa84a4bae1bb13e2a4f7f0cdf2ad78a5ff38624b96b5f5af671d"
     },
     {
       "path": "src/ts/plugins/apiV3/canvasWebp.ts",
@@ -15009,14 +15009,14 @@
     {
       "path": "src/ts/plugins/risunestScreenCapture.test.ts",
       "mode": "100644",
-      "bytes": 12989,
-      "sha256": "745897f1b09b2544bcb9b572a1357eb557243206f9e5590907bebfec95d0ae75"
+      "bytes": 13032,
+      "sha256": "8464b4318f6fac7f9791876466e3521ee9647e371b0a579e72d09af9933e0bda"
     },
     {
       "path": "src/ts/plugins/risunestScreenCapture.ts",
       "mode": "100644",
-      "bytes": 14763,
-      "sha256": "1661ad684b111724be0272d4a425847b943bad0cc267bf52b62528f952dda308"
+      "bytes": 15966,
+      "sha256": "27237f94147d9a9623f2991c040e41c509e6d326d92ee5b26b65a948e767a517"
     },
     {
       "path": "src/ts/plugins/risunestScreenContext.ts",
@@ -20805,8 +20805,8 @@
     {
       "path": "tests/browser/screenCapture.browser.spec.ts",
       "mode": "100644",
-      "bytes": 9924,
-      "sha256": "1a1a55fba71de49403af2931d05bec117f9524b95f852cf19ca003bb0e263c94"
+      "bytes": 12666,
+      "sha256": "216ced578976f3095ad56fa79557abe871fa9dbd26342212e7b075c430849105"
     },
     {
       "path": "tests/browser/screenCapture.html",
@@ -20817,8 +20817,8 @@
     {
       "path": "tests/browser/screenCaptureMain.ts",
       "mode": "100644",
-      "bytes": 6737,
-      "sha256": "8c937a0012eff90b706ce05bed765aa0ee0b04b42391376ca676ca2f3978791a"
+      "bytes": 7024,
+      "sha256": "58e50a98e283cbee4cb778ef6d8311383d3bd30f842d1fdb0d4f4c826ae5b721"
     },
     {
       "path": "tests/browser/settingsKeyboard.browser.spec.ts",
