@@ -1,4 +1,4 @@
-import { joinAbortSignals } from '../abortSignals'
+import { joinAbortSignals, untilAborted } from '../abortSignals'
 import { waitForDisplayRendersIdle } from '../process/displayRenderActivity'
 import { DBState } from '../stores.svelte'
 import { isPlainJsonObject, throwIfAborted } from './risunestHostContext'
@@ -147,26 +147,6 @@ function parseQuery(query: unknown): ParsedQuery {
     if (query.signal !== undefined && !(query.signal instanceof AbortSignal)) throw new TypeError('signal must be an AbortSignal')
     parsed.signal = query.signal as AbortSignal | undefined
     return parsed as ParsedQuery
-}
-
-function abortReason(signal: AbortSignal): unknown {
-    return signal.reason ?? new DOMException('The operation was aborted', 'AbortError')
-}
-
-/** Settles with the promise, or rejects as soon as the signal aborts. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-        if (signal.aborted) {
-            reject(abortReason(signal))
-            return
-        }
-        const onAbort = () => reject(abortReason(signal))
-        signal.addEventListener('abort', onAbort, { once: true })
-        promise.then(
-            value => { signal.removeEventListener('abort', onAbort); resolve(value) },
-            error => { signal.removeEventListener('abort', onAbort); reject(error) },
-        )
-    })
 }
 
 // SafeElement refuses elements marked `freezed`, so they are never described either.
@@ -526,7 +506,8 @@ class InspectionPass {
         }
         const ref = this.refOf(element)
         const tag = cut(element.localName, NAME_CHARS)
-        const text = textOf(element)
+        // innerText of an element that is not rendered is its whole text content, stylesheets included.
+        const text = hidden === 'display' ? '' : textOf(element)
         let textEnd = Math.min(text.length, INSPECT_TEXT_CHARS)
         const last = text.charCodeAt(textEnd - 1)
         if (textEnd < text.length && last >= 0xd800 && last <= 0xdbff) textEnd--
