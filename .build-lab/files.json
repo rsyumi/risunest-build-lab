@@ -2469,8 +2469,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/ScreenCaptureSnapshot.swift",
       "mode": "100644",
-      "bytes": 2369,
-      "sha256": "09578bd375e96669190fe1581b80fb6b5bdbd9f05825b5c3ebb6eef9ca8835cb"
+      "bytes": 2678,
+      "sha256": "dfbdb77ac2065078f4fe4bfc0b4c338c65cbaf0b7a9a9ddab128cf4e8f51ffba"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Tests/AppLockStateTests.swift",
@@ -5253,8 +5253,8 @@
     {
       "path": "src-tauri/gen/android/app/src/main/java/io/github/rsyumi/risunest/AndroidScreenCapture.kt",
       "mode": "100644",
-      "bytes": 5675,
-      "sha256": "0904fa819a3919817f53e937b74c32ca8b786bceabea6f533769fc3110fd899c"
+      "bytes": 5987,
+      "sha256": "7d7d2711a3793e50fa2cb26cb23173f2d4c15131f2707b091bef1170f7c4741a"
     },
     {
       "path": "src-tauri/gen/android/app/src/main/java/io/github/rsyumi/risunest/AndroidWebviewCleanup.kt",
@@ -5565,8 +5565,8 @@
     {
       "path": "src-tauri/gen/android/app/src/test/java/io/github/rsyumi/risunest/AndroidScreenCaptureTest.kt",
       "mode": "100644",
-      "bytes": 1646,
-      "sha256": "05e3535904f7ca37ebb7e6cadab48d335bf36d5e043f15c660dc4469d979b9c1"
+      "bytes": 1748,
+      "sha256": "888bc3b32d67c3abec74919372bff65ab0324bf8ccd7a1154683e54923794501"
     },
     {
       "path": "src-tauri/gen/android/app/src/test/java/io/github/rsyumi/risunest/AndroidWebviewCleanupTest.kt",
@@ -8769,8 +8769,8 @@
     {
       "path": "src-tauri/src/screen_capture/mod.rs",
       "mode": "100644",
-      "bytes": 10973,
-      "sha256": "389d01fb6468f29f0a4e1158dfd746e0804bb7c5fa898f57deeeb7e636a6ae7d"
+      "bytes": 11492,
+      "sha256": "f26cf506cda5def5734e75055f3d773516d5dc967e4df67d2e63cacf19b64820"
     },
     {
       "path": "src-tauri/src/screen_capture/windows.rs",
@@ -12393,8 +12393,8 @@
     {
       "path": "src/ts/abortSignals.ts",
       "mode": "100644",
-      "bytes": 1039,
-      "sha256": "430afee130b88bf8ae72f2486090ddd03a10af1edf717188f812f9e334818081"
+      "bytes": 1798,
+      "sha256": "b4421157b92e7229ea0975297038f24f366f31ed32215bb54ed9ffbc432c6aae"
     },
     {
       "path": "src/ts/alert.accountConsent.test.ts",
@@ -14925,14 +14925,14 @@
     {
       "path": "src/ts/plugins/risunestAppLog.test.ts",
       "mode": "100644",
-      "bytes": 10057,
-      "sha256": "a91a970e5aefb408703737a48b9cff4cac47a8b15ceb0ea6b2613ffd3de653c3"
+      "bytes": 12149,
+      "sha256": "9e78896bcb55ecf9f5dad2950ead5b79944ad69921ae9ca33fc2c7a0b953d7e3"
     },
     {
       "path": "src/ts/plugins/risunestAppLog.ts",
       "mode": "100644",
-      "bytes": 7381,
-      "sha256": "500bbb84814962bc5cede173be37e9fb0b721b964752ed0ccf328366f67968ef"
+      "bytes": 9634,
+      "sha256": "807090586ba4f154a3b4006d2b586fd34fa7236a5a668a7291ee3c6acacccb3f"
     },
     {
       "path": "src/ts/plugins/risunestCharacterAccess.test.ts",
@@ -14955,8 +14955,8 @@
     {
       "path": "src/ts/plugins/risunestElementInspector.ts",
       "mode": "100644",
-      "bytes": 32984,
-      "sha256": "1d05038644762bdce000bbc284d3cf75a5fa148cbfd4ddfe0494c02be83213f4"
+      "bytes": 32345,
+      "sha256": "7e325f9494793f640d16203e6bd419f9d1421fc16b05baf55a1e53d988fe4905"
     },
     {
       "path": "src/ts/plugins/risunestGlobalDataAccess.test.ts",
@@ -15015,8 +15015,8 @@
     {
       "path": "src/ts/plugins/risunestScreenCapture.ts",
       "mode": "100644",
-      "bytes": 15167,
-      "sha256": "de243193fbb508066114dad6bbe64f1bde7604238c2edb664e6a8e36dacafc57"
+      "bytes": 13990,
+      "sha256": "165417398a773a7ff369ecf03f28d4c6efe6db6f97cfc3b1295ddda177c2ca9e"
     },
     {
       "path": "src/ts/plugins/risunestScreenContext.ts",
@@ -20619,8 +20619,8 @@
     {
       "path": "tests/browser/elementInspection.browser.spec.ts",
       "mode": "100644",
-      "bytes": 16240,
-      "sha256": "3dc1c915d985c40089e61612da3a62edafb8b998ab6f598d2b6e971e6887cc46"
+      "bytes": 16420,
+      "sha256": "17ac7906ab4235385e45ebd0035ca18805a0ea3111af2c3f20be7e8c489cbf64"
     },
     {
       "path": "tests/browser/elementInspection.html",
