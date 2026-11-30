@@ -183,6 +183,37 @@ test('local plugin storage keeps structured clone values across the real iframe 
     expect(rows.find(row => row.key === 'value')?.value.startsWith('#risunest-structured:1\n')).toBe(true)
 })
 
+test('host errors keep their kind in the plugin, a call aborted through its own signal rejects with its reason, and plugin errors reach the host as Error', async ({ page }) => {
+    await page.goto('/')
+    await page.evaluate(() => window.boundary.loadErrors(`
+        const describe = (error, reason) => ({
+            kind: error === reason ? 'reason' : [DOMException, TypeError, Error].find(type => error instanceof type)?.name ?? typeof error,
+            name: error?.name, message: error?.message,
+        });
+        const outcome = { host: {} };
+        for (const kind of ['type', 'named', 'plain', 'abort']) {
+            try { await risuai.failWith(kind); } catch (error) { outcome.host[kind] = describe(error); }
+        }
+        const controller = new AbortController();
+        const reason = new Error('plugin reason');
+        const waiting = risuai.waitForAbort({ signal: controller.signal });
+        controller.abort(reason);
+        try { await waiting; } catch (error) { outcome.aborted = describe(error, reason); }
+        outcome.callback = await risuai.callBack(async () => { throw new DOMException('guest cancelled', 'AbortError'); });
+        await risuai.result(outcome);
+    `))
+    await expect.poll(() => page.evaluate(() => window.boundary.errorResult)).toEqual({
+        host: {
+            type: { kind: 'TypeError', name: 'TypeError', message: '[Plugin API: failWith] host type' },
+            named: { kind: 'Error', name: 'captureFailed', message: '[Plugin API: failWith] captureFailed: host named' },
+            plain: { kind: 'Error', name: 'Error', message: '[Plugin API: failWith] host plain' },
+            abort: { kind: 'DOMException', name: 'AbortError', message: '[Plugin API: failWith] host cancelled' },
+        },
+        aborted: { kind: 'reason', name: 'Error', message: 'plugin reason' },
+        callback: { kind: 'Error', name: 'Error', message: 'guest cancelled' },
+    })
+})
+
 const callbackScript = `
 try {
     window.addEventListener('message', event => {
@@ -308,6 +339,35 @@ test('production CSP and opaque origin block network, string compilation and par
         { key: 'network', value: true }, { key: 'eval', value: true },
         { key: 'function', value: true }, { key: 'parent', value: true }, { key: 'storage', value: true },
     ])
+})
+
+test('mainDom HTML reads leave out the srcdoc of every plugin frame and the frames keep running', async ({ page }) => {
+    await page.goto('/')
+    await page.evaluate(scripts => window.boundary.loadAll(scripts), [
+        "// victimSourceMarker appears only in this plugin's source.\nawait risuai.addTTSPreprocessor(async () => 'still-running');",
+        [
+            "const marker = ['victim', 'Source', 'Marker'].join('');",
+            "const root = await risuai.getRootDocument();",
+            "const frame = await (await root.querySelectorAll('iframe[data-risu-plugin-frame]')).at(0);",
+            "const reads = {",
+            " document: () => root.getOuterHTML(),",
+            " body: async () => (await root.querySelector('body')).getInnerHTML(),",
+            " frame: () => frame.getOuterHTML(),",
+            " copy: async () => (await frame.cloneNode(true)).getOuterHTML(),",
+            "};",
+            "for (const [key, read] of Object.entries(reads)) {",
+            " const html = await read();",
+            " await risuai.pluginStorage.setItem(key, { frame: /<iframe[^>]*\\sdata-risu-plugin-frame/.test(html), marker: html.includes(marker), srcdoc: /\\ssrcdoc=/.test(html) });",
+            "}",
+        ].join('\n'),
+    ])
+    const read = { frame: true, marker: false, srcdoc: false }
+    await expect.poll(() => page.evaluate(() => window.boundary.state.writes)).toEqual([
+        { key: 'document', value: read }, { key: 'body', value: read }, { key: 'frame', value: read }, { key: 'copy', value: read },
+    ])
+    await expect.poll(() => page.evaluate(() => window.boundary.state.callbacks.size)).toBe(1)
+    await page.evaluate(() => window.boundary.call())
+    await expect.poll(() => page.evaluate(() => window.boundary.callbackResult)).toEqual({ value: 'still-running' })
 })
 
 test('native download compatibility saves detached Blob anchors before immediate URL revocation', async ({ page }) => {

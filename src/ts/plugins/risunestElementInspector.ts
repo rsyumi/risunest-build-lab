@@ -176,20 +176,48 @@ function overflowOf(scrollSize: number, clientSize: number, overflow: string, is
     return overflow === 'visible' && !isRoot ? 'spills' : 'clipped'
 }
 
+/** The element's innerText without the values and choices of the form controls in it. */
 function textOf(element: Element): string {
     if (element.matches(FORM_CONTROL)) return ''
     if (element instanceof HTMLElement && !element.querySelector(FORM_TEXT)) return element.innerText
-    const parts: string[] = []
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-        acceptNode: node => node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT
-            : (node as Element).matches(UNRENDERED_TEXT) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP,
-    })
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const parent = node.parentElement
-        if (parent?.checkVisibility && !parent.checkVisibility({ visibilityProperty: true })) continue
-        parts.push((node.textContent ?? '').replace(/\s+/g, ' '))
+    // Only the elements around a form control are taken apart; every other part keeps its innerText.
+    let text = ''
+    let breaks = 0
+    const add = (part: string) => {
+        // A space at the edge of a line collapses away, so it keeps a line break that is still due.
+        if (!part || (part === ' ' && (breaks || !text || /[ \n]$/.test(text)))) return
+        if (text && breaks) text = text.replace(/ +$/, '') + '\n'.repeat(breaks)
+        breaks = 0
+        if (part === '\n') text = text.replace(/ +$/, '')
+        text += !text || /[ \n]$/.test(text) ? part.replace(/^ +/, '') : part
     }
-    return parts.join('').replace(/ {2,}/g, ' ').trim()
+    const ownText = getComputedStyle(element).visibility === 'visible'
+    for (const node of element.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) {
+            if (ownText) add((node.textContent ?? '').replace(/\s+/g, ' '))
+        } else if (node instanceof Element && !node.matches(UNRENDERED_TEXT)) {
+            const display = getComputedStyle(node).display
+            if (display === 'none') continue
+            if (node.localName === 'br') {
+                add('\n')
+                continue
+            }
+            // innerText puts a block on lines of its own and a paragraph between blank lines.
+            const around = display.startsWith('inline') || display === 'contents' ? 0 : node.localName === 'p' ? 2 : 1
+            breaks = Math.max(breaks, around)
+            add(textOf(node))
+            breaks = Math.max(breaks, around)
+        }
+    }
+    return text.replace(/ +$/, '')
+}
+
+function imageState(image: HTMLImageElement): 'loading' | 'loaded' | 'failed' | undefined {
+    // An inlay gets its source once it comes near the screen.
+    if (!image.currentSrc && !image.getAttribute('src') && !image.getAttribute('srcset')) {
+        return image.hasAttribute('data-risu-inlay-id') ? 'loading' : undefined
+    }
+    return !image.complete ? 'loading' : image.naturalWidth > 0 || image.naturalHeight > 0 ? 'loaded' : 'failed'
 }
 
 function startTagOf(element: Element): string {
@@ -338,6 +366,7 @@ class InspectionPass {
         const filtered = style.filter !== 'none'
         const backdrop = (style.backdropFilter || style.getPropertyValue('-webkit-backdrop-filter') || 'none') !== 'none'
         const contain = /\b(layout|paint|strict|content)\b/.test(style.contain || '')
+        const perspective = !!style.perspective && style.perspective !== 'none'
         const willChange = style.willChange || 'auto'
         const stacking: string[] = []
         if (element === document.documentElement) stacking.push('root')
@@ -346,6 +375,7 @@ class InspectionPass {
         if (style.zIndex !== 'auto' && (style.position !== 'static' || /flex|grid/.test(parent))) stacking.push('zIndex')
         if (Number.parseFloat(style.opacity) < 1) stacking.push('opacity')
         if (transformed) stacking.push('transform')
+        if (perspective) stacking.push('perspective')
         if (filtered) stacking.push('filter')
         if (backdrop) stacking.push('backdropFilter')
         if (style.mixBlendMode && style.mixBlendMode !== 'normal') stacking.push('mixBlendMode')
@@ -360,7 +390,7 @@ class InspectionPass {
         if (stacking.length) context.stackingContext = stacking
         const containing: string[] = []
         if (transformed) containing.push('transform')
-        if (style.perspective && style.perspective !== 'none') containing.push('perspective')
+        if (perspective) containing.push('perspective')
         if (filtered && element !== document.documentElement) containing.push('filter')
         if (backdrop) containing.push('backdropFilter')
         if (contain) containing.push('contain')
@@ -494,9 +524,7 @@ class InspectionPass {
         const hidden = this.hidden(element, box)
         const frame = this.frameKind(element)
         const animating = this.animating(element) || ancestors.some(ancestor => ancestor.animating)
-        const image = element instanceof HTMLImageElement
-            ? (!element.complete ? 'loading' : element.naturalWidth > 0 || element.naturalHeight > 0 ? 'loaded' : 'failed')
-            : undefined
+        const image = element instanceof HTMLImageElement ? imageState(element) : undefined
         const flags = {
             ...this.overflow(element),
             ...(hidden ? { hidden } : {}),
@@ -630,6 +658,7 @@ export function createRisunestElementInspector(context: RisunestScreenContext) {
                 const granted = await untilAborted(context.hasMainDomPermission(), signal)
                 throwIfAborted(signal)
                 if (!granted) return null
+                // A display hook that awaits this call holds up its own render, so the wait then runs to its limit.
                 const settled = await waitForDisplayRendersIdle({ timeoutMs: RENDER_WAIT_MS, signal })
                 throwIfAborted(signal)
                 if (!root.isConnected) throw new TypeError('target is not attached to the document')
