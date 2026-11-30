@@ -881,6 +881,7 @@ export const languageKorean = {
     "inlayPermissionConsent": "'{}' 플러그인이 인레이 접근 권한을 요청합니다. 플러그인이 인레이를 읽고 쓰고 수정할 수 있습니다. 허용하시겠습니까?",
     "sendChatConsent": "'{}' 플러그인이 사용자 대신 채팅 메시지를 보내는 권한을 요청합니다. 보낸 메시지에 AI가 응답합니다. 허용하시겠습니까?",
     "hostToolPermissionConsent": "'{}' 플러그인이 MCP를 포함한 도구 호출 권한을 요청합니다. 플러그인이 데이터를 읽거나 바꿀 수 있습니다. 허용하시겠습니까?",
+    "screenCaptureConsent": "'{}' 플러그인이 앱 화면을 캡처하려고 합니다. 다른 플러그인 화면과 입력한 글을 포함해 화면에 보이는 내용이 전달되며, 민감한 정보가 노출될 수 있습니다. 허용하시겠습니까?",
     "resetAllPluginPermissions": "플러그인 권한 초기화",
     "resetAllPluginPermissionsConfirm": "모든 플러그인의 저장된 권한을 초기화하시겠습니까?\n\n다음에 플러그인이 권한을 요청할 때 다시 묻게 됩니다.",
     "resetAllPluginPermissionsDone": "플러그인 권한을 초기화했습니다",
@@ -1895,6 +1896,19 @@ export const languageKorean = {
         promptList: {
             count: '프롬프트 {0}개',
         },
+        promptSearch: {
+            matchCase: '대소문자 구분',
+            replaceWith: '바꿀 내용',
+            replace: '바꾸기',
+            replaceAll: '모두 바꾸기',
+            matchCount: '일치 {0}개',
+            blockCount: '{0}개',
+            replaced: '{0}개를 바꿨습니다.',
+            undo: '되돌리기',
+            invalidRegex: '정규식이 올바르지 않습니다.',
+            noMatch: '검색 결과가 없습니다.',
+            showMore: '더 보기 ({0}개)',
+        },
         toggleEditor: {
             view: '커스텀 토글 보기',
             raw: '원문',
@@ -1908,6 +1922,12 @@ export const languageKorean = {
             missingKey: '키가 비어 있어 사이드바에 표시되지 않습니다.',
             missingName: '이름이 비어 있어 사이드바에 표시되지 않습니다.',
             missingKeyAndName: '키와 이름이 비어 있어 사이드바에 표시되지 않습니다.',
+        },
+        promptOptions: {
+            messages: '메시지 구성',
+            output: '출력',
+            assistive: '보조 기능',
+            count: '{0}개',
         },
         presetBinding: {
             label: '프리셋 바인딩',
@@ -2972,8 +2992,10 @@ export const languageKorean = {
             localBackupRestored: '로컬 백업을 복원했습니다.',
             sourcePreserved:
                 '원본 DB와 파일을 보존했습니다. 이 보존용 백업으로 라이브러리를 교체하려면 데이터 점검에서 문제를 수정해야 합니다.',
+            sourceRequiresRepair: '데이터를 복구해야 합니다.',
+            ownerManifestTooLarge: '캐릭터 또는 모듈의 에셋 목록 하나가 RisuNest 백업의 64 MiB 제한을 초과했습니다.',
             sourcePreservationConfirm:
-                '데이터를 복구해야 합니다. 보존용 백업에 계정 정보가 포함될 수 있습니다. 보존용 백업을 저장하시겠습니까?',
+                '보존용 백업에 계정 정보가 포함될 수 있습니다. 보존용 백업을 저장하시겠습니까?',
             originalDataAccountConfirm:
                 '원본 DB와 파일을 변경 없이 내보내며, 계정 정보가 포함될 수 있습니다. 원본 데이터를 내보내시겠습니까?',
         

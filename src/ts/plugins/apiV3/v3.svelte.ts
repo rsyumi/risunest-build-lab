@@ -19,6 +19,7 @@ import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import { language } from "src/lang";
 import { checkCharOrder, downloadFile, forageStorage, getFetchLogs } from "src/ts/globalApi.svelte";
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
+import { isThemeExcluded } from "src/ts/gui/receivedDisplaySettings";
 import { isTauri } from "src/ts/platform";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
@@ -51,6 +52,7 @@ import {
     assertPersistentMutationAllowed,
     getPersistentStorageAuthorityEpoch,
     acquireCompleteConversation,
+    getPersistentDataRuntime,
     captureSelectedConversationTarget,
     getActiveConversationSession,
     getPersistentNavigationGeneration,
@@ -77,6 +79,7 @@ import {
     type PluginFullObjectCallContext,
 } from "../pluginDatabaseAccess";
 import { createRisunestPrivateApi } from './risunestPrivateApi';
+import { createRisunestHostMethods } from '../risunestHostMethods';
 import { chatViewEvents } from '../chatViewHost.svelte';
 import { generationEndEvents } from '../generationEndHost';
 import { conversationPatchAccess } from '../conversationPatchHost';
@@ -131,6 +134,7 @@ function getPluginDatabaseAccess(owner: string, storage: PluginOwnerStorage): Pl
         getCompatibilityDatabase: () => DBState.db,
         getSelectedCharacterId: () =>
             getDatabase().characters[get(selectedCharID)]?.chaId ?? null,
+        getLiveRuntime: () => getPersistentDataRuntime(),
         captureSelectedConversationTarget,
         acquireCompleteConversation,
         refreshSelectedConversationAfterReplacement,
@@ -154,6 +158,18 @@ function getPluginDatabaseAccess(owner: string, storage: PluginOwnerStorage): Pl
     return access
 }
 
+// A plugin frame keeps its initial document, the plugin source included, in srcdoc, and
+// removing the attribute reloads the frame. Serialize an inert copy without it instead.
+function serializeWithoutSrcdoc(element: HTMLElement, outer: boolean): string {
+    if (!element.hasAttribute('srcdoc') && !element.querySelector('[srcdoc]')) {
+        return outer ? element.outerHTML : element.innerHTML;
+    }
+    const copy = document.implementation.createHTMLDocument('').importNode(element, true);
+    copy.removeAttribute('srcdoc');
+    copy.querySelectorAll('[srcdoc]').forEach(node => node.removeAttribute('srcdoc'));
+    return outer ? copy.outerHTML : copy.innerHTML;
+}
+
 class SafeElement {
     #element: HTMLElement;
     #eventTarget: EventTarget;
@@ -169,6 +185,11 @@ class SafeElement {
 
     protected setEventTarget(target: EventTarget): void {
         this.#eventTarget = target;
+    }
+
+    /** The live element behind a SafeElement or SafeDocument, for host-side readers. */
+    static unwrap(value: unknown): HTMLElement | null {
+        return value instanceof SafeElement ? value.#element : null;
     }
 
     public appendChild(child: SafeElement) {
@@ -278,10 +299,10 @@ class SafeElement {
         return null;
     }
     public getInnerHTML(): string {
-        return this.#element.innerHTML;
+        return serializeWithoutSrcdoc(this.#element, false);
     }
     public getOuterHTML(): string {
-        return this.#element.outerHTML;
+        return serializeWithoutSrcdoc(this.#element, true);
     }
     public clientHeight(): number {
         return this.#element.clientHeight;
@@ -665,11 +686,11 @@ const unloadV3Plugin = async (pluginName: string) => {
     }
 }
 
-type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools'
+type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools' | 'screenCapture'
 
 const permissionWrites = new Mutex()
 let permissionEpoch = 0
-const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools'])
+const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools', 'screenCapture'])
 const permissionReconfirmInterval = 7 * 24 * 60 * 60 * 1000
 interface PluginPermissionContext {
     name: string
@@ -726,6 +747,7 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
         : permissionDesc === 'sendChat' ? language.sendChatConsent.replace("{}", pluginName)
         : permissionDesc === 'inlay' ? language.inlayPermissionConsent.replace("{}", pluginName)
         : permissionDesc === 'hostTools' ? language.hostToolPermissionConsent.replace("{}", pluginName)
+        : permissionDesc === 'screenCapture' ? language.screenCaptureConsent.replace("{}", pluginName)
         : null
     if (!alertTitle || context.signal.aborted || epoch !== permissionEpoch) return false
     const granted = await alertConfirm(alertTitle)
@@ -793,13 +815,19 @@ const makeRisuaiAPIV3 = (
         decisions: new Map(),
     }
     // An unload waits for the write calls in flight, so they stop waiting for the answer when it starts.
-    const hasDatabaseWritePermission = () => new Promise<boolean>((resolve, reject) => {
-        const unloaded = () => resolve(false)
-        pluginLifetime.signal.addEventListener('abort', unloaded, { once: true })
-        getPluginPermission(permissionContext, 'dbWrite', 'periodically')
-            .then(resolve, reject)
-            .finally(() => pluginLifetime.signal.removeEventListener('abort', unloaded))
-    })
+    const hasDatabaseWritePermission = async () => {
+        const authority = getPersistentStorageAuthorityEpoch()
+        const granted = await new Promise<boolean>((resolve, reject) => {
+            const unloaded = () => resolve(false)
+            pluginLifetime.signal.addEventListener('abort', unloaded, { once: true })
+            getPluginPermission(permissionContext, 'dbWrite', 'periodically')
+                .then(resolve, reject)
+                .finally(() => pluginLifetime.signal.removeEventListener('abort', unloaded))
+        })
+        if (!granted || pluginLifetime.signal.aborted) return false
+        assertPersistentMutationAllowed(authority)
+        return true
+    }
     const risunest = createRisunestPrivateApi({
         databaseAccess,
         patchAccess: conversationPatchAccess,
@@ -810,6 +838,18 @@ const makeRisuaiAPIV3 = (
         hasDatabaseWritePermission,
         hasHostToolPermission: () => getPluginPermission(permissionContext, 'hostTools', 'periodically'),
         lifetimeSignal: pluginLifetime.signal,
+    })
+    const risunestHost = createRisunestHostMethods({
+        pluginName: plugin.name,
+        databaseAccess,
+        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db', 'periodically'),
+        hasDatabaseWritePermission,
+        lifetimeSignal: pluginLifetime.signal,
+        iframe,
+        resolveElement: (value) => SafeElement.unwrap(value),
+        hasMainDomPermission: () => getPluginPermission(permissionContext, 'mainDom'),
+        hasScreenCapturePermission: () => getPluginPermission(permissionContext, 'screenCapture', 'periodically'),
+        hasFetchLogsPermission: () => getPluginPermission(permissionContext, 'fetchLogs'),
     })
     const fullObjectContext = (): PluginFullObjectCallContext => ({
         pluginName: plugin.name,
@@ -865,10 +905,19 @@ const makeRisuaiAPIV3 = (
         addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<{ success: boolean, content: string | ReadableStream<string> }>, options?: PluginV3ProviderOptions) => {
             console.warn(`[WARN] addProvider is a powerful API that can potentially be unsafe if used incorrectly. addProvider's functionality might be limited or changed in future updates to ensure security. please use other APIs if possible.`);
             if (pluginLifetime.signal.aborted) return
-            const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal) => {
+            const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal, admit) => {
+               const epoch = permissionEpoch
                const allowed = await getPluginPermission(permissionContext, 'provider', 'periodically');
                if(!allowed || pluginLifetime.signal.aborted){
                    return { success: false, content: language.pluginProviderPermissionDenied };
+               }
+               abortSignal?.throwIfAborted()
+               if (admit) {
+                   await admit()
+                   abortSignal.throwIfAborted()
+                   if (pluginLifetime.signal.aborted || epoch !== permissionEpoch) {
+                       return { success: false, content: language.pluginProviderPermissionDenied }
+                   }
                }
                //mode is overridden to v3, due to vulnerabilities using mode.
                //Alternative to mode will be added in future
@@ -1013,6 +1062,7 @@ const makeRisuaiAPIV3 = (
             risunest.onChatView(callback),
         risunestOnGenerationEnd: (callback?: unknown) =>
             risunest.onGenerationEnd(callback),
+        ...risunestHost.methods,
 
         installPlugin: (plugins: RisuPlugin[]) => handlePluginInstallViaPlugin(plugins, plugin.name, 'installPlugin'),
 
@@ -1055,7 +1105,7 @@ const makeRisuaiAPIV3 = (
             }
             const db = DBState.db
             db.textTheme = name
-            updateTextThemeAndCSS()
+            if (!isThemeExcluded()) updateTextThemeAndCSS()
         },
         setCustomTextTheme: (theme: {
             FontColorStandard: string,
@@ -1076,7 +1126,7 @@ const makeRisuaiAPIV3 = (
             const db = DBState.db
             db.textTheme = 'custom'
             db.customTextTheme = theme
-            updateTextThemeAndCSS()
+            if (!isThemeExcluded()) updateTextThemeAndCSS()
         },
         getTextTheme: () => {
             const db = DBState.db
@@ -1186,6 +1236,7 @@ const makeRisuaiAPIV3 = (
             //more types may be added in future
             type: 'fullscreen' = 'fullscreen'
         ) => {
+            risunestHost.floating.stop();
             iframe.style.display = "block";
             
             switch(type) {
@@ -1211,6 +1262,7 @@ const makeRisuaiAPIV3 = (
             }
         },
         hideContainer: () => {
+            risunestHost.floating.stop();
             iframe.style.display = "none";
         },
         getRootDocument: async () => {

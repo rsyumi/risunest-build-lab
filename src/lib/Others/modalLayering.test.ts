@@ -1,7 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
+
+import { floatingWindowLayer, floatingWindowLayers } from '../../ts/plugins/floatingWindowGeometry'
 
 const alertComp = readFileSync('src/lib/Others/AlertComp.svelte', 'utf8')
 const customSidebarConfig = readFileSync('src/lib/Others/CustomSidebarConfig.svelte', 'utf8')
@@ -22,6 +24,7 @@ const promptDiffModal = readFileSync('src/lib/Others/PromptDiffModal.svelte', 'u
 const easyPanel = readFileSync('src/lib/Others/ProTools/EasyPanel.svelte', 'utf8')
 const defaultChatScreen = readFileSync('src/lib/ChatScreens/DefaultChatScreen.svelte', 'utf8')
 const chatScreenshotDialog = readFileSync('src/lib/ChatScreens/ChatScreenshotDialog.svelte', 'utf8')
+const partialEditController = readFileSync('src/lib/ChatScreens/PartialEditController.svelte', 'utf8')
 const presetManager = readFileSync('src/lib/Setting/PresetManager.svelte', 'utf8')
 const triggerV2List = readFileSync('src/lib/SideBars/Scripts/TriggerV2List.svelte', 'utf8')
 const textAreaInput = readFileSync('src/lib/UI/GUI/TextAreaInput.svelte', 'utf8')
@@ -41,7 +44,8 @@ const observer = readFileSync('src/ts/observer.svelte.ts', 'utf8')
  * the z-[1000] ones name their layer instead of writing it out: `z-work-dialog-update` for
  * the update dialog, `z-work-dialog-recovery` for the working-set recovery and
  * `z-work-dialog-plugin` for the plugin install dialog over the import sheet. The drop overlay
- * sits on `z-drop-overlay` above every work dialog and below the modals. In-screen
+ * sits on `z-drop-overlay` above every work dialog and below the modals. Floating plugin windows
+ * count up from `z-floating-plugin-window`, above every in-screen layer and below the work dialogs. In-screen
  * layers such as chat overlay buttons, context menus, drag ghosts, and the text area stack
  * keep their local z-index so their internal ordering (for example the z-100 autocomplete
  * above the z-50 editor) survives. The code block menu is appended to the body and opens over
@@ -152,6 +156,8 @@ describe('modal layering', () => {
             expect(count(source, 'z-[1000]'), name).toBe(1)
             expect(count(source, 'z-modal'), name).toBe(0)
         }
+        // The partial edit dialogs mount outside the chat screen's stacking context, so their own z-index decides what covers them.
+        expect(partialEditController.match(/\.partial-edit-overlay \{[^}]*z-index: (\d+);/)?.[1]).toBe('1000')
     })
 
     it('names the layers of the work dialogs that cover the others', () => {
@@ -172,5 +178,19 @@ describe('modal layering', () => {
             expect(/z-\[\d+\]/.test(source), `${name} still writes its z-index out`).toBe(false)
             expect(count(source, 'z-modal'), name).toBe(0)
         }
+    })
+
+    it('puts floating plugin windows above every in-screen layer and below the work dialogs', () => {
+        const layer = utilityZIndex('z-floating-plugin-window')
+        expect(floatingWindowLayer).toBe(layer)
+        expect(floatingWindowLayers(0).frame).toBe(layer)
+        expect(floatingWindowLayers(10_000).handles).toBeLessThan(1000)
+        const inScreenLayers = readdirSync('src', { recursive: true, encoding: 'utf8' })
+            .filter(file => /\.(svelte|ts)$/.test(file) && !/\.test\.|\.d\.ts$/.test(file))
+            .flatMap(file => [...readFileSync(join('src', file), 'utf8')
+                .matchAll(/z-index:\s*(\d+)|\bz-\[(\d+)\]|\bz-(\d+)\b|zIndex\s*=\s*['"](\d+)/g)]
+                .map(match => Number(match.slice(1).find(Boolean))))
+            .filter(value => value < 1000)
+        expect(Math.max(...inScreenLayers)).toBeLessThan(layer)
     })
 })

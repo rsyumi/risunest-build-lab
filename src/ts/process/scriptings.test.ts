@@ -34,6 +34,9 @@ import {
 import { captureGenerationConversationOperation } from './generationConversationOperation'
 import { createChatParserDependencyStamp } from '../chatRenderIdentity'
 import { alertConfirm, alertNormal, alertToast } from '../alert'
+import { alertStore } from '../alertQueue'
+import { LuaWorkerExecutor } from './luaWorkerExecutor'
+import outputLuaWasmUrl from './lua/worker.wasm?url'
 import { language } from '../../lang'
 import { DisplayReadRecord, recordAmbientChatVariableReads, registerDisplayRow } from './scriptVariableReads'
 import { pluginV2 } from '../plugins/plugins.svelte'
@@ -82,8 +85,8 @@ vi.mock('./luaRuntime', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./luaRuntime')>()
   return {
     ...actual,
-    async createLuaFactory() {
-      const factory = await actual.createLuaFactory()
+    async createLuaFactory(...args: Parameters<typeof actual.createLuaFactory>) {
+      const factory = await actual.createLuaFactory(...args)
       const createEngine = factory.createEngine.bind(factory)
       factory.createEngine = async (options) => {
         createdLuaEngineOptions.push(options)
@@ -158,7 +161,10 @@ function installOperationCharacterFixture(
 
 beforeAll(async () => {
   jsonLuaSource = await readFile(resolve(process.cwd(), 'public/lua/json.lua'), 'utf8')
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(jsonLuaSource, { status: 200 })))
+  const outputLuaWasm = await readFile(resolve(process.cwd(), 'src/ts/process/lua/worker.wasm'))
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => String(url) === outputLuaWasmUrl
+    ? new Response(new Uint8Array(outputLuaWasm), { headers: { 'Content-Type': 'application/wasm' } })
+    : new Response(jsonLuaSource, { status: 200 })))
   const scriptings = await import('./scriptings')
   runScripted = scriptings.runScripted
 })
@@ -757,6 +763,65 @@ test('records nil, null, false, arrays, and JSON round trips', async () => {
     data: { nullValue: null } as never,
     mode: 'editInput',
   })).resolves.toMatchObject({ res: {}, stopSending: false })
+})
+
+/** The error dialogs opened until `restore`. */
+function watchErrorDialogs() {
+  const set = vi.spyOn(alertStore, 'set')
+  return {
+    messages: () => set.mock.calls.flatMap(([value]) => value.type === 'error' ? [value.msg] : []),
+    restore: () => set.mockRestore(),
+  }
+}
+
+test.each([
+  { mode: 'editInput', code: `listenEdit('editInput', function(id, value) local missing = nil; return missing.value end)` },
+  { mode: 'onButtonClick', code: `function onButtonClick(id, data) local missing = nil; return missing.value end` },
+  { mode: 'editDisplay', code: `listenEdit('editDisplay', function(id, value) local missing = nil; return missing.value end)` },
+  { mode: 'display', code: `function display(id) local missing = nil; return missing.value end` },
+])('reports a failing $mode handler in an error dialog only outside display', async ({ mode, code }) => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const dialogs = watchErrorDialogs()
+  try {
+    await runScripted(code, {
+      char: { chaId: `handler-error-dialog-${mode}` } as never,
+      chat: { message: [] } as never,
+      data: 'text',
+      mode,
+    })
+    expect(dialogs.messages()).toEqual(mode === 'editInput' || mode === 'onButtonClick'
+      ? [`Lua (${mode})\n[string "..."]:1: attempt to index a nil value (local 'missing')`]
+      : [])
+  } finally {
+    dialogs.restore()
+    errors.mockRestore()
+  }
+})
+
+test.each([
+  { code: 'local ok = 1\nlocal broken = = 1', message: `[string "..."]:2: unexpected symbol near '='` },
+  // A line the compiler names inside its message counts from the script too.
+  { code: 'local ok = 1\nfunction broken()', message: `[string "..."]:3: 'end' expected (to close 'function' at line 2) near <eof>` },
+])('numbers a load error from the first line of the script: $message', async ({ code, message }) => {
+  await expect(runScripted(code, {
+    char: { chaId: 'load-error-line' } as never,
+    chat: { message: [] } as never,
+    mode: 'start',
+  })).rejects.toHaveProperty('message', message)
+})
+
+test.runIf(inject('luaWorker') === true)('rejects with the abort reason when a script stops while loading', async () => {
+  const reason = new DOMException('stopped', 'AbortError')
+  const initialize = vi.spyOn(LuaWorkerExecutor.prototype, 'initialize').mockRejectedValueOnce(reason)
+  try {
+    await expect(runScripted('local ok = 1', {
+      char: { chaId: 'load-abort' } as never,
+      chat: { message: [] } as never,
+      mode: 'start',
+    })).rejects.toBe(reason)
+  } finally {
+    initialize.mockRestore()
+  }
 })
 
 test('records sparse arrays as a current-runtime handler error', async () => {
@@ -2333,7 +2398,7 @@ test('runs variable-only Lua handlers and display listeners without visiting mes
   }
 })
 
-test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change => ({ edit, change }))))('rejects a Lua message edit made $edit the message $change changed and keeps its variables', async ({ edit, change }) => {
+test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change => ({ edit, change }))))('stores a Lua message edit made $edit another writer changed the message $change', async ({ edit, change }) => {
   const fixture = operationCharacterFixture(`stale-message-edit-${edit}-${change}`)
   if (change === 'metadata') fixture.chat.scriptstate = { $asked: 'yes' }
   const setChat = `setChat(id, 0, 'edited from ' .. before)`
@@ -2358,6 +2423,7 @@ test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change
     return new Promise<boolean>((resolve) => { confirm = resolve })
   })
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const dialogs = watchErrorDialogs()
   const { runLuaInteractionTrigger } = await import('./scriptings')
   try {
     const click = runLuaInteractionTrigger('button', fixture.char, 'click')
@@ -2376,11 +2442,61 @@ test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change
     }
     confirm(true)
 
-    await expect(click).rejects.toThrow(ConversationSessionStaleError)
+    await click
+    // The script's field replaces the other writer's value; a field it did not touch keeps that writer's value.
+    const edited = expect.stringContaining('edited from {"role":"user","data":"message"')
     expect(fixture.chat.message[0]).toMatchObject(change === 'metadata'
-      ? { data: 'message', pluginMetadata: 'external' }
-      : { data: 'external' })
+      ? { data: edited, pluginMetadata: 'external' }
+      : { data: edited })
     expect(fixture.chat.scriptstate).toEqual({ $asked: 'yes', $answered: 'yes' })
+    expect(fixture.session.activePinReasons).toEqual([])
+    expect(dialogs.messages()).toEqual([])
+  } finally {
+    confirm?.(true)
+    dialogs.restore()
+    errors.mockRestore()
+    continuationRuntime.session = null
+    vi.mocked(alertConfirm).mockReset()
+  }
+})
+
+test.each([
+  { edit: `removeChat(id, 1)`, follows: false },
+  { edit: `cutChat(id, 0, 1)`, follows: false },
+  { edit: `insertChat(id, 0, 'char', 'inserted')`, follows: false },
+  { edit: `setFullChat(id, {{ role = 'user', data = 'replaced' }})`, follows: false },
+  // A whole-list write that keeps every message and its ID only changes fields.
+  { edit: `local all = getFullChat(id); all[2].data = 'rewritten'; setFullChat(id, all)`, follows: true },
+])('commits a Lua $edit after another writer changed a message only when it keeps the message list ($follows)', async ({ edit, follows }) => {
+  const fixture = operationCharacterFixture(`raced-list-edit-${follows}`, undefined, [
+    { role: 'user', data: 'first', chatId: 'message-first' },
+    { role: 'char', data: 'second', chatId: 'message-second' },
+  ])
+  fixture.char.triggerscript = luaTriggerScript(`
+    onButtonClick = async(function(id, data)
+      setChatVar(id, 'asked', 'yes')
+      ${edit}
+      alertConfirm(id, 'synthetic confirmation'):await()
+    end)
+  `)
+  installOperationCharacterFixture(fixture)
+  vi.mocked(getCurrentChat).mockReturnValue(fixture.chat)
+  vi.mocked(getCurrentCharacter).mockReturnValue(fixture.char)
+  continuationRuntime.session = fixture.session
+  let confirm!: (value: boolean) => void
+  vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise<boolean>((resolve) => { confirm = resolve }))
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const { runLuaInteractionTrigger } = await import('./scriptings')
+  try {
+    const click = runLuaInteractionTrigger('button', fixture.char, 'click')
+    await vi.waitFor(() => expect(confirm).toBeTypeOf('function'))
+    fixture.session.edit(fixture.session.locate(0), { ...fixture.chat.message[0], data: 'external' })
+    confirm(true)
+
+    if (follows) await click
+    else await expect(click).rejects.toThrow(ConversationSessionStaleError)
+    expect(fixture.chat.message.map(message => message.data)).toEqual(['external', follows ? 'rewritten' : 'second'])
+    expect(fixture.chat.scriptstate).toEqual({ $asked: 'yes' })
     expect(fixture.session.activePinReasons).toEqual([])
   } finally {
     confirm?.(true)
@@ -2561,6 +2677,7 @@ test('stops a Lua handler at the next wait once its conversation is no longer cu
     .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve }) as never)
     .mockResolvedValue({ type: 'success', result: 'second' } as never)
   const { runLuaInteractionTrigger } = await import('./scriptings')
+  const dialogs = watchErrorDialogs()
   try {
     const settled = runLuaInteractionTrigger('button', fixture.char, 'click').then(
       () => null,
@@ -2574,7 +2691,9 @@ test('stops a Lua handler at the next wait once its conversation is no longer cu
     expect(requestChatData).toHaveBeenCalledOnce()
     expect(fixture.chat.scriptstate).toEqual({ $before: '1' })
     expect(other.chat.scriptstate).toBeUndefined()
+    expect(dialogs.messages()).toEqual([])
   } finally {
+    dialogs.restore()
     vi.mocked(requestChatData).mockReset()
     continuationRuntime.session = null
   }
@@ -3215,13 +3334,13 @@ test.each(['current', 'version-changed', 'session-switched'] as const)(
     release(true)
     try {
       const result = await outcome
-      if (state === 'current') {
+      if (state === 'session-switched') {
+        expect(result).toHaveProperty('error')
+        expect(fixture.chat.message[0].data).toBe('message')
+      } else {
         expect(result).toEqual({ value: 'input' })
         expect(fixture.chat.message[0].data).toBe('started effect')
-        expect(mutation).toHaveBeenCalledOnce()
-      } else {
-        expect(result).toHaveProperty('error')
-        expect(fixture.chat.message[0].data).toBe(state === 'version-changed' ? 'concurrent' : 'message')
+        if (state === 'current') expect(mutation).toHaveBeenCalledOnce()
       }
       expect(alertNormal).not.toHaveBeenCalled()
       expect(fixture.session.activePinReasons).toEqual([])

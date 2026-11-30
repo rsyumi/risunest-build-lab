@@ -1873,6 +1873,7 @@ export const languageEnglish = {
     inlayPermissionConsent: "Plugin {} is requesting permission to access the inlay, which may allow it to read, write or edit the inlay content. Do you want to allow this?",
     sendChatConsent: "Plugin {} is requesting permission to send chat messages on your behalf, which will trigger AI responses. Do you want to allow this?",
     hostToolPermissionConsent: "Plugin {} is requesting permission to call tools, including MCPs, which may allow it to read or change your data. Do you want to allow this?",
+    screenCaptureConsent: "Plugin {} is requesting to capture the app screen, including other plugins' windows and typed text, which may expose sensitive information. Do you want to allow this?",
     resetAllPluginPermissions: "Reset plugin permissions",
     resetAllPluginPermissionsConfirm: "Reset all saved plugin permissions?\n\nPlugins will ask again the next time they require permission.",
     resetAllPluginPermissionsDone: "Plugin permissions have been reset",
@@ -2074,6 +2075,19 @@ export const languageEnglish = {
         promptList: {
             count: '{0} prompts',
         },
+        promptSearch: {
+            matchCase: 'Match case',
+            replaceWith: 'Replace with',
+            replace: 'Replace',
+            replaceAll: 'Replace all',
+            matchCount: '{0} matches',
+            blockCount: '{0}',
+            replaced: 'Replaced {0}.',
+            undo: 'Undo',
+            invalidRegex: 'The regular expression is not valid.',
+            noMatch: 'No results.',
+            showMore: 'Show more ({0})',
+        },
         toggleEditor: {
             view: 'Custom toggle view',
             raw: 'Raw',
@@ -2087,6 +2101,12 @@ export const languageEnglish = {
             missingKey: 'Not shown in the sidebar because the key is empty.',
             missingName: 'Not shown in the sidebar because the name is empty.',
             missingKeyAndName: 'Not shown in the sidebar because the key and name are empty.',
+        },
+        promptOptions: {
+            messages: 'Messages',
+            output: 'Output',
+            assistive: 'Assistive features',
+            count: '{0}',
         },
         presetBinding: {
             label: 'Preset binding',
@@ -3153,8 +3173,10 @@ export const languageEnglish = {
             localBackupRestored: 'Local backup restored.',
             sourcePreserved:
                 'The original database and files were saved. This source archive requires data repair before it can replace a library.',
+            sourceRequiresRepair: 'This data requires repair.',
+            ownerManifestTooLarge: 'A character or module asset list exceeds the 64 MiB limit for a RisuNest backup.',
             sourcePreservationConfirm:
-                'This data requires repair. A recovery backup may include account information. Save a recovery backup?',
+                'A recovery backup may include account information. Save a recovery backup?',
             originalDataAccountConfirm:
                 'The original database and files will be exported without changes and may include account information. Export original data?',
         

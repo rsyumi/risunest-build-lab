@@ -2334,9 +2334,9 @@ const presetWorkingSetController = createPresetWorkingSetController({
     applyPreset(root, preset) {
         setPreset(root as Database, preset)
     },
-    async mutatePersistentPresets(reason, mutate) {
+    async mutatePersistentPresets(reason, mutate, bodies) {
         const runtime = await import('./persistentDataRuntime.svelte')
-        await runtime.mutatePersistentPresets(reason, mutate)
+        await runtime.mutatePersistentPresets(reason, mutate, bodies)
     },
 })
 
@@ -2375,6 +2375,22 @@ export function updateActivePresetImage(image: string): Promise<void> {
 /** Stops every stored preset, loaded or not, from naming a removed plugin provider. */
 export function clearPresetPluginProvider(names: readonly string[]): Promise<void> {
     return presetWorkingSetController.clearPluginProvider(names)
+}
+
+export function changeToPresetById(id: string): Promise<void> {
+    return presetWorkingSetController.changeToPresetById(id)
+}
+
+export function removePresetById(id: string): Promise<void> {
+    return presetWorkingSetController.removePresetById(id)
+}
+
+export function addPresetFrom(source: string | botPreset, edit: (preset: botPreset) => void): Promise<string> {
+    return presetWorkingSetController.addPresetFrom(source, edit)
+}
+
+export function updatePresetById(id: string, edit: (preset: botPreset) => void): Promise<void> {
+    return presetWorkingSetController.updatePresetById(id, edit)
 }
 
 export function setPreset(db:Database, newPres: botPreset){

@@ -383,9 +383,8 @@ function __postToParent(message) {
         expect(mocks.confirm).toHaveBeenCalledTimes(2)
     })
 
-    it('does not invoke a provider callback when provider permission is denied', async () => {
+    it.each(['denied', 'cancelled'])('does not invoke a provider after a %s permission wait', async outcome => {
         const name = 'denied-provider-fixture'
-        mocks.confirm.mockResolvedValue(false)
         await startFixture(name, `
             globalThis.providerCalls = 0;
             globalThis.rpcReady = risuai.addProvider('denied-provider', async () => {
@@ -396,12 +395,23 @@ function __postToParent(message) {
 
         const provider = mocks.providers.get('denied-provider')
         expect(provider).toBeTypeOf('function')
-        const result = await provider!({
+        let answer: (approved: boolean) => void
+        mocks.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve }))
+        const caller = new AbortController()
+        const pending = provider!({
             prompt_chat: [{ role: 'user', content: 'sensitive sentinel' }],
             mode: 'chat',
-        })
+        }, caller.signal)
+        await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+        if (outcome === 'cancelled') {
+            caller.abort(new Error('generation cancelled'))
+            answer(true)
+            await expect(pending).rejects.toThrow('generation cancelled')
+        } else {
+            answer(false)
+            expect(await pending).toEqual({ success: false, content: language.pluginProviderPermissionDenied })
+        }
 
-        expect(result).toEqual({ success: false, content: language.pluginProviderPermissionDenied })
         expect(await guest(name, 'return globalThis.providerCalls')).toBe(0)
     })
 
@@ -849,16 +859,15 @@ function __postToParent(message) {
                 characterId: 'char',
                 conversationId: 'conv',
                 mutationId: 'guest-patch',
-                messages: [{ index: 0, messageId: 'm0', expected: { __old: undefined }, set: { __tr: 'text', __gone: undefined } }],
+                messages: [{ index: 0, messageId: 'm0', set: { __tr: 'text', __gone: undefined } }],
             });
             return JSON.stringify(outcome);
         `)
 
         expect(JSON.parse(String(result))).toEqual({ status: 'applied', revision: 4 })
-        const [request] = mocks.patchConversation.mock.calls[0] as unknown as [{ messages: { expected: object; set: object }[] }]
+        const [request] = mocks.patchConversation.mock.calls[0] as unknown as [{ messages: { set: object }[] }]
         expect(request).toMatchObject({ characterId: 'char', conversationId: 'conv', mutationId: 'guest-patch' })
         expect(Object.hasOwn(request.messages[0].set, '__gone')).toBe(true)
-        expect(Object.hasOwn(request.messages[0].expected, '__old')).toBe(true)
     })
 
     it('reaches the private host tools from the guest under their own permission', async () => {
@@ -892,6 +901,35 @@ function __postToParent(message) {
         for (const error of errors) expect(error).toContain('hostTools permission')
         expect(mocks.listHostTools).toHaveBeenCalledTimes(1)
         expect(mocks.callHostTool).toHaveBeenCalledTimes(1)
+    })
+
+    it('tells a private method this build lacks, a declined write and an applied write apart in the guest', async () => {
+        const { commitPreparedUnitIntent } = await import('src/ts/storage/persistentDataRuntime.svelte')
+        const write = `
+            const outcomes = [];
+            try { await risuai.risunestMethodFromLaterBuild(); } catch (error) { outcomes.push(error.message); }
+            outcomes.push(await risuai.risunestWriteSettings({ askRemoval: true }));
+            return JSON.stringify(outcomes);
+        `
+        mocks.confirm.mockResolvedValueOnce(false)
+        await startFixture('declined-settings-writer', 'globalThis.rpcReady = Promise.resolve()')
+        const declined = JSON.parse(String(await guest('declined-settings-writer', write)))
+        await startFixture('settings-writer', 'globalThis.rpcReady = Promise.resolve()')
+        const applied = JSON.parse(String(await guest('settings-writer', write)))
+
+        expect(declined[0]).toContain('API method risunestMethodFromLaterBuild not found')
+        expect(declined[1]).toEqual({ status: 'denied' })
+        expect(applied[1]).toEqual({ status: 'applied' })
+        expect(mocks.confirm.mock.calls).toEqual([
+            [language.dbWriteConsent.replace('{}', 'declined-settings-writer')],
+            [language.dbWriteConsent.replace('{}', 'settings-writer')],
+        ])
+        expect(vi.mocked(commitPreparedUnitIntent).mock.calls.map(([reason]) => reason)).toEqual(['plugin-settings-write'])
+        const [[, prepare]] = vi.mocked(commitPreparedUnitIntent).mock.calls
+        await expect(prepare({} as never)).resolves.toEqual({
+            unitMutations: [{ key: JSON.stringify(['root', 'askRemoval']), type: 'set', value: true }],
+            conversations: [],
+        })
     })
 
     it('registers message buttons with roles and hands the clicked message to the guest', async () => {

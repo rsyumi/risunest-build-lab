@@ -22,6 +22,8 @@ let downloadHost: SandboxHost | undefined
 let localHost: SandboxHost | undefined
 let localKeyspace: PluginDeviceKeyspace | undefined
 let localResult: unknown = null
+let errorHost: SandboxHost | undefined
+let errorResult: unknown = null
 const localRows = new Map<string, string>()
 const downloads = {
     files: [] as { name: string; bytes: number[] }[],
@@ -65,6 +67,38 @@ const driver = {
         document.body.append(frame)
         localHost.run(frame, script, 'browser-local-storage')
     },
+    get errorResult() { return errorResult },
+    /** Runs a plugin against host methods that fail with each kind of error, or describe how its callback failed. */
+    loadErrors(script: string) {
+        errorHost?.terminate()
+        errorResult = null
+        errorHost = new SandboxHost({
+            _getPropertiesForInitialization: () => ({ list: [] }),
+            _getAliases: () => ({}),
+            failWith: (kind: string) => {
+                if (kind === 'type') throw new TypeError('host type')
+                if (kind === 'abort') throw new DOMException('host cancelled', 'AbortError')
+                const error = new Error(kind === 'named' ? 'captureFailed: host named' : 'host plain')
+                if (kind === 'named') error.name = 'captureFailed'
+                throw error
+            },
+            waitForAbort: ({ signal }: { signal: AbortSignal }) => new Promise((_, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+            }),
+            callBack: async (callback: () => Promise<unknown>) => {
+                try {
+                    return await callback()
+                } catch (error) {
+                    return { kind: [DOMException, Error].find(type => error instanceof type)?.name, name: (error as Error).name, message: (error as Error).message }
+                }
+            },
+            result: (value: unknown) => { errorResult = value },
+        })
+        const frame = document.createElement('iframe')
+        frame.sandbox.add('allow-scripts')
+        document.body.append(frame)
+        errorHost.run(frame, script, 'browser-errors')
+    },
     downloads,
     loadDownload(script: string, native = true) {
         downloadHost?.terminate()
@@ -98,8 +132,16 @@ const driver = {
     unloadDownload() { downloadHost?.terminate() },
     get downloadIdle() { return downloadHost?.isIdle() },
     async load(script: string) {
-        fixtureState.database.plugins = [{ name: 'boundary', script, arguments: {}, realArg: {}, version: '3.0', customLink: [], argMeta: {}, enabled: true }]
+        await this.loadAll([script])
+    },
+    /** Runs one plugin per script; their frames follow the script order in the document. */
+    async loadAll(scripts: string[]) {
+        fixtureState.database.plugins = scripts.map((script, index) => ({ name: index ? `boundary-${index}` : 'boundary', script, arguments: {}, realArg: {}, version: '3.0', customLink: [], argMeta: {}, enabled: true }))
         await loadV3Plugins(fixtureState.database.plugins)
+    },
+    /** The app stylesheet, so a spec can compare against the app's real layers. */
+    async loadAppStyles() {
+        await import('../../src/styles.css')
     },
     async unload() {
         oldHost = getV3PluginInstance('boundary')

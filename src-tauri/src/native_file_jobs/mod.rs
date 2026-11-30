@@ -17,6 +17,7 @@ mod backup_source;
 mod legacy_backup;
 mod restore_receipts;
 mod portable_export_receipts;
+mod portable_capacity;
 pub(crate) mod snapshot_bodies;
 mod snapshot_restore;
 #[cfg(test)]
@@ -924,7 +925,7 @@ fn cleanup_owned_directories(jobs_root: &Path) -> Result<(), String> {
         if owned.parent() != Some(canonical_root.as_path()) {
             continue;
         }
-        if let Err(error) = fs::remove_dir_all(&owned) {
+        if let Err(error) = crate::persistent_store::export::destination::remove_owned_job_files(&owned) {
             record_cleanup_error(
                 &mut errors,
                 format!("native job directory cannot be removed: {error}"),
@@ -3342,7 +3343,7 @@ fn cleanup_one_owned_directory(
     if manifest.job_id != job_id {
         return Err("native job ownership does not match cleanup target".to_owned());
     }
-    fs::remove_dir_all(canonical_owned)
+    crate::persistent_store::export::destination::remove_owned_job_files(&canonical_owned)
         .map_err(|error| format!("native job directory cannot be removed: {error}"))
 }
 
@@ -3973,6 +3974,7 @@ pub(crate) enum JobStage {
     FinalizingStaging,
     AwaitingActivation,
     Activating,
+    CopyingAssets,
     CleaningUp,
     PreparingExport,
     DownloadingExport,
@@ -4923,6 +4925,9 @@ impl JobControl {
         wait.portable_body_retry_requested=true;
         status.state=JobState::Running;
         status.phase=JobPhase::CopyingMissingBodies;
+        // Each attempt inventories what still needs to be written.
+        status.progress=JobProgress::default();
+        status.detail=Some(activation_detail(status.detail.as_ref(), JobStage::CopyingAssets));
         status.error=None;
         drop(wait);drop(status);
         self.wait_changed.notify_all();
@@ -7205,10 +7210,11 @@ mod tests {
                     "assets": [
                         ["duplicate", "legacy-a", ".unsafe/path", { "future": true }],
                         ["duplicate", "legacy-b", "bin"],
-                        ["undeclared", "legacy-c", null]
+                        ["undeclared", "legacy-c", null],
+                        ["short", "legacy-d"]
                     ]
                 }),
-                &[b"exact ordinary bytes", b"", b"RIFF\x04\0\0\0WEBPVP8 "],
+                &[b"exact ordinary bytes", b"", b"RIFF\x04\0\0\0WEBPVP8 ", b"\x89PNG\r\n\x1a\n"],
             ),
         )
         .unwrap();
@@ -7269,6 +7275,12 @@ mod tests {
             )
         );
         assert_eq!(serialized.pointer("/metadata/assets/2/2"), Some(&json!("")));
+        // A tuple without an extension is read as one whose extension was never set.
+        assert_eq!(serialized.pointer("/assets/3/ext"), Some(&json!("png")));
+        assert_eq!(
+            serialized.pointer("/metadata/assets/3"),
+            Some(&json!(["short", "", ""]))
+        );
         assert_eq!(
             serialized.pointer("/metadata/assets/0/3/future"),
             Some(&json!(true))
@@ -7276,7 +7288,7 @@ mod tests {
         assert!(serialized.pointer("/assets/0/token").is_none());
         assert!(serialized.pointer("/assets/0/referenceKey").is_none());
         assert_eq!(serialized.pointer("/ownerHead/present"), Some(&json!(true)));
-        assert_eq!(serialized.pointer("/ownerHead/entryCount"), Some(&json!(3)));
+        assert_eq!(serialized.pointer("/ownerHead/entryCount"), Some(&json!(4)));
         let manifest = crate::asset_repository::owner_manifest_codec::decode_owner_manifest(
             &crate::asset_repository::PayloadCas::new(directory.path())
                 .unwrap()
@@ -7335,7 +7347,7 @@ mod tests {
             &started.job_id,
         )
         .unwrap();
-        assert_eq!(session.pin_count(), 4);
+        assert_eq!(session.pin_count(), 5);
         assert!(!session.is_sealed());
     }
 

@@ -139,13 +139,15 @@ describe('sandbox script completion', () => {
         const frame = document.createElement('iframe')
         document.body.append(frame)
         host.run(frame, '', 'file-plugin')
-        const tsMs = 0
-        const data = { type: 'PLUGIN_CONSOLE', generation: consoleLog.generation, source: 'forged', entries: [{ level: 'log', message: 'synthetic', tsMs }] }
+        // A frame's own time is not kept, so a late batch cannot land behind a reader's cursor.
+        const data = { type: 'PLUGIN_CONSOLE', generation: consoleLog.generation, source: 'forged', entries: [{ level: 'log', message: 'synthetic', tsMs: 0 }] }
         window.dispatchEvent(new MessageEvent('message', { source: window, data }))
         expect(consoleLog.snapshot()).toEqual([])
         const source = frame.contentWindow
+        const arrival = Date.now()
         window.dispatchEvent(new MessageEvent('message', { source, data }))
-        expect(consoleLog.snapshot()).toEqual([{ level: 'log', source: 'file-plugin', message: 'synthetic', tsMs }])
+        expect(consoleLog.snapshot()).toEqual([{ level: 'log', source: 'file-plugin', message: 'synthetic', tsMs: expect.any(Number) }])
+        expect(consoleLog.snapshot()[0].tsMs).toBeGreaterThanOrEqual(arrival)
         host.terminate()
         window.dispatchEvent(new MessageEvent('message', { source, data }))
         expect(consoleLog.snapshot()).toHaveLength(1)
@@ -556,19 +558,19 @@ describe('sandbox script completion', () => {
         host.terminate()
     })
 
-    it('drains admitted storage mutations after termination and refuses late ingress', async () => {
+    it.each(['_setSafeLocalStorage', 'risunestWriteSettings'])('drains admitted %s calls after termination and refuses late ingress', async (method) => {
         let finish!: () => void
         const pending = new Promise<void>(resolve => { finish = resolve })
         const mutation = vi.fn(() => pending)
-        const host = new SandboxHost({ ...bridgeStubs(), _setSafeLocalStorage: mutation })
-        const child = await runGuest(host, `void risuai._setSafeLocalStorage('synthetic', 'value')`)
+        const host = new SandboxHost({ ...bridgeStubs(), [method]: mutation })
+        const child = await runGuest(host, `void risuai.${method}('synthetic', 'value')`)
         await vi.waitFor(() => expect(mutation).toHaveBeenCalledOnce())
         host.terminate()
         const drained = vi.fn()
         const draining = host.drainStorageMutations().then(drained)
         await Promise.resolve()
         expect(drained).not.toHaveBeenCalled()
-        window.dispatchEvent(new MessageEvent('message', { source: child, data: { type: 'CALL_ROOT', reqId: 'late-write', method: '_setSafeLocalStorage', args: ['late', 'value'] } }))
+        window.dispatchEvent(new MessageEvent('message', { source: child, data: { type: 'CALL_ROOT', reqId: 'late-write', method, args: ['late', 'value'] } }))
         expect(mutation).toHaveBeenCalledOnce()
         finish()
         await draining
