@@ -1,4 +1,4 @@
-import { tokenizeAccurateList } from "../tokenizer";
+import { tokenizeAccurate } from "../tokenizer";
 import { addPreset, presetTemplate } from "../storage/database.svelte";
 import type { Database } from "../storage/database.svelte";
 import { alertError, alertNormal } from "../alert";
@@ -66,12 +66,12 @@ export interface PromptItemCache {
 }
 
 export async function tokenizePreset(prompts:PromptItem[], consti:boolean = false, db?:Database){
-    const texts:string[] = []
+    let total = 0
     for(const prompt of prompts){
         switch(prompt.type){
             case 'plain':
             case 'jailbreak':{
-                texts.push(prompt.text)
+                total += await tokenizeAccurate(prompt.text, consti, db)
                 break
             }
             case 'persona':
@@ -81,15 +81,11 @@ export async function tokenizePreset(prompts:PromptItem[], consti:boolean = fals
             case 'authornote':
             case 'memory':{
                 if(prompt.innerFormat){
-                    texts.push(prompt.innerFormat)
+                    total += await tokenizeAccurate(prompt.innerFormat, consti, db)
                 }
                 break
             }
         }
-    }
-    let total = 0
-    for(const count of await tokenizeAccurateList(texts, consti, db)){
-        total += count
     }
     return total
 }
