@@ -147,6 +147,7 @@ jobs:
       - name: Install locked frontend inputs
         run: pnpm install --frozen-lockfile
       - name: Capture TypeScript Ollama oracles
+        id: ollama_capture
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $oracleDir = Join-Path $env:RUNNER_TEMP 'ollama-oracles'
@@ -169,6 +170,29 @@ jobs:
               if ($report[$field] -is [long]) { return $report }
             }
           }
+          function Write-CaptureStartupDiagnostics($producer, $launcher, $logPath) {
+            $allowed = @(
+              'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED', 'ERR_DLOPEN_FAILED',
+              'ERR_REQUIRE_ESM', 'ERR_UNKNOWN_FILE_EXTENSION', 'ERR_WORKER_INIT_FAILED', 'ERR_OUT_OF_MEMORY',
+              'ENOENT', 'EACCES', 'EPERM', 'ENOSPC', 'EINVAL', 'EPIPE',
+              'SyntaxError', 'TypeError', 'ReferenceError', 'CommandNotFoundException',
+              'Startup Error', 'failed to load config', 'Cannot find native binding',
+              'No test files found', 'JavaScript heap out of memory'
+            )
+            try {
+              if (!(Test-Path -LiteralPath $logPath -PathType Leaf) -or (Get-Item -LiteralPath $logPath -ErrorAction Stop).Length -eq 0) {
+                $diagnostics = 'empty log'
+              } else {
+                $pattern = '\b(?:' + ($allowed -join '|') + ')\b'
+                $diagnostics = Select-String -LiteralPath $logPath -Pattern $pattern -CaseSensitive -AllMatches -ErrorAction Stop |
+                  ForEach-Object { $_.Matches.Value } | Sort-Object -Unique
+                if (!$diagnostics) { $diagnostics = 'no allowlisted diagnostic' }
+              }
+            } catch {
+              $diagnostics = 'log unavailable'
+            }
+            Write-Output "$producer $launcher startup diagnostics: $($diagnostics -join ', ')"
+          }
           $captures = [ordered]@{
             'ollama-oracle' = $env:RISUNEST_OLLAMA_PREPARATION_ORACLE
             'ollama-owner-response-oracle' = $env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE
@@ -177,18 +201,22 @@ jobs:
             $capture = $captures[$producer]
             $reportPath = Join-Path $oracleDir "$producer.results.json"
             $vitestArgs = @('run', '--project', 'harness', "benchmarks/generation-send/${producer}.test.ts", '--reporter=json')
-            pnpm exec vitest @vitestArgs "--outputFile=$reportPath" *> (Join-Path $oracleDir "$producer.log")
+            $logPath = Join-Path $oracleDir "$producer.log"
+            pnpm exec vitest @vitestArgs "--outputFile=$reportPath" *> $logPath
             $code = $LASTEXITCODE
             $report = Read-CaptureReport $reportPath
+            if ($null -eq $report) { Write-CaptureStartupDiagnostics $producer 'pnpm' $logPath }
             if ($code -ne 0 -and $null -eq $report) {
               Write-Output "$producer pnpm exit $code with no structured test report, retrying with Node"
               $vitestCli = './node_modules/vitest/vitest.mjs'
               if (!(Test-Path -LiteralPath $vitestCli -PathType Leaf)) { throw 'Expected the installed Vitest CLI' }
               if (Test-Path -LiteralPath $capture -PathType Leaf) { Remove-Item -LiteralPath $capture }
               $reportPath = Join-Path $oracleDir "$producer.retry.results.json"
-              node $vitestCli @vitestArgs "--outputFile=$reportPath" *> (Join-Path $oracleDir "$producer.retry.log")
+              $logPath = Join-Path $oracleDir "$producer.retry.log"
+              node $vitestCli @vitestArgs "--outputFile=$reportPath" *> $logPath
               $code = $LASTEXITCODE
               $report = Read-CaptureReport $reportPath
+              if ($null -eq $report) { Write-CaptureStartupDiagnostics $producer 'Node' $logPath }
             }
             if ($null -eq $report) { throw "$producer exit $code with no structured test report" }
             if ($code -ne 0 -or $report.success -isnot [bool] -or !$report.success -or
@@ -205,7 +233,10 @@ jobs:
           "RISUNEST_OLLAMA_PREPARATION_ORACLE=$env:RISUNEST_OLLAMA_PREPARATION_ORACLE" >> $env:GITHUB_ENV
           "RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE=$env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE" >> $env:GITHUB_ENV
       - name: Run the app library and exact Ollama comparators
+        if: ${{ !cancelled() && (steps.ollama_capture.outcome == 'success' || steps.ollama_capture.outcome == 'failure') }}
         working-directory: source/src-tauri
+        env:
+          OLLAMA_CAPTURE_OUTCOME: ${{ steps.ollama_capture.outcome }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $testTemp = Join-Path $env:RUNNER_TEMP 'app-tests'
@@ -230,6 +261,11 @@ jobs:
           } elseif (!($results -cmatch '^test result: ok\. [1-9][0-9]* passed; 0 failed;')) {
             Write-Output 'Expected a nonempty passing app library suite'
             $failed = $true
+          }
+          if ($env:OLLAMA_CAPTURE_OUTCOME -cne 'success') {
+            Write-Output 'Skipped three exact Ollama comparators because validated captures are unavailable'
+            if ($failed) { exit 1 }
+            exit 0
           }
           foreach ($test in @(
             'persistent_store::generation::preparation_tests::matches_real_typescript_ollama_oracle'
