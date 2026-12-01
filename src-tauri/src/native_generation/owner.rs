@@ -1,6 +1,7 @@
 use super::{
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
+    openai_transport::{self, OpenAiConfig},
     operation::{Checkpoint, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Refusal},
     prepare::PreparedOllamaTurn,
@@ -358,12 +359,27 @@ fn flush_preparing(store: &mut PersistentStore, scope: &str, ticket: &Ticket, id
     Ok(preparing)
 }
 
+enum ReadyConfig {
+    Ollama(ReadyOllamaConfig),
+    #[cfg_attr(not(test), allow(dead_code))]
+    OpenAiCompatible(Box<OpenAiConfig>, Vec<ir::chat::PromptMessage>),
+}
+
+impl ReadyConfig {
+    fn label(&self) -> String {
+        match self {
+            Self::Ollama(config) => format!("Ollama Local {}", config.model_label()),
+            Self::OpenAiCompatible(config, _) => config.model_label(),
+        }
+    }
+}
+
 pub(crate) struct ReadyOllama {
     variables: super::preparation_effects::PreparedVariablePlan,
     owner: Owner,
     lifecycle: Lifecycle,
     prepared: PreparedOllamaTurn,
-    config: ReadyOllamaConfig,
+    config: ReadyConfig,
     status: Status,
     response: owner_response::Response,
     preparation_retention: Option<super::preparation_owner::PreparationRetention>,
@@ -378,7 +394,7 @@ impl std::fmt::Debug for ReadyOllama {
 impl ReadyOllama {
     pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyOllamaConfig, status: Status,
         snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
-        Self { variables, owner, lifecycle, prepared, config, status, response: owner_response::Response::new(snapshot), preparation_retention: None }
+        Self { variables, owner, lifecycle, prepared, config: ReadyConfig::Ollama(config), status, response: owner_response::Response::new(snapshot), preparation_retention: None }
     }
     #[cfg(test)]
     pub(super) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }
@@ -391,7 +407,17 @@ impl ReadyOllama {
     pub(super) fn preparation_budget(&self) -> Option<Budget> { self.preparation_retention.as_ref().map(|retention| retention.budget()) }
     pub(crate) fn ticket(&self) -> &Ticket { &self.owner.ticket }
     pub(crate) fn status(&self) -> &Status { &self.status }
-    pub(crate) fn config(&self) -> &ReadyOllamaConfig { &self.config }
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &ReadyOllamaConfig {
+        match &self.config {
+            ReadyConfig::Ollama(config) => config,
+            ReadyConfig::OpenAiCompatible(..) => panic!("expected Ollama configuration"),
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn set_openai_config(&mut self, config: OpenAiConfig, messages: Vec<ir::chat::PromptMessage>) {
+        self.config = ReadyConfig::OpenAiCompatible(Box::new(config), messages);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -399,6 +425,7 @@ pub(crate) struct Diagnostic {
     pub(crate) failure: FailureDescriptor,
     // Bounded diagnostic text as UTF-16 units; response bodies are never retained here.
     pub(crate) message: Option<Vec<u16>>,
+    pub(crate) prefix: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -446,6 +473,11 @@ fn units(text: &Text) -> Vec<u16> { text.units().take(MAX_DIAGNOSTIC_UNITS).coll
 fn transport_failure(failure: &Failure) -> Diagnostic {
     let classified = |category: &str, detail: Option<&str>, stage: Option<Stage>| FailureDescriptor {
         category: category.into(), detail: detail.and_then(token), stage: stage.map(|stage| stage_token(stage).into()), http_status: None };
+    if let Failure::Provider { category, stage, detail, status, message, prefix } = failure {
+        let mut failure = classified(category, *detail, Some(*stage));
+        failure.http_status = status.filter(|code| (100..=599).contains(code));
+        return Diagnostic { failure, message: message.clone(), prefix: *prefix };
+    }
     let (failure, message) = match failure {
         Failure::Limit(kind) => (classified("limit", Some(*kind), None), None),
         Failure::Allocation => (classified("limit", Some("allocation"), None), None),
@@ -458,6 +490,7 @@ fn transport_failure(failure: &Failure) -> Diagnostic {
             classified("decode", Some(decode_detail(error)), Some(Stage::Body)),
             Some(format!("Response decoding failed ({})", decode_detail(error)).encode_utf16().take(MAX_DIAGNOSTIC_UNITS).collect()),
         ),
+        Failure::Provider { .. } => unreachable!(),
         Failure::Network { stage } => (classified("network", None, Some(*stage)), None),
         Failure::Type { stage, operation } => (classified("type", Some(*operation), Some(*stage)), None),
         Failure::Sdk { stage, message } => (classified("sdk", None, Some(*stage)), Some(units(message))),
@@ -473,7 +506,7 @@ fn transport_failure(failure: &Failure) -> Diagnostic {
         Failure::Userinfo => (classified("type", Some("userinfo"), Some(Stage::Request)), None),
         Failure::Cancelled | Failure::ConsumerCancelled => (classified("consumer", Some("cancelled"), None), None),
     };
-    Diagnostic { failure, message }
+    Diagnostic { failure, message, prefix: None }
 }
 
 enum Offered { Committed(OutputReceipt), Uncommitted { closed: bool }, Unresolved }
@@ -638,7 +671,7 @@ async fn settle_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Life
     result
 }
 
-fn preflight(limits: &OwnerLimits, config: &ReadyOllamaConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
+fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
     let limit = |detail| descriptor("limit", Some(detail), Some("preflight"));
     let transport = &limits.transport;
     if transport.decode.validate().is_err() { return Err(limit("invalid-decode-limits")); }
@@ -647,17 +680,17 @@ fn preflight(limits: &OwnerLimits, config: &ReadyOllamaConfig, cancel: &Cancella
         || transport.max_output_bytes > MAX_OUTPUT_BYTES {
         return Err(limit("invalid-transport-limits"));
     }
-    if config.host.len() > transport.max_url_bytes { return Err(limit("url-bytes")); }
-    if config.user_agent.len() > transport.max_user_agent_bytes { return Err(limit("user-agent-bytes")); }
-    // The transport's own URL rules, so an invalid host or userinfo is refused before any dispatch is claimed.
-    // Its scratch budget has its own flag: a cancel already recorded settles as a cancellation, not this check.
-    let scratch = Budget::new(limits.compat, Arc::new(AtomicBool::new(false))).map_err(|_| limit("invalid-compat-limits"))?;
-    if let Err(error) = transport::endpoint(&config.host, *transport, &scratch) {
-        let mut failure = transport_failure(&error).failure;
-        failure.stage = Some("preflight".into());
-        return Err(failure);
+    if let ReadyConfig::Ollama(config) = config {
+        if config.host.len() > transport.max_url_bytes { return Err(limit("url-bytes")); }
+        if config.user_agent.len() > transport.max_user_agent_bytes { return Err(limit("user-agent-bytes")); }
+        // Check the Ollama URL before a claim. Cancellation is decided by the lifecycle.
+        let scratch = Budget::new(limits.compat, Arc::new(AtomicBool::new(false))).map_err(|_| limit("invalid-compat-limits"))?;
+        if let Err(error) = transport::endpoint(&config.host, *transport, &scratch) {
+            let mut failure = transport_failure(&error).failure;
+            failure.stage = Some("preflight".into());
+            return Err(failure);
+        }
     }
-    drop(scratch);
     let context = TransportContext::new(limits.compat, cancel.clone()).map_err(|_| limit("invalid-compat-limits"))?;
     let budget = Budget::new(limits.response, cancel.flag()).map_err(|_| limit("invalid-response-limits"))?;
     Ok((context, budget))
@@ -675,7 +708,7 @@ pub(crate) async fn execute_ready_ollama(ready: ReadyOllama, access: Arc<dyn Own
 struct PreparedData {
     variables: super::preparation_effects::PreparedVariablePlan,
     prepared: PreparedOllamaTurn,
-    config: ReadyOllamaConfig,
+    config: ReadyConfig,
     response: owner_response::Response,
     retention: Option<super::preparation_owner::PreparationRetention>,
 }
@@ -721,7 +754,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         Ok(_) => {}
         Err(_) => {
             let failure = descriptor("interrupted", Some("variables"), Some("preparation"));
-            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None });
+            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
             return execution;
         }
@@ -739,7 +772,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let (context, budget) = match checked {
         Ok(value) => value,
         Err(failure) => {
-            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None });
+            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
             return execution;
         }
@@ -761,7 +794,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         // No HTTP follows a failed or unacknowledged claim.
         Err(_) => {
             let failure = descriptor("interrupted", Some("dispatch-claim"), Some("dispatch"));
-            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None });
+            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
             return execution;
         }
@@ -771,16 +804,22 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let _preparation_retention = data.retention.take();
     let PreparedData { variables, prepared, config, response, .. } = data;
     drop(variables);
-    let info = OutputInfo { model: format!("Ollama Local {}", config.model_label()), input_tokens: prepared.input_tokens.clone(),
+    let info = OutputInfo { model: config.label(), input_tokens: prepared.input_tokens.clone(),
         output_tokens: prepared.output_tokens.clone(), max_context: prepared.max_context.clone(), stage3: 0, stage4_started: None };
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget, response,
         max_output_bytes: limits.transport.max_output_bytes, state: OfferState::Idle, refusal: None, info, dispatched };
-    #[cfg(not(all(test, target_os = "windows")))]
-    let outcome = Box::pin(transport::generate(&prepared, &config.captured(), limits.transport, &context, &mut sink)).await;
-    #[cfg(all(test, target_os = "windows"))]
-    let outcome = {
-        let mut observed = crate::ollama_ui_verification::adapters::ObservedSink::new(&mut sink);
-        Box::pin(transport::generate(&prepared, &config.captured(), limits.transport, &context, &mut observed)).await
+    let outcome = match config {
+        ReadyConfig::Ollama(config) => {
+            #[cfg(all(test, target_os = "windows"))]
+            let mut observed = crate::ollama_ui_verification::adapters::ObservedSink::new(&mut sink);
+            #[cfg(all(test, target_os = "windows"))]
+            let sink = &mut observed;
+            #[cfg(not(all(test, target_os = "windows")))]
+            let sink = &mut sink;
+            Box::pin(transport::generate(&prepared, &config.captured(), limits.transport, &context, sink)).await
+        }
+        ReadyConfig::OpenAiCompatible(config, messages) =>
+            Box::pin(openai_transport::generate(messages, &config, limits.transport, &context, &mut sink)).await,
     };
     drop(context);
     drop(prepared);
@@ -795,14 +834,14 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     };
     let transport_failed = |settlement: &Settlement| match settlement {
         Settlement::Failed(failure) => transport_failure(failure),
-        _ => Diagnostic { failure: descriptor("consumer", Some("output-missing"), Some("offer")), message: None },
+        _ => Diagnostic { failure: descriptor("consumer", Some("output-missing"), Some("offer")), message: None, prefix: None },
     };
     let decision = match std::mem::replace(&mut sink.state, OfferState::Idle) {
         OfferState::Committed { sequence, output_hash, receipt, failure } => {
             execution.output = Some(receipt);
             match failure {
                 // Policy A: the fallback row is retained and the operation still fails.
-                Some(failure) => fail(Diagnostic { failure, message: None }),
+                Some(failure) => fail(Diagnostic { failure, message: None, prefix: None }),
                 None if interrupted => cancelled,
                 None => match &outcome.settlement {
                     Settlement::Normal | Settlement::Failed(Failure::DeliveryUnknown) => TerminalDecision::Normal { sequence, output_hash },
@@ -824,7 +863,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
         OfferState::Idle | OfferState::Uncommitted | OfferState::Pending(_) => match sink.refusal.take() {
             _ if interrupted => cancelled,
-            Some(failure) => fail(Diagnostic { failure, message: None }),
+            Some(failure) => fail(Diagnostic { failure, message: None, prefix: None }),
             None => fail(transport_failed(&outcome.settlement)),
         },
     };

@@ -66,6 +66,7 @@ fn failure(failure: Failure, aborted: Text, budget: &Budget) -> Result<HostReply
         Failure::Limit(kind) => return Err(StageError::Limit(Cow::Borrowed(kind))),
         Failure::Allocation => return Err(Error::Allocation.into()),
         Failure::Network { .. } => Text::from_str("Failed to fetch", budget)?,
+        Failure::Provider { .. } => return Err(StageError::Invalid(Cow::Borrowed("memory-provider"))),
         Failure::Type { operation, .. } => Text::from_str(&format!("Invalid Ollama response ({operation})"), budget)?,
         Failure::Decode(_) => Text::from_str("Response decoding failed", budget)?,
         Failure::InvalidHost => Text::from_str("Invalid URL", budget)?,

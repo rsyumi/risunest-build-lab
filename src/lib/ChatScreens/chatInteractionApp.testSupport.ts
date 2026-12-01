@@ -8,6 +8,7 @@ export const interactionConversationId = 'synthetic-interaction-chat'
 export async function bootChatInteractionApp(options: {
     realChat?: boolean
     messageCount?: number
+    hypaV3?: boolean
     extraCharacters?: readonly { characterId: string; conversationId: string }[]
 } = {}) {
     vi.resetModules()
@@ -42,6 +43,7 @@ export async function bootChatInteractionApp(options: {
         type: 'character', chaId: interactionCharacterId, name: 'Synthetic interaction owner', image: '',
         firstMessage: '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
         emotionImages: [], additionalAssets: [], globalLore: [], customscript: [], triggerscript: [],
+        ...(options.hypaV3 ? { supaMemory: true } : {}),
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],
         chats: [{ id: interactionConversationId, name: 'Synthetic selected chat', folderId: 'folder-a',
             note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages }],
@@ -54,6 +56,7 @@ export async function bootChatInteractionApp(options: {
     await raw.open()
     const prepared = await preparation.prepareDatabaseForBootstrap({
         characters: seededCharacters, characterOrder: seededCharacters.map(value => value.chaId), streamingDisplayOptimizationMode: 'balanced',
+        ...(options.hypaV3 ? { hypaV3: true } : {}),
     } as unknown as Database)
     await raw.replaceFromDatabase(prepared.database, 0)
     const runtime = runtimeModule.getPersistentDataRuntime()

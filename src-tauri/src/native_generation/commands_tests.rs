@@ -258,9 +258,20 @@ async fn succ_executes_once_and_reports_the_committed_reply_in_the_frozen_shapes
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reservation_refusal_names_the_unsupported_setting() {
-    let harness = setup("http://127.0.0.1:9", json!({ "useStreaming": true }), None);
-    let reservation = harness.reservation().await;
-    assert_eq!(serde_json::to_value(&reservation).unwrap(), json!({ "unsupported": "useStreaming" }));
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let over_limit = json!(vec![json!({ "role": "user", "data": "Synthetic history." }); 4097]);
+    for (root, messages, name) in [
+        (json!({ "useStreaming": true }), None, "useStreaming"),
+        (json!({}), Some(over_limit), "historyReadLimit"),
+    ] {
+        let harness = setup(&server.origin, root, messages);
+        let revision = harness.revision();
+        let reservation = harness.reservation().await;
+        assert_eq!(serde_json::to_value(&reservation).unwrap(), json!({ "unsupported": name }));
+        assert_eq!(harness.revision(), revision);
+        assert!(with_store(harness.state(), |store| store.generation_active()).unwrap().is_empty());
+        assert_eq!(server.requests(), 0);
+    }
 }
 
 // Local time reads the zone captured at reservation and carried through the journal. Case mapping uses Rust tables.

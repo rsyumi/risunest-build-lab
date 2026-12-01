@@ -37,7 +37,7 @@ pub(crate) struct TransportLimits {
     pub max_output_value_units: usize,
 }
 impl TransportLimits {
-    fn validate(&self) -> Result<(), Failure> {
+    pub(super) fn validate(&self) -> Result<(), Failure> {
         self.decode.validate()?;
         if self.max_request_bytes == 0 || self.max_url_bytes == 0 || self.max_user_agent_bytes == 0
             || self.max_buffered_bytes == 0 || self.max_line_bytes == 0 || self.max_output_bytes == 0 || self.max_output_value_units == 0
@@ -55,6 +55,14 @@ pub(crate) enum Failure {
     Compat { stage: Stage, error: CompatError },
     Decode(DecodeError),
     Network { stage: Stage },
+    Provider {
+        category: &'static str,
+        stage: Stage,
+        detail: Option<&'static str>,
+        status: Option<u16>,
+        message: Option<Vec<u16>>,
+        prefix: Option<&'static str>,
+    },
     Type { stage: Stage, operation: &'static str },
     Sdk { stage: Stage, message: Text },
     Http { status_code: u16, error: Value, message: Text, body_failure: Option<BodyFailure> },
@@ -71,7 +79,7 @@ impl From<DecodeError> for Failure {
         match value { DecodeError::Cancelled => Self::Cancelled, DecodeError::Limit(kind) => Self::Limit(kind), other => Self::Decode(other) }
     }
 }
-fn at(stage: Stage, error: CompatError) -> Failure {
+pub(super) fn at(stage: Stage, error: CompatError) -> Failure {
     match error { CompatError::Cancelled => Failure::Cancelled, CompatError::Limit(kind) => Failure::Limit(kind),
         CompatError::Allocation => Failure::Allocation, other => Failure::Compat { stage, error: other } }
 }
@@ -128,12 +136,26 @@ fn output_value_units(value: &Value, maximum: usize, budget: &Budget) -> Result<
     visit(value, 0, &mut total, maximum, budget)?;
     Ok(total)
 }
-struct Delivery<'a> {
+pub(super) struct Delivery<'a> {
     sink: &'a mut dyn OutputSink, cancel: &'a Cancellation, budget: &'a Budget,
     last: Option<Arc<Snapshot>>, in_flight: Option<Arc<Snapshot>>, next: u64,
 }
-impl Delivery<'_> {
-    async fn publish(&mut self, value: Value, limits: TransportLimits) -> Result<(), Failure> {
+impl<'a> Delivery<'a> {
+    pub(super) fn new(context: &'a TransportContext, sink: &'a mut dyn OutputSink) -> Self {
+        Self { sink, cancel: &context.cancel, budget: &context.budget, last: None, in_flight: None, next: 1 }
+    }
+
+    pub(super) fn settle(self, result: Result<(), Failure>) -> Outcome {
+        let settlement = match result {
+            Ok(()) => Settlement::Normal,
+            Err(Failure::Cancelled) => Settlement::Cancelled(self.cancel.origin()),
+            Err(Failure::ConsumerCancelled) => Settlement::ConsumerCancelled,
+            Err(failure) => Settlement::Failed(failure),
+        };
+        Outcome { settlement, last_accepted: self.last, in_flight: self.in_flight }
+    }
+
+    pub(super) async fn publish(&mut self, value: Value, limits: TransportLimits) -> Result<(), Failure> {
         self.budget.check().map_err(|error| at(Stage::Credit, error))?;
         output_value_units(&value, limits.max_output_value_units, self.budget)?;
         if let Value::Text(value) = &value {
@@ -302,17 +324,20 @@ impl ChunkSource for HttpSource {
         Ok(Some(result))
     }
 }
-fn pipeline(response: Response, limits: TransportLimits, budget: &Budget) -> Result<Pipeline, Failure> {
-    let chain = decode::encoding_chain(response.headers(), limits.decode, budget)?;
+pub(super) fn http_source(response: Response, maximum: u64, budget: &Budget) -> Result<Box<dyn ChunkSource>, Failure> {
     struct ChargedSource { source: HttpSource, _charge: Charge }
     let source_charge = budget.reserve_owned(size_of::<ChargedSource>()).map_err(|error| at(Stage::Headers, error))?;
     #[async_trait]
     impl ChunkSource for ChargedSource {
         async fn pull(&mut self, maximum: usize, cancel: &Cancellation, budget: &Budget) -> Result<Option<Chunk>, DecodeError> { self.source.pull(maximum, cancel, budget).await }
     }
-    Ok(Pipeline::new(Box::new(ChargedSource { source: HttpSource { response, pending: None, received: 0, maximum: limits.decode.max_encoded_bytes }, _charge: source_charge }), chain, limits.decode, budget.clone())?)
+    Ok(Box::new(ChargedSource { source: HttpSource { response, pending: None, received: 0, maximum }, _charge: source_charge }))
 }
-async fn read_text(mut pipeline: Pipeline, maximum: usize, cancel: &Cancellation, budget: &Budget) -> Result<Text, Failure> {
+fn pipeline(response: Response, limits: TransportLimits, budget: &Budget) -> Result<Pipeline, Failure> {
+    let chain = decode::encoding_chain(response.headers(), limits.decode, budget)?;
+    Ok(Pipeline::new(http_source(response, limits.decode.max_encoded_bytes, budget)?, chain, limits.decode, budget.clone())?)
+}
+pub(super) async fn read_text(mut pipeline: Pipeline, maximum: usize, cancel: &Cancellation, budget: &Budget) -> Result<Text, Failure> {
     let mut decoder = Utf8Decoder::new();
     let mut output = text("", budget, Stage::Body)?;
     let mut length = 0usize;
@@ -643,7 +668,7 @@ async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_
     delivery.publish(value, limits).await
 }
 
-pub(crate) struct TransportContext { budget: Budget, cancel: Cancellation }
+pub(crate) struct TransportContext { pub(super) budget: Budget, pub(super) cancel: Cancellation }
 impl TransportContext {
     pub fn new(limits: ir::Limits, cancel: Cancellation) -> Result<Self, Failure> {
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| at(Stage::Request, error))?;
@@ -652,16 +677,9 @@ impl TransportContext {
 }
 pub(crate) async fn generate(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> Outcome {
-    let cancel = &context.cancel;
-    let mut delivery = Delivery { sink, cancel, budget: &context.budget, last: None, in_flight: None, next: 1 };
+    let mut delivery = Delivery::new(context, sink);
     let result = execute(prepared, config, limits, &mut delivery).await;
-    let settlement = match result {
-        Ok(()) => Settlement::Normal,
-        Err(Failure::Cancelled) => Settlement::Cancelled(cancel.origin()),
-        Err(Failure::ConsumerCancelled) => Settlement::ConsumerCancelled,
-        Err(failure) => Settlement::Failed(failure),
-    };
-    Outcome { settlement, last_accepted: delivery.last, in_flight: delivery.in_flight }
+    delivery.settle(result)
 }
 #[cfg(test)]
 mod tests {

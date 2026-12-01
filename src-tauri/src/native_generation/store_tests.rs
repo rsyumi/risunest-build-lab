@@ -1093,18 +1093,30 @@ fn preflight_checks_late_literals_and_selected_ids_before_reservation_or_effects
 
 #[test]
 fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving() {
-    for id in [None, Some(Value::Null)] {
+    for (id, preset_chain) in [(None, ""), (Some(Value::Null), ""), (None, "other")] {
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
-        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":[row]})));
+        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+            "messages": [row],
+            "root": { "presetChain": preset_chain },
+        })));
         let before = effects_conversation(&store);
         let mut expected = before["message"][0].clone();
         expected["chatId"] = json!("00000000-0000-4000-8000-000000000000");
         let bound = serde_json::to_vec(&expected).unwrap().len();
-        assert!(matches!(store.generation_reserve_ollama_limited(&intent, bound - 1), Err(GenerationError::Store(StoreError::Validation { message })) if message == "native-generation:history-limit"));
+        assert!(serde_json::to_vec(&before["message"][0]).unwrap().len() < bound - 1);
+        assert!(matches!(store.generation_reserve_ollama_limited(&intent, 1, bound - 1),
+            Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyReadLimit"));
         assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert_eq!(effects_conversation(&store), before);
-        let ticket = store.generation_reserve_ollama_limited(&intent, bound).unwrap();
+        let reservation = store.generation_reserve_ollama_limited(&intent, 1, bound);
+        if !preset_chain.is_empty() {
+            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "presetChain"));
+            assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+            continue;
+        }
+        let ticket = reservation.unwrap();
         assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }));
         let saved = effects_conversation(&store);
         assert_eq!(serde_json::to_vec(&saved["message"][0]).unwrap().len(), bound);
@@ -1568,18 +1580,34 @@ fn paused_callback_cannot_overwrite_edit_or_aba_edit() {
 
 #[test]
 fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_over() {
-    let (_directory, mut store) = fixture();
-    edit_message(&mut store, "é🦊\n\"");
-    let messages = conversation(&store)["message"].as_array().unwrap().clone();
+    let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+        "messages": [
+            {"role":"user","chatId":"row-a","data":"é🦊\n\""},
+            {"role":"char","chatId":"row-b","data":"A synthetic reply."},
+        ],
+    })));
+    let before = effects_conversation(&store);
+    let messages = before["message"].as_array().unwrap();
     let count = messages.len() as i64;
     let bytes = messages.iter().map(|message| serde_json::to_vec(message).unwrap().len()).sum::<usize>();
-    let request = target(&store);
-    assert_error(store.generation_snapshot_limited(&request, true, count - 1, bytes), "history-limit");
-    assert_error(store.generation_snapshot_limited(&request, true, count, bytes - 1), "history-limit");
-    for (max_messages, max_bytes) in [(count, bytes), (count + 1, bytes), (count, bytes + 1)] {
-        let (history, _) = store.generation_snapshot_limited(&request, true, max_messages, max_bytes).unwrap();
-        assert_eq!(history.messages, messages);
+    for (max_messages, max_bytes) in [(count - 1, bytes), (count, bytes - 1)] {
+        assert_error(store.generation_snapshot_limited(&intent.target, true, max_messages, max_bytes), "history-limit");
+        let result = store.generation_reserve_ollama_limited(&intent, max_messages, max_bytes);
+        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name)))
+            if name == "historyReadLimit"), "{result:?}");
+        assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        assert_eq!(effects_conversation(&store), before);
     }
+    for (max_messages, max_bytes) in [(count, bytes), (count + 1, bytes), (count, bytes + 1)] {
+        let (history, _) = store.generation_snapshot_limited(&intent.target, true, max_messages, max_bytes).unwrap();
+        assert_eq!(&history.messages, messages);
+    }
+
+    let missing = OllamaIntent { effective_preset_id: "missing-preset".into(), ..intent.clone() };
+    let result = store.generation_reserve_ollama_limited(&missing, count, bytes);
+    assert!(matches!(result, Err(GenerationError::Store(StoreError::Validation { message })) if message == "native-generation:missing-preset"));
+    assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
 }
 
 #[test]
