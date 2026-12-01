@@ -153,30 +153,54 @@ jobs:
           New-Item -ItemType Directory -Path $oracleDir | Out-Null
           $env:RISUNEST_OLLAMA_PREPARATION_ORACLE = Join-Path $oracleDir 'preparation.json'
           $env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE = Join-Path $oracleDir 'owner-response.json'
-          foreach ($producer in @('ollama-oracle', 'ollama-owner-response-oracle')) {
-            $reportPath = Join-Path $oracleDir "$producer.results.json"
-            $logPath = Join-Path $oracleDir "$producer.log"
-            pnpm exec vitest run --project harness "benchmarks/generation-send/${producer}.test.ts" --reporter=json "--outputFile=$reportPath" *> $logPath
-            $code = $LASTEXITCODE
-            $report = $null
-            if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
-              try { $report = Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json }
-              catch { $report = $null }
+          function Read-CaptureReport($path) {
+            try {
+              $report = Get-Content -Raw -LiteralPath $path -ErrorAction Stop | ConvertFrom-Json -AsHashtable -NoEnumerate -ErrorAction Stop
+            } catch { return $null }
+            if ($report -isnot [System.Collections.IDictionary]) { return $null }
+            if ($report.success -is [bool]) { return $report }
+            foreach ($suite in $report.testResults) {
+              if ($suite -is [System.Collections.IDictionary] -and $suite.Count -gt 0) { return $report }
             }
-            if ($report) {
-              Write-Output "$producer exit $code, $([int]$report.numPassedTests) passed, $([int]$report.numFailedTests) failed"
-            } else {
-              Write-Output "$producer exit $code, test counts unavailable"
-            }
-            if ($code -ne 0) { exit $code }
-            if (!$report -or $report.numPassedTests -lt 1 -or $report.numFailedTests -ne 0) {
-              throw "Expected a nonempty passing capture producer: $producer"
+            foreach ($field in @(
+              'numTotalTests', 'numPassedTests', 'numFailedTests', 'numPendingTests', 'numTodoTests',
+              'numTotalTestSuites', 'numPassedTestSuites', 'numFailedTestSuites', 'numPendingTestSuites'
+            )) {
+              if ($report[$field] -is [long]) { return $report }
             }
           }
-          foreach ($capture in @($env:RISUNEST_OLLAMA_PREPARATION_ORACLE, $env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE)) {
-            if (!(Test-Path -LiteralPath $capture -PathType Leaf) -or (Get-Item -LiteralPath $capture).Length -eq 0) {
-              throw 'Expected both nonempty Ollama captures'
+          $captures = [ordered]@{
+            'ollama-oracle' = $env:RISUNEST_OLLAMA_PREPARATION_ORACLE
+            'ollama-owner-response-oracle' = $env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE
+          }
+          foreach ($producer in $captures.Keys) {
+            $capture = $captures[$producer]
+            $reportPath = Join-Path $oracleDir "$producer.results.json"
+            $vitestArgs = @('run', '--project', 'harness', "benchmarks/generation-send/${producer}.test.ts", '--reporter=json')
+            pnpm exec vitest @vitestArgs "--outputFile=$reportPath" *> (Join-Path $oracleDir "$producer.log")
+            $code = $LASTEXITCODE
+            $report = Read-CaptureReport $reportPath
+            if ($code -ne 0 -and $null -eq $report) {
+              Write-Output "$producer pnpm exit $code with no structured test report, retrying with Node"
+              $vitestCli = './node_modules/vitest/vitest.mjs'
+              if (!(Test-Path -LiteralPath $vitestCli -PathType Leaf)) { throw 'Expected the installed Vitest CLI' }
+              if (Test-Path -LiteralPath $capture -PathType Leaf) { Remove-Item -LiteralPath $capture }
+              $reportPath = Join-Path $oracleDir "$producer.retry.results.json"
+              node $vitestCli @vitestArgs "--outputFile=$reportPath" *> (Join-Path $oracleDir "$producer.retry.log")
+              $code = $LASTEXITCODE
+              $report = Read-CaptureReport $reportPath
             }
+            if ($null -eq $report) { throw "$producer exit $code with no structured test report" }
+            if ($code -ne 0 -or $report.success -isnot [bool] -or !$report.success -or
+                $report.numPassedTests -isnot [long] -or $report.numPassedTests -ne 1 -or
+                $report.numFailedTests -isnot [long] -or $report.numFailedTests -ne 0 -or
+                $report.numTotalTests -isnot [long] -or $report.numTotalTests -ne 1) {
+              throw "$producer exit $code, expected exactly one passing test"
+            }
+            if (!(Test-Path -LiteralPath $capture -PathType Leaf) -or (Get-Item -LiteralPath $capture).Length -eq 0) {
+              throw "$producer produced no nonempty capture"
+            }
+            Write-Output "$producer exit $code, 1 passed, 0 failed"
           }
           "RISUNEST_OLLAMA_PREPARATION_ORACLE=$env:RISUNEST_OLLAMA_PREPARATION_ORACLE" >> $env:GITHUB_ENV
           "RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE=$env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE" >> $env:GITHUB_ENV
