@@ -1,0 +1,65 @@
+name: Cloudflared probe
+run-name: Cloudflared probe ${{ inputs.source_sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full Sync snapshot commit SHA
+        type: string
+        required: true
+      runs:
+        description: Quick Tunnels per runner
+        type: string
+        default: '4'
+permissions:
+  contents: read
+concurrency:
+  group: cloudflared-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-11-arm, arch: aarch64 }
+          - { runner: windows-2022, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      SNAPSHOT_SHA: ${{ inputs.source_sha }}
+      RUNS: ${{ inputs.runs }}
+    steps:
+      - name: Validate dispatch
+        working-directory: ${{ github.workspace }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$SNAPSHOT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RUNS" =~ ^[1-8]$ ]]
+          git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify snapshot
+        run: |
+          test "$(git rev-parse HEAD)" = "$SNAPSHOT_SHA"
+          node ../control/scripts/verify-snapshot.mjs . sync
+      - name: Fetch pinned cloudflared
+        run: node scripts/release/vendor.mjs --target "windows-${{ matrix.arch }}" --output vendor
+      - name: Probe Quick Tunnel readiness and DNS
+        run: node ../control/scripts/cloudflared-probe.mjs --binary vendor/cloudflared.exe --runs "$RUNS"
