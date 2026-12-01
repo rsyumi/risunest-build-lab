@@ -255,7 +255,8 @@ pub enum HostRequest {
     /// `payload` is the string or prompt array the listener receives, and `Value::Undefined` for a trigger effect, which
     /// TS calls without data.
     Lua { trigger: LuaTrigger, mode: LuaMode, payload: Value, view: LuaView },
-    /// Called once per registered hook, in registration order.
+    /// The payload is the input to this hook call site. A driver can yield once and let the host run the
+    /// registered handlers in order.
     PluginHook { kind: PluginHookKind, payload: Value },
     /// The plugin provider's `tokenizerFunc`.
     PluginTokenizer { text: Text },

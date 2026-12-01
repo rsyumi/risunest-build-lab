@@ -619,11 +619,10 @@ impl Budget {
         self.remaining -= 1;
         #[cfg(test)]
         self.progress.fetch_add(1, Ordering::Relaxed);
-        if let Some(shared) = &self.shared {
+        if self.shared.is_some() {
             self.pending += 1;
             if self.pending == SHARED_CHUNK {
-                self.pending = 0;
-                shared.work(SHARED_CHUNK).map_err(shared_error)?;
+                self.settle()?;
             }
         }
         Ok(())
@@ -631,10 +630,15 @@ impl Budget {
     // Charges the ticks not yet passed to the stage budget.
     pub(crate) fn settle(&mut self) -> Result<(), String> {
         let pending = std::mem::take(&mut self.pending);
-        match &self.shared {
-            Some(shared) => shared.work(pending).map_err(shared_error),
-            None => Ok(()),
+        let Some(shared) = &self.shared else { return Ok(()) };
+        let charged = shared.work(pending);
+        // A failed bulk charge spends nothing. Charge the ticks already performed up to the shared limit.
+        if matches!(charged, Err(risunest_ir::Error::Limit("work"))) {
+            for _ in 0..pending {
+                shared.work(1).map_err(shared_error)?;
+            }
         }
+        charged.map_err(shared_error)
     }
 }
 #[derive(Clone, Debug)]

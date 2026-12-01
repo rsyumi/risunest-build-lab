@@ -157,19 +157,23 @@ impl Harness {
     fn lease(&self, revision: i64) -> Value {
         json!({ "token": with_store_mut(self.state(), |store| store.acquire_revision(revision)).unwrap().lease, "revision": revision })
     }
-    async fn reservation(&self) -> Reservation {
+    fn reserve_request(&self) -> Value {
         let (revision, library, authority) = with_store(self.state(), |store| Ok((store.revision()?, store.library_identity()?, store.lww_binding_authority()?))).unwrap();
         // The request crosses IPC as the J1 facade writes it.
-        let request = serde_json::from_value(json!({ "characterId": "character", "conversationId": "conversation", "expectedRevision": revision,
-            "libraryIdentity": library, "bindingAuthority": authority, "effectivePresetId": "preset-a" })).unwrap();
-        commands::reserve(self.handle(), request).await.unwrap()
+        json!({ "characterId": "character", "conversationId": "conversation", "expectedRevision": revision,
+            "libraryIdentity": library, "bindingAuthority": authority, "effectivePresetId": "preset-a", "intent": { "kind": "ordinary" } })
+    }
+    async fn reserve_request_value(&self, request: Value) -> StoreResult<Reservation> {
+        commands::reserve(self.handle(), serde_json::from_value(request).unwrap()).await
+    }
+    async fn reservation(&self) -> Reservation {
+        self.reserve_request_value(self.reserve_request()).await.unwrap()
     }
     // A reservation carrying the WebView's host capture as `captureNativeHost` writes it.
     async fn reservation_with_host(&self, host: Value) -> Reservation {
-        let (revision, library, authority) = with_store(self.state(), |store| Ok((store.revision()?, store.library_identity()?, store.lww_binding_authority()?))).unwrap();
-        let request = serde_json::from_value(json!({ "characterId": "character", "conversationId": "conversation", "expectedRevision": revision,
-            "libraryIdentity": library, "bindingAuthority": authority, "effectivePresetId": "preset-a", "host": host })).unwrap();
-        commands::reserve(self.handle(), request).await.unwrap()
+        let mut request = self.reserve_request();
+        request["host"] = host;
+        self.reserve_request_value(request).await.unwrap()
     }
     async fn reserve(&self) -> Ticket {
         match self.reservation().await { Reservation::Ticket { ticket } => ticket, other => panic!("not reserved: {other:?}") }
@@ -274,6 +278,43 @@ async fn reservation_refusal_names_the_unsupported_setting() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reservation_declines_missing_unknown_and_continue_intents_before_work() {
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let harness = setup(&server.origin, json!({}), None);
+    let ticket = harness.reserve().await;
+    let revision = harness.revision();
+    let journal = || with_store(harness.state(), |store| Ok(generation_journal(store))).unwrap();
+    let before = journal();
+    for (intent, name) in [
+        (None, "sendMode"),
+        (Some(json!({})), "sendMode"),
+        (Some(json!({ "kind": "future", "usedContinueTokens": "future format", "extra": true })), "sendMode"),
+        (Some(json!({ "kind": "continue" })), "sendMode.continue"),
+        (Some(json!({ "kind": "continue", "usedContinueTokens": 0 })), "sendMode.continue"),
+        (Some(json!({ "kind": "continue", "usedContinueTokens": 9_007_199_254_740_992u64 })), "sendMode.continue"),
+    ] {
+        let mut request = harness.reserve_request();
+        if let Some(intent) = intent { request["intent"] = intent; }
+        else { request.as_object_mut().unwrap().remove("intent"); }
+        if name == "sendMode" { request["expectedRevision"] = json!(revision + 100); }
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        assert_eq!(serde_json::to_value(reservation).unwrap(), json!({ "unsupported": name }));
+    }
+    for used in [json!(-1), json!(1.5), json!("3"), json!(9_007_199_254_740_993u64)] {
+        let mut request = harness.reserve_request();
+        request["intent"] = json!({ "kind": "continue", "usedContinueTokens": used });
+        request["expectedRevision"] = json!(revision + 100);
+        let result = harness.reserve_request_value(request).await;
+        assert!(matches!(result, Err(crate::persistent_store::StoreError::Validation { ref message })
+            if message == "native-generation:invalid:intent"), "{result:?}");
+    }
+    assert_eq!(journal(), before);
+    assert_eq!(harness.revision(), revision);
+    assert_eq!(harness.status(&ticket).await.phase, Phase::Reserved);
+    assert_eq!(server.requests(), 0);
+}
+
 // Local time reads the zone captured at reservation and carried through the journal. Case mapping uses Rust tables.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_reservation_host_capture_reaches_the_preparation() {
@@ -313,11 +354,17 @@ async fn a_ticket_native_no_longer_knows_is_reported_by_its_own_error_code() {
     let ticket = harness.reserve().await;
     let unknown: Ticket = serde_json::from_value(json!({ "epoch": ticket.epoch, "sequence": "999" })).unwrap();
     let expired: Ticket = serde_json::from_value(json!({ "epoch": "synthetic-previous-epoch", "sequence": "1" })).unwrap();
+    let consumer = uuid::Uuid::new_v4().to_string();
     for (ticket, code) in [(unknown, "unknown-ticket"), (expired, "expired-ticket")] {
         let error = commands::status(harness.handle(), ticket.clone(), None).await.unwrap_err();
-        assert_eq!(serde_json::to_value(&error).unwrap(), json!({ "code": "validation", "message": format!("native-generation:{code}") }));
+        let expected = json!({ "code": "validation", "message": format!("native-generation:{code}") });
+        assert_eq!(serde_json::to_value(&error).unwrap(), expected);
+        let exchange = commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), false, None, None, None).await.unwrap_err();
+        assert_eq!(serde_json::to_value(&exchange).unwrap(), expected);
         assert!(commands::execute(harness.handle(), ticket).await.is_err(), "{code}");
     }
+    let exchange = commands::host_exchange(harness.handle(), ticket, consumer, false, None, None, Some(60_000)).await.unwrap();
+    assert_eq!(serde_json::to_value(exchange).unwrap(), json!({ "state": "closed" }));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -695,6 +742,54 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_receipt() {
+    use super::{operation::{Checkpoint, Start}, preparation_effects::buffered_response_variables};
+    use crate::persistent_store::generation::{DispatchClaim, OutputInfo, TerminalDecision};
+    use risunest_ir::{stage::Effect, Text, Value as Ir};
+    use risunest_prompt::response::ResponseEffect;
+
+    let harness = setup("http://localhost", json!({}), None);
+    let ticket = harness.reserve().await;
+    let owner = with_store_mut(harness.state(), |store| {
+        let Start::Started { owner, .. } = store.generation_start_preparation(&ticket)? else { panic!("preparing owner") };
+        store.generation_ensure_history_ids(&owner).unwrap();
+        let lifecycle = uuid::Uuid::new_v4().to_string();
+        store.generation_mark_ready_owned(&owner, &lifecycle)?;
+        store.generation_send_variables(&owner, &lifecycle, &Default::default())?;
+        store.generation_send_memory(&owner, &lifecycle, None)?;
+        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle)?, DispatchClaim::Issued { .. }));
+        Ok(owner)
+    }).unwrap();
+    let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+    let variables = r#"["conversation","character","conversation","scriptstate"]"#;
+    let note = r#"["conversation","character","conversation","note"]"#;
+    assert_eq!(issued.at, "issued");
+    assert!(!issued.affected_unit_keys.iter().any(|key| key == variables || key == note));
+    let revision = with_store_mut(harness.state(), |store| {
+        let snapshot = store.generation_owned_preparation_snapshot(&owner)?.unwrap();
+        let budget = super::ollama_decode::tests::budget(&super::ollama_decode::Cancellation::new());
+        let plan = buffered_response_variables(&snapshot, vec![ResponseEffect::Conversation(Effect::ChatVariable {
+            name: Text::from_str("mood", &budget).unwrap(),
+            value: Ir::Text(Text::from_str("bright", &budget).unwrap()),
+        })]).unwrap();
+        let reply = Checkpoint { sequence: 1, text: "Synthetic stored reply.".into() };
+        let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+            max_context: 200.into(), stage3: 0, stage4_started: None };
+        store.generation_output_commit(&owner, &reply, &plan, &info)?;
+        store.generation_settle_owned(&owner, TerminalDecision::Normal { sequence: 1,
+            output_hash: risunest_sync_wire::hash(reply.text.as_bytes()) })?;
+        store.revision()
+    }).unwrap();
+    let terminal = commands::proof(harness.handle(), ticket, None).await.unwrap();
+    assert_eq!((terminal.at, terminal.revision), ("completed", revision));
+    assert!(terminal.affected_unit_keys.contains(&messages_key()));
+    assert!(terminal.affected_unit_keys.iter().any(|key| key == variables));
+    assert!(terminal.affected_unit_keys.iter().any(|key| key == note));
+    assert!(terminal.receipts.output.is_some());
+    assert_eq!(harness.conversation()["scriptstate"]["$mood"], "bright");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn status_after_observes_dispatch_between_two_renderer_calls() {
     let server = serve("200 OK", &reply(json!("After observation.")), true).await;
     let harness = setup(&server.origin, json!({}), None);
@@ -779,6 +874,10 @@ async fn active_listing_does_not_retarget_an_old_ticket_to_a_replacement_library
     server.requested(1).await;
     harness.issued(&ticket).await;
     let original = with_store(harness.state(), |store| store.generation_target(&ticket)).unwrap();
+    let port = commands::attach_test_host_port(&ticket);
+    let consumer = uuid::Uuid::new_v4();
+    let exchange = || commands::host_exchange(harness.handle(), ticket.clone(), consumer.to_string(), false, None, None, None);
+    assert_eq!(serde_json::to_value(exchange().await.unwrap()).unwrap(), json!({ "state": "idle" }));
     with_store_mut(harness.state(), |store| {
         let fixture = fixture();
         let mut character = fixture["character"].clone();
@@ -793,6 +892,9 @@ async fn active_listing_does_not_retarget_an_old_ticket_to_a_replacement_library
         assert_ne!(store.library_identity()?, original.library_identity);
         Ok(())
     }).unwrap();
+    assert_eq!(serde_json::to_value(exchange().await.unwrap()).unwrap(), json!({ "state": "closed" }));
+    let retired = port.exchange(consumer, false, None, None, Duration::ZERO).await.unwrap();
+    assert_eq!(serde_json::to_value(retired).unwrap(), json!({ "state": "closed" }));
     commands::forget_host(&ticket);
     assert!(harness.active().await.is_empty());
     assert_eq!(with_store(harness.state(), |store| store.generation_target(&ticket)).unwrap(), original);

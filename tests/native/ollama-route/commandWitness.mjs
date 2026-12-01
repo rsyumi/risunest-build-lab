@@ -27,6 +27,10 @@ export function installCommandWitness(internals) {
         }
         if (!observed.has(command)) return original(command, args, options)
         const event = { command, state: 'pending', result: null, invocationOrder: ++order, completionOrder: null }
+        if (command === 'native_generation_reserve_ollama') {
+            const kind = args?.request?.intent?.kind
+            event.intentKind = kind === 'ordinary' || kind === 'continue' ? kind : null
+        }
         events.push(event)
         try {
             const result = await original(command, args, options)

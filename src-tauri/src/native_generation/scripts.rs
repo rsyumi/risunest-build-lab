@@ -71,6 +71,7 @@ impl TextProcessor for SharedText {
 }
 
 pub(super) struct RouteScripts(Runner<SharedText>);
+pub(super) struct ResponseScripts(Runner<SharedText>);
 
 fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<Vec<(Text, Text)>>, StageError> {
     if matches!(character.get(b"type", budget)?, Some(Ir::Text(kind)) if kind.equals_ascii(b"simple")) {
@@ -99,6 +100,11 @@ impl RouteScripts {
         // reproduces a send whose every call misses it, which is what the oracles record: each send starts cold.
         config.result_cache = true;
         Ok(Self(Runner::new(config, text, ResultLimits::NORMAL)))
+    }
+
+    pub(super) fn for_response(mut self) -> (SharedText, ResponseScripts) {
+        self.0.config_mut().expect("response script runner has not started").preserve_unserved_output = true;
+        (self.0.processor().clone(), ResponseScripts(self.0))
     }
 
     pub(super) fn admit_output(&mut self, chat_index: i64, budget: &Budget,
@@ -154,14 +160,27 @@ impl ScriptRunner for RouteScripts {
     fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<ScriptOutput>, StageError> { Err(StageError::Invalid(Cow::Borrowed("resume"))) }
 }
 
-impl OutputScripts for RouteScripts {
+impl ScriptRunner for ResponseScripts {
+    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        self.0.run(request, budget)
+    }
+
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        self.0.resume(reply, budget)
+    }
+}
+
+impl OutputScripts for ResponseScripts {
     fn set_message_count(&mut self, count: usize) -> bool { self.0.set_message_count(Some(count)) }
     fn take_emotions(&mut self, budget: &Budget) -> Result<Vec<Emotion>, StageError> {
         self.0.report().emotions.iter().map(|event| Ok(Emotion {
             name: event.name.copy(budget)?, image: event.image.as_ref().map(|image| image.copy(budget)).transpose()?,
         })).collect()
     }
-    fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> { self.0.processor().apply(effect, budget) }
+    fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> {
+        // The response's current-chat pass and its scripts share one CBS snapshot. The pass already applied the edit.
+        Ok(())
+    }
 }
 
 #[cfg(test)]

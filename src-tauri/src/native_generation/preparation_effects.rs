@@ -61,7 +61,9 @@ impl PreparedVariablePlan {
 fn string(text: &Text) -> Option<String> { String::from_utf16(&text.units().collect::<Vec<_>>()).ok() }
 
 // Text as TS's next native save writes it: each isolated surrogate becomes one U+FFFD (`prepareNativePersistenceValue`).
-pub(super) fn saved_text(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }
+pub(super) fn saved_text(text: &Text) -> String {
+    text.as_unicode().map(str::to_owned).unwrap_or_else(|| String::from_utf16_lossy(&text.units().collect::<Vec<_>>()))
+}
 
 // The JSON TS holds for a chat variable after its next save and reload, as `JSON.stringify` writes it: -0 is 0, a
 // non-finite number is null, an `undefined` member is left out of an object and is null in an array, and text and keys
@@ -241,6 +243,40 @@ fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) ->
         }
     }
     (plan, result)
+}
+
+pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effects: Vec<risunest_prompt::response::ResponseEffect>)
+    -> Result<PreparedVariablePlan, PreparationError>
+{
+    use risunest_prompt::response::ResponseEffect;
+    let mut variables = Vec::new();
+    let mut edited = None;
+    let stored = &snapshot.history.messages;
+    for effect in effects {
+        match effect {
+            ResponseEffect::Conversation(effect @ Effect::ChatVariable { .. }) => variables.push(effect),
+            ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index, data: Ir::Text(data) })) => {
+                // The reply is taken from the stage's final row. The earlier stored rows keep their existing fields.
+                if index == stored.len() as f64 { continue; }
+                let index = at_index(index, stored.len()).ok_or_else(|| PreparationError::Invalid("effect.message".into()))?;
+                let rows = edited.get_or_insert_with(|| stored.clone());
+                let row = rows[index].as_object_mut().ok_or_else(|| PreparationError::Invalid("effect.message".into()))?;
+                row.insert("data".into(), Value::String(saved_text(&data)));
+            }
+            ResponseEffect::AppendMessage(_) | ResponseEffect::SetMessage { .. } | ResponseEffect::Emotion(_) => {}
+            ResponseEffect::Conversation(_) => return Err(PreparationError::Invalid("effect".into())),
+        }
+    }
+    let (mut plan, result) = converted(snapshot, &variables, true);
+    result?;
+    if let Some(rows) = edited {
+        let start = stored.iter().zip(&rows).take_while(|(previous, current)| previous == current).count();
+        if start < stored.len() {
+            plan.messages = Some(PreparedMessages { base_count: stored.len(), start,
+                delete_count: stored.len() - start, rows: rows.into_iter().skip(start).collect() });
+        }
+    }
+    Ok(plan)
 }
 
 /// Admission's dry run of the same conversion: an effect this route cannot store declines as `effect`, so TS runs the

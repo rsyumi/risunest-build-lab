@@ -1,13 +1,13 @@
 //! Replays the response oracle (`benchmarks/rust-core-oracles/response.oracle.test.ts`): what `applyGenerationResponse`
 //! received and left in the conversation, with the plugin hook tapes it called, through the Rust stage over the real
-//! regex runner. Each case runs twice: with the owner draining effects at every host request and without.
+//! regex runner. Each pass policy runs with the owner draining effects at every host request and without.
 
 mod response_support;
 
 use response_support::*;
 use risunest_ir::stage::{HostReply, HostRequest, StageError};
-use risunest_ir::{Budget, Value};
-use risunest_prompt::response::{ResponseOutcome, ResponseStage};
+use risunest_ir::{Budget, Text, Value};
+use risunest_prompt::response::{risu_escape, PassPolicy, Reply, ResponseOutcome, ResponseStage};
 use sha2::{Digest, Sha256};
 
 const APPLICATION_CASES: &[u8] = include_bytes!("../../../../tests/fixtures/rust-core/response/application.cases.json");
@@ -40,19 +40,27 @@ fn tape_reply(hook: &Value, budget: &Budget) -> HostReply {
     panic!("unknown hook reply")
 }
 
-fn replay(id: &str, recorded: &Value, decline: Option<&str>, drain: bool, tally: &mut Tally) {
+fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, decline: Option<&str>, pass: PassPolicy,
+    drain: bool, tally: &mut Tally) {
     let budget = budget();
     let mode = if drain { "drained" } else { "undrained" };
     let mut mismatches = Vec::new();
-    let mut differ = |what: &str, detail: String| mismatches.push(format!("{id} ({mode}): {what}: {detail}"));
+    let mut differ = |what: &str, detail: String| mismatches.push(format!("{id} ({pass:?}, {mode}): {what}: {detail}"));
     let Some(entry) = field(recorded, "entry", &budget).filter(|entry| !matches!(entry, Value::Null)) else {
         differ("entry", "TS never applied a response".into());
         tally.mismatches.extend(mismatches);
         return;
     };
     let mut inputs = inputs(entry, &budget);
+    if let Some(raw) = raw_escape_input {
+        let Reply::Success(recorded) = &inputs.input.reply else { panic!("{id}: escape witness needs a buffered success") };
+        let escaped = risu_escape(raw, &budget).unwrap();
+        if !escaped.equals(recorded) { differ("escaped provider text", format!("{:?} != {:?}", string(&escaped), string(recorded))); }
+        inputs.input.reply = Reply::Success(escaped);
+    }
     let conversation = copy(&inputs.input.conversation, &budget);
-    let stages = stages(&mut inputs, None, &budget);
+    let mut stages = stages(&mut inputs, None, &budget);
+    stages.pass = pass;
     let mut stage = ResponseStage::new(inputs.input, stages);
     let hooks = values(field(recorded, "hooks", &budget).unwrap());
     let mut unexpected = Vec::new();
@@ -97,6 +105,7 @@ fn replay(id: &str, recorded: &Value, decline: Option<&str>, drain: bool, tally:
         }
         (None, Some(Value::Null), Ok(ResponseOutcome::Stale { .. })) => tally.stale += 1,
         (None, Some(application), Ok(ResponseOutcome::Applied(applied))) if !matches!(application, Value::Null) => {
+            if !applied.deferred.as_slice().is_empty() { differ("deferred", format!("{:?}", applied.deferred.as_slice())); }
             let result = match field(application, "result", &budget) { Some(Value::Text(result)) => string(result), _ => panic!("result") };
             if string(&applied.result) != result { differ("result", format!("{:?} != {result:?}", string(&applied.result))); }
             let flag = |key: &str| matches!(field(application, key, &budget), Some(Value::Bool(true)));
@@ -144,13 +153,26 @@ fn replays_the_typescript_application_oracle() {
         assert_eq!(Some(id.clone()), field(definition, "id", &budget).map(|id| match id { Value::Text(id) => string(id), _ => panic!() }));
         let decline = field(definition, "decline", &budget).map(|name| match name { Value::Text(name) => string(name), _ => panic!() });
         let result = field(recorded, "result", &budget).unwrap();
-        for drain in [false, true] { replay(&id, result, decline.as_deref(), drain, &mut tally); }
+        let escape = field(definition, "character", &budget).and_then(|character| field(character, "escapeOutput", &budget))
+            .is_some_and(Value::truthy);
+        let raw_escape_input = if escape {
+            // Plain Ollama content arrives unchanged at the request escape seam.
+            let reply = field(definition, "reply", &budget).unwrap();
+            assert!(field(reply, "thinking", &budget).is_none(), "{id}: escape witness needs plain content");
+            let Some(Value::Text(raw)) = field(reply, "content", &budget) else { panic!("{id}: escape witness needs text content") };
+            Some(raw)
+        } else {
+            None
+        };
+        for pass in [PassPolicy::Strict, PassPolicy::Defer] {
+            for drain in [false, true] { replay(&id, result, raw_escape_input, decline.as_deref(), pass, drain, &mut tally); }
+        }
     }
     println!("application: {} cases, {} replays compared ({} failed, {} stale, {} declined), {} hook calls",
         count, tally.compared, tally.failed, tally.stale, tally.declined, tally.hooks);
     assert!(tally.mismatches.is_empty(), "{} mismatches:\n{}", tally.mismatches.len(), tally.mismatches.join("\n"));
-    assert_eq!(tally.compared + tally.declined, 2 * count);
-    assert!(tally.declined >= 2 * 5 && tally.failed >= 2 * 3 && tally.compared >= 2 * 40);
+    assert_eq!(tally.compared + tally.declined, 4 * count);
+    assert!(tally.declined >= 4 * 5 && tally.failed >= 4 * 3 && tally.compared >= 4 * 40);
 }
 
 #[test]
@@ -171,10 +193,12 @@ fn replays_the_typescript_ollama_oracle() {
             tally.excluded.push(id);
             continue;
         }
-        for drain in [false, true] { replay(&id, result, None, drain, &mut tally); }
+        for pass in [PassPolicy::Strict, PassPolicy::Defer] {
+            for drain in [false, true] { replay(&id, result, None, None, pass, drain, &mut tally); }
+        }
     }
     println!("ollama: {} cases, {} replays compared, {} excluded ({})", count, tally.compared, tally.excluded.len(), tally.excluded.join(", "));
     assert!(tally.mismatches.is_empty(), "{} mismatches:\n{}", tally.mismatches.len(), tally.mismatches.join("\n"));
     assert_eq!(tally.excluded.len(), NOT_STAGE_INPUT.len());
-    assert_eq!(tally.compared, 2 * (count - NOT_STAGE_INPUT.len()));
+    assert_eq!(tally.compared, 4 * (count - NOT_STAGE_INPUT.len()));
 }

@@ -37,6 +37,13 @@ add('cbs-setvar-pass', { reply: { content: 'Hello{{setvar::mood::happy}} there.'
 add('cbs-emotion-literal', { reply: { content: 'Look {{emotion::Happy}}.' } })
 
 // Regex scripts in editoutput mode.
+add('script-escaped-buffered-reply', {
+    character: { escapeOutput: true, customscript: [script('\uE9BAtag', '\uE9BAmatched')] },
+    messages: continued('Prefix (unchanged): '),
+    continue: true,
+    reply: { content: '{{char}} (tag).' },
+})
+
 add('script-replace', {
     character: { customscript: [
         script('cat', 'dog', 'editoutput', 'g'), script('cat', 'cow', 'editinput', 'g'),

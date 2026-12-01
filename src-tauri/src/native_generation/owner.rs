@@ -4,6 +4,7 @@ use super::{
     openai_transport::{self, OpenAiConfig},
     operation::{Checkpoint, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Refusal},
+    preparation_effects::PreparedVariablePlan,
     prepare::PreparedOllamaTurn,
 };
 use crate::persistent_store::{
@@ -394,7 +395,8 @@ impl std::fmt::Debug for ReadyOllama {
 impl ReadyOllama {
     pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyOllamaConfig, status: Status,
         snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
-        Self { variables, owner, lifecycle, prepared, config: ReadyConfig::Ollama(config), status, response: owner_response::Response::new(snapshot), preparation_retention: None }
+        let response = owner_response::Response::new(snapshot, status.message_id.clone());
+        Self { variables, owner, lifecycle, prepared, config: ReadyConfig::Ollama(config), status, response, preparation_retention: None }
     }
     #[cfg(test)]
     pub(super) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }
@@ -522,8 +524,8 @@ enum OfferState {
 }
 
 // One segment admits the checkpoint and resolves its exact receipt; the store gate is its linearization point.
-fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str, info: &OutputInfo) -> StoreResult<Offered> {
-    let written = store.generation_checkpoint_with(owner, checkpoint, Some(info));
+fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str, effects: &PreparedVariablePlan, info: &OutputInfo) -> StoreResult<Offered> {
+    let written = store.generation_output_commit(owner, checkpoint, effects, info);
     let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
     Ok(match store.generation_resolve_output(owner, checkpoint.sequence, output_hash)? {
         OutputResolution::Committed(receipt) => Offered::Committed(receipt),
@@ -537,7 +539,8 @@ struct CheckpointSink {
     access: Arc<dyn OwnerStore>,
     owner: Owner,
     budget: Budget,
-    response: owner_response::Response,
+    cancel: Cancellation,
+    response: Option<owner_response::Response>,
     max_output_bytes: usize,
     state: OfferState,
     refusal: Option<FailureDescriptor>,
@@ -597,21 +600,30 @@ impl OutputSink for CheckpointSink {
 
     async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
         if matches!(self.state, OfferState::Pending(_) | OfferState::Unresolved { .. }) { return OfferResult::Unknown; }
-        if self.response.needs_refresh() {
-            let owner = self.owner.clone();
-            let refreshed = match joined(segment(&self.access, move |store| store.generation_owned_preparation_snapshot(&owner))).await {
-                Ok(Some(current)) => self.response.refresh(current),
-                // The read keeps the same owner/target fences and settles a changed target as stale.
-                Ok(None) => return OfferResult::Rejected(ConsumerStop::Cancelled),
-                Err(_) => Err(Refusal::Failed(descriptor("store", Some("response-context"), Some("output")))),
-            };
-            match refreshed {
-                Ok(()) => {},
-                Err(Refusal::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
-                Err(Refusal::Failed(failure)) => { self.refusal = Some(failure); return OfferResult::Rejected(ConsumerStop::Failed); }
+        let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };
+        let owner = self.owner.clone();
+        let context = joined(segment(&self.access, move |store| store.generation_owned_response_snapshot(&owner))).await;
+        let sequence = snapshot.sequence;
+        let storage = match context {
+            Ok(Some((current, time))) => {
+                let budget = self.budget.clone();
+                let cancel = self.cancel.clone();
+                let maximum = self.max_output_bytes;
+                let (sender, result) = tokio::sync::oneshot::channel();
+                // The regex and CBS response passes can recurse. The transport keeps its own async stack.
+                let worker = std::thread::Builder::new().name("risunest-response".into()).stack_size(8 * 1024 * 1024)
+                    .spawn(move || { let _ = sender.send(response.apply(current, time, &snapshot.value, &budget, &cancel, maximum)); });
+                if worker.is_err() {
+                    Err(Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output"))))
+                } else {
+                    result.await.unwrap_or_else(|_| Err(Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output")))))
+                }
             }
-        }
-        let storage = match self.response.storage_text(&snapshot.value, &self.budget, self.max_output_bytes) {
+            // The read keeps the same owner/target fences and settles a changed target as stale.
+            Ok(None) => return OfferResult::Rejected(ConsumerStop::Cancelled),
+            Err(_) => Err(Refusal::Failed(descriptor("store", Some("response-context"), Some("output")))),
+        };
+        let storage = match storage {
             Ok(storage) => storage,
             Err(Refusal::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
             Err(Refusal::Failed(failure)) => { self.refusal = Some(failure); return OfferResult::Rejected(ConsumerStop::Failed); }
@@ -619,22 +631,22 @@ impl OutputSink for CheckpointSink {
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
         let output_hash = risunest_sync_wire::hash(storage.text.as_bytes());
-        let checkpoint = Checkpoint { sequence: snapshot.sequence, text: storage.text };
-        drop(snapshot);
+        let checkpoint = Checkpoint { sequence, text: storage.text };
+        let effects = storage.effects;
         let (owner, hash) = (self.owner.clone(), output_hash.clone());
         // A fallback-error row never reaches TS completion timing updates.
         let info = OutputInfo { stage3: if storage.failure.is_none() { u64::try_from(self.dispatched.elapsed().as_millis()).unwrap_or(u64::MAX) } else { 0 },
             stage4_started: storage.failure.is_none().then(Instant::now), ..self.info.clone() };
         let sequence = checkpoint.sequence;
         #[cfg(not(all(test, target_os = "windows")))]
-        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &info));
+        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info));
         #[cfg(all(test, target_os = "windows"))]
         let handle = {
             use crate::ollama_ui_verification::{adapters, controller::{Kind, ResultKind}};
             let observation = adapters::current();
             let access = adapters::output_store(Arc::clone(&self.access), observation.as_ref());
             segment(&access, move |store| {
-                let result = offer_segment(store, &owner, &checkpoint, &hash, &info);
+                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info);
                 if let Some(session) = observation {
                     session.record(Kind::OutputResolved, Some(match &result {
                         Ok(Offered::Committed(_)) => ResultKind::Committed,
@@ -806,8 +818,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     drop(variables);
     let info = OutputInfo { model: config.label(), input_tokens: prepared.input_tokens.clone(),
         output_tokens: prepared.output_tokens.clone(), max_context: prepared.max_context.clone(), stage3: 0, stage4_started: None };
-    let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget, response,
-        max_output_bytes: limits.transport.max_output_bytes, state: OfferState::Idle, refusal: None, info, dispatched };
+    let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
+        cancel: lifecycle.cancel.clone(), response: Some(response), max_output_bytes: limits.transport.max_output_bytes, state: OfferState::Idle, refusal: None, info, dispatched };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
             #[cfg(all(test, target_os = "windows"))]

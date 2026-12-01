@@ -285,7 +285,12 @@ export async function loadData() {
         if (recoveredNativeFileJobs.libraryRestoreCommitted) holdServerSyncAfterRestore()
         const recoveredNativeRestoreJobs =
             recoveredNativeFileJobs.pendingRestoreAcknowledgements
-        configurePersistentDataRuntime({ nativeGeneration: isTauri ? createNativeGenerationPort() : null })
+        configurePersistentDataRuntime({
+            nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal) => {
+                const { handoffNativePluginHost } = await import('./process/nativePluginHost')
+                await handoffNativePluginHost(ticket, signal)
+            }) : null,
+        })
         const runtime = getPersistentDataRuntime()
         const { flush: flushLifecycle, flushForLifecycle } = createLifecycleFlush({
             runtime,

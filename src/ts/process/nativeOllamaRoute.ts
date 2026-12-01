@@ -1,3 +1,4 @@
+import { language } from 'src/lang'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
@@ -6,11 +7,12 @@ import { hasNativePersistentRevisionLease, nativePersistentRevisionLease } from 
 import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
-    nativeGenerationProof, nativeGenerationFailureMessage,
+    nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease,
-    type NativeGenerationWitness, type NativeGenerationStatusObservation,
+    type NativeGenerationWitness, type NativeGenerationStatusObservation, type NativeSendIntent,
 } from '../storage/nativeGeneration'
 import { captureNativeHost } from './nativeHostCapture'
+import type { startNativePluginHost } from './nativePluginHost'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -32,17 +34,13 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
-async function retryRead<T>(read: () => Promise<T>): Promise<T> {
-    for (let attempt = 0; ; attempt++) {
-        try { return await read() } catch (error) {
-            if (attempt === 2) throw error
-            await new Promise(resolve => setTimeout(resolve, 50))
-        }
-    }
-}
 function failureMessage(status: NativeGenerationStatus): string {
-    if (status.failure) return nativeGenerationFailureMessage(status.failure)
-        ?? `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
+    if (status.failure) {
+        const message = nativeGenerationFailureMessage(status.failure)
+        if (message !== null) return message
+        if (status.failure.category === 'plugin') return language.risuNest.plugins.generationFailure
+        return `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
+    }
     return `Native generation ${status.preparationError?.kind ?? status.phase}`
 }
 
@@ -50,6 +48,7 @@ export interface NativeOllamaRouteOptions {
     runtime: PersistentDataRuntime
     target: { characterId: string; conversationId: string }
     effectivePresetId: string
+    intent: NativeSendIntent
     authorityEpoch: number
     signal?: AbortSignal
     /** Rechecked only before dispatch; navigation never revokes an executing owner. */
@@ -68,7 +67,11 @@ export interface NativeOllamaRouteOptions {
  * the send can take the JS route; any other failure never enters JS generation. `stopped` marks a send its start
  * trigger stopped.
  */
-export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<{ completed: true; message: string; messageId?: string } | { completed: false; stopped?: boolean } | { refused: string }> {
+export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
+    | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean }
+    | { completed: false; stopped?: boolean }
+    | { refused: string }
+> {
     const { runtime, target, signal } = options
     const store = runtime.store
     let refused: string | undefined
@@ -79,6 +82,9 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let original: PersistentRevisionLease | undefined
     let witness: NativeGenerationWitness | undefined
     let cancellation: Promise<NativeGenerationStatus> | undefined
+    let servePlugins = false
+    let chatOutputSampled = false
+    let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
     const cancel = (reason: 'user' | 'authority') => {
         prepared?.releaseMessageEdit()
         if (!ticket) return undefined
@@ -91,17 +97,17 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         assertAuthority()
         if (signal?.aborted) abort()
         const previous = status
-        return retryRead(() => nativeGenerationStatus(ticket!, previous ? 25_000 : undefined,
+        return retryNativeGenerationRead(() => nativeGenerationStatus(ticket!, previous ? 25_000 : undefined,
             previous ? observation(previous) : undefined))
     }
     const proof = async () => {
-        if (!original || !witness) return retryRead(() => nativeGenerationProof(ticket!))
+        if (!original || !witness) return retryNativeGenerationRead(() => nativeGenerationProof(ticket!))
         const current = await acquireCurrentRevisionWithRetry(
             revision => store.acquireRevision(revision),
             () => store.readRevision ? store.readRevision() : store.readRoot().then(value => value.revision),
         )
         try {
-            return await retryRead(() => nativeGenerationProof(ticket!, {
+            return await retryNativeGenerationRead(() => nativeGenerationProof(ticket!, {
                 witness: witness!, original: leaseDto(original!), current: leaseDto(current),
             }))
         } finally { await releasePersistentRevisionLease(current) }
@@ -119,10 +125,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (signal?.aborted) return
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            const host = captureNativeHost()
+            servePlugins = (host.plugins?.replacerBeforeRequest ?? 0) > 0
+            chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
                 bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
-                host: captureNativeHost(),
+                intent: options.intent, host,
             })
             if ('unsupported' in reservation) {
                 refused = reservation.unsupported
@@ -158,6 +167,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
         if (!status) status = await readStatus()
+        if (servePlugins && !terminal(status) && !signal?.aborted) {
+            const { startNativePluginHost } = await import('./nativePluginHost')
+            pluginHost = startNativePluginHost(ticket, signal)
+            // A transport error must end the owner's wait as well.
+            void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
+        }
         prepared = options.onPrepared?.(ticket, status)
         while (!terminal(status)) {
             status = await readStatus()
@@ -175,7 +190,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (status.output !== 'committed') throw new Error('Native generation completed without an attached output')
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)
-        return { completed: true, message: row?.data ?? '', messageId: row?.chatId }
+        return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {
@@ -191,8 +206,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     output: 'unavailable', committedRevision: status?.committedRevision })
             }
         }
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'validation'
+            && 'message' in error && error.message === 'native-generation:invalid:continue-empty-conversation') {
+            throw new RangeError('Cannot continue an empty conversation')
+        }
         throw error
     } finally {
+        pluginHost?.stop()
         prepared?.releaseMessageEdit()
         prepared?.releaseNavigation()
         signal?.removeEventListener('abort', abort)

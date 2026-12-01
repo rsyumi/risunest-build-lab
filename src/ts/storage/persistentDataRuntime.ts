@@ -1121,6 +1121,9 @@ export function createPersistentDataRuntime(
     /** Drives a ticket native still lists after a reload until it settles. */
     const resumeNativeGeneration = (initial: NativeGenerationRouteStatus) => {
         const id = nativeTicketId(initial.ticket)
+        const port = initial.phase === 'running' ? dependencies.getNativeGenerationPort?.() : undefined
+        const host = port?.handoffRestoredHost ? new AbortController() : undefined
+        if (host) void port?.handoffRestoredHost?.(initial.ticket, host.signal).catch(error => dependencies.onBackgroundError?.(error))
         void (async () => {
             let status = initial
             let failures = 0
@@ -1144,7 +1147,7 @@ export function createPersistentDataRuntime(
                     return
                 }
             }
-        })().catch((error) => dependencies.onBackgroundError?.(error))
+        })().catch((error) => dependencies.onBackgroundError?.(error)).finally(() => host?.abort())
     }
     /** Guards again the tickets native still lists; false when the list could not be read. */
     const reinstallNativeGenerations = async (): Promise<boolean> => {

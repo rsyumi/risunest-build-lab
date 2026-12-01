@@ -38,10 +38,11 @@ mod conversation;
 mod text;
 
 pub use conversation::{apply_conversation_effect, apply_effect};
-pub use text::{inlay_emotion, trim_until_punctuation};
+pub use text::{inlay_emotion, risu_escape, trim_until_punctuation};
 
 use crate::machine::{invalid, unsupported};
 use conversation::{message_id, messages, Commit};
+use risunest_ir::budget::Charge;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::clock::Clock;
 use risunest_ir::stage::{
@@ -49,7 +50,7 @@ use risunest_ir::stage::{
     ScriptRunner, StageError, Step, TextContext, TextProcessor, TriggerCbsVariables, TriggerMode, TriggerOutput,
     TriggerRequest, TriggerRunner,
 };
-use risunest_ir::{Budget, Text, Value};
+use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::root::is_text;
 use std::borrow::Cow;
 
@@ -126,7 +127,26 @@ pub trait OutputTriggers {
     fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError>;
 }
 
+/// How the current-chat pass handles an unsupported or bounded CBS evaluation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PassPolicy {
+    #[default]
+    Strict,
+    Defer,
+}
+
+#[derive(Debug)]
+pub struct Deferred {
+    /// The row's index in the supplied conversation.
+    pub index: usize,
+    /// The processor's registration or limit identifier.
+    pub reason: Cow<'static, str>,
+    _reason_charge: Option<Charge>,
+}
+
 pub struct ResponseStages {
+    /// Defer requires a text processor that rolls back its writes on a failed evaluation.
+    pub pass: PassPolicy,
     /// `risuChatParser` for the current-chat pass. The stage feeds it every chat variable and message change it did not
     /// make, as `Effect::ChatVariable` and `MessageEdit::{SetData, SetRole, Append}` (and the edits of the scripts).
     pub text: Box<dyn TextProcessor + Send>,
@@ -161,6 +181,7 @@ pub struct ResponseApplied {
     /// The output message's index after the trigger.
     pub output: usize,
     pub effects: Vec<ResponseEffect>,
+    pub deferred: OwnedVec<Deferred>,
 }
 
 #[derive(Debug)]
@@ -218,6 +239,7 @@ pub struct ResponseStage {
     result: Option<Text>,
     emotion_changed: bool,
     resend_chat: bool,
+    deferred: Option<OwnedVec<Deferred>>,
 }
 
 /// `canRunTrigger` in output mode: the first effect is `triggercode` or `triggerlua`, or the type is `output`.
@@ -244,7 +266,7 @@ impl ResponseStage {
         Self { character, module_triggers, conversation, outputs, multiline, continue_generation, generation_id, saying,
             generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
             progressed: false, next: 0, target: None, base: None, variants: Vec::new(), result: None, emotion_changed: false,
-            resend_chat: false }
+            resend_chat: false, deferred: None }
     }
 
     pub fn start(&mut self, budget: &Budget) -> Result<Step<ResponseOutcome>, StageError> {
@@ -462,7 +484,7 @@ impl ResponseStage {
             self.commit_target(message, budget)?;
         }
         if self.target.is_some() && !self.owned(budget)? { return Ok(Event::Stale); }
-        self.current_chat_pass(budget)?;
+        self.deferred = Some(self.current_chat_pass(budget)?);
         if !self.output_trigger(budget)? { return Ok(Event::Finish); }
         let Some(triggers) = self.stages.triggers.as_mut() else { return Err(unsupported("outputTrigger")) };
         let mut runner = triggers.runner(&self.conversation, budget)?;
@@ -475,14 +497,32 @@ impl ResponseStage {
 
     /// `runCurrentChatParserPass` (`src/ts/process/currentChatParserPass.ts:42-140`): `risuChatParser(message.data,
     /// { chara, runVar: true })` over every message in order, writing back the data that changed.
-    fn current_chat_pass(&mut self, budget: &Budget) -> Result<(), StageError> {
+    fn current_chat_pass(&mut self, budget: &Budget) -> Result<OwnedVec<Deferred>, StageError> {
+        let mut deferred = OwnedVec::new(budget)?;
         let length = messages(&self.conversation, budget)?.len();
         for index in 0..length {
             budget.check()?;
             let message = &messages(&self.conversation, budget)?[index];
             let data = conversation::stored_text(message.get(b"data", budget)?, budget)?;
             let context = TextContext { run_var: true, ..TextContext::default() };
-            let output = self.stages.text.process(&data, &context, budget)?;
+            let output = match self.stages.text.process(&data, &context, budget) {
+                Ok(output) => output,
+                Err(error) if self.stages.pass == PassPolicy::Defer => {
+                    let reason = match error {
+                        StageError::Unsupported(reason) => reason,
+                        StageError::Limit(reason) if matches!(reason.as_ref(), "text-units" | "work" | "owned-bytes") => reason,
+                        error => return Err(error),
+                    };
+                    drop(data);
+                    let _reason_charge = match &reason {
+                        Cow::Owned(reason) => Some(budget.reserve_owned(reason.capacity())?),
+                        Cow::Borrowed(_) => None,
+                    };
+                    deferred.push(Deferred { index, reason, _reason_charge })?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             for effect in output.effects { self.record(ResponseEffect::Conversation(effect), budget)?; }
             if !output.text.equals(&data) {
                 let edit = Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(output.text) });
@@ -490,7 +530,7 @@ impl ResponseStage {
                 self.record(ResponseEffect::Conversation(edit), budget)?;
             }
         }
-        Ok(())
+        Ok(deferred)
     }
 
     fn drain_trigger(&mut self, budget: &Budget) -> Result<(), StageError> {
@@ -509,6 +549,7 @@ impl ResponseStage {
         let result = match self.result.take() { Some(result) => result, None => Text::from_str("", budget)? };
         Ok(Step::Done(ResponseOutcome::Applied(ResponseApplied {
             result, emotion_changed: self.emotion_changed, resend_chat: self.resend_chat, output, effects: self.take_effects(),
+            deferred: self.deferred.take().expect("current-chat pass"),
         })))
     }
 

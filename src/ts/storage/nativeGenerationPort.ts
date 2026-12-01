@@ -42,6 +42,8 @@ export class NativeGenerationUnknownTicketError extends Error {
 export interface NativeGenerationPort {
     /** `native_generation_active`: Running or unresolved tickets of the active library. */
     active(): Promise<readonly NativeGenerationRouteStatus[]>
+    /** Lets a new document supersede the previous plugin consumer before serving any work. */
+    handoffRestoredHost?(ticket: NativeGenerationGuardTicket, signal: AbortSignal): Promise<void>
     /**
      * `native_generation_status`, returning after a phase or dispatch change or the wait. It
      * rejects with `NativeGenerationUnknownTicketError` when native no longer knows the ticket.

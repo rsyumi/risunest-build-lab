@@ -108,13 +108,15 @@ fn plugin_participation(db: &Value, host: Option<&HostCapture>) -> Result<(), Pr
     Ok(())
 }
 
-fn admit_response_features(snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
-    let chara = &snapshot.history.character;
+fn admit_view_screen(chara: &Value) -> Result<(), PreparationError> {
     if matches!(chara["viewScreen"].as_str(), Some("emotion" | "imggen")) {
         if truth(&chara["inlayViewScreen"]) { return Err(unsupported("inlayViewScreen")); }
         return Err(unsupported("viewScreen"));
     }
-    if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
+    Ok(())
+}
+
+fn admit_response_prompts(db: &Value) -> Result<(), PreparationError> {
     if db["autoContinueMinTokens"].as_f64().is_some_and(|minimum| minimum > 0.0) {
         return Err(unsupported("autoContinueMinTokens"));
     }
@@ -138,7 +140,9 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     // The load sets a nullish `supaModelType` to `none`, and any other value is a memory model.
     if truth(&chara["supaMemory"]) && ((!db["supaModelType"].is_null() && db["supaModelType"] != "none")
         || truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) || truth(&db["hypaV3"])) { return Err(unsupported("memory")); }
-    admit_response_features(snapshot, db)?;
+    admit_view_screen(chara)?;
+    if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
+    admit_response_prompts(db)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     if !array(&db["modelTools"]).is_empty() { return Err(unsupported("tools")); }
     if truth(&db["applyAdditionalParamsToAll"]) && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
@@ -367,9 +371,8 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot) -> Result<Evaluatio
         // The start trigger's Lua that passed the screen defines no output handler or listener, so this side runs none.
         super::lua_admission::screen_output(chara)?;
         plugin_participation(&db, snapshot.host.as_ref())?;
-        if truth(&chara["inlayViewScreen"]) && matches!(chara["viewScreen"].as_str(), Some("emotion" | "imggen")) {
-            return Err(unsupported("inlayViewScreen"));
-        }
+        admit_view_screen(chara)?;
+        admit_response_prompts(&db)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse", "promptInfoInsideChat"] {
             if truth(&db[field]) { return Err(unsupported(field)); }
         }

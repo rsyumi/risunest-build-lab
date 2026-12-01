@@ -1,8 +1,23 @@
-//! The text steps of a response: incomplete-sentence removal and the emotion inlay.
+//! The text steps of a response: escaping, incomplete-sentence removal and the emotion inlay.
 
 use risunest_ir::stage::StageError;
-use risunest_ir::text::is_whitespace;
+use risunest_ir::text::{is_whitespace, TextBuilder};
 use risunest_ir::{Budget, Text};
+
+/// `risuEscape` on the buffered provider text, before the after-request replacers and the output scripts.
+pub fn risu_escape(text: &Text, budget: &Budget) -> Result<Text, StageError> {
+    let mut escaped = TextBuilder::new(budget)?;
+    for unit in text.units() {
+        escaped.unit(match unit {
+            0x7b => 0xe9b8, // {
+            0x7d => 0xe9b9, // }
+            0x28 => 0xe9ba, // (
+            0x29 => 0xe9bb, // )
+            _ => unit,
+        })?;
+    }
+    Ok(escaped.finish()?)
+}
 
 /// `isLastCharPunctuation`'s list (`src/ts/util.ts:474-478`) as UTF-16 units.
 const PUNCTUATION: &[u16] = &[

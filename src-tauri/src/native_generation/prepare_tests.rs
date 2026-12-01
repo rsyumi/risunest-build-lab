@@ -87,7 +87,7 @@ pub(crate) fn stored(database: &Value) -> (tempfile::TempDir, PersistentStore, O
     store.replace_put_presets(&stage.staging_id, presets.as_array().unwrap()).unwrap();
     store.replace_add_characters(&stage.staging_id, characters.as_array().unwrap()).unwrap();
     store.replace_commit(&stage.staging_id, Some(0)).unwrap();
-    let intent = OllamaIntent { effective_preset_id: "preset-a".into(), host: None, target: Target {
+    let intent = OllamaIntent { effective_preset_id: "preset-a".into(), mode: Default::default(), host: None, target: Target {
         character_id: "character".into(), conversation_id: "conversation".into(),
         expected_revision: store.revision().unwrap(), library_identity: store.library_identity().unwrap(),
         binding_authority: store.lww_binding_authority().unwrap(),
