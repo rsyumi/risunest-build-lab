@@ -33,6 +33,7 @@ use risunest_ir::stage::{
 };
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
+use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use support::*;
@@ -244,12 +245,6 @@ fn recorded(value: &Value, budget: &risunest_ir::budget::Budget) -> serde_json::
     match value { Value::Undefined => serde_json::Value::Null, other => json(other, budget) }
 }
 
-/// `slice` positions over `length` messages.
-fn relative(value: f64, length: usize) -> usize {
-    let value = if value.is_nan() { 0.0 } else { value.trunc() };
-    if value < 0.0 { (length as f64 + value).max(0.0) as usize } else { value.min(length as f64) as usize }
-}
-
 /// The conversation after the delivered effects: messages with known ids or `new`, the note and the scriptstate entries.
 struct Conversation {
     messages: Vec<(serde_json::Value, serde_json::Value, String)>,
@@ -293,7 +288,7 @@ fn uuid(id: &str) -> bool {
     })
 }
 
-fn apply(chat: &Value, earlier: &[Effect], effects: &[Effect], budget: &risunest_ir::budget::Budget) -> Result<Conversation, String> {
+fn apply(chat: &Value, history_start: usize, earlier: &[Effect], effects: &[Effect], budget: &risunest_ir::budget::Budget) -> Result<Conversation, String> {
     // A role is kept as stored, as the recording holds it.
     let row = |row: &Value| (field(row, "role", budget).map_or(serde_json::Value::Null, |role| recorded(role, budget)),
         recorded(field(row, "data", budget).unwrap(), budget), text_field(row, "chatId", budget).unwrap());
@@ -319,13 +314,11 @@ fn apply(chat: &Value, earlier: &[Effect], effects: &[Effect], budget: &risunest
             Effect::ChatField { field, value } if field.equals_ascii(b"note") => note = json(value, budget),
             Effect::Message(MessageEdit::SetData { index, data }) => {
                 if index.fract() != 0.0 || *index < 0.0 { return Err(format!("SetData at {index}")); }
-                let Some(message) = messages.get_mut(*index as usize) else { return Err(format!("SetData past the end at {index}")) };
+                let Some(message) = (*index as usize).checked_sub(history_start).and_then(|at| messages.get_mut(at)) else { return Err(format!("SetData past the end at {index}")) };
                 message.1 = recorded(data, budget);
             }
             Effect::Message(MessageEdit::Cut { start, end }) => {
-                let from = relative(*start, messages.len());
-                let to = end.map_or(messages.len(), |end| relative(end, messages.len())).max(from);
-                messages = messages[from..to].to_vec();
+                messages = messages[window_slice(*start, *end, history_start, messages.len())].to_vec();
             }
             Effect::Message(MessageEdit::Append { role, data, chat_id }) => {
                 let id = string(chat_id);
@@ -335,19 +328,21 @@ fn apply(chat: &Value, earlier: &[Effect], effects: &[Effect], budget: &risunest
             }
             // The Lua edits of `earlierEdits`: `splice` starts, the `at` rule and an assigned array.
             Effect::Message(MessageEdit::Remove { index }) => {
-                let at = relative(*index, messages.len());
-                if at < messages.len() { messages.remove(at); }
+                if let Some(at) = window_splice_index(*index, history_start, messages.len()).filter(|&at| at < messages.len()) {
+                    messages.remove(at);
+                }
             }
             Effect::Message(MessageEdit::Insert { index, role, data, chat_id }) => {
                 let id = string(chat_id);
                 if !uuid(&id) || known.contains(&id) { return Err(format!("inserted message id {id}")); }
                 let role = match role { MessageRole::User => "user", MessageRole::Char => "char" };
-                messages.insert(relative(*index, messages.len()), (role.into(), recorded(data, budget), id));
+                if let Some(at) = window_splice_index(*index, history_start, messages.len()) {
+                    messages.insert(at, (role.into(), recorded(data, budget), id));
+                }
             }
             Effect::Message(MessageEdit::SetRole { index, role }) => {
-                let at = if index.trunc() < 0.0 { messages.len() as f64 + index.trunc() } else { index.trunc() };
-                if at >= 0.0 && (at as usize) < messages.len() {
-                    messages[at as usize].0 = match role { MessageRole::User => "user", MessageRole::Char => "char" }.into();
+                if let Some(at) = window_at_index(*index, history_start, messages.len()) {
+                    messages[at].0 = match role { MessageRole::User => "user", MessageRole::Char => "char" }.into();
                 }
             }
             Effect::Message(MessageEdit::Replace { messages: replaced }) => {
@@ -406,6 +401,11 @@ fn replays_the_typescript_trigger_oracle() {
         let character = character(&database, &budget);
         let chat = conversation(character, &budget);
         let (root, mut input) = owner_input(&database, &budget);
+        let history_start = match field(case, "historyStart", &budget) {
+            Some(Value::Number(start)) => *start as usize,
+            _ => 0,
+        };
+        input.history_start = history_start;
         let previous = text_field(case, "previousTriggerId", &budget);
         input.previous_trigger_id = previous.as_deref().map(|id| risunest_ir::text::Text::from_str(id, &budget).unwrap());
         let mode_name = text_field(case, "mode", &budget).unwrap();
@@ -479,7 +479,7 @@ fn replays_the_typescript_trigger_oracle() {
             (Err(_), _) => previous.clone(),
         };
         if trigger_id != result.trigger_id { differ("triggerId", format!("ts {:?} rust {trigger_id:?}", result.trigger_id)); }
-        match apply(chat, &earlier, &driven.effects, &budget) {
+        match apply(chat, history_start, &earlier, &driven.effects, &budget) {
             Ok(after) => {
                 if after.writes != result.writes { differ("writes", format!("ts {:?}\n rust {:?}", result.writes, after.writes)); }
                 let messages = serde_json::to_value(&after.messages).unwrap();

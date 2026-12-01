@@ -239,7 +239,7 @@ pub(super) fn prompt_input(snapshot: &PreparationSnapshot, budget: &Budget) -> R
         character.define(Text::from_str("triggerscript", budget)?, Ir::Array(OwnedVec::new(budget)?), budget)?;
     }
     Ok(PromptInput { root: ir_value(&snapshot.root, 0, budget)?, preset: Some(ir_value(&snapshot.preset, 0, budget)?), character,
-        conversation })
+        conversation, history_start: None, history_ended_at_all_before: false })
 }
 
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }

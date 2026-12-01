@@ -6,7 +6,7 @@ use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Effect, StageError};
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
-use risunest_records::edits::edit_messages;
+use risunest_records::edits::edit_window_messages;
 use risunest_records::modules::{select_conversation_modules, ModuleSources, SelectedModules};
 
 /// One `triggerscript` list and the `lowLevelAccess` `runTrigger` gives each of its triggers.
@@ -23,8 +23,10 @@ pub struct TriggerInput {
     /// `char.triggerscript` with `char.lowLevelAccess ?? false`, then the `trigger` list of each module
     /// `getModuleTriggers()` reads (`src/ts/process/modules.ts:545-561`), with that module's `lowLevelAccess`.
     pub lists: Vec<TriggerList>,
-    /// The conversation's `message`, `scriptstate`, `note` and `fmIndex`, every message loaded.
+    /// The conversation's loaded message suffix.
     pub messages: Value,
+    /// Absolute index of the first loaded row, zero for complete history.
+    pub history_start: usize,
     pub scriptstate: Value,
     pub note: Value,
     pub author_note_binding: Option<risunest_records::author_note::Binding>,
@@ -76,6 +78,7 @@ impl TriggerInput {
         Ok(Self {
             lists,
             messages: field(conversation, "message")?,
+            history_start: 0,
             scriptstate: field(conversation, "scriptstate")?,
             note: field(conversation, "note")?,
             author_note_binding: risunest_records::author_note::Binding::from_records(root, conversation, budget)?,
@@ -91,7 +94,7 @@ impl TriggerInput {
     /// A change another stage made before the run, stored as TS stores it before the trigger reads the chat: a chat
     /// variable goes to `scriptstate['$' + name]` (`updateChatVariables`,
     /// `src/ts/storage/activeConversationSession.ts:1910-1937`), the note replaces the conversation's, and a message edit
-    /// changes `message` by its [`MessageEdit`] rule (`risunest_records::edits::edit_messages`). A field or character
+    /// changes `message` by its [`MessageEdit`] rule (`risunest_records::edits::edit_window_messages`). A field or character
     /// property the run does not read changes nothing. No stage writes `scriptstate`, `message` or `fmIndex` as a chat
     /// field, so those decline as `trigger-applied-effect`. A `scriptstate` that is not an object reads as empty, so a
     /// chat variable written into it stores a fresh object holding the write, and a `message` that is not an array reads
@@ -112,7 +115,7 @@ impl TriggerInput {
             }
             Effect::Message(edit) => {
                 if !matches!(self.messages, Value::Array(_)) { self.messages = Value::Array(OwnedVec::new(budget)?); }
-                edit_messages(&mut self.messages, edit, budget)?;
+                edit_window_messages(&mut self.messages, self.history_start, edit, budget)?;
             }
             Effect::CharacterField { field, value } => {
                 if field.equals_ascii(b"firstMessage") { self.first_message = Value::Text(value.copy(budget)?); }

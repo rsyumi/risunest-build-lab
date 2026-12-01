@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/prompt.oracle.test.ts",
-  "fixtureSha256": "284dc4959e766be248b954da110603cb39e35fc0a9869ad19504a89de8ed4f8c",
+  "fixtureSha256": "08eba1d43ec373bb49c121165dc9b4f4125cf3822e42da14a0086588a9cd3c5f",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "4266e824998bd77b64ab8e7265e273e147c0553ed9e8bf7314bc770258eadf1d",
     "src/ts/process/promptHistory.ts": "c750415b271386a17aeddf25542e92d45561b184c4bc55f38ba54d48071f8548",
@@ -24,7 +24,11 @@
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/lorebook.svelte.ts": "d19feb8e978fba89a9fef3882c314369b67824de1511fa1ea476c8321e2881e9",
     "src/ts/storage/deviceSettings.ts": "5452abc0e514d6912ee3e3987569f89ddfba610105c9a7af9fbc362d42f3ec56",
-    "src/ts/storage/recoveryMode.svelte.ts": "44119e48854ad12f3987c0810e163d299a6f3f76a3b00efed95cc1d752838e76"
+    "src/ts/storage/recoveryMode.svelte.ts": "44119e48854ad12f3987c0810e163d299a6f3f76a3b00efed95cc1d752838e76",
+    "src/ts/process/historyWindowGeneration.ts": "e65dfe7fb4bc57ecc47463bd6faa6da0752285af83576128598db4dd4aea913e",
+    "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d",
+    "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
+    "src/ts/process/historyWindowHistory.ts": "c090f7b109ace5581d0100bb2f126358bf8b77e66c8deeef3f8139c0a154871e"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -36255,6 +36259,1022 @@
           }
         ],
         "tokens": []
+      }
+    },
+    {
+      "id": "history-window-offset",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "custom",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 256,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [
+              {
+                "type": "editprocess",
+                "in": "^Window anchor.+$",
+                "out": "Window anchor.",
+                "ableFlag": false
+              },
+              {
+                "type": "editprocess",
+                "in": "^Window .+$",
+                "out": "$& [index {{chatindex}}, pick {{rollp::1d1000000}}]",
+                "ableFlag": false
+              }
+            ],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "start",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "modifychat",
+                    "index": "1006",
+                    "value": "Prefix must stay unchanged."
+                  },
+                  {
+                    "type": "modifychat",
+                    "index": "1009",
+                    "value": "Window edited answer."
+                  }
+                ]
+              }
+            ],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Window anchor word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+                "chatId": "window-anchor"
+              },
+              {
+                "role": "char",
+                "data": "Window disabled.",
+                "chatId": "window-disabled",
+                "disabled": true
+              },
+              {
+                "role": "char",
+                "data": "Window answer.",
+                "chatId": "window-answer"
+              },
+              {
+                "role": "user",
+                "data": "Window question.",
+                "chatId": "window-question"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "maxContext": 256
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Window anchor. [index 1007, pick 937191]",
+              "memo": "window-anchor",
+              "attr": [],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Window edited answer. [index 1009, pick 937191]",
+              "memo": "window-answer",
+              "attr": [],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Window question. [index 1010, pick 937191]",
+              "memo": "window-question",
+              "attr": [],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic author note."
+            }
+          ],
+          "max_tokens": 64
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 92,
+          "outputTokens": 64,
+          "maxContext": 256
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": [
+          "Window anchor word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+          "Window disabled.",
+          "Window edited answer.",
+          "Window question."
+        ],
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic main.",
+            "count": 4
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic global note.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic author note.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic description.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic persona.",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window anchor. [index 1007, pick 937191]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window edited answer. [index 1009, pick 937191]",
+            "count": 12
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window question. [index 1010, pick 937191]",
+            "count": 11
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic main.",
+            "count": 4
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic description.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic persona.",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "[Start a new chat]",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window anchor. [index 1007, pick 937191]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window edited answer. [index 1009, pick 937191]",
+            "count": 12
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window question. [index 1010, pick 937191]",
+            "count": 11
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic global note.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic author note.",
+            "count": 6
+          }
+        ],
+        "tokens": [
+          [
+            "Window question.",
+            3
+          ],
+          [
+            "Window answer.",
+            3
+          ],
+          [
+            "Window anchor word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+            303
+          ]
+        ]
+      }
+    },
+    {
+      "id": "history-window-all-before",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "custom",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 256,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [
+              {
+                "type": "editprocess",
+                "in": "^Window anchor.+$",
+                "out": "Window anchor.",
+                "ableFlag": false
+              },
+              {
+                "type": "editprocess",
+                "in": "^Window .+$",
+                "out": "$& [index {{chatindex}}, pick {{rollp::1d1000000}}]",
+                "ableFlag": false
+              }
+            ],
+            "triggerscript": [],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Window reset.",
+                "chatId": "window-anchor",
+                "disabled": "allBefore"
+              },
+              {
+                "role": "char",
+                "data": "Window disabled.",
+                "chatId": "window-disabled",
+                "disabled": true
+              },
+              {
+                "role": "char",
+                "data": "Window answer.",
+                "chatId": "window-answer"
+              },
+              {
+                "role": "user",
+                "data": "Window question.",
+                "chatId": "window-question"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "maxContext": 256
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Window answer. [index 1009, pick 937191]",
+              "memo": "window-answer",
+              "attr": [],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Window question. [index 1010, pick 937191]",
+              "memo": "window-question",
+              "attr": [],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic author note."
+            }
+          ],
+          "max_tokens": 64
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 77,
+          "outputTokens": 64,
+          "maxContext": 256
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic main.",
+            "count": 4
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic global note.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic author note.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic description.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic persona.",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window answer. [index 1009, pick 937191]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window question. [index 1010, pick 937191]",
+            "count": 11
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic main.",
+            "count": 4
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic description.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic persona.",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "[Start a new chat]",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window answer. [index 1009, pick 937191]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window question. [index 1010, pick 937191]",
+            "count": 11
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic global note.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic author note.",
+            "count": 6
+          }
+        ],
+        "tokens": [
+          [
+            "Window question.",
+            3
+          ],
+          [
+            "Window answer.",
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "id": "history-window-at-zero",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "custom",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 256,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [
+              {
+                "type": "editprocess",
+                "in": "^Window anchor.+$",
+                "out": "Window anchor.",
+                "ableFlag": false
+              },
+              {
+                "type": "editprocess",
+                "in": "^Window .+$",
+                "out": "$& [index {{chatindex}}, pick {{rollp::1d1000000}}]",
+                "ableFlag": false
+              }
+            ],
+            "triggerscript": [],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Window anchor word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+                "chatId": "window-anchor"
+              },
+              {
+                "role": "char",
+                "data": "Window disabled.",
+                "chatId": "window-disabled",
+                "disabled": true
+              },
+              {
+                "role": "char",
+                "data": "Window answer.",
+                "chatId": "window-answer"
+              },
+              {
+                "role": "user",
+                "data": "Window question.",
+                "chatId": "window-question"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "maxContext": 256
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting.",
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Window anchor. [index 0, pick 461616]",
+              "memo": "window-anchor",
+              "attr": [],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Window answer. [index 2, pick 461616]",
+              "memo": "window-answer",
+              "attr": [],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Window question. [index 3, pick 461616]",
+              "memo": "window-question",
+              "attr": [],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic author note."
+            }
+          ],
+          "max_tokens": 64
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 97,
+          "outputTokens": 64,
+          "maxContext": 256
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic main.",
+            "count": 4
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic global note.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic author note.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic description.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic persona.",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic greeting.",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window anchor. [index 0, pick 461616]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window answer. [index 2, pick 461616]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window question. [index 3, pick 461616]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic main.",
+            "count": 4
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic description.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic persona.",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "[Start a new chat]",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic greeting.",
+            "count": 5
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window anchor. [index 0, pick 461616]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window answer. [index 2, pick 461616]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Window question. [index 3, pick 461616]",
+            "count": 10
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic global note.",
+            "count": 6
+          },
+          {
+            "kind": "tokenizer",
+            "text": "Synthetic author note.",
+            "count": 6
+          }
+        ],
+        "tokens": [
+          [
+            "Window question.",
+            3
+          ],
+          [
+            "Window answer.",
+            3
+          ],
+          [
+            "Window anchor word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+            303
+          ]
+        ]
       }
     }
   ]

@@ -232,7 +232,7 @@ pub struct Character {
     pub chat: Chat,
 }
 
-/// A conversation with every message loaded.
+/// A conversation with complete history or a loaded suffix.
 #[derive(Debug, Default)]
 pub struct Chat {
     /// `id`; None is undefined.
@@ -843,6 +843,61 @@ mod tests {
     }
 
     #[test]
+    fn replays_typescript_cbs_windowed_history_edits() {
+        let (b, _) = budget(limits());
+        let cases = risunest_ir::parse_json(include_str!("../../../../tests/fixtures/rust-core/cbs/history-window.cases.json"), &b).unwrap();
+        let expected = risunest_ir::parse_json(include_str!("../../../../tests/fixtures/rust-core/cbs/history-window.expected.json"), &b).unwrap();
+        fn field<'a>(value: &'a Value, key: &str, budget: &StageBudget) -> &'a Value {
+            value.get(key.as_bytes(), budget).unwrap().unwrap()
+        }
+        let text = |value: &Value| value.to_text(&b).unwrap();
+        let number = |value: &Value| value.stored_number(&b).unwrap().unwrap();
+        let cases = field(&cases, "cases", &b).stored_list();
+        let expected = field(&expected, "cases", &b).stored_list();
+        assert_eq!(cases.len(), expected.len());
+        assert!(!cases.is_empty());
+        for (case, recorded) in cases.iter().zip(expected) {
+            let id = text(field(case, "id", &b));
+            assert_eq!(id, text(field(recorded, "id", &b)));
+            let mut source = history_snapshot(&b);
+            let Source::Database(db) = &mut source.source else { unreachable!() };
+            let character = db.character.as_mut().unwrap();
+            character.id = text_units(&text(field(case, "characterId", &b)));
+            character.first_message = Some(text_units(&text(field(case, "greeting", &b))));
+            character.chat.id = Some(text_units(&text(field(case, "chatId", &b))));
+            character.chat.messages = field(case, "messages", &b).stored_list().iter()
+                .map(|row| risunest_records::root::copy(row, &b).unwrap()).collect();
+            character.chat.window_start = Some(number(field(case, "historyStart", &b)) as usize);
+
+            let mut p = Processor::new(source, Tape::new(Vec::new()));
+            let context = TextContext { chat_index: number(field(case, "chatIndex", &b)) as i64, ..TextContext::default() };
+            let input = text(field(case, "source", &b));
+            let input = input.as_unicode().unwrap();
+            let mut outputs = vec![process(&mut p, input, &context, &b).unwrap()];
+            for edit in field(case, "edits", &b).stored_list() {
+                let index = || number(field(edit, "index", &b));
+                let data = || Value::Text(text(field(edit, "data", &b)));
+                let chat_id = || text(field(edit, "chatId", &b));
+                let edit = match text(field(edit, "kind", &b)).as_unicode().unwrap() {
+                    "setData" => MessageEdit::SetData { index: index(), data: data() },
+                    "setRole" => MessageEdit::SetRole { index: index(), role: MessageRole::User },
+                    "remove" => MessageEdit::Remove { index: index() },
+                    "insert" => MessageEdit::Insert { index: index(), role: MessageRole::User, data: data(), chat_id: chat_id() },
+                    "append" => MessageEdit::Append { role: MessageRole::Char, data: data(), chat_id: chat_id() },
+                    "cut" => MessageEdit::Cut { start: number(field(edit, "start", &b)), end: Some(number(field(edit, "end", &b))) },
+                    kind => panic!("unrecognized message edit {kind}"),
+                };
+                p.apply(&Effect::Message(edit), &b).unwrap();
+                p.set_call(CallArgs::default());
+                outputs.push(process(&mut p, input, &context, &b).unwrap());
+            }
+            let expected: Vec<_> = field(field(recorded, "result", &b), "outputs", &b).stored_list().iter()
+                .map(|value| text(value).as_unicode().unwrap().to_owned()).collect();
+            assert_eq!(outputs, expected, "{}", id.as_unicode().unwrap());
+        }
+    }
+
+    #[test]
     fn applied_history_and_note_changes_feed_later_cbs_reads() {
         let (b, _) = budget(limits());
         let mut p = Processor::new(history_snapshot(&b), Tape::new(Vec::new()));
@@ -1023,7 +1078,7 @@ mod tests {
         let Source::Database(db) = &mut source.source else { unreachable!() };
         db.character.as_mut().unwrap().chat.window_start = Some(8);
         let mut windowed = Processor::new(source, Tape::new(Vec::new()));
-        assert_eq!(windowed.apply(&edit, &b), Err(StageError::Unsupported("history-window".into())));
+        windowed.apply(&edit, &b).unwrap();
         assert_eq!(process(&mut windowed, "{{previouschatlog::8}}", &TextContext::default(), &b).unwrap(), "first");
         windowed.set_call(CallArgs { history_access: Some(HistoryAccess { length: 10, rows: Vec::new(), complete: None,
             searches: Vec::new() }), ..CallArgs::default() });

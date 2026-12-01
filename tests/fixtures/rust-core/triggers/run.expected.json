@@ -1,11 +1,13 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
-  "fixtureSha256": "e70f891da82816688ab86ce31c7b929a6a240308ce9e8e9668b59221d2647440",
+  "fixtureSha256": "2c189f660c00cd6f214f5b18e9aff051b332de239250dbeca209d0b48dd918c5",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "3ce41931171a4d95bf423135ec659c397ddb91a47c2757942260a7f9bb6cfb32",
     "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
+    "src/ts/process/historyWindowController.ts": "6a95c1c3c09d636a82151170a7f3b02173a375b4711a49145eca929d6736153f",
+    "src/ts/process/outputScriptConversation.ts": "c0ce64f3c0c18ae58792767f5e9e384df70ca9e8a52c6e416f0a09a4f96774a0",
     "src/ts/process/regexOperations.ts": "16d53048a01af2ac16e85751781a12ef7e015fe781b327e44224f88dc76b3bbc",
     "src/ts/process/modules.ts": "051cf9c1240709d03d5d47779be0fc11f745bca335a361cb38cd41a8682171b3",
     "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
@@ -10835,6 +10837,132 @@
           [
             "$out",
             "tail"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "window-absolute-history",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "initialCount",
+            "1005"
+          ],
+          [
+            "lastUser",
+            "Great to hear"
+          ],
+          [
+            "beforeWindow",
+            "null"
+          ],
+          [
+            "edited",
+            "edited"
+          ],
+          [
+            "firstAfterCut",
+            "edited"
+          ],
+          [
+            "lastAfterAppend",
+            "appended"
+          ],
+          [
+            "finalCount",
+            "1005"
+          ]
+        ],
+        "messages": [
+          [
+            "char",
+            "edited",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "user",
+            "Great to hear",
+            "m3"
+          ],
+          [
+            "char",
+            "appended",
+            "new"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$initialCount",
+            "1005"
+          ],
+          [
+            "$lastUser",
+            "Great to hear"
+          ],
+          [
+            "$beforeWindow",
+            "null"
+          ],
+          [
+            "$edited",
+            "edited"
+          ],
+          [
+            "$firstAfterCut",
+            "edited"
+          ],
+          [
+            "$lastAfterAppend",
+            "appended"
+          ],
+          [
+            "$finalCount",
+            "1005"
           ]
         ],
         "triggerId": null,

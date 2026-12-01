@@ -13362,6 +13362,116 @@
    }
   },
   {
+   "id": "window-chat-length-with-greeting",
+   "character": {
+    "globalLore": [
+     {
+      "key": "dragon",
+      "secondkey": "",
+      "insertorder": 100,
+      "comment": "Dragon",
+      "content": "@@activate_only_after 1003\nLong history.",
+      "mode": "normal",
+      "alwaysActive": false,
+      "selective": false,
+      "useRegex": false
+     },
+     {
+      "key": "dragon",
+      "secondkey": "",
+      "insertorder": 100,
+      "comment": "Dragon",
+      "content": "@@activate_only_after 1004\nToo soon.",
+      "mode": "normal",
+      "alwaysActive": false,
+      "selective": false,
+      "useRegex": false
+     },
+     {
+      "key": "dragon",
+      "secondkey": "",
+      "insertorder": 100,
+      "comment": "Dragon",
+      "content": "@@activate_only_every 17\nEvery seventeen.",
+      "mode": "normal",
+      "alwaysActive": false,
+      "selective": false,
+      "useRegex": false
+     }
+    ]
+   },
+   "chat": {
+    "message": [
+     {
+      "role": "user",
+      "data": "a dragon"
+     }
+    ]
+   },
+   "historyStart": 1001
+  },
+  {
+   "id": "window-scan-depth-uses-absolute-length",
+   "character": {
+    "globalLore": [
+     {
+      "key": "dragon",
+      "secondkey": "",
+      "insertorder": 100,
+      "comment": "Dragon",
+      "content": "Visible at the default depth.",
+      "mode": "normal",
+      "alwaysActive": false,
+      "selective": false,
+      "useRegex": false
+     },
+     {
+      "key": "dragon",
+      "secondkey": "",
+      "insertorder": 100,
+      "comment": "Dragon",
+      "content": "@@scan_depth 3\nOutside a shorter scan.",
+      "mode": "normal",
+      "alwaysActive": false,
+      "selective": false,
+      "useRegex": false
+     },
+     {
+      "key": "dragon",
+      "secondkey": "",
+      "insertorder": 100,
+      "comment": "Dragon",
+      "content": "@@scan_depth 1006\nOutside the last row.",
+      "mode": "normal",
+      "alwaysActive": false,
+      "selective": false,
+      "useRegex": false
+     }
+    ]
+   },
+   "chat": {
+    "message": [
+     {
+      "role": "user",
+      "data": "a dragon"
+     },
+     {
+      "role": "user",
+      "data": "second"
+     },
+     {
+      "role": "user",
+      "data": "third"
+     },
+     {
+      "role": "user",
+      "data": "fourth"
+     }
+    ]
+   },
+   "historyStart": 1001
+  },
+  {
    "id": "activate-only-after-too-early",
    "character": {
     "globalLore": [

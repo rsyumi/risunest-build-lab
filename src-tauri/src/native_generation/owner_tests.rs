@@ -2904,9 +2904,10 @@ async fn async_preparing_real_early_normalization_error_keeps_original_failure_a
         let mut harness = setup_database(owned_prefix_database(&server.origin, "set"));
         let ticket = harness.reserve();
         let phase = format!("$.journal.records.\"{}\".phase", ticket.sequence.0);
+        let (revision, before) = (harness.store.revision().unwrap(), harness.conversation());
         let change = Fault::After(Box::new(move |store| {
             store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![RootMutation::Set {
-                key: "statics".into(), value: json!({"messages":"invalid","imports":0}),
+                key: "ttsAutoSpeech".into(), value: json!(true),
             }]), ..Default::default() }).unwrap();
         }));
         let settlement = match cut {
@@ -2922,7 +2923,7 @@ async fn async_preparing_real_early_normalization_error_keeps_original_failure_a
         };
         harness.faults(vec![Some(change), settlement]);
         let result = prepared(harness.preparing(&ticket)).await;
-        let original = PreparationError::Unsupported("statics".into());
+        let original = PreparationError::Unsupported("ttsAutoSpeech".into());
         if cut == "success" {
             let ReadyPreparation::Failed { error, status } = result.unwrap() else { panic!("actual normalization admission must report the original input error") };
             assert_eq!(error, original); assert_eq!(status.phase, Phase::Failed); assert_eq!(status.preparation_error, Some(original));
@@ -2941,7 +2942,8 @@ async fn async_preparing_real_early_normalization_error_keeps_original_failure_a
         }
         let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
         assert!(evidence.receipts.is_empty(), "no Interaction, HistoryIds or Variables was admitted");
-        assert!(harness.conversation()["scriptstate"].get("$ownedPrefix").is_none());
+        assert_eq!(harness.store.revision().unwrap(), revision + 1, "{cut}");
+        assert_eq!(harness.conversation(), before, "{cut}");
         assert!(harness.store.generation_execution(&ticket).unwrap().is_none());
         assert!(server.requests().is_empty());
     }

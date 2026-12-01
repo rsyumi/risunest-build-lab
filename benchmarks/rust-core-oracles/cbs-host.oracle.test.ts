@@ -11,7 +11,9 @@ vi.mock('svelte/internal/client', async (original) => {
 import { createPureCbsCallbacks, makeArray, parseArray } from '../../src/ts/cbsPure'
 import { caseUnicode } from '../../src/ts/process/caseUnicode'
 import { getModelInfo } from '../../src/ts/model/modellist'
-import { normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../../src/ts/storage/database.svelte'
+import { normalizeDatabaseDefaults, setDatabaseLite, type Chat, type Database, type Message } from '../../src/ts/storage/database.svelte'
+import { risuChatParser } from '../../src/ts/parser/parser.svelte'
+import { attachHistoryWindow, getHistoryMessageAt, sliceHistory, toHistorySpliceIndex } from '../../src/ts/process/historyWindowIndex'
 
 // Capture metadata for comparing engine tables in this benchmark.
 function tailoredCase() {
@@ -47,6 +49,79 @@ it('records the case mapping of every code point through the CBS case functions'
     const result = { caseUnicode: caseUnicode(), tailoredCase: tailoredCase(), ...tables, classes }
     expect(settleOracle(set, [result], { generator: import.meta.url,
         tsSources: ['src/ts/cbsPure.ts', 'src/ts/process/caseUnicode.ts'] })).toMatch(/written|matched/)
+})
+
+type HistoryEdit =
+    | { kind: 'setData'; index: number; data: string }
+    | { kind: 'setRole' | 'remove'; index: number }
+    | { kind: 'insert'; index: number; data: string; chatId: string }
+    | { kind: 'append'; data: string; chatId: string }
+    | { kind: 'cut'; start: number; end: number }
+
+type HistoryCase = OracleCase & {
+    historyStart: number
+    characterId: string
+    chatId: string
+    greeting: string
+    messages: Message[]
+    source: string
+    chatIndex: number
+    edits: HistoryEdit[]
+}
+
+// Use the same window primitives as the TS script edits, then run the real CBS parser on each resulting chat.
+function editHistory(chat: Chat, edit: HistoryEdit) {
+    switch (edit.kind) {
+        case 'setData': {
+            const row = getHistoryMessageAt(chat, edit.index)
+            if (row) row.data = edit.data
+            return
+        }
+        case 'setRole': {
+            const row = getHistoryMessageAt(chat, edit.index)
+            if (row) row.role = 'user'
+            return
+        }
+        case 'remove': {
+            const index = toHistorySpliceIndex(chat, edit.index)
+            if (index !== null) chat.message.splice(index, 1)
+            return
+        }
+        case 'insert': {
+            const index = toHistorySpliceIndex(chat, edit.index)
+            if (index !== null) chat.message.splice(index, 0, { role: 'user', data: edit.data, chatId: edit.chatId })
+            return
+        }
+        case 'append':
+            chat.message.push({ role: 'char', data: edit.data, chatId: edit.chatId })
+            return
+        case 'cut':
+            chat.message = sliceHistory(chat, edit.start, edit.end)
+    }
+}
+
+it('records CBS history reads after edits to a windowed chat', () => {
+    const set = readOracleCases<HistoryCase>('cbs', 'history-window')
+    const results = set.cases.map(entry => {
+        const db = normalizeDatabaseDefaults({
+            characters: [{ chaId: entry.characterId, name: 'Aria', type: 'character', chatPage: 0, firstMessage: entry.greeting,
+                chats: [{ id: entry.chatId, name: 'Chat', note: '', localLore: [], fmIndex: -1, message: structuredClone(entry.messages) }] }],
+            botPresets: [], plugins: [], modules: [], enabledModules: [],
+        } as unknown as Database)
+        const character = db.characters[0]
+        const chat = character.chats[0]
+        attachHistoryWindow(chat, entry.historyStart)
+        const read = () => risuChatParser(entry.source, { db, chara: character, selectedCharID: 0, chatID: entry.chatIndex })
+        const outputs = [read()]
+        for (const edit of entry.edits) {
+            editHistory(chat, edit)
+            outputs.push(read())
+        }
+        return { outputs }
+    })
+    expect(settleOracle(set, results, { generator: import.meta.url,
+        tsSources: ['src/ts/cbs.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/process/historyWindowIndex.ts', 'src/ts/util.ts'] }))
+        .toMatch(/written|matched/)
 })
 
 it('records the model record the CBS model readers see for Ollama', () => {

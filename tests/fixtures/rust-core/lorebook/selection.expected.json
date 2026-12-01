@@ -1,9 +1,11 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/lorebook.oracle.test.ts",
-  "fixtureSha256": "e0b0b5582055d07cded2903a5350493c66aa7128db6492b52ff17229dda78b58",
+  "fixtureSha256": "1d8a305367083cea56d280c9b0730a56733eb69720ab98a841eb8249016f80d7",
   "tsSourceSha256": {
     "src/ts/process/lorebook.svelte.ts": "d19feb8e978fba89a9fef3882c314369b67824de1511fa1ea476c8321e2881e9",
+    "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
+    "src/ts/process/historyWindowHistory.ts": "c090f7b109ace5581d0100bb2f126358bf8b77e66c8deeef3f8139c0a154871e",
     "src/ts/process/modules.ts": "051cf9c1240709d03d5d47779be0fc11f745bca335a361cb38cd41a8682171b3",
     "src/ts/process/moduleSelection.ts": "08320960ce3c5ebc2c1d16da37d97c69553223030319dd2cccd51f27d162f622",
     "src/ts/process/selectedChatVariables.ts": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded",
@@ -16064,6 +16066,92 @@
         "writes": [],
         "random": 0,
         "tokenizer": []
+      }
+    },
+    {
+      "id": "window-chat-length-with-greeting",
+      "result": {
+        "actives": [
+          {
+            "depth": "0",
+            "pos": "",
+            "prompt": "Every seventeen.",
+            "role": "system",
+            "order": "100",
+            "tokens": 4,
+            "priority": "100",
+            "source": "Dragon",
+            "inject": null
+          },
+          {
+            "depth": "0",
+            "pos": "",
+            "prompt": "Long history.",
+            "role": "system",
+            "order": "100",
+            "tokens": 4,
+            "priority": "100",
+            "source": "Dragon",
+            "inject": null
+          }
+        ],
+        "matchLog": [
+          {
+            "prompt": "\u0001{{tester}}:a dragon\u0001",
+            "source": "message 0 by user",
+            "activated": "dragon"
+          },
+          {
+            "prompt": "\u0001{{tester}}:a dragon\u0001",
+            "source": "message 0 by user",
+            "activated": "dragon"
+          }
+        ],
+        "writes": [],
+        "random": 0,
+        "tokenizer": [
+          {
+            "text": "Long history.",
+            "tokens": 4
+          },
+          {
+            "text": "Every seventeen.",
+            "tokens": 4
+          }
+        ]
+      }
+    },
+    {
+      "id": "window-scan-depth-uses-absolute-length",
+      "result": {
+        "actives": [
+          {
+            "depth": "0",
+            "pos": "",
+            "prompt": "Visible at the default depth.",
+            "role": "system",
+            "order": "100",
+            "tokens": 8,
+            "priority": "100",
+            "source": "Dragon",
+            "inject": null
+          }
+        ],
+        "matchLog": [
+          {
+            "prompt": "\u0001{{tester}}:a dragon\u0001",
+            "source": "message 0 by user",
+            "activated": "dragon"
+          }
+        ],
+        "writes": [],
+        "random": 0,
+        "tokenizer": [
+          {
+            "text": "Visible at the default depth.",
+            "tokens": 8
+          }
+        ]
       }
     },
     {

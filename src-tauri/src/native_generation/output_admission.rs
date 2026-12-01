@@ -228,7 +228,7 @@ mod tests {
         let snapshot = snapshot();
         for source in ["{", "}}", "$1 $& $<word>", "{{char}} {{user}} {{chatindex}} {{CHAT_INDEX}} {{random}} {{BLANK}}",
             "{{getvar::{{getvar::key}}}}", "{{random::{{char}}::{{user}}}}", "{{random::one,two}}",
-            "{{getvar::{{random::mood::fallback::other}}}}"] {
+            "{{getvar::{{random::mood::fallback::other}}}}", "{{getvar::{{random::mood::missing}}}}"] {
             assert!(admit(&snapshot, &units(source), &budget()).is_ok(), "{source}");
         }
     }
@@ -237,7 +237,7 @@ mod tests {
     fn refuses_unmatched_configured_host_reads_and_every_generated_choice() {
         let snapshot = snapshot();
         for source in ["{{screenwidth}}", "{{data}}", "{{getvar::unused}}", "{{{{getvar::key}}}}",
-            "{{getvar::$1}}", "{{getvar::{{data}}}}", "{{getvar::{{random::mood::broken}}}}",
+            "{{getvar::$1}}", "{{getvar::{{data}}}}", "{{getvar::{{random::mood::unused}}}}",
             "{{random::[\"safe\",\"\\u007b\\u007bscreenwidth\\u007d\\u007d\"]}}", "{{description}}",
             "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", "{{u::007b007b}}", "{{#if 0}}{{screenwidth}}{{/if}}"] {
             assert!(admit(&snapshot, &units(source), &budget()).is_err(), "{source}");

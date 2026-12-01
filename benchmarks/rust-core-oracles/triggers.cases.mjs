@@ -30,7 +30,7 @@ const base = {
 const cases = []
 function add(id, spec) {
     const entry = { id, mode: spec.mode ?? 'start' }
-    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm']) {
+    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm', 'historyStart']) {
         if (spec[key] !== undefined) entry[key] = spec[key]
     }
     // Case variables add to the base ones, so the shallow chat override keeps them; any other value replaces them.
@@ -299,6 +299,22 @@ add('modify-then-read-last', { triggers: [S([modify('3', 'new last'), out('v2Get
 add('impersonate-roles', { triggers: [S([impersonate('user', 'u1'), impersonate('char', 'c1'), impersonate('narrator', 'n1'), impersonate('user', 'name', 'var'), out('v2GetMessageCount')])] })
 add('cut-then-modify', { triggers: [S([cut('2', '4'), modify('0', 'first now'), modify('3', 'gone')])] })
 add('cut-then-impersonate', { triggers: [S([cut('0', '1'), impersonate('char', 'tail'), out('v2GetLastMessage')])] })
+add('window-absolute-history', {
+    historyStart: 1001,
+    earlierEdits: [{ setRole: [1004, 'user'] }, { remove: 1000 }],
+    triggers: [S([
+        out('v2GetMessageCount', { outputVar: 'initialCount' }),
+        out('v2GetLastUserMessage', { outputVar: 'lastUser' }),
+        modify('1000', 'before window'), modify('1002', 'edited'),
+        out('v2GetMessageAtIndex', { index: '1000', indexType: 'value', outputVar: 'beforeWindow' }),
+        out('v2GetMessageAtIndex', { index: '1002', indexType: 'value', outputVar: 'edited' }),
+        cut('1002', 'missing', 'value', 'var'),
+        impersonate('char', 'appended'),
+        out('v2GetMessageAtIndex', { index: '1001', indexType: 'value', outputVar: 'firstAfterCut' }),
+        out('v2GetLastMessage', { outputVar: 'lastAfterAppend' }),
+        out('v2GetMessageCount', { outputVar: 'finalCount' }),
+    ], { conditions: [cond('chatindex', { operator: '=', value: '1005' })] })],
+})
 add('message-reads', {
     triggers: [S([out('v2GetLastMessage', { outputVar: 'last' }), out('v2GetMessageAtIndex', { index: '0', indexType: 'value', outputVar: 'at0' }),
         out('v2GetMessageAtIndex', { index: '7', indexType: 'value', outputVar: 'at7' }), out('v2GetMessageAtIndex', { index: '-1', indexType: 'value', outputVar: 'atn' }),

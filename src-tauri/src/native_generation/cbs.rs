@@ -394,6 +394,8 @@ mod tests {
             conversation: parse(r#"{"id":"synthetic-chat","message":[],
                 "GLGlobalVariables":{"localNull":null,"localEmpty":"","override":"local"}
             }"#),
+            history_start: None,
+            history_ended_at_all_before: false,
         };
         let mut processor = processor(&input, &budget, &Draws::Fresh, None).unwrap();
         let source = Text::from_str(concat!("{{getglobalvar::rootNull}}|{{getglobalvar::rootEmpty}}|",

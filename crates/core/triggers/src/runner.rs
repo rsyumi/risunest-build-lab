@@ -44,7 +44,7 @@ use risunest_ir::stage::{
 };
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
-use risunest_records::edits::{at_index, relative_index};
+use risunest_records::edits::{window_at_index, window_index, window_slice, window_splice_index};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -574,15 +574,26 @@ fn message(row: &Value, vars: &mut Variables, budget: &Budget) -> Result<Message
     Ok(Message { role, data: vars.fresh(data), writable: row.object().is_some() })
 }
 
-struct Chat { messages: Vec<Message>, note: Value, author_note_binding: Option<risunest_records::author_note::Binding> }
+struct Chat { messages: Vec<Message>, history_start: usize, note: Value, author_note_binding: Option<risunest_records::author_note::Binding> }
 
 impl Chat {
+    fn total(&self) -> usize { self.history_start + self.messages.len() }
+
+    fn index(&self, absolute: f64) -> Option<usize> {
+        window_index(absolute, self.history_start, self.messages.len())
+    }
+
+    fn keep(&mut self, range: std::ops::Range<usize>) {
+        self.messages.truncate(range.end);
+        self.messages.drain(..range.start);
+    }
+
     // A stored array or object is the same reference on every read.
     fn new(input: &TriggerInput, vars: &mut Variables, budget: &Budget) -> Result<Self, StageError> {
         // A `message` that is not an array reads as an empty list.
         let mut messages = Vec::new();
         for row in input.messages.stored_list() { messages.push(message(row, vars, budget)?); }
-        Ok(Self { messages, note: copy_value(&input.note, budget)?,
+        Ok(Self { messages, history_start: input.history_start, note: copy_value(&input.note, budget)?,
             author_note_binding: input.author_note_binding.as_ref().map(|binding| binding.copy(budget)).transpose()? })
     }
 }
@@ -900,28 +911,27 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
     fn edit_chat(&mut self, edit: &MessageEdit) -> Result<(), StageError> {
         let budget = self.budget;
         let length = self.chat.messages.len();
+        let history_start = self.chat.history_start;
         budget.work(length.saturating_add(1))?;
         let role = |role: &MessageRole| literal(match role { MessageRole::User => "user", MessageRole::Char => "char" }, budget);
         match edit {
             MessageEdit::SetData { index, data } => {
-                let row = at_index(*index, length).and_then(|at| self.chat.messages.get_mut(at));
+                let row = window_at_index(*index, history_start, length).and_then(|at| self.chat.messages.get_mut(at));
                 let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
                 row.data = self.vars.fresh(copy_value(data, budget)?);
             }
             MessageEdit::SetRole { index, role: to } => {
-                let row = at_index(*index, length).and_then(|at| self.chat.messages.get_mut(at));
+                let row = window_at_index(*index, history_start, length).and_then(|at| self.chat.messages.get_mut(at));
                 let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
                 row.role = role(to)?;
             }
             MessageEdit::Cut { start, end } => {
-                let from = relative_index(*start, length);
-                let to = end.map_or(length, |end| relative_index(end, length)).max(from);
-                self.chat.messages.truncate(to);
-                self.chat.messages.drain(..from);
+                self.chat.keep(window_slice(*start, *end, history_start, length));
             }
             MessageEdit::Remove { index } => {
-                let at = relative_index(*index, length);
-                if at < length { self.chat.messages.remove(at); }
+                if let Some(at) = window_splice_index(*index, history_start, length).filter(|&at| at < length) {
+                    self.chat.messages.remove(at);
+                }
             }
             MessageEdit::Append { role: by, data, .. } => {
                 let data = copy_value(data, budget)?;
@@ -929,9 +939,10 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 self.chat.messages.push(message);
             }
             MessageEdit::Insert { index, role: by, data, .. } => {
+                let Some(at) = window_splice_index(*index, history_start, length) else { return Ok(()) };
                 let data = copy_value(data, budget)?;
                 let message = Message { role: role(by)?, data: self.vars.fresh(data), writable: true };
-                self.chat.messages.insert(relative_index(*index, length), message);
+                self.chat.messages.insert(at, message);
             }
             MessageEdit::Replace { messages: rows } => {
                 // An assigned value that is not an array reads as an empty list, as a stored one does.
@@ -1209,7 +1220,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                         other => Var { value: other, id: 0 },
                     },
                     Left::Literal(text) => Var::text(text.copy(budget)?),
-                    Left::ChatIndex => Var::text(count_text(self.chat.messages.len(), budget)?),
+                    Left::ChatIndex => Var::text(count_text(self.chat.total(), budget)?),
                 };
                 let right = self.parse(frame, value)?;
                 // `risuChatParser` calls `replace` on what it is given.
@@ -1460,21 +1471,18 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 let mut start = self.number(frame, start)?;
                 let mut end = self.number(frame, end)?;
                 if *defaults && start.is_nan() { start = 0.0; }
-                if *defaults && end.is_nan() { end = self.chat.messages.len() as f64; }
-                let length = self.chat.messages.len();
-                let (from, to) = (relative(start, length), relative(end, length));
-                let kept: Vec<Message> = self.chat.messages.drain(..).skip(from).take(to.saturating_sub(from)).collect();
-                self.chat.messages = kept;
+                if *defaults && end.is_nan() { end = self.chat.total() as f64; }
+                self.chat.keep(window_slice(start, Some(end), self.chat.history_start, self.chat.messages.len()));
                 self.emit(Effect::Message(MessageEdit::Cut { start, end: Some(end) }))?;
             }
             Op::ModifyChat { index, value } => {
                 let position = self.number(frame, index)?;
                 let value = self.src(frame, value)?;
-                if let Some(at) = number_index(position) {
+                if let Some(at) = self.chat.index(position) {
                     if let Some(row) = self.chat.messages.get_mut(at).filter(|row| row.writable) {
                         let data = copy_value(&value.value, budget)?;
                         row.data = value;
-                        self.emit(Effect::Message(MessageEdit::SetData { index: at as f64, data }))?;
+                        self.emit(Effect::Message(MessageEdit::SetData { index: (self.chat.history_start + at) as f64, data }))?;
                     }
                 }
             }
@@ -1527,11 +1535,11 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             }
             Op::MessageAt { index, output } => {
                 let position = self.number(frame, index)?;
-                let value = stored_data(number_index(position).and_then(|at| self.chat.messages.get(at)), budget)?;
+                let value = stored_data(self.chat.index(position).and_then(|at| self.chat.messages.get(at)), budget)?;
                 self.output(frame, output, value)?;
             }
             Op::MessageCount { output } => {
-                let count = count_text(self.chat.messages.len(), budget)?;
+                let count = count_text(self.chat.total(), budget)?;
                 self.output_text(frame, output, count)?;
             }
             Op::Random { min, max, output } => {

@@ -11,7 +11,7 @@ use risunest_ir::clock::Clock;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{MessageEdit, StageError};
 use risunest_ir::{Budget as StageBudget, Charge, Text, Value};
-use risunest_records::edits::{at_index, relative_index};
+use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -449,7 +449,7 @@ fn assigned_row(value: &Value, budget: &StageBudget) -> Result<Arc<Row>, StageEr
 }
 
 // Message rows are shared until one changes. Only the pointer array and changed or added rows are copied; captured
-// searches are dropped because the complete updated history can answer them without stale results. An assigned value
+// searches are dropped because the edited rows can answer them without stale results. An assigned value
 // that is not an array leaves an empty history.
 pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageBudget) -> Result<(), StageError> {
     budget.check()?;
@@ -461,35 +461,37 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
             if complete.len() != access.length { return Err(unsupported("history-unprepared")); }
             complete
         }
-        None => {
-            if character.window_start.unwrap_or(0) != 0 { return Err(unsupported("history-window")); }
-            &character.rows[..]
-        }
+        None => &character.rows,
     };
     let length = source.len();
+    let window_start = if access.is_some_and(|access| access.absolute) { 0 } else { character.window_start.unwrap_or(0) };
     let get = |i| access.and_then(|access| access.rows.get(&i)).unwrap_or(&source[i]);
     // The rows `start..end` keep, with `replacement` in place of one, `removed` left out and `inserted` before the row at
     // its index (after the last at `end`); or the `assigned` array instead.
     let (start, end, replacement, removed, mut inserted, assigned) = match edit {
         MessageEdit::SetData { index, data } => {
-            let Some(index) = at_index(*index, length).filter(|&index| get(index).writable) else { return Ok(()) };
+            let Some(index) = window_at_index(*index, window_start, length).filter(|&index| get(index).writable) else { return Ok(()) };
             (0, length, Some((index, edited_row(get(index), data, budget)?)), None, None, None)
         }
         MessageEdit::SetRole { index, role } => {
-            let Some(index) = at_index(*index, length).filter(|&index| get(index).writable) else { return Ok(()) };
+            let Some(index) = window_at_index(*index, window_start, length).filter(|&index| get(index).writable) else { return Ok(()) };
             (0, length, Some((index, role_row(get(index), *role, budget)?)), None, None, None)
         }
         MessageEdit::Cut { start, end } => {
-            let start = relative_index(*start, length);
-            let end = end.map_or(length, |end| relative_index(end, length)).max(start);
-            (start, end, None, None, None, None)
+            let keep = window_slice(*start, *end, window_start, length);
+            (keep.start, keep.end, None, None, None, None)
         }
         // `splice(index, 1)` and `splice(index, 0, message)`.
-        MessageEdit::Remove { index } => (0, length, None, Some(relative_index(*index, length)).filter(|&at| at < length), None, None),
+        MessageEdit::Remove { index } => {
+            let Some(at) = window_splice_index(*index, window_start, length).filter(|&at| at < length) else { return Ok(()) };
+            (0, length, None, Some(at), None, None)
+        }
         MessageEdit::Append { role, data, chat_id } =>
             (0, length, None, None, Some((length, appended_row(*role, data, chat_id, budget)?)), None),
-        MessageEdit::Insert { index, role, data, chat_id } =>
-            (0, length, None, None, Some((relative_index(*index, length), appended_row(*role, data, chat_id, budget)?)), None),
+        MessageEdit::Insert { index, role, data, chat_id } => {
+            let Some(at) = window_splice_index(*index, window_start, length) else { return Ok(()) };
+            (0, length, None, None, Some((at, appended_row(*role, data, chat_id, budget)?)), None)
+        }
         MessageEdit::Replace { messages } => (0, 0, None, None, None, Some(match messages {
             Value::Array(values) => values.as_slice(),
             _ => &[],
@@ -641,7 +643,8 @@ fn history_rows<'a>(access: Option<&'a Access>, character: Option<&'a Character>
 // historyCount: the access length, else the window start plus the loaded length; None throws.
 fn history_count(access: Option<&Access>, character: Option<&Character>) -> Option<f64> {
     match (access, character) {
-        (Some(access), _) => Some(access.length as f64),
+        (Some(access), _) if access.absolute => Some(access.length as f64),
+        (Some(access), _) => Some(access.length as f64 + window_start(character) as f64),
         (None, Some(c)) => Some((c.window_start.unwrap_or(0) + c.count) as f64),
         (None, None) => None,
     }
