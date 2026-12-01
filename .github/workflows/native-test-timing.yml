@@ -7,10 +7,20 @@ on:
         description: Full Sync snapshot commit SHA
         type: string
         required: true
+      check:
+        description: Storage timing or Windows x64 app tests and Ollama comparators
+        type: choice
+        default: timing
+        options: [timing, windows-app-oracles]
+      expected_source_commit:
+        description: Full original RisuNest commit SHA for Windows app and oracle checks
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
   native:
+    if: inputs.check == 'timing'
     strategy:
       fail-fast: false
       matrix:
@@ -72,3 +82,145 @@ jobs:
           name: native-timing-${{ matrix.target }}-${{ github.run_attempt }}
           path: source/artifacts/
           retention-days: 3
+  windows-app-oracles:
+    if: inputs.check == 'windows-app-oracles' && github.repository == 'rsyumi/risunest-build-lab'
+    runs-on: windows-2022
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: source
+    env:
+      SNAPSHOT_SHA: ${{ inputs.source_sha }}
+      EXPECTED_SOURCE_COMMIT: ${{ inputs.expected_source_commit }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+      RUST_TEST_THREADS: '1'
+      VITEST_MAX_WORKERS: '2'
+      RUST_CORE_ORACLE_WRITE: '0'
+    steps:
+      - name: Validate dispatch
+        working-directory: ${{ github.workspace }}
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/main' -or $env:SNAPSHOT_SHA -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Expected the main control branch and a full snapshot SHA'
+          }
+          if ($env:EXPECTED_SOURCE_COMMIT -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Expected a full original RisuNest commit SHA'
+          }
+          git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/snapshots/sync
+          fetch-depth: 0
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify snapshot
+        run: |
+          git merge-base --is-ancestor $env:SNAPSHOT_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Snapshot SHA is not in the Sync snapshot branch' }
+          git checkout --detach $env:SNAPSHOT_SHA
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -cne $env:SNAPSHOT_SHA) {
+            throw 'Snapshot checkout did not match the requested SHA'
+          }
+          node ../control/scripts/verify-snapshot.mjs . sync
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $metadata = Get-Content -Raw -LiteralPath '.build-lab/source.json' | ConvertFrom-Json
+          if ($metadata.source_commit -cne $env:EXPECTED_SOURCE_COMMIT) {
+            throw 'Verified snapshot does not match the expected original RisuNest commit'
+          }
+      - uses: pnpm/action-setup@v5
+        with:
+          package_json_file: source/package.json
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        with:
+          toolchain: '1.97.1'
+          targets: x86_64-pc-windows-msvc
+      - name: Install locked frontend inputs
+        run: pnpm install --frozen-lockfile
+      - name: Capture TypeScript Ollama oracles
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $oracleDir = Join-Path $env:RUNNER_TEMP 'ollama-oracles'
+          New-Item -ItemType Directory -Path $oracleDir | Out-Null
+          $env:RISUNEST_OLLAMA_PREPARATION_ORACLE = Join-Path $oracleDir 'preparation.json'
+          $env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE = Join-Path $oracleDir 'owner-response.json'
+          foreach ($producer in @('ollama-oracle', 'ollama-owner-response-oracle')) {
+            $reportPath = Join-Path $oracleDir "$producer.results.json"
+            $logPath = Join-Path $oracleDir "$producer.log"
+            pnpm exec vitest run --project harness "benchmarks/generation-send/${producer}.test.ts" --reporter=json "--outputFile=$reportPath" *> $logPath
+            $code = $LASTEXITCODE
+            $report = $null
+            if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
+              try { $report = Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json }
+              catch { $report = $null }
+            }
+            if ($report) {
+              Write-Output "$producer exit $code, $([int]$report.numPassedTests) passed, $([int]$report.numFailedTests) failed"
+            } else {
+              Write-Output "$producer exit $code, test counts unavailable"
+            }
+            if ($code -ne 0) { exit $code }
+            if (!$report -or $report.numPassedTests -lt 1 -or $report.numFailedTests -ne 0) {
+              throw "Expected a nonempty passing capture producer: $producer"
+            }
+          }
+          foreach ($capture in @($env:RISUNEST_OLLAMA_PREPARATION_ORACLE, $env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE)) {
+            if (!(Test-Path -LiteralPath $capture -PathType Leaf) -or (Get-Item -LiteralPath $capture).Length -eq 0) {
+              throw 'Expected both nonempty Ollama captures'
+            }
+          }
+          "RISUNEST_OLLAMA_PREPARATION_ORACLE=$env:RISUNEST_OLLAMA_PREPARATION_ORACLE" >> $env:GITHUB_ENV
+          "RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE=$env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE" >> $env:GITHUB_ENV
+      - name: Run the app library and exact Ollama comparators
+        working-directory: source/src-tauri
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $testTemp = Join-Path $env:RUNNER_TEMP 'app-tests'
+          New-Item -ItemType Directory -Path $testTemp | Out-Null
+          $env:TEMP = $testTemp
+          $env:TMP = $testTemp
+          $cargoArgs = @(
+            'test', '--lib', '--locked', '--target', 'x86_64-pc-windows-msvc', '-j', '1',
+            '--config', 'profile.test.package.risunest.debug=0',
+            '--config', 'profile.test.package.risunest.incremental=false',
+            '--config', 'profile.test.package.risunest.codegen-units=256'
+          )
+          cargo @cargoArgs --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $results = cargo @cargoArgs --offline
+          $results | Write-Output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!($results -cmatch '^test result: ok\. [1-9][0-9]* passed; 0 failed;')) {
+            throw 'Expected a nonempty passing app library suite'
+          }
+          foreach ($test in @(
+            'persistent_store::generation::preparation_tests::matches_real_typescript_ollama_oracle'
+            'native_generation::owner_tests::send_effects_and_output_metadata_match_the_typescript_oracle'
+            'native_generation::owner_tests::editoutput_owner_matches_fresh_typescript_response_oracle'
+          )) {
+            $name = ($test -split '::')[-1]
+            $logPath = Join-Path $testTemp "$name.log"
+            cargo @cargoArgs --offline $test -- --ignored --exact --test-threads=1 *> $logPath
+            $code = $LASTEXITCODE
+            $summary = Select-String -LiteralPath $logPath -CaseSensitive -Pattern '^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;' |
+              Select-Object -Last 1
+            if ($summary) {
+              $counts = $summary.Matches[0].Groups
+              Write-Output "$name exit $code, $($counts[2].Value) passed, $($counts[3].Value) failed, $($counts[4].Value) ignored"
+            } else {
+              Write-Output "$name exit $code, test counts unavailable"
+            }
+            if ($code -ne 0) { exit $code }
+            if (!$summary -or $counts[1].Value -cne 'ok' -or $counts[2].Value -ne '1' -or $counts[3].Value -ne '0' -or $counts[4].Value -ne '0') {
+              throw "Expected one passing comparator: $test"
+            }
+          }
