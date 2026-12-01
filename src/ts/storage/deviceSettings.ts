@@ -9,6 +9,7 @@ import {
 import { getDeviceMarkers, type DeviceMarkerStorage } from './deviceMarkers'
 
 export type MessageSendKey = 'enter' | 'ctrl-shift-enter' | 'button'
+export type PersonaListView = 'list' | 'grid'
 
 export interface RisuNestDeviceSettings {
     schema: 'risunest.device-settings/v1'
@@ -22,6 +23,7 @@ export interface RisuNestDeviceSettings {
     automaticSnapshotsEnabled: boolean
     /** Sent with every snapshot request; see `KeepCount` in Rust. */
     snapshotKeepCount: number
+    personaListView: PersonaListView
 }
 
 /** The most snapshots this device keeps, matching the native rotation limit. */
@@ -43,9 +45,10 @@ const defaults: RisuNestDeviceSettings = {
     pluginOutputCurrentChatOnly: false,
     automaticSnapshotsEnabled: true,
     snapshotKeepCount: MAX_SNAPSHOT_KEEP_COUNT,
+    personaListView: 'list',
 }
 
-const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount'] as const
+const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView'] as const
 
 function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
@@ -64,7 +67,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
     if (!value || typeof value !== 'object') return false
     const settings = value as Record<string, unknown>
     return (
-        Object.keys(settings).length === 10 &&
+        Object.keys(settings).length === 11 &&
         settings.schema === defaults.schema &&
         (settings.performanceProfile === 'normal' ||
             settings.performanceProfile === 'low-spec') &&
@@ -81,7 +84,8 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         typeof settings.automaticSnapshotsEnabled === 'boolean' &&
         Number.isInteger(settings.snapshotKeepCount) &&
         (settings.snapshotKeepCount as number) >= 1 &&
-        (settings.snapshotKeepCount as number) <= MAX_SNAPSHOT_KEEP_COUNT
+        (settings.snapshotKeepCount as number) <= MAX_SNAPSHOT_KEEP_COUNT &&
+        (settings.personaListView === 'list' || settings.personaListView === 'grid')
     )
 }
 

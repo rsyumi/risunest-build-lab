@@ -2832,9 +2832,12 @@ fn normal_send_persists_raw_history_identity_and_writes_into_malformed_container
     use crate::native_generation::prepare::prepare_ollama_owned;
     let case = json!({
         "root":{"statics":[],"personas":[{"id":"persona-a","name":true,"personaPrompt":""}]},
+        "character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
+            {"type":"v2SetVar","operator":"=","var":"tone","valueType":"value","value":"calm","indent":0}
+        ]}]},
         "conversation":{"scriptstate":[],"lastMemory":"older"},
         "preset":{"maxContext":"4200.25","maxResponse":64.5,"promptSettings":{"trimStartNewChat":true},
-            "promptTemplate":[{"type":"plain","type2":"main","role":"system","text":"{{setvar::tone::calm}}Stay in character."},
+            "promptTemplate":[{"type":"plain","type2":"main","role":"system","text":"Stay in character."},
                 {"type":"chat","rangeStart":"0","rangeEnd":"end"}]},
         "messages":[false,["stored array"],null,{"role":"char","disabled":"allBefore","chatId":"reset","data":"Earlier."},
             {"role":7,"chatId":9,"data":42},{"role":"user","chatId":"question","data":"Continue."}]
@@ -2852,6 +2855,7 @@ fn normal_send_persists_raw_history_identity_and_writes_into_malformed_container
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
     let attempt = prepare_ollama_owned(&snapshot);
     let prepared = attempt.result.unwrap().turn();
+    assert_eq!(attempt.variables.assignments, [("tone".to_owned(), json!("calm"))]);
     assert_eq!((prepared.character_name.as_str(), prepared.user_name.as_str()), ("Synthetic character", "true"));
     assert_eq!(prepared.max_context.as_f64(), Some(4200.25));
     assert_eq!(prepared.output_tokens.as_f64(), Some(64.5));

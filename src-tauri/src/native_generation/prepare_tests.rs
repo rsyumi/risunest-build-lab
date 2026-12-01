@@ -403,6 +403,39 @@ fn effective_unsupported_options_are_rejected_before_any_reservation() {
 }
 
 #[test]
+fn response_features_decline_before_the_prompt_probe_and_reservation() {
+    use crate::native_generation::service::{self, GenerationError};
+    for (patch, name) in [
+        (json!({"character":{"escapeOutput":true}}), "escapeOutput"),
+        (json!({"root":{"autoContinueChat":false,"autoContinueMinTokens":1}}), "autoContinueMinTokens"),
+        (json!({"root":{"igpPrompt":"Synthetic auxiliary prompt"}}), "igpPrompt"),
+        (json!({"character":{"viewScreen":"emotion","inlayViewScreen":false}}), "viewScreen"),
+        (json!({"character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
+        (json!({"character":{"viewScreen":"imggen","inlayViewScreen":true}}), "inlayViewScreen"),
+    ] {
+        let mut patch = patch;
+        patch["preset"] = json!({"mainPrompt":"{{screenheight}}"});
+        let (_directory, mut store, intent) = stored(&database(&patch));
+        assert!(matches!(service::reserve_ollama(&mut store, &intent),
+            Err(GenerationError::Preparation(PreparationError::Unsupported(refused))) if refused == name), "{patch}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{patch}");
+    }
+
+    let (_directory, mut store, intent) = stored(&database(&json!({"preset":{"mainPrompt":"{{screenheight}}"}})));
+    assert!(matches!(service::reserve_ollama(&mut store, &intent),
+        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "cbs.screenheight"));
+
+    for patch in [
+        json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
+        json!({"root":{"autoContinueMinTokens":-1,"igpPrompt":["ignored"]},"conversation":{"escapeOutput":true}}),
+    ] {
+        let (_directory, mut store, intent) = stored(&database(&patch));
+        assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
+    }
+}
+
+#[test]
 fn next_statics_counts_one_send_exactly_and_keeps_unknown_fields() {
     use crate::native_generation::prepare::next_statics;
     for empty in [json!({}), json!({"statics":null}), json!({"statics":["unusable"]})] {

@@ -247,9 +247,9 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 .find(row => row.chatId === 'native-answer')?.data
         },
         /** Answers a JS send with one Ollama reply. */
-        stubProvider() {
+        stubProvider(content = 'Synthetic TS reply') {
             return vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
-                JSON.stringify({ model: 'synthetic-model', done: true, message: { role: 'assistant', content: 'Synthetic TS reply' } }) + '\n',
+                JSON.stringify({ model: 'synthetic-model', done: true, message: { role: 'assistant', content } }) + '\n',
                 { status: 200, headers: { 'Content-Type': 'application/json' } }))
         },
         async lastStoredMessage() {
@@ -989,6 +989,17 @@ describe('ordinary native Ollama Send', () => {
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
         expect(h.commands).toEqual([])
+    })
+
+    it('stores escaped output on the TypeScript route when native reservation declines the character setting', async () => {
+        const h = await fixture({ escapeOutput: true, messageCount: 2 })
+        h.options.unsupported = 'escapeOutput'
+        const provider = h.stubProvider('Synthetic {reply} (escaped).')
+
+        await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_reserve_ollama'])
+        expect(provider).toHaveBeenCalledTimes(1)
+        expect((await h.lastStoredMessage()).data).toBe('Synthetic \uE9B8reply\uE9B9 \uE9BAescaped\uE9BB.')
     })
 
     it('sends on the TypeScript route when native history exceeds the reservation limit', async () => {

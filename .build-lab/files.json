@@ -993,8 +993,8 @@
     {
       "path": "benchmarks/phase3/tauri-cdp.mjs",
       "mode": "100644",
-      "bytes": 31666,
-      "sha256": "1a0514ce62aac0ae23821ec1ded3ae39a18679e6f3824077f8467421e091a23d"
+      "bytes": 31673,
+      "sha256": "d1ded121285b1bfd0bc50c0f21b8b21195f886f29d9bf413d3866a27ba1a655e"
     },
     {
       "path": "benchmarks/phase3/tauri-cdp.node-test.mjs",
@@ -3429,14 +3429,14 @@
     {
       "path": "crates/core/prompt/src/response/conversation.rs",
       "mode": "100644",
-      "bytes": 13161,
-      "sha256": "7a4b7d3400e9397e67f007c4444952d96f14113365e89104923f500bba2443cd"
+      "bytes": 13307,
+      "sha256": "ab2e583d89ea7b90ab2c643c36ebdd6cf0f5daa1e1bf14e6aea6fc9381b8f2e6"
     },
     {
       "path": "crates/core/prompt/src/response/mod.rs",
       "mode": "100644",
-      "bytes": 32413,
-      "sha256": "1e5bf312458c577710685e67c04f5f6bab0b71d3e3bebf1b88b95f7b7395dabf"
+      "bytes": 31840,
+      "sha256": "7906903247991e42afb68c46a7caa01fe44acfaf2c6712167729950e8e5218bb"
     },
     {
       "path": "crates/core/prompt/src/response/text.rs",
@@ -3477,8 +3477,8 @@
     {
       "path": "crates/core/prompt/tests/response_protocol.rs",
       "mode": "100644",
-      "bytes": 20798,
-      "sha256": "8f6f0eaf7a336975c29c8d85361bfc4251e85ed247d18ac5326fe62755df1f04"
+      "bytes": 23872,
+      "sha256": "22dd74a8b8b5076f618e5871e4807be4388b1107412d794dbd370ad2b044b023"
     },
     {
       "path": "crates/core/prompt/tests/response_support/mod.rs",
@@ -12885,8 +12885,8 @@
     {
       "path": "src-tauri/src/native_generation/memory_http.rs",
       "mode": "100644",
-      "bytes": 31519,
-      "sha256": "b17a0f25746a5d69c43c9e398059c9d48e91b4128608430f5d109051c3155142"
+      "bytes": 31638,
+      "sha256": "04d8a66ea5ca2435fd014be557e4f40d541f4eb466dffbf59d605ead30824ae8"
     },
     {
       "path": "src-tauri/src/native_generation/memory_retrieval.rs",
@@ -12915,8 +12915,8 @@
     {
       "path": "src-tauri/src/native_generation/ollama_transport.rs",
       "mode": "100644",
-      "bytes": 63532,
-      "sha256": "d01769b1137a08024bd9173629ff0ca58f87d2384e574a15d8baf87a7d46485c"
+      "bytes": 64136,
+      "sha256": "e955f52b9e49ad1a5cbbb2876a0e5b30a8759ecdfc64a28d8ca9d9d34d0d7adb"
     },
     {
       "path": "src-tauri/src/native_generation/ollama_transport_tests.rs",
@@ -12987,14 +12987,14 @@
     {
       "path": "src-tauri/src/native_generation/prepare.rs",
       "mode": "100644",
-      "bytes": 47192,
-      "sha256": "fdc1786ff0c9151b26b3ce61a98f405fb0e07f98d4af5df877bfe92e8d889f55"
+      "bytes": 47819,
+      "sha256": "076ff2d4d3b1e70a1a485c74e96250fe2449bc2b6dc0735b6c0bf74e4d9738e0"
     },
     {
       "path": "src-tauri/src/native_generation/prepare_tests.rs",
       "mode": "100644",
-      "bytes": 167586,
-      "sha256": "a22d2067304bef397d89ae06ba5a5f9f07b504ffd1407e53340d4a373b5e367d"
+      "bytes": 169596,
+      "sha256": "d617e086be76dcb22e095eea94afefe76de4c69575d1332769ad3802b5d51b52"
     },
     {
       "path": "src-tauri/src/native_generation/provider_http.rs",
@@ -13023,8 +13023,8 @@
     {
       "path": "src-tauri/src/native_generation/store_tests.rs",
       "mode": "100644",
-      "bytes": 328607,
-      "sha256": "8775e15a655ef3e78a519d92193ed8b99c248f1d2134bbc1cb11362cd60e43a9"
+      "bytes": 328884,
+      "sha256": "667ce016bcf1a81ea50ec34587b3d42b8ed853031f7c8c67ece4981caec5fcbf"
     },
     {
       "path": "src-tauri/src/native_generation/sub_request.rs",
@@ -15273,8 +15273,8 @@
     {
       "path": "src/lib/ChatScreens/chatInteractionApp.testSupport.ts",
       "mode": "100644",
-      "bytes": 6968,
-      "sha256": "729953fb1181d0a37c5e6bdd1ad9d9553b369513d9cdd74778f0f20b72d74c9c"
+      "bytes": 7060,
+      "sha256": "5ef12626c9657fc8d36ad9b28b62f807b43e21c4a1831a9ccb84a78d2b53b751"
     },
     {
       "path": "src/lib/ChatScreens/chatMountProbe.testSupport.ts",
@@ -16401,14 +16401,14 @@
     {
       "path": "src/lib/Setting/Pages/PersonaSettings.svelte",
       "mode": "100644",
-      "bytes": 9038,
-      "sha256": "84ea49bcca85b2eabe1e78568fd3f2e7fef4b8cb696d4d8ec70cc8083abf97cd"
+      "bytes": 12372,
+      "sha256": "8706e6bae08ec837fd74c874a3548847efcf979f156e72f744f524f907050b58"
     },
     {
       "path": "src/lib/Setting/Pages/PersonaSettings.svelte.test.ts",
       "mode": "100644",
-      "bytes": 7057,
-      "sha256": "3bc7a3c513b57845ff1d6351fcf8bd0bc053bfb7618b54a4e97805109361eeb2"
+      "bytes": 8572,
+      "sha256": "5125f31ddb139d6f76703dd9d2959144f9e751d8e65928d274102991a4be89cf"
     },
     {
       "path": "src/lib/Setting/Pages/PluginSettings.removal.test.ts",
@@ -21627,8 +21627,8 @@
     {
       "path": "src/ts/process/nativeOllamaRoute.test.ts",
       "mode": "100644",
-      "bytes": 73225,
-      "sha256": "8b309fb0f5378a39904888c4ac36beeb7c4fac58cb81628c7fd333128c977f98"
+      "bytes": 73904,
+      "sha256": "fdf7719f3c33a264831c0fb9a0b27fc0faf0da4f35d8b70eb035cc88f307309f"
     },
     {
       "path": "src/ts/process/nativeOllamaRoute.ts",
@@ -23271,14 +23271,14 @@
     {
       "path": "src/ts/storage/deviceSettings.test.ts",
       "mode": "100644",
-      "bytes": 21281,
-      "sha256": "0815f6ec30abd6ce41f3bc6ed449f20d7c6a3328e96b5270fbb54907480835e0"
+      "bytes": 21538,
+      "sha256": "0c5cacf01d59bfd26c3a58798c12c734ca74d9e143d4d4e16fb039d2baa38e86"
     },
     {
       "path": "src/ts/storage/deviceSettings.ts",
       "mode": "100644",
-      "bytes": 9644,
-      "sha256": "5452abc0e514d6912ee3e3987569f89ddfba610105c9a7af9fbc362d42f3ec56"
+      "bytes": 9863,
+      "sha256": "340582ad4f3556abd3911407db214b122ef9d594e4b875e9f6021dde48a73e30"
     },
     {
       "path": "src/ts/storage/deviceSettingsStartup.ts",
@@ -26301,8 +26301,8 @@
     {
       "path": "tests/browser/dragDrop.browser.spec.ts",
       "mode": "100644",
-      "bytes": 26927,
-      "sha256": "f8c78302445909c7637a680ad48e7ef6fd27f4de031c6c5747e1bb70c817a009"
+      "bytes": 27711,
+      "sha256": "5e4bf5a9ec2faae0ecf1d9051aa10eb6c2420e322fc851771b5666e622dd562c"
     },
     {
       "path": "tests/browser/dragDrop.html",
@@ -26757,8 +26757,8 @@
     {
       "path": "tests/fixtures/rust-core/admission-ledger.json",
       "mode": "100644",
-      "bytes": 10246,
-      "sha256": "f7fbf45aa2e78695694fd68d306e38730f0b4413348d8d2830c1d56ac5801c8a"
+      "bytes": 10790,
+      "sha256": "ea279bcb9181463aebf3ef1313cefd9fde17aefb24deba5d8b51c7b22df7c519"
     },
     {
       "path": "tests/fixtures/rust-core/cbs/case-table-webview.cases.json",
@@ -28191,14 +28191,20 @@
     {
       "path": "tests/native/ollama-route/driver.mjs",
       "mode": "100644",
-      "bytes": 85465,
-      "sha256": "223c0f63ed0024982d19d1647a033e1763b776b83bc7e71ac1205a9f5469c00f"
+      "bytes": 89662,
+      "sha256": "9e8e38235d17c014b86666d8c84fe934266cd2b31a8752966221489fa05d40f3"
     },
     {
       "path": "tests/native/ollama-route/driver.node-test.mjs",
       "mode": "100644",
       "bytes": 55547,
       "sha256": "d64f5fe4e7a5453bf434560be0b44d1fc5067051bee59bace6db9d69684ab286"
+    },
+    {
+      "path": "tests/native/ollama-route/historyMeasurement.mjs",
+      "mode": "100644",
+      "bytes": 7091,
+      "sha256": "546345de42eb67b64d5651f2a6b00ddeaf8bb3c55590f560a94cdb6e59528eb6"
     },
     {
       "path": "tests/native/ollama-route/launch.mjs",
@@ -28263,8 +28269,8 @@
     {
       "path": "tests/native/ollama-route/run.mjs",
       "mode": "100644",
-      "bytes": 16538,
-      "sha256": "60a50acfc9e045e69129dc0ea0dce1781de4209bd72b9540565f181a92024ead"
+      "bytes": 19812,
+      "sha256": "6ad5dc1257d9e31705045f507830841019dab0c61cd3f4843e4fe9855ac9be19"
     },
     {
       "path": "tests/native/ollama-route/vite.config.ts",
@@ -28275,8 +28281,8 @@
     {
       "path": "tests/native/ollamaFixture.mjs",
       "mode": "100644",
-      "bytes": 11246,
-      "sha256": "50e4fba3c0060e6f8a4830942075066291e3ae9cf04ed42a4bbea391a3862a7f"
+      "bytes": 11412,
+      "sha256": "cd7c83f2e8ed0fc74b54d23a18ad9f305bf45eeaa898749873ffa1a4fb97d9b4"
     },
     {
       "path": "tests/native/ollamaFixture.node-test.mjs",

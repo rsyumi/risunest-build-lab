@@ -6,6 +6,7 @@
     "additionalText": { "lane": "L14", "reason": "additionalInformations searches the text with embeddings." },
     "assetPrompt": { "lane": "L28", "reason": "A history message that adds an asset prompt." },
     "autoContinueChat": { "lane": "L29", "reason": "Auto-continue is a send mode." },
+    "autoContinueMinTokens": { "lane": "L29", "reason": "A short reply can require another send even with punctuation-based auto-continue off." },
     "autoTranslate": { "lane": "L19", "reason": "Automatic translation of the response." },
     "banCharacterset": { "lane": "L08", "reason": "Banned character sets need the tokenizer ban tables." },
     "cbs": { "lane": "L03/L07", "reason": "A CBS function or form the native CBS engine does not evaluate yet, or a host-state registration no Send oracle case covers." },
@@ -17,6 +18,7 @@
     "cbs.trigger_id": { "lane": "L10", "reason": "{{trigger_id}}, which reads the trigger ID store." },
     "customFlags": { "lane": "L17", "reason": "Custom model flags change the provider request." },
     "effect": { "lane": "L10", "reason": "A trigger write the route does not store yet: a greeting change, non-text message data, an edited history beyond the stored history limits, or a variable value other than a Lua write that is an array, an object, undefined, not finite or text with an isolated surrogate." },
+    "escapeOutput": { "lane": "L16", "reason": "The character setting escapes a buffered reply before output processing." },
     "fallbackModels": { "lane": "L29", "reason": "Fallback models (route U1)." },
     "groupChat": { "lane": "L29", "reason": "Group chats prepare through their members." },
     "historyReadLimit": { "lane": "history U1", "reason": "The complete conversation exceeds the native reservation row or byte cap, including assigned message IDs. TypeScript can send it with the complete conversation." },
@@ -24,6 +26,7 @@
     "historySpeakerLookup": { "lane": "L29", "reason": "A character message spoken by another character." },
     "hostRequest": { "lane": "L13", "reason": "A sub-request host callback the owner does not answer yet." },
     "hypaV3": { "lane": "L12/L14", "reason": "HypaV3 memory." },
+    "igpPrompt": { "lane": "L29", "reason": "An auxiliary prompt can make a second request and change the saved reply." },
     "inlay": { "lane": "L28", "reason": "An inlay asset in the history." },
     "inlayErrorResponse": { "lane": "L16", "reason": "Error responses stored as inlays." },
     "inlayViewScreen": { "lane": "L16/L20", "reason": "Emotion and image views also change response processing." },
@@ -69,6 +72,7 @@
     "triggers": { "lane": "L10/L11", "reason": "Active request or output triggers, a trigger led by triggercode, a trigger led by Lua with other effects, or a start trigger effect, condition or regular expression the start trigger stage cannot run." },
     "ttsAutoSpeech": { "lane": "L21", "reason": "Automatic speech of the response." },
     "unicode_sets": { "lane": "L04/L05", "reason": "A consumed lore regular expression uses the v flag, whose Unicode sets the native engine does not support." },
-    "useStreaming": { "lane": "L15", "reason": "Streaming responses." }
+    "useStreaming": { "lane": "L15", "reason": "Streaming responses." },
+    "viewScreen": { "lane": "L20/L28", "reason": "Non-inlay emotion and image views may request an emotion or generate an image after the reply." }
   }
 }

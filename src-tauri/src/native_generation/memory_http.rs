@@ -349,34 +349,38 @@ impl ChunkSource for HttpSource {
         self.pending = None;
         self.pending_charge = None;
         self.position = 0;
-        budget.work(1)?;
-        let incoming = {
-            let mut read = std::pin::pin!(self.response.chunk());
-            read.as_mut().poll(cx)
-        };
-        let incoming = match incoming {
-            Poll::Pending => {
-                return Poll::Pending;
-            }
-            Poll::Ready(value) => {
-                budget.check()?;
-                value.map_err(|_| DecodeError::Reader(String::new()))?
-            }
-        };
-        budget.check()?;
-        if let Some(bytes) = incoming {
-            self.received = self.received.checked_add(bytes.len() as u64).filter(|n| *n <= self.maximum)
-                .ok_or(DecodeError::Limit("encoded-bytes"))?;
-            let charge = budget.reserve_owned(bytes.len())?;
-            let empty = bytes.is_empty();
-            drop(bytes);
-            drop(charge);
-            budget.check()?;
-            if !empty { return Poll::Ready(Err(DecodeError::Reader(String::new()))); }
-        }
-        budget.check()?;
-        Poll::Ready(Ok(()))
+        poll_response_finish(&mut self.response, cx, budget, &mut self.received, self.maximum)
     }
+}
+
+pub(super) fn poll_response_finish(response: &mut Response, cx: &mut Context<'_>, budget: &Budget,
+    received: &mut u64, maximum: u64) -> Poll<Result<(), DecodeError>>
+{
+    budget.work(1)?;
+    let incoming = {
+        let mut read = std::pin::pin!(response.chunk());
+        read.as_mut().poll(cx)
+    };
+    let incoming = match incoming {
+        Poll::Pending => return Poll::Pending,
+        Poll::Ready(value) => {
+            budget.check()?;
+            value.map_err(|_| DecodeError::Reader(String::new()))?
+        }
+    };
+    budget.check()?;
+    if let Some(bytes) = incoming {
+        *received = received.checked_add(bytes.len() as u64).filter(|n| *n <= maximum)
+            .ok_or(DecodeError::Limit("encoded-bytes"))?;
+        let charge = budget.reserve_owned(bytes.len())?;
+        let empty = bytes.is_empty();
+        drop(bytes);
+        drop(charge);
+        budget.check()?;
+        if !empty { return Poll::Ready(Err(DecodeError::Reader(String::new()))); }
+    }
+    budget.check()?;
+    Poll::Ready(Ok(()))
 }
 
 pub(crate) struct DecoderOwner {

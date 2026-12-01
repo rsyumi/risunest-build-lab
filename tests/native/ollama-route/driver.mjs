@@ -277,7 +277,7 @@ export class UiDriver {
     invoke(command, args = {}) {
         return this.evaluate(`globalThis.__risunestOllamaUi.witness.inspect(${q(command)}, ${q(args)})`)
     }
-    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null) {
+    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0) {
         this.diagnostic({ event: 'seed-started' })
         await this.invoke('native_startup_status')
         this.diagnostic({ event: 'native-startup-ready' })
@@ -311,7 +311,15 @@ export class UiDriver {
         delete root.id
         delete root.name
         const character = { ...base.character, chats: [
-            { ...base.conversation, message: lore ? base.conversation.message.slice(0, -1) : [
+            { ...base.conversation, message: lore ? base.conversation.message.slice(0, -1)
+                : historyCharacters ? Array.from({ length: historyRows }, (_, index) => {
+                    const text = `Synthetic history turn ${index}: Plain text for the same local comparison. `
+                    return {
+                        role: index % 2 ? 'char' : 'user',
+                        data: text.repeat(Math.ceil(historyCharacters / text.length)).slice(0, historyCharacters),
+                        chatId: 'history-' + index,
+                    }
+                }) : [
                 ...Array.from({ length: historyRows - 2 }, (_, index) => ({
                     role: index % 2 ? 'char' : 'user', data: 'Synthetic history row ' + index, chatId: 'history-' + index,
                 })),
@@ -321,7 +329,12 @@ export class UiDriver {
             { ...base.conversation, id: 'conversation-other', name: 'Synthetic other',
                 message: [{ role: 'user', data: otherText, chatId: 'message-other' }] },
         ] }
+        const seededHistoryBytes = historyCharacters ? Buffer.byteLength(q(character.chats[0].message)) : null
         const { stagingId } = await this.invoke('pds_replace_begin')
+        if (seededHistoryBytes !== null) {
+            assert.ok(Buffer.byteLength(q({ stagingId, characters: [character] })) < 4 * 1024 * 1024,
+                'Measurement fixture fits one staged request')
+        }
         await this.invoke('pds_replace_put_root', { stagingId, root })
         await this.invoke('pds_replace_put_presets', { stagingId, presets: [base.preset] })
         await this.invoke('pds_replace_add_characters', { stagingId, characters: [character] })
@@ -338,6 +351,7 @@ export class UiDriver {
             }) })
         }
         await this.invoke('pds_set_device_setting', { key: 'risuNestDefaultPluginsAttempted', value: JSON.stringify(['provider-manager', 'yumi-translator']) })
+        return seededHistoryBytes
     }
     async captureStartupTimeout() {
         try {
@@ -684,6 +698,65 @@ const isJsControl = name => name === 'JS' || name === 'JS-HISTORY'
 // A send whose history window applies stays on the JS route even with native opt-in on.
 const takesJsRoute = name => isJsControl(name) || name === 'NATIVE-HISTORY'
 const hasHistoryLimit = name => name === 'JS-HISTORY' || name === 'NATIVE-HISTORY'
+
+export const historyComparisonProfile = Object.freeze({
+    rows: 1000, charactersPerRow: 4000, maxContext: fixtureData.preset.maxContext, historyLimit: false, model: 'ollama-hosted',
+})
+
+export function seedHistoryComparison(driver, native, origin) {
+    return driver.seed(origin, native, false, false, null, null,
+        historyComparisonProfile.rows, null, historyComparisonProfile.charactersPerRow)
+}
+
+export async function openHistoryComparison(driver) {
+    await driver.evaluate('globalThis.__risunestOllamaUi.witness.begin()')
+    await driver.startApp()
+    await until(() => driver.witness(), value => value.conversationReads.windowed > 0, 'opened windowed history')
+    const { conversationReads } = await driver.evaluate('globalThis.__risunestOllamaUi.witness.end()')
+    assert.equal(conversationReads.complete, 0, 'Conversation opens without a full WebView read')
+    assert.ok(conversationReads.maxWindowRows <= viewportBudget, 'Opening history reads fit within a viewport page')
+    return conversationReads
+}
+
+export async function runHistoryComparison({ name, driver, fixture, manifest, native, measure }) {
+    fixture.setReply({ content: reply })
+    await driver.begin()
+    await driver.fill('textarea.text-input-area', input)
+    const { outputId, ...measurement } = await measure(reply)
+    // Reading the full stored conversation here is deliberately outside memory and latency observation.
+    await driver.idle()
+    await fixture.waitForRequests(1)
+    assert.equal(fixture.requestCount, 1)
+    const [request] = fixture.requests
+    assert.equal(request.url, '/api/chat')
+    assert.ok(request.json.messages.some(message => message.role === 'user' && message.content === input),
+        'The real provider request carries the composer input')
+    const rows = await until(() => driver.messages(), stored => stored.at(-1)?.chatId === outputId
+        && stored.at(-1)?.data === reply, 'measured reply persisted')
+    assert.equal(rows.length, historyComparisonProfile.rows + 2)
+    assert.equal(rows.at(-2).data, input)
+    assert.deepEqual({ id: rows.at(-1).chatId, text: rows.at(-1).data }, { id: outputId, text: reply })
+
+    const witness = await driver.witness()
+    const snapshot = await driver.profile(true)
+    if (native) {
+        verifyNativeEvents(witness)
+        const reservation = witness.events.find(event => event.command === 'native_generation_reserve_ollama')
+        assert.ok(reservation.result?.ticket, 'The measured native Send was admitted')
+        verifyTerminalWitness(witness, reservation.result.ticket, 'completed')
+        assertNoJsProcessing(snapshot, manifest)
+        assert.equal(witness.conversationReads.complete, 0, 'The native WebView does not promote the conversation')
+        assert.ok(witness.conversationReads.maxWindowRows <= viewportBudget, 'Native reads fit within a viewport page')
+    } else {
+        assert.equal(witness.events.length, 0, 'The measured TypeScript control runs no native generation command')
+        verifyJsControl(snapshot, manifest)
+    }
+    return {
+        name, passed: true, route: native ? 'native' : 'typescript', requests: fixture.requestCount,
+        storedRows: rows.length, requestBytes: Buffer.byteLength(request.text),
+        conversationReads: witness.conversationReads, ...measurement,
+    }
+}
 
 export async function startScenario(driver, name, origin) {
     assert.ok(scenarios.includes(name))

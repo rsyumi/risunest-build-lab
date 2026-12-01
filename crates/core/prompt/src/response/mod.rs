@@ -31,9 +31,8 @@
 //! outputs, where TS keeps the tail message as the output target), `groupChat`, `ttsAutoSpeech` (TS speaks each output
 //! through `sayTTS`), `chatOutput` (registered `pluginV2.chatOutput` listeners, which run after the output trigger),
 //! `inlayImageGeneration` (`viewScreen: 'imggen'` starts image generation and commits its result later) and
-//! `outputTrigger` (a character or module trigger that runs in output mode, without [`OutputTriggers`]),
-//! `messageData` (a stored message whose `data` is not a string, which the continue's `data + reply` and the
-//! current-chat pass coerce), plus the declines of [`OutputScripts`] runs and of [`OutputTriggers::admit`].
+//! `outputTrigger` (a character or module trigger that runs in output mode, without [`OutputTriggers`]), plus the
+//! declines of [`OutputScripts`] runs and of [`OutputTriggers::admit`].
 
 mod conversation;
 mod text;
@@ -167,7 +166,7 @@ pub struct ResponseApplied {
 #[derive(Debug)]
 pub enum ResponseOutcome {
     Applied(ResponseApplied),
-    /// TS returns `null`: the output message was gone when the stage committed to it or after the output trigger.
+    /// The output target was unavailable before or during response application.
     Stale { effects: Vec<ResponseEffect> },
 }
 
@@ -288,11 +287,6 @@ impl ResponseStage {
         }
         // `captureGenerationConversationOperation({ continueLast: true })` throws before any script runs.
         if self.continue_generation && length == 0 { return Err(invalid("continue-empty-conversation")); }
-        // The continue's `data + reply` and the current-chat pass's `risuChatParser(message.data)` coerce the rest.
-        for message in messages(&self.conversation, budget)? {
-            budget.check()?;
-            if !matches!(message.get(b"data", budget)?, Some(Value::Text(_))) { return Err(unsupported("messageData")); }
-        }
         Ok(())
     }
 
@@ -368,8 +362,8 @@ impl ResponseStage {
         if output == 0 && self.continue_generation {
             let index = length - 1;
             let message = &messages(&self.conversation, budget)?[index];
-            let Some(Value::Text(data)) = message.get(b"data", budget)? else { return Err(invalid("message.data")) };
-            let base = data.copy(budget)?;
+            if message.object().is_none() { return Ok(Event::Stale); }
+            let base = conversation::stored_text(message.get(b"data", budget)?, budget)?;
             let id = message_id(message, budget)?.map(|id| id.copy(budget)).transpose()?;
             self.base = Some(base);
             self.target = Some(Target { index, id });
@@ -400,6 +394,7 @@ impl ResponseStage {
         for emotion in self.stages.scripts.take_emotions(budget)? { self.record(ResponseEffect::Emotion(emotion), budget)?; }
         let continuing = index == 0 && self.continue_generation;
         if continuing && !second {
+            if !self.owned(budget)? { return Ok(Event::Stale); }
             let target = self.target.as_ref().expect("continued message").index;
             let input = concat(self.base.as_ref().expect("base"), &self.outputs[0].1, budget)?.trim(budget)?;
             return self.run_script(0, true, input, target as i64, budget);
@@ -484,11 +479,8 @@ impl ResponseStage {
         let length = messages(&self.conversation, budget)?.len();
         for index in 0..length {
             budget.check()?;
-            let data = match messages(&self.conversation, budget)?[index].get(b"data", budget)? {
-                Some(Value::Text(data)) => data.copy(budget)?,
-                // Only a message the scripts stored gets here: the stage has stored the output already.
-                _ => return Err(unsupported("messageData")),
-            };
+            let message = &messages(&self.conversation, budget)?[index];
+            let data = conversation::stored_text(message.get(b"data", budget)?, budget)?;
             let context = TextContext { run_var: true, ..TextContext::default() };
             let output = self.stages.text.process(&data, &context, budget)?;
             for effect in output.effects { self.record(ResponseEffect::Conversation(effect), budget)?; }
@@ -533,7 +525,8 @@ impl ResponseStage {
     /// `isOwned()`: the message at the target's index still has the target's `chatId`.
     fn owned(&self, budget: &Budget) -> Result<bool, StageError> {
         let Some(target) = &self.target else { return Ok(false) };
-        let Some(message) = messages(&self.conversation, budget)?.get(target.index) else { return Ok(false) };
+        let Some(message) = messages(&self.conversation, budget)?.get(target.index).filter(|message| message.object().is_some())
+        else { return Ok(false) };
         Ok(match (message_id(message, budget)?, &target.id) {
             (Some(stored), Some(id)) => stored.equals(id),
             (None, None) => true,

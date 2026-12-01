@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { performance } from 'node:perf_hooks'
 
 const CONTROL_PREFIX = '/__fixture/'
 const DEFAULT_REPLY = { status: 200, headers: {}, body: undefined, content: 'Hello.' }
@@ -17,7 +18,7 @@ const CONTROL_HEADERS = {
  * With `control`, a page that cannot reach the test process drives it over
  * `/__fixture/` (`state`, `hold`, `hold-body`, `release`, `reply`, `reset`), which is not counted.
  */
-export async function startOllamaFixture({ host = '127.0.0.1', control = false, corsOrigin } = {}) {
+export async function startOllamaFixture({ host = '127.0.0.1', control = false, corsOrigin, onChatRequest } = {}) {
     if (corsOrigin !== undefined) {
         const parsed = new URL(corsOrigin)
         if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== corsOrigin) {
@@ -156,6 +157,7 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
                 response.setHeader('vary', 'Origin')
             }
         }
+        if (request.method === 'POST' && request.url === '/api/chat') onChatRequest?.(performance.now())
         const chunks = []
         request.on('data', (chunk) => chunks.push(chunk))
         request.on('end', () => {

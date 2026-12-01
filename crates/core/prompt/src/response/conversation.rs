@@ -163,11 +163,11 @@ pub(super) fn tracked_reroll(conversation: &Value, message: &Value, index: usize
     let Some(id) = property(message, "chatId", budget)?.filter(|id| id.truthy()) else { return Ok(None) };
     if !generating { return Ok(None); }
     let key = id.to_text(budget).map_err(|_| unsupported("rerollRecovery.outputs"))?;
-    let Some(Value::Object(outputs)) = property(recovery, "outputs", budget)? else { return Err(invalid("rerollRecovery.outputs")) };
+    let outputs = property(recovery, "outputs", budget)?.and_then(Value::object);
     let first = property(recovery, "firstOutput", budget)?;
     let mut updated = copy(recovery, budget)?;
     let index = index as f64;
-    let offset = if !first.is_some_and(Value::truthy) && outputs.as_slice().is_empty() {
+    let offset = if !first.is_some_and(Value::truthy) && outputs.unwrap_or_default().is_empty() {
         let start = match property(recovery, "startIndex", budget)? {
             Some(Value::Number(start)) => *start,
             _ => index,
@@ -189,7 +189,10 @@ pub(super) fn tracked_reroll(conversation: &Value, message: &Value, index: usize
     if let Some(offset) = offset {
         define(&mut updated, "startIndex", Value::Number((index - offset).max(0.0)), budget)?;
     }
-    let outputs = property_mut(&mut updated, "outputs", budget)?.ok_or_else(|| invalid("rerollRecovery.outputs"))?;
+    if outputs.is_none() {
+        define(&mut updated, "outputs", object(budget)?, budget)?;
+    }
+    let outputs = property_mut(&mut updated, "outputs", budget)?.expect("reroll outputs");
     outputs.define(key, copy(message, budget)?, budget)?;
     Ok(Some(updated))
 }
@@ -226,9 +229,12 @@ pub(super) fn repeat_back_source(conversation: &Value, character: &Value, chat_i
 }
 
 fn repeat_back_text(value: Option<&Value>, budget: &Budget) -> Result<HostReply, StageError> {
-    let text = value.unwrap_or(&Value::Undefined).stored_text(budget)?
-        .map_or_else(|| Text::from_str("", budget), Ok)?;
-    Ok(HostReply::Value(Value::Text(text)))
+    Ok(HostReply::Value(Value::Text(stored_text(value, budget)?)))
+}
+
+pub(super) fn stored_text(value: Option<&Value>, budget: &Budget) -> Result<Text, StageError> {
+    Ok(value.unwrap_or(&Value::Undefined).stored_text(budget)?
+        .map_or_else(|| Text::from_str("", budget), Ok)?)
 }
 
 /// Whether an edit can move the messages after it.

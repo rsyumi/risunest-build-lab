@@ -108,6 +108,22 @@ fn plugin_participation(db: &Value, host: Option<&HostCapture>) -> Result<(), Pr
     Ok(())
 }
 
+fn admit_response_features(snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+    let chara = &snapshot.history.character;
+    if matches!(chara["viewScreen"].as_str(), Some("emotion" | "imggen")) {
+        if truth(&chara["inlayViewScreen"]) { return Err(unsupported("inlayViewScreen")); }
+        return Err(unsupported("viewScreen"));
+    }
+    if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
+    if db["autoContinueMinTokens"].as_f64().is_some_and(|minimum| minimum > 0.0) {
+        return Err(unsupported("autoContinueMinTokens"));
+    }
+    if db["igpPrompt"].as_str().is_some_and(|prompt| !prompt.is_empty()) {
+        return Err(unsupported("igpPrompt"));
+    }
+    Ok(())
+}
+
 // The route refusals: options the prompt machine prepares but this route cannot send, and stages without a native
 // runner yet. The machine refuses the inputs it does not prepare. Returns the `editprocess` scripts the send runs.
 fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids: bool) -> Result<Vec<&'a Value>, PreparationError> {
@@ -122,7 +138,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     // The load sets a nullish `supaModelType` to `none`, and any other value is a memory model.
     if truth(&chara["supaMemory"]) && ((!db["supaModelType"].is_null() && db["supaModelType"] != "none")
         || truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) || truth(&db["hypaV3"])) { return Err(unsupported("memory")); }
-    if truth(&chara["inlayViewScreen"]) && matches!(chara["viewScreen"].as_str(), Some("emotion" | "imggen")) { return Err(unsupported("inlayViewScreen")); }
+    admit_response_features(snapshot, db)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     if !array(&db["modelTools"]).is_empty() { return Err(unsupported("tools")); }
     if truth(&db["applyAdditionalParamsToAll"]) && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
