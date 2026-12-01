@@ -52,6 +52,46 @@ async function fixture(...rows: Message[]) {
 }
 
 describe('windowed conversation overlay', () => {
+    it('publishes a native history proof only if it can carry all held edits', async () => {
+        const [a,b,c] = ['a','b','c'].map(id => row(id))
+        const edited = row('b','held edit')
+        const { overlay, local, plan, save, rewrite, messages } = await fixture(a,b,c)
+        overlay.applyRange(1, [b], [edited], 1)
+        const before = overlay.revision
+        await rewrite(row('native'), a, b, c)
+        const revision = (await local.readRoot()).revision
+
+        expect(() => overlay.prepareJournalRebase(revision, 4, { kind: 'conflict', reason: 'history-budget' }))
+            .toThrow('history-budget')
+        expect(() => overlay.prepareJournalRebase(revision, 4, {
+            kind: 'mapped', originalCount: 3, currentCount: 4,
+            spans: [{ originalStart: 0, currentStart: 1, count: 1 }, { originalStart: 2, currentStart: 3, count: 1 }],
+        })).toThrow('overlapping-history')
+        const proof = { kind: 'mapped' as const, originalCount: 3, currentCount: 4,
+            spans: [{ originalStart: 0, currentStart: 1, count: 3 }] }
+        const stale = overlay.prepareJournalRebase(revision, 4, proof)
+        const editedAgain = row('b','held edit continued')
+        overlay.applyRange(1, [edited], [editedAgain], 2)
+        expect(() => stale.publish()).toThrow('journal-changed')
+        const adoption = overlay.prepareJournalRebase(revision, 4, proof)
+        expect(overlay.revision).toBe(before)
+        expect(overlay.row(1)).toEqual({ message: editedAgain })
+        adoption.publish()
+        expect(overlay.revision).toBe(revision)
+        expect(overlay.row(2)).toEqual({ message: editedAgain })
+        await save(await plan())
+        expect(await messages()).toEqual([row('native'), a, editedAgain, c])
+
+        const previousEpoch = overlay.epoch
+        await rewrite(a, row('replacement'))
+        const replacementRevision = (await local.readRoot()).revision
+        overlay.prepareJournalRebase(replacementRevision, 2, { kind: 'conflict', reason: 'history-budget' }).publish()
+        expect(overlay.revision).toBe(replacementRevision)
+        expect(overlay.epoch).toBeGreaterThan(previousEpoch)
+        expect(overlay.count).toBe(2)
+        expect(overlay.row(1)).toEqual({ storedIndex: 1 })
+    })
+
     it('preserves logical first and after-anchor insertion in a reordered complete conversation', () => {
         const [a,b,c,x,y] = ['a','b','c','x','y'].map((id) => row(id))
         const overlay = new WindowedConversationOverlay(owner.characterId, owner.conversationId, 1, 3)

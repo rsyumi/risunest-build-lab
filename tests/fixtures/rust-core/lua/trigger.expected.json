@@ -1,0 +1,2446 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/lua-trigger.oracle.test.ts",
+  "fixtureSha256": "db09816f9fcd9a49bdcebc348b651dddbca39ddae8d5f7263839e396c0ecc1e9",
+  "tsSourceSha256": {
+    "src/ts/process/triggers.ts": "3ce41931171a4d95bf423135ec659c397ddb91a47c2757942260a7f9bb6cfb32",
+    "src/ts/process/scriptings.ts": "043319001a1552e0fc3a497fa6fac4d87cab76eabb42f96285dc680c0661e966",
+    "src/ts/process/luaCodeWrapper.ts": "22c8f2a12159181924c5c6cf0417ea30a94e75fa01648bb29595e6aeaf1db567",
+    "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
+    "src/ts/process/luaLocalOutputExecutor.ts": "61e5c1e35990abec85ef35d151dc44e9f18e5504a7634c2f23cd9e481d73b9aa",
+    "src/ts/process/luaAsyncifyModule.ts": "a24f0ebf1b8932a697bf88f8ddb84610f8c01bcc5b310d6fe94f0cb27959bc8a",
+    "src/ts/process/luaAsyncifyRuntime.ts": "2fe4384839aade3cbd50019b2603557b680c66c6653b8f220c3c96a29b628454",
+    "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29",
+    "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
+    "src/ts/storage/activeConversationSession.ts": "30e2171f7472a5255470cca464b134979677a9f32a3024d7c6ebdd0aa750ffc6",
+    "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2",
+    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "trigger-decline-lua",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$luaRan",
+              [
+                "string",
+                "yes"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-read-after-cbs-setvar",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$fromCbs",
+              [
+                "string",
+                "cbs-value"
+              ]
+            ],
+            [
+              "$luaSaw",
+              [
+                "string",
+                "cbs-value"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "First answer."
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-read-earlier-trigger-write",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$fromTrigger",
+              [
+                "string",
+                "first"
+              ]
+            ],
+            [
+              "$luaSaw",
+              [
+                "string",
+                "first>lua"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-setchat",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$readBack",
+              [
+                "string",
+                "Lua edited answer."
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Lua edited answer."
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-setchatrole",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$readBack",
+              [
+                "string",
+                "char"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-cutchat",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$readBack",
+              [
+                "string",
+                "2:char"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-addchat",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$readBack",
+              [
+                "string",
+                "4:Lua added question."
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                "Lua added question."
+              ],
+              [
+                "new"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-insertchat",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$readBack",
+              [
+                "string",
+                "4:Lua inserted answer."
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Lua inserted answer."
+              ],
+              [
+                "new"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-removechat",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$readBack",
+              [
+                "string",
+                "2:char"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-setfullchat",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$readBack",
+              [
+                "string",
+                "4:Lua full edit.:Lua full added."
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Lua full edit."
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Lua full added."
+              ],
+              [
+                "new"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-runtime-error",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 1,
+          "scriptstate": [
+            [
+              "$beforeError",
+              [
+                "string",
+                "kept"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-runtrigger-manual",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$order",
+              [
+                "string",
+                "init>manual>start"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-low-level-on",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$lowLevel",
+              [
+                "string",
+                "[]"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-low-level-off",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$lowLevel",
+              [
+                "string",
+                "nil"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-edit-request-listener",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        },
+        "editRequest": {
+          "data": [
+            "array",
+            [
+              [
+                "object",
+                [
+                  [
+                    "role",
+                    [
+                      "string",
+                      "system"
+                    ]
+                  ],
+                  [
+                    "content",
+                    [
+                      "string",
+                      "Synthetic main."
+                    ]
+                  ]
+                ]
+              ],
+              [
+                "object",
+                [
+                  [
+                    "role",
+                    [
+                      "string",
+                      "user"
+                    ]
+                  ],
+                  [
+                    "content",
+                    [
+                      "string",
+                      "Second question."
+                    ]
+                  ]
+                ]
+              ],
+              [
+                "object",
+                [
+                  [
+                    "role",
+                    [
+                      "string",
+                      "system"
+                    ]
+                  ],
+                  [
+                    "content",
+                    [
+                      "string",
+                      "Synthetic author note. [lua request]"
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ],
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$requestLength",
+              [
+                "string",
+                "3"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-module-trigger",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$moduleLua",
+              [
+                "string",
+                "yes"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-return-false",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": true,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$luaStopped",
+              [
+                "string",
+                "true"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Earlier ignored message."
+              ],
+              [
+                "kept",
+                "assigned-0"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "keep",
+                        [
+                          "array",
+                          [
+                            [
+                              "number",
+                              "1"
+                            ],
+                            [
+                              "number",
+                              "2"
+                            ]
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ],
+                [
+                  "saying",
+                  [
+                    "string",
+                    "foreign"
+                  ]
+                ],
+                [
+                  "time",
+                  [
+                    "number",
+                    "100"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Reset."
+              ],
+              [
+                "kept",
+                "assigned-1"
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "string",
+                    "allBefore"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Ignored empty ID."
+              ],
+              [
+                "kept",
+                ""
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "bool",
+                    true
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Ignored duplicate ID."
+              ],
+              [
+                "kept",
+                "keep"
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "bool",
+                    true
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Ignored null ID."
+              ],
+              [
+                "kept",
+                "assigned-4"
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "bool",
+                    true
+                  ]
+                ],
+                [
+                  "pluginMetadata",
+                  [
+                    "object",
+                    [
+                      [
+                        "keep",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Selected answer."
+              ],
+              [
+                "kept",
+                "keep"
+              ],
+              [
+                [
+                  "saying",
+                  [
+                    "string",
+                    "character"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                "Selected missing ID."
+              ],
+              [
+                "kept",
+                "assigned-6"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "keep",
+                        [
+                          "string",
+                          "value"
+                        ]
+                      ]
+                    ]
+                  ]
+                ],
+                [
+                  "time",
+                  [
+                    "number",
+                    "101"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                "Selected final question."
+              ],
+              [
+                "kept",
+                "selected"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-stopchat",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": true,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$afterStopChat",
+              [
+                "string",
+                "still-runs"
+              ]
+            ],
+            [
+              "$chatStopped",
+              [
+                "string",
+                "true"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Earlier ignored message."
+              ],
+              [
+                "kept",
+                "assigned-0"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "keep",
+                        [
+                          "array",
+                          [
+                            [
+                              "number",
+                              "1"
+                            ],
+                            [
+                              "number",
+                              "2"
+                            ]
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ],
+                [
+                  "saying",
+                  [
+                    "string",
+                    "foreign"
+                  ]
+                ],
+                [
+                  "time",
+                  [
+                    "number",
+                    "100"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Reset."
+              ],
+              [
+                "kept",
+                "assigned-1"
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "string",
+                    "allBefore"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Ignored empty ID."
+              ],
+              [
+                "kept",
+                ""
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "bool",
+                    true
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Ignored duplicate ID."
+              ],
+              [
+                "kept",
+                "keep"
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "bool",
+                    true
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Ignored null ID."
+              ],
+              [
+                "kept",
+                "assigned-4"
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "bool",
+                    true
+                  ]
+                ],
+                [
+                  "pluginMetadata",
+                  [
+                    "object",
+                    [
+                      [
+                        "keep",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Selected answer."
+              ],
+              [
+                "kept",
+                "keep"
+              ],
+              [
+                [
+                  "saying",
+                  [
+                    "string",
+                    "character"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                "Selected missing ID."
+              ],
+              [
+                "kept",
+                "assigned-6"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "keep",
+                        [
+                          "string",
+                          "value"
+                        ]
+                      ]
+                    ]
+                  ]
+                ],
+                [
+                  "time",
+                  [
+                    "number",
+                    "101"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                "Selected final question."
+              ],
+              [
+                "kept",
+                "selected"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-init-error",
+      "result": {
+        "start": {
+          "threw": true,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$beforeInit",
+              [
+                "string",
+                "kept"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Note kept after init error."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Earlier ignored message."
+              ],
+              [
+                "kept",
+                "assigned-0"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "keep",
+                        [
+                          "array",
+                          [
+                            [
+                              "number",
+                              "1"
+                            ],
+                            [
+                              "number",
+                              "2"
+                            ]
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ],
+                [
+                  "saying",
+                  [
+                    "string",
+                    "foreign"
+                  ]
+                ],
+                [
+                  "time",
+                  [
+                    "number",
+                    "100"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Reset."
+              ],
+              [
+                "kept",
+                "assigned-1"
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "string",
+                    "allBefore"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Ignored empty ID."
+              ],
+              [
+                "kept",
+                ""
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "bool",
+                    true
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Ignored duplicate ID."
+              ],
+              [
+                "kept",
+                "keep"
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "bool",
+                    true
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Ignored null ID."
+              ],
+              [
+                "kept",
+                "assigned-4"
+              ],
+              [
+                [
+                  "disabled",
+                  [
+                    "bool",
+                    true
+                  ]
+                ],
+                [
+                  "pluginMetadata",
+                  [
+                    "object",
+                    [
+                      [
+                        "keep",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "Selected answer."
+              ],
+              [
+                "kept",
+                "keep"
+              ],
+              [
+                [
+                  "saying",
+                  [
+                    "string",
+                    "character"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                "Selected missing ID."
+              ],
+              [
+                "kept",
+                "assigned-6"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "keep",
+                        [
+                          "string",
+                          "value"
+                        ]
+                      ]
+                    ]
+                  ]
+                ],
+                [
+                  "time",
+                  [
+                    "number",
+                    "101"
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                "Selected final question."
+              ],
+              [
+                "kept",
+                "selected"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    }
+  ]
+}

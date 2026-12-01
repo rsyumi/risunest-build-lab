@@ -1,0 +1,1154 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/providers-anthropic.oracle.test.ts",
+  "fixtureSha256": "0d70ff747eb515009c92a3357c49dcfbdaa1bfd2de3f1071ddbd73edf18448a8",
+  "tsSourceSha256": {
+    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
+    "src/ts/model/providers/anthropic.ts": "b70819d40d0e1398d044e51502c1e5f034df0a00ed0a7d70e7a24685b3b267b4",
+    "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
+    "src/ts/storage/database.svelte.ts": "35b23859685495d633cf41a8e27f4c2fbd8ea799bbc0027c33a188abebcf9223"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "catalog",
+      "result": {
+        "entries": [
+          {
+            "record": {
+              "id": "claude-opus-5",
+              "name": "Claude 5 Opus",
+              "shortName": "5 Opus",
+              "internalID": "claude-opus-5",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                0,
+                7,
+                8,
+                22,
+                23,
+                27
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": []
+          },
+          {
+            "record": {
+              "id": "claude-opus-4-8",
+              "name": "Claude 4.8 Opus",
+              "shortName": "4.8 Opus",
+              "internalID": "claude-opus-4-8",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                0,
+                7,
+                8,
+                22,
+                23
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": []
+          },
+          {
+            "record": {
+              "id": "claude-opus-4-7",
+              "name": "Claude 4.7 Opus",
+              "shortName": "4.7 Opus",
+              "internalID": "claude-opus-4-7",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                0,
+                7,
+                8,
+                22
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": []
+          },
+          {
+            "record": {
+              "id": "claude-opus-4-6",
+              "name": "Claude 4.6 Opus",
+              "shortName": "4.6 Opus",
+              "internalID": "claude-opus-4-6",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                0,
+                7,
+                8,
+                21,
+                22
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-sonnet-4-6",
+              "name": "Claude 4.6 Sonnet",
+              "shortName": "4.6 Sonnet",
+              "internalID": "claude-sonnet-4-6",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                0,
+                7,
+                8,
+                21,
+                22
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-opus-4-5-20251101",
+              "name": "Claude 4.5 Opus (20251101)",
+              "shortName": "4.5 Opus",
+              "internalID": "claude-opus-4-5-20251101",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-sonnet-4-5-20250929",
+              "name": "Claude 4.5 Sonnet (20250929)",
+              "shortName": "4.5 Sonnet",
+              "internalID": "claude-sonnet-4-5-20250929",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-haiku-4-5-20251001",
+              "name": "Claude 4.5 Haiku (20251001)",
+              "shortName": "4.5 Haiku",
+              "internalID": "claude-haiku-4-5-20251001",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-opus-4-1-20250805",
+              "name": "Claude 4.1 Opus (20250805)",
+              "shortName": "4.1 Opus",
+              "internalID": "claude-opus-4-1-20250805",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-sonnet-4-20250514",
+              "name": "Claude 4 Sonnet (20250514)",
+              "shortName": "4 Sonnet",
+              "internalID": "claude-sonnet-4-20250514",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-opus-4-20250514",
+              "name": "Claude 4 Opus (20250514)",
+              "shortName": "4 Opus",
+              "internalID": "claude-opus-4-20250514",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-7-sonnet-latest",
+              "name": "Claude 3.7 Sonnet",
+              "shortName": "3.7 Sonnet",
+              "internalID": "claude-3-7-sonnet-latest",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-7-sonnet-20250219",
+              "name": "Claude 3.7 Sonnet (20250219)",
+              "shortName": "3.7 Sonnet 0219",
+              "internalID": "claude-3-7-sonnet-20250219",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-5-sonnet-latest",
+              "name": "Claude 3.5 Sonnet",
+              "shortName": "3.5 Sonnet",
+              "internalID": "claude-3-5-sonnet-latest",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-5-haiku-latest",
+              "name": "Claude 3.5 Haiku",
+              "shortName": "3.5 Haiku",
+              "internalID": "claude-3-5-haiku-latest",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-5-sonnet-20241022",
+              "name": "Claude 3.5 Sonnet (20241022)",
+              "shortName": "3.5 Sonnet 1022",
+              "internalID": "claude-3-5-sonnet-20241022",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-5-haiku-20241022",
+              "name": "Claude 3.5 Haiku (20241022)",
+              "shortName": "3.5 Haiku 1022",
+              "internalID": "claude-3-5-haiku-20241022",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-5-sonnet-20240620",
+              "name": "Claude 3.5 Sonnet (20240620)",
+              "shortName": "3.5 Sonnet 0620",
+              "internalID": "claude-3-5-sonnet-20240620",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-haiku-20240307",
+              "name": "Claude 3 Haiku (20240307)",
+              "shortName": "3 Haiku 0307",
+              "internalID": "claude-3-haiku-20240307",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-opus-20240229",
+              "name": "Claude 3 Opus (20240229)",
+              "shortName": "3 Opus 0229",
+              "internalID": "claude-3-opus-20240229",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-3-sonnet-20240229",
+              "name": "Claude 3 Sonnet (20240229)",
+              "shortName": "3 Sonnet 0229",
+              "internalID": "claude-3-sonnet-20240229",
+              "provider": 1,
+              "format": 2,
+              "flags": [
+                4,
+                0,
+                7,
+                8
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-2.1",
+              "name": "Claude 2.1",
+              "shortName": "Claude 2.1",
+              "internalID": "claude-2.1",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-2",
+              "name": "Claude 2",
+              "shortName": "Claude 2",
+              "internalID": "claude-2",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-2-100k",
+              "name": "Claude 2 100k",
+              "shortName": "Claude 2 100k",
+              "internalID": "claude-2-100k",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-1.2",
+              "name": "Claude v1.2",
+              "shortName": "Claude v1.2",
+              "internalID": "claude-1.2",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-1.0",
+              "name": "Claude v1.0",
+              "shortName": "Claude v1.0",
+              "internalID": "claude-1.0",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-v1",
+              "name": "Claude v1",
+              "shortName": "Claude v1",
+              "internalID": "claude-v1",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-v1-100k",
+              "name": "Claude v1 100k",
+              "shortName": "Claude v1 100k",
+              "internalID": "claude-v1-100k",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-instant-v1",
+              "name": "Claude Instant v1",
+              "shortName": "Claude Instant v1",
+              "internalID": "claude-instant-v1",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-instant-v1-100k",
+              "name": "Claude Instant v1 100k",
+              "shortName": "Claude Instant v1 100k",
+              "internalID": "claude-instant-v1-100k",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "claude-instant-1.2",
+              "name": "Claude Instant 1.2",
+              "shortName": "Claude Instant 1.2",
+              "internalID": "claude-instant-1.2",
+              "provider": 1,
+              "format": 3,
+              "flags": [
+                4
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-opus-4-6-v1",
+              "name": "Claude 4.6 Opus v1",
+              "shortName": "Claude 4.6 Opus v1",
+              "internalID": "anthropic.claude-opus-4-6-v1",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-opus-4-5-20251101-v1:0",
+              "name": "Claude 4.5 Opus (20251101) v1",
+              "shortName": "Claude 4.5 Opus (20251101) v1",
+              "internalID": "anthropic.claude-opus-4-5-20251101-v1:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "name": "Claude 4.5 Sonnet (20250929) v1",
+              "shortName": "Claude 4.5 Sonnet (20250929) v1",
+              "internalID": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-opus-4-1-20250805-v1:0",
+              "name": "Claude 4.1 Opus (20250805) v1",
+              "shortName": "Claude 4.1 Opus (20250805) v1",
+              "internalID": "anthropic.claude-opus-4-1-20250805-v1:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-opus-4-20250514-v1:0",
+              "name": "Claude 4 Opus (20250514) v1",
+              "shortName": "Claude 4 Opus (20250514) v1",
+              "internalID": "anthropic.claude-opus-4-20250514-v1:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-sonnet-4-20250514-v1:0",
+              "name": "Claude 4 Sonnet (20250514) v1",
+              "shortName": "Claude 4 Sonnet (20250514) v1",
+              "internalID": "anthropic.claude-sonnet-4-20250514-v1:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-3-7-sonnet-20250219-v1:0",
+              "name": "Claude 3.7 Sonnet (20250219) v1",
+              "shortName": "Claude 3.7 Sonnet (20250219) v1",
+              "internalID": "anthropic.claude-3-7-sonnet-20250219-v1:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7,
+                21
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "thinking_tokens"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-3-5-sonnet-20241022-v2:0",
+              "name": "Claude 3.5 Sonnet (20241022) v2",
+              "shortName": "Claude 3.5 Sonnet (20241022) v2",
+              "internalID": "anthropic.claude-3-5-sonnet-20241022-v2:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-3-5-sonnet-20240620-v1:0",
+              "name": "Claude 3.5 Sonnet (20240620) v1",
+              "shortName": "Claude 3.5 Sonnet (20240620) v1",
+              "internalID": "anthropic.claude-3-5-sonnet-20240620-v1:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-3-opus-20240229-v1:0",
+              "name": "Claude 3 Opus (20240229) v1",
+              "shortName": "Claude 3 Opus (20240229) v1",
+              "internalID": "anthropic.claude-3-opus-20240229-v1:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "anthropic.claude-3-sonnet-20240229-v1:0",
+              "name": "Claude 3 Sonnet (20240229) v1",
+              "shortName": "Claude 3 Sonnet (20240229) v1",
+              "internalID": "anthropic.claude-3-sonnet-20240229-v1:0",
+              "provider": 11,
+              "format": 17,
+              "flags": [
+                4,
+                0,
+                7
+              ],
+              "tokenizer": 6
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p"
+            ]
+          },
+          {
+            "record": {
+              "id": "ollama-hosted",
+              "name": "Local",
+              "shortName": "Local",
+              "internalID": "ollama-hosted",
+              "provider": 16,
+              "format": 15,
+              "flags": [
+                6,
+                8
+              ],
+              "tokenizer": 0
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_p",
+              "frequency_penalty",
+              "presence_penalty"
+            ]
+          },
+          {
+            "record": {
+              "id": "reverse_proxy",
+              "name": "Custom API",
+              "shortName": "Custom API",
+              "internalID": "reverse_proxy",
+              "provider": 4,
+              "format": 0,
+              "flags": [
+                6,
+                8
+              ],
+              "tokenizer": 0
+            },
+            "flags": [
+              4,
+              0
+            ],
+            "parameters": [
+              "temperature",
+              "top_p",
+              "frequency_penalty",
+              "presence_penalty",
+              "repetition_penalty",
+              "min_p",
+              "top_a",
+              "top_k",
+              "thinking_tokens"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

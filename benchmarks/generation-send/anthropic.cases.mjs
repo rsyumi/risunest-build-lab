@@ -1,0 +1,89 @@
+// Writes the two synthetic Anthropic Send fixture inputs.
+import { mkdirSync, writeFileSync } from 'node:fs'
+
+const output = new URL('../../tests/fixtures/rust-core/native-generation/anthropic/', import.meta.url)
+mkdirSync(output, { recursive: true })
+
+const user = (data, chatId) => ({ role: 'user', data, chatId })
+const assistant = (data, chatId) => ({ role: 'char', data, chatId })
+const base = {
+    root: {
+        formatversion: 3,
+        botPresetsId: 0,
+        selectedPersona: 0,
+        personas: [{ id: 'persona-a', name: 'Synthetic user', personaPrompt: 'Synthetic persona.', note: '', icon: '' }],
+        aiModel: 'inactive-root-model',
+        plugins: [], modules: [], enabledModules: [], loadouts: [],
+    },
+    preset: {
+        id: 'preset-a', name: 'Synthetic preset', aiModel: 'claude-sonnet-4-6',
+        mainPrompt: 'Synthetic main.', jailbreak: '', globalNote: '',
+        maxContext: 4000, maxResponse: 1000, temperature: 100, top_p: 1, top_k: 0,
+        thinkingTokens: null, thinkingType: 'budget', adaptiveThinkingEffort: 'high',
+        promptTemplate: null, promptPreprocess: false,
+        formatingOrder: ['main', 'description', 'personaPrompt', 'chats', 'lastChat', 'jailbreak', 'lorebook', 'globalNote', 'authorNote'],
+    },
+    character: {
+        type: 'character', chaId: 'character', name: 'Synthetic character', chatPage: 0, desc: 'Synthetic description.',
+        firstMessage: 'Synthetic greeting.', bias: [], globalLore: [], customscript: [], triggerscript: [],
+    },
+    conversation: { id: 'conversation', name: 'Synthetic conversation', note: '', fmIndex: -1, localLore: [], scriptstate: {} },
+    messages: [user('First question.', 'message-a'), assistant('First answer.', 'message-b'), user('Second question.', 'message-c')],
+}
+
+const plain = (text) => ({ type: 'plain', type2: 'normal', role: 'system', text })
+const chat = { type: 'chat', rangeStart: 0, rangeEnd: 'end' }
+const cacheTemplate = [plain('Synthetic cache prompt.'), chat]
+const cacheCardTemplate = [...cacheTemplate, { type: 'cache', role: 'user', depth: 1, name: 'Cache' }]
+const proxy = { aiModel: 'reverse_proxy', customAPIFormat: 2, customProxyRequestModel: 'synthetic-proxy-claude' }
+
+const send = [
+    { id: 'default-sonnet', shippedPreset: true },
+    { id: 'synthetic-sonnet' },
+    { id: 'missing-key', credential: 'missing' },
+    { id: 'empty-key', credential: 'empty' },
+    { id: 'null-key', credential: 'null' },
+    { id: 'reverse-proxy-autofill', preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/v1' }, expectPath: '/fixture/v1/messages' },
+    { id: 'reverse-proxy-no-autofill', preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/custom' },
+        root: { autofillRequestUrl: false }, expectPath: '/fixture/custom' },
+    { id: 'adaptive-opus', preset: { aiModel: 'claude-opus-4-7' } },
+    { id: 'budget-thinking', preset: { maxContext: 8192, maxResponse: 4096, thinkingTokens: 2048 } },
+    { id: 'thinking-history', followUp: 'Please continue the synthetic explanation.', replies: [{
+        kind: 'json', body: { content: [
+            { type: 'thinking', thinking: 'Synthetic thought.' },
+            { type: 'redacted_thinking', data: 'synthetic-opaque-block' },
+            { type: 'text', text: 'Synthetic reply.' },
+        ] },
+    }] },
+    { id: 'cache-card', preset: { promptTemplate: cacheCardTemplate } },
+    { id: 'cache-card-one-hour', root: { claude1HourCaching: true }, preset: { promptTemplate: cacheCardTemplate } },
+    { id: 'automatic-cache', root: { automaticCachePoint: true }, preset: { promptTemplate: cacheTemplate } },
+    { id: 'automatic-cache-one-hour', root: { automaticCachePoint: true, claude1HourCaching: true }, preset: { promptTemplate: cacheTemplate } },
+    { id: 'model-metadata', preset: { promptTemplate: [
+        plain('Prefill={{prefill_supported}} Model={{metadata::modelname}} Format={{metadata::modelformat}}.'), chat,
+    ] } },
+    { id: 'claude-token-budget', preset: { maxResponse: 64, maxContext: 310 },
+        history: { oldQuestion: '오래된 질문입니다. ', oldReply: '오래된 대답입니다. ', repetitions: 18 } },
+    { id: 'schema-and-blank-fallback', preset: { jsonSchemaEnabled: true, fallbackWhenBlankResponse: true } },
+]
+
+const overloaded = { kind: 'json', status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'Synthetic overload.' } } }
+const owner = [
+    { id: 'http-400', root: { requestRetrys: 0 }, replies: [{
+        kind: 'json', status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'Synthetic invalid request.' } },
+    }] },
+    ...[
+        ['zero', 0, false, 1], ['zero-half', 0, true, 1], ['default', 2, false, 3], ['half', 2, true, 5],
+    ].map(([label, requestRetrys, antiServerOverloads, attempts]) => ({
+        id: 'overload-' + label, root: { requestRetrys, antiServerOverloads }, replies: [overloaded],
+        repeatReply: true, attempts, overload: true,
+    })),
+    { id: 'http-500-non-json', root: { requestRetrys: 0 }, replies: [{ kind: 'text', status: 500, body: 'Synthetic non-JSON failure.' }] },
+    { id: 'http-500-non-json-plain-fetch', root: { requestRetrys: 0, usePlainFetch: true }, replies: [{ kind: 'text', status: 500, body: 'Synthetic non-JSON failure.' }] },
+    { id: 'empty-content', root: { requestRetrys: 0 }, replies: [{ kind: 'json', body: { content: [] } }] },
+    { id: 'stop-while-response-held', action: 'stop-held', root: { requestRetrys: 0 } },
+]
+
+for (const [name, cases] of [['send', send], ['owner-response', owner]]) {
+    writeFileSync(new URL(name + '.cases.json', output), JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
+}

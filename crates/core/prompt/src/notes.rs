@@ -1,0 +1,297 @@
+//! Global note, author note, depth prompt, post-history instructions and additional text.
+//!
+//! Also the other prepared items of `sendChatInternal` that are not chat history: the main and jailbreak prompts, the
+//! description, the persona prompt, the inlay instructions and the biases, and the inputs the machine declines.
+
+use crate::history::{self, Selection};
+use crate::machine::{js, message, unsupported, Ctx, Prompt};
+use risunest_ir::chat::Role;
+use risunest_ir::stage::StageError;
+use risunest_ir::{Budget, Text, Value};
+use risunest_records::character::Character;
+use risunest_records::conversation::Conversation;
+use risunest_records::message::Message;
+use risunest_records::modules::{ModuleSources, SelectedModules, select_conversation_modules_with_integration};
+use risunest_records::persona;
+use risunest_records::root::is_text;
+use risunest_records::settings::Settings;
+
+/// Refuses the inputs whose TS behavior this stage does not reproduce yet, from the stored records alone.
+pub(crate) fn admit(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>, rows: &[Message<'_>],
+    selection: &Selection, modules: Option<&SelectedModules>, budget: &Budget) -> Result<(), StageError> {
+    // `sendChat` prepares a group chat through its members.
+    if character.is_group(budget)? { return Err(unsupported("groupChat")); }
+    // `activatePresetChainForRequest` picks a preset at random before preparation; a falsy chain picks none.
+    if db.truthy("presetChain", budget)? { return Err(unsupported("presetChain")); }
+    // Stores the prompt text on the response and runs the Lua `editRequest` listeners a second time.
+    if db.truthy("promptInfoInsideChat", budget)? { return Err(unsupported("promptInfoInsideChat")); }
+    match modules {
+        Some(modules) => admit_selected_modules(modules, budget)?,
+        None if modules_active(db, character, conversation, budget)? => return Err(unsupported("modules")),
+        None => {}
+    }
+    if uses_memory(db, character, budget)? && !db.truthy("hanuraiEnable", budget)? && !db.truthy("hypav2", budget)?
+        && db.truthy("hypaV3", budget)? {
+        return Err(unsupported("hypaV3"));
+    }
+    // `additionalInformations` searches the text with embeddings.
+    if character.truthy("additionalText", budget)? { return Err(unsupported("additionalText")); }
+    // `characterFormatUpdate` moves these into the author note before a send.
+    if character.truthy("postHistoryInstructions", budget)? { return Err(unsupported("postHistoryInstructions")); }
+    history::admit(rows, selection, character, budget)
+}
+
+// Legacy constructors remain closed to every canonically selected module.
+fn modules_active(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>, budget: &Budget) -> Result<bool, StageError> {
+    let sources = ModuleSources::for_conversation(db.root().value(), character.value(), conversation.value(), budget)?;
+    Ok(!select_conversation_modules_with_integration(&sources, db.get("moduleIntergration", budget)?, budget)?.is_empty())
+}
+
+pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget) -> Result<(), StageError> {
+    for module in modules.records() {
+        budget.work(1)?;
+        for key in [b"trigger".as_slice(), b"assets"] {
+            if module.get(key, budget)?.is_some_and(|value| !value.stored_list().is_empty()) {
+                return Err(unsupported("modules"));
+            }
+        }
+        if module.get(b"customModuleToggle", budget)?.is_some_and(Value::truthy) {
+            return Err(unsupported("modules"));
+        }
+        if let Some(mcp) = module.get(b"mcp", budget)? {
+            if mcp.get(b"url", budget)?.is_some_and(Value::truthy) { return Err(unsupported("modules")); }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the send takes the memory branch instead of trimming.
+pub(crate) fn uses_memory(db: &Settings<'_>, character: Character<'_>, budget: &Budget) -> Result<bool, StageError> {
+    Ok(character.truthy("supaMemory", budget)?
+        && (!is_text(db.get("supaModelType", budget)?, "none") || db.truthy("hanuraiEnable", budget)?
+            || db.truthy("hypav2", budget)? || db.truthy("hypaV3", budget)?))
+}
+
+// `formatPrompt(data)`: `@@role` markers split the text into messages; text before the first marker is dropped.
+fn format_prompt(data: &[u16], budget: &Budget) -> Result<Vec<(Role, js::S)>, StageError> {
+    let prefixed;
+    let data = if data.starts_with(&js::s("@@")) { data } else {
+        prefixed = js::concat(&[&js::s("@@system\n"), data]);
+        &prefixed
+    };
+    let mut markers = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        match marker(data, at) {
+            Some((end, role)) => { markers.push((at, end, role)); at = end; }
+            None => at += 1,
+        }
+    }
+    let mut output = Vec::with_capacity(markers.len());
+    for (index, (_, end, role)) in markers.iter().enumerate() {
+        let next = markers.get(index + 1).map_or(data.len(), |next| next.0);
+        output.push((*role, js::trim(&data[*end..next], budget)?));
+    }
+    Ok(output)
+}
+
+// `/@@@?(user|assistant|system)\n/` at `at`.
+fn marker(data: &[u16], at: usize) -> Option<(usize, Role)> {
+    if !data[at..].starts_with(&js::s("@@")) { return None; }
+    let after = at + 2;
+    let starts: &[usize] = if data.get(after) == Some(&0x40) { &[after + 1, after] } else { &[after] };
+    for &start in starts {
+        for (name, role) in [("user", Role::User), ("assistant", Role::Assistant), ("system", Role::System)] {
+            let name = js::concat(&[&js::s(name), &[0x0a]]);
+            if data[start..].starts_with(&name) { return Some((start + name.len(), role)); }
+        }
+    }
+    None
+}
+
+// `systemPrompt?.replaceAll('{{original}}', original) || original`.
+fn replace_original(replacement: Option<&Text>, original: &[u16], budget: &Budget) -> Result<js::S, StageError> {
+    if let Some(replacement) = replacement {
+        let replaced = js::replace(&js::units(replacement, budget)?, &js::s("{{original}}"), original, true, budget)?;
+        if !replaced.is_empty() { return Ok(replaced); }
+    }
+    Ok(original.to_vec())
+}
+
+/// The main prompt, the jailbreak and the global note, which only the `formatingOrder` path prepares.
+pub(crate) fn main_prompts(ctx: &mut Ctx, prompt: &mut Prompt, db: &Settings<'_>, character: Character<'_>) -> Result<(), StageError> {
+    let budget = ctx.budget();
+    let main = js::stored_units(db.get("mainPrompt", &budget)?, &budget)?;
+    let mut main = replace_original(character.text("systemPrompt", &budget)?.as_ref(), &main, &budget)?;
+    if db.truthy("promptPreprocess", &budget)? {
+        let additional = db.text("additionalPrompt", &budget)?.as_ref().map_or_else(
+            || Ok(js::s("The assistant must act as {{char}}. user is {{user}}.")), |text| js::units(text, &budget))?;
+        if !additional.is_empty() { main = js::concat(&[&main, &[0x0a], &additional]); }
+    }
+    let parsed = ctx.parse_plain(&main)?;
+    for (role, content) in format_prompt(&parsed, &budget)? {
+        let index = prompt.add(message(role, &content, &budget)?);
+        prompt.groups.main.push(index);
+    }
+    if db.truthy("jailbreakToggle", &budget)? {
+        let jailbreak = js::stored_units(db.get("jailbreak", &budget)?, &budget)?;
+        let parsed = ctx.parse_plain(&jailbreak)?;
+        for (role, content) in format_prompt(&parsed, &budget)? {
+            let index = prompt.add(message(role, &content, &budget)?);
+            prompt.groups.jailbreak.push(index);
+        }
+    }
+    let note = js::stored_units(db.get("globalNote", &budget)?, &budget)?;
+    let note = replace_original(character.text("replaceGlobalNote", &budget)?.as_ref(), &note, &budget)?;
+    let parsed = ctx.parse_plain(&note)?;
+    for (role, content) in format_prompt(&parsed, &budget)? {
+        let index = prompt.add(message(role, &content, &budget)?);
+        prompt.groups.global_note.push(index);
+    }
+    Ok(())
+}
+
+// `getAuthorNoteDefaultText()`: the first author note card's `defaultText` in the stored template.
+fn author_note_default(db: &Settings<'_>, budget: &Budget) -> Result<js::S, StageError> {
+    let cards = db.get("promptTemplate", budget)?.map(Value::stored_list).unwrap_or_default();
+    for card in cards {
+        budget.work(1)?;
+        if is_text(card.get(b"type", budget)?, "authornote") {
+            return js::stored_units(card.get(b"defaultText", budget)?, budget);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// The conversation's author note, or the template's default text.
+pub(crate) fn author_note(ctx: &mut Ctx, prompt: &mut Prompt, db: &Settings<'_>, conversation: Conversation<'_>) -> Result<(), StageError> {
+    let budget = ctx.budget();
+    let binding = risunest_records::author_note::Binding::from_records(db.root().value(), conversation.value(), &budget)?;
+    let stored = risunest_records::author_note::resolve(binding.as_ref(), conversation.get("note", &budget)?, &budget)?;
+    let mut note = js::stored_units(stored, &budget)?;
+    if note.is_empty() { note = author_note_default(db, &budget)?; }
+    if note.is_empty() { return Ok(()); }
+    let content = ctx.parse_plain(&note)?;
+    let index = prompt.add(message(Role::System, &content, &budget)?);
+    prompt.groups.author_note.push(index);
+    Ok(())
+}
+
+/// `baseDescriptionPrompt`: the description with its prefix, personality and scenario. Returns its arena index.
+pub(crate) fn description(ctx: &mut Ctx, prompt: &mut Prompt, db: &Settings<'_>, character: Character<'_>) -> Result<usize, StageError> {
+    let budget = ctx.budget();
+    let prefix = if db.truthy("promptPreprocess", &budget)? {
+        db.text("descriptionPrefix", &budget)?.as_ref().map_or_else(
+            || Ok(js::s("description of {{char}}: ")), |text| js::units(text, &budget))?
+    } else { Vec::new() };
+    let desc = js::stored_units(character.get("desc", &budget)?, &budget)?;
+    let mut content = ctx.parse_plain(&js::concat(&[&prefix, &desc]))?;
+    for (field, label) in [("personality", "\n\nDescription of {{char}}: "), ("scenario", "\n\nCircumstances and context of the dialogue: ")] {
+        let Some(value) = character.text(field, &budget)?.filter(|value| value.len_units() != 0) else { continue };
+        let parsed = ctx.parse_plain(&js::concat(&[&js::s(label), &js::units(&value, &budget)?]))?;
+        content.extend_from_slice(&parsed);
+    }
+    let index = prompt.add(message(Role::System, &content, &budget)?);
+    prompt.groups.description.push(index);
+    Ok(index)
+}
+
+/// The persona prompt: `getPersonaPrompt()`, the bound persona's prompt or else `personaPrompt`, when it is truthy.
+pub(crate) fn persona(ctx: &mut Ctx, prompt: &mut Prompt, db: &Settings<'_>, conversation: Conversation<'_>) -> Result<(), StageError> {
+    let budget = ctx.budget();
+    let stored = match persona::bound(db.root(), conversation, &budget)? {
+        Some(bound) => bound.get("personaPrompt", &budget)?,
+        None => db.get("personaPrompt", &budget)?,
+    };
+    let content = js::stored_units(stored, &budget)?;
+    if content.is_empty() { return Ok(()); }
+    let content = ctx.parse_plain(&content)?;
+    let index = prompt.add(message(Role::System, &content, &budget)?);
+    prompt.groups.persona_prompt.push(index);
+    Ok(())
+}
+
+/// The emotion and image view instructions, which TS adds without a CBS pass.
+pub(crate) fn inlay_instructions(prompt: &mut Prompt, character: Character<'_>, budget: &Budget) -> Result<(), StageError> {
+    if !character.truthy("inlayViewScreen", budget)? { return Ok(()); }
+    let view = character.get("viewScreen", budget)?;
+    let content = if is_text(view, "emotion") {
+        let instructions = character.new_gen_data(budget)?.map(|data| data.get("emotionInstructions", budget))
+            .transpose()?.flatten();
+        let instructions = js::stored_units(instructions, budget)?;
+        let mut names = Vec::new();
+        for (index, image) in character.array("emotionImages", budget)?.unwrap_or_default().iter().enumerate() {
+            if index > 0 { names.extend_from_slice(&js::s(", ")); }
+            names.extend(js::stored_units(image.stored_list().first(), budget)?);
+        }
+        js::replace(&instructions, &js::s("{{slot}}"), &names, true, budget)?
+    } else if is_text(view, "imggen") {
+        let instructions = character.new_gen_data(budget)?.map(|data| data.get("instructions", budget))
+            .transpose()?.flatten();
+        js::stored_units(instructions, budget)?
+    } else {
+        return Ok(());
+    };
+    let index = prompt.add(message(Role::System, &content, budget)?);
+    prompt.groups.post_everything.push(index);
+    Ok(())
+}
+
+/// `biases`: the stored and character biases with their escapes and CBS evaluated.
+pub(crate) fn biases(ctx: &mut Ctx, db: &Settings<'_>, character: Character<'_>) -> Result<Vec<(Text, f64)>, StageError> {
+    let budget = ctx.budget();
+    let stored = db.get("bias", &budget)?.map(Value::stored_list).unwrap_or_default();
+    let own = character.array("bias", &budget)?.unwrap_or_default();
+    let mut output = Vec::with_capacity(stored.len() + own.len());
+    for entry in stored.iter().chain(own) {
+        budget.work(1)?;
+        let [key, weight, ..] = entry.stored_list() else { continue };
+        let mut key = js::stored_units(Some(key), &budget)?;
+        let weight = weight.stored_number(&budget)?.unwrap_or(0.0);
+        for (from, to) in [("\\n", "\n"), ("\\r", "\r"), ("\\\\", "\\")] {
+            key = js::replace(&key, &js::s(from), &js::s(to), true, &budget)?;
+        }
+        let key = ctx.parse_plain(&key)?;
+        output.push((js::text(&key, &budget)?, weight));
+    }
+    Ok(output)
+}
+
+/// `depth_prompt`: spliced at `formated.length - depth` after the final trim.
+pub(crate) fn depth_prompt(ctx: &mut Ctx, prompt: &mut Prompt, formated: &mut Vec<usize>, character: Character<'_>) -> Result<(), StageError> {
+    let budget = ctx.budget();
+    let Some(depth_prompt) = character.depth_prompt(&budget)? else { return Ok(()) };
+    let text = js::stored_units(depth_prompt.get("prompt", &budget)?, &budget)?;
+    if text.is_empty() { return Ok(()); }
+    let depth_value = depth_prompt.get("depth", &budget)?;
+    // A null depth is zero in the splice arithmetic. An absent depth produces NaN.
+    let depth = if matches!(depth_value, Some(Value::Null)) { 0.0 } else {
+        depth_value.unwrap_or(&Value::Undefined).stored_number(&budget)?.unwrap_or(f64::NAN)
+    };
+    // `splice(start, 0, item)`: NaN reads as 0, a negative start counts from the end.
+    let length = formated.len() as f64;
+    let start = length - depth;
+    let start = if start.is_nan() { 0.0 } else { start.trunc() };
+    let at = if start < 0.0 { (length + start).max(0.0) } else { start.min(length) } as usize;
+    let content = ctx.parse_plain(&text)?;
+    let index = prompt.add(message(Role::System, &content, &budget)?);
+    formated.insert(at, index);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_prompt_splits_on_role_markers() {
+        let view = |input: &str| -> Vec<(Role, String)> {
+            format_prompt(&js::s(input), &crate::machine::tests::budget()).unwrap().into_iter().map(|(role, content)| (role, String::from_utf16(&content).unwrap())).collect()
+        };
+        assert_eq!(view(" A "), vec![(Role::System, "A".into())]);
+        assert_eq!(view("@@@user\n B \n@@assistant\nC"), vec![(Role::User, "B".into()), (Role::Assistant, "C".into())]);
+        // Text before the first marker is dropped, including a marker this pattern does not read.
+        assert_eq!(view("@@other\nX@@@@system\nY"), vec![(Role::System, "Y".into())]);
+        assert_eq!(view("@@user\n"), vec![(Role::User, "".into())]);
+    }
+}

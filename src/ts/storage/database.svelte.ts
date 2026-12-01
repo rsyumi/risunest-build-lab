@@ -2352,8 +2352,12 @@ export function changeToPreset(id = 0, savecurrent = true, expectedNames?: Prese
     return presetWorkingSetController.changeToPreset(id, savecurrent, expectedNames)
 }
 
-export function addPreset(preset: botPreset, activate = false): Promise<number> {
-    return presetWorkingSetController.addPreset(preset, activate)
+export function addPreset(preset: botPreset, activate = false, signal?: AbortSignal): Promise<number> {
+    return presetWorkingSetController.addPreset(preset, activate, signal)
+}
+
+export function appendPreparedPreset(preset: botPreset, signal?: AbortSignal): Promise<number> {
+    return presetWorkingSetController.appendPreparedPreset(preset, signal)
 }
 
 export function removePreset(id: number, expectedNames?: PresetListExpectation): Promise<void> {
@@ -2534,6 +2538,31 @@ export async function downloadPreset(id:number, type:'json'|'risupreset'|'return
     const { downloadFile } = await import('../globalApi.svelte')
     assertPresetNames(DBState.db.botPresets, expectedNames)
     const pres = (await readPresetBodies([id], expectedNames))[0]
+    if (isTauri && type !== 'return') {
+        const afterRead = capturePresetNames(DBState.db.botPresets)
+        const { exportNativePresetFromPicker } = await import('./nativePresetExportRoute')
+        const native = await exportNativePresetFromPicker({
+            presetIndex: id,
+            preset: pres,
+            format: type === 'json' ? 'json' : 'risup',
+            assertIdentity: () => {
+                assertPresetNames(DBState.db.botPresets, afterRead)
+                if (DBState.db.botPresets[id]?.id !== pres.id) throw new Error('Preset identity changed')
+            },
+            encodeFallback: async (preset) => {
+                const exported = exportMessageNameSettings(preset as unknown as Record<string, unknown>)
+                if (type === 'json') return Buffer.from(JSON.stringify(exported, null, 2))
+                return encodeRPack(fflate.compressSync(encodeMsgpack({
+                    presetVersion: 2, type: 'preset',
+                    preset: await encryptBuffer(encodeMsgpack(exported), 'risupreset'),
+                })))
+            },
+        })
+        if (native) {
+            if (native.published) alertNormal(language.successExport)
+            return { data: native.data, buf: null }
+        }
+    }
     pres.openAIKey = ''
     pres.forceReplaceUrl = ''
     pres.forceReplaceUrl2 = ''
@@ -2598,7 +2627,11 @@ export async function readPresetBodies(ids: readonly number[], expectedNames: Pr
 export async function importPreset(f:{
     name:string
     data:Uint8Array
-}|null = null): Promise<number | undefined>{
+}|null = null, signal?: AbortSignal): Promise<number | undefined>{
+    if (!f && isTauri) {
+        const { importNativePresetFromPicker } = await import('./nativePresetImportRoute')
+        if (await importNativePresetFromPicker({ append: appendPreparedPreset, importLegacy: importPreset }, { signal })) return
+    }
     if(!f){
         f = await selectSingleFile(["json", "preset", "risupreset", "risup"])
     }
@@ -2644,7 +2677,8 @@ export async function importPreset(f:{
         pr.NAISettings.mirostat_lr = pre.parameters.mirostat_lr
         pr.NAISettings.mirostat_tau = pre.parameters.mirostat_tau
         pr.name = pre.name ?? "Imported"
-        return await addPreset(pr)
+        signal?.throwIfAborted()
+        return await addPreset(pr, false, signal)
     }
 
     if(Array.isArray(pre?.prompt_order?.[0]?.order) && Array.isArray(pre?.prompts)){
@@ -2749,11 +2783,13 @@ export async function importPreset(f:{
         }
         pr.promptTemplate = normalizePromptTemplate(pr.promptTemplate)
         pr.name = "Imported ST Preset"
-        return await addPreset(pr)
+        signal?.throwIfAborted()
+        return await addPreset(pr, false, signal)
     }
     importMessageNameSettings(pre)
     pre.name ??= "Imported"
-    return await addPreset(pre)
+    signal?.throwIfAborted()
+    return await addPreset(pre, false, signal)
 }
 
 function normalizePromptRole(role: unknown): 'user'|'bot'|'system'|null {

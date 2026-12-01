@@ -1,0 +1,181 @@
+{
+  "schema": 1,
+  "base": {
+    "root": {
+      "formatversion": 3,
+      "botPresetsId": 0,
+      "selectedPersona": 0,
+      "personas": [
+        { "id": "persona-a", "name": "Synthetic user", "personaPrompt": "Synthetic persona.", "note": "", "icon": "" }
+      ],
+      "aiModel": "inactive-root-model",
+      "plugins": [],
+      "modules": [],
+      "enabledModules": [],
+      "loadouts": []
+    },
+    "preset": {
+      "id": "preset-a",
+      "name": "Synthetic preset",
+      "aiModel": "reverse_proxy",
+      "forceReplaceUrl": "{origin}/v1/chat/completions",
+      "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
+      "mainPrompt": "Synthetic main.",
+      "jailbreak": "",
+      "globalNote": "",
+      "maxContext": 4000,
+      "maxResponse": 64,
+      "promptTemplate": null,
+      "promptPreprocess": false,
+      "formatingOrder": ["main", "description", "personaPrompt", "chats", "lastChat", "jailbreak", "lorebook", "globalNote", "authorNote"]
+    },
+    "character": {
+      "type": "character",
+      "chaId": "character",
+      "name": "Synthetic character",
+      "chatPage": 0,
+      "desc": "Synthetic description.",
+      "firstMessage": "Synthetic greeting.",
+      "bias": [],
+      "globalLore": [],
+      "customscript": [],
+      "triggerscript": []
+    },
+    "conversation": {
+      "id": "conversation",
+      "name": "Synthetic conversation",
+      "note": "",
+      "fmIndex": -1,
+      "localLore": [],
+      "scriptstate": {}
+    },
+    "messages": [
+      { "role": "user", "data": "First question.", "chatId": "message-a" },
+      { "role": "char", "data": "First answer.", "chatId": "message-b" },
+      { "role": "user", "data": "Second question.", "chatId": "message-c" }
+    ]
+  },
+  "cases": [
+    {
+      "id": "defaults-with-url-and-key",
+      "note": "Only the model, the URL and the key are set; every other setting is its default."
+    },
+    {
+      "id": "request-model-custom",
+      "preset": { "proxyRequestModel": "custom", "customProxyRequestModel": "synthetic-proxy-model" },
+      "differs": ["body", "generationModel"]
+    },
+    {
+      "id": "request-model-proxy-only",
+      "note": "proxyRequestModel alone does not name the request model.",
+      "preset": { "proxyRequestModel": "synthetic-proxy-only", "customProxyRequestModel": "" }
+    },
+    {
+      "id": "request-model-legacy-id",
+      "preset": { "customProxyRequestModel": "gpt4o" },
+      "differs": ["body", "generationModel"]
+    },
+    {
+      "id": "url-autofill-origin",
+      "preset": { "forceReplaceUrl": "{origin}" },
+      "expectPath": "/v1/chat/completions"
+    },
+    {
+      "id": "url-autofill-v1-slash",
+      "preset": { "forceReplaceUrl": "{origin}/v1/" },
+      "expectPath": "/v1/chat/completions"
+    },
+    {
+      "id": "url-autofill-custom-path",
+      "preset": { "forceReplaceUrl": "{origin}/custom/endpoint/" },
+      "expectPath": "/custom/endpoint/v1/chat/completions"
+    },
+    {
+      "id": "url-autofill-off",
+      "root": { "autofillRequestUrl": false },
+      "preset": { "forceReplaceUrl": "{origin}/custom/endpoint" },
+      "expectPath": "/custom/endpoint"
+    },
+    {
+      "id": "url-autofill-completions-kept",
+      "preset": { "forceReplaceUrl": "{origin}/v1/completions" },
+      "expectPath": "/v1/completions"
+    },
+    {
+      "id": "url-risu-prefix",
+      "preset": { "forceReplaceUrl": "risu::{origin}/v1/chat/completions" },
+      "differs": ["headers"]
+    },
+    {
+      "id": "sampling-values",
+      "preset": {
+        "customProxyRequestModel": "synthetic-proxy-model",
+        "temperature": 70,
+        "top_p": 0.9,
+        "top_k": 40,
+        "frequencyPenalty": 20,
+        "PresensePenalty": 30,
+        "repetition_penalty": 1.1,
+        "min_p": 0.05,
+        "top_a": 0.1,
+        "thinkingTokens": 256,
+        "maxResponse": 128
+      },
+      "differs": ["body"]
+    },
+    {
+      "id": "sampling-omitted",
+      "preset": { "temperature": -1000, "frequencyPenalty": -1000, "PresensePenalty": -1000 },
+      "differs": ["body"]
+    },
+    {
+      "id": "additional-params",
+      "root": {
+        "additionalParams": [
+          ["custom_flag", "true"],
+          ["seed_like", "42"],
+          ["nested.option", "json::{\"a\":[1,2],\"b\":\"x\"}"],
+          ["stop", "json::[\"\\n\\n\"]"],
+          ["broken_json", "json::{oops"],
+          ["quoted", "\"text value\""],
+          ["single_quoted", "'other'"],
+          ["nullish", "null"],
+          ["plain", "word"],
+          ["top_k", "{{none}}"],
+          ["stream", "true"],
+          ["", "ignored"],
+          ["empty_value", ""],
+          ["header::X-Synthetic-Header", "one"],
+          ["header::X-Synthetic-Json", "json::{\"kept\":true}"]
+        ]
+      },
+      "differs": ["body", "headers"]
+    },
+    {
+      "id": "additional-params-header-removal",
+      "root": { "additionalParams": [["header::Authorization", "{{none}}"], ["header::Content-Type", "application/json; charset=utf-8"]] },
+      "differs": ["headers"]
+    },
+    {
+      "id": "system-and-history",
+      "preset": {
+        "mainPrompt": "Synthetic system instruction.",
+        "jailbreak": "Synthetic jailbreak.",
+        "globalNote": "Synthetic global note.",
+        "customProxyRequestModel": "synthetic-proxy-model"
+      },
+      "root": { "jailbreakToggle": true },
+      "conversation": { "note": "Synthetic author note." },
+      "messages": [
+        { "role": "user", "data": "First question.", "chatId": "message-a" },
+        { "role": "char", "data": "First answer.", "chatId": "message-b" },
+        { "role": "user", "data": "Second question.", "chatId": "message-c" },
+        { "role": "char", "data": "Second answer with \"quotes\" and 한글.", "chatId": "message-d" },
+        { "role": "user", "data": "Third question.", "chatId": "message-e" },
+        { "role": "char", "data": "Third answer.", "chatId": "message-f" },
+        { "role": "user", "data": "Fourth question.", "chatId": "message-g" }
+      ],
+      "differs": ["body"]
+    }
+  ]
+}
