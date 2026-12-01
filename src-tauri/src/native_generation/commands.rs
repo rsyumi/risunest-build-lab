@@ -1,11 +1,13 @@
 use super::{
     cbs::HostCapture,
+    host_port::{HostAnswerPart, HostExchange, HostPort},
     inputs::{OllamaIntent, PreparationError},
     operation::{
         DispatchState, GenerationLease, NormalizationEvidence, NormalizationMapping, NormalizationReceipt, NormalizationWitness,
         NormalizedResidentRow, OriginalIdState, OriginalRowWitness, OutputState, OwnerStatus, Phase, ProjectionIdentity, Status, Target, Ticket,
     },
     owner::{self, OwnerHost, OwnerLimits, OwnerStore, ReadyOllama},
+    send_mode::{self, SendIntentDto},
     service::{self, GenerationError, ReadyPreparation},
 };
 use crate::native_log::logged;
@@ -56,6 +58,8 @@ pub(crate) struct ReserveRequest {
     library_identity: String,
     binding_authority: DecimalU64,
     effective_preset_id: String,
+    #[serde(default)]
+    intent: Option<SendIntentDto>,
     #[serde(default)]
     host: Option<HostCapture>,
 }
@@ -253,7 +257,16 @@ struct LiveDiagnostic { failure: FailureDescriptor, sdk_message: Option<String>,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run { Reserved, Running, Finished }
 
-struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64 }
+struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
+    host_port: Option<Arc<HostPort>> }
+
+impl Operation {
+    fn close_host_port(&self) { if let Some(port) = &self.host_port { port.close(); } }
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) { self.close_host_port(); }
+}
 
 #[derive(Default)]
 struct Registry { operations: Vec<Operation>, order: u64 }
@@ -269,7 +282,7 @@ impl Registry {
     }
 
     // Settled entries go first, then reservations that never ran; a running owner is never evicted.
-    fn insert(&mut self, scope: &str, ticket: &Ticket, target: Option<TargetIds>, run: Run) -> StoreResult<()> {
+    fn insert(&mut self, scope: &str, ticket: &Ticket, target: Option<TargetIds>, run: Run) -> StoreResult<&mut Operation> {
         if self.operations.len() >= MAX_OPERATIONS {
             let evicted = [Run::Finished, Run::Reserved].iter().find_map(|kind| self.operations.iter().enumerate()
                 .filter(|(_, operation)| operation.run == *kind).min_by_key(|(_, operation)| operation.order).map(|(index, _)| index));
@@ -277,8 +290,10 @@ impl Registry {
             self.operations.remove(index);
         }
         self.order += 1;
-        self.operations.push(Operation { scope: scope.to_owned(), ticket: ticket.clone(), target, run, diagnostic: None, diagnostic_ready: false, claim_id: 0, order: self.order });
-        Ok(())
+        let index = self.operations.len();
+        self.operations.push(Operation { scope: scope.to_owned(), ticket: ticket.clone(), target, run, diagnostic: None, diagnostic_ready: false, claim_id: 0,
+            order: self.order, host_port: None });
+        Ok(&mut self.operations[index])
     }
 }
 
@@ -304,6 +319,7 @@ impl Drop for RunClaim {
             if durable {
                 operation.run = Run::Finished;
                 operation.diagnostic_ready = true;
+                operation.close_host_port();
             } else { operation.run = Run::Reserved; }
             true
         });
@@ -474,7 +490,7 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
         let sdk_message = match descriptor.category.as_str() {
             "network" if prefix.is_some() => live.and_then(|live| live.sdk_message.clone()),
             "network" => Some(NETWORK_MESSAGE.to_owned()),
-            "http" | "sdk" | "decode" => live.and_then(|live| live.sdk_message.clone()),
+            "http" | "sdk" | "decode" | "plugin" => live.and_then(|live| live.sdk_message.clone()),
             "type" => live.and_then(|live| live.sdk_message.clone()).or_else(|| {
                 match descriptor.detail.as_deref() {
                     Some("trim") if descriptor.stage.as_deref() == Some("output") => Some("data.trim is not a function"),
@@ -566,21 +582,35 @@ pub(crate) fn host_init(user_agent: &str) -> StoreResult<()> {
     Ok(())
 }
 
+fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
+    match error {
+        GenerationError::Preparation(PreparationError::Unsupported(field)) => Ok(Reservation::Unsupported { unsupported: field }),
+        GenerationError::Preparation(PreparationError::Invalid(field)) => Err(invalid(&format!("invalid:{field}"))),
+        GenerationError::Preparation(PreparationError::Tokenizer(field)) => Err(invalid(&format!("tokenizer:{field}"))),
+        GenerationError::Preparation(PreparationError::ContextLimit) => Err(invalid("context-limit")),
+        GenerationError::Store(error) => Err(error),
+    }
+}
+
 pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveRequest) -> StoreResult<Reservation> {
+    let mode = match send_mode::from_intent(request.intent.as_ref()) {
+        Ok(mode) => mode,
+        Err(error) => return reservation_error(error.into()),
+    };
     blocking(&app, move |store| {
-        let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host } = request;
+        let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
-        let intent = OllamaIntent { effective_preset_id, host, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
+        let intent = OllamaIntent { effective_preset_id, mode, host, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
         let ticket = match service::reserve_ollama(store, &intent) {
             Ok(ticket) => ticket,
-            Err(GenerationError::Preparation(PreparationError::Unsupported(field))) => return Ok(Reservation::Unsupported { unsupported: field }),
-            Err(GenerationError::Preparation(PreparationError::Invalid(field))) => return Err(invalid(&format!("invalid:{field}"))),
-            Err(GenerationError::Preparation(PreparationError::Tokenizer(field))) => return Err(invalid(&format!("tokenizer:{field}"))),
-            Err(GenerationError::Preparation(PreparationError::ContextLimit)) => return Err(invalid("context-limit")),
-            Err(GenerationError::Store(error)) => return Err(error),
+            Err(error) => return reservation_error(error),
         };
         let scope = owner::scope(store)?;
-        registry().insert(&scope, &ticket, Some(target), Run::Reserved)?;
+        let mut registry = registry();
+        let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
+        if intent.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|sample| sample.replacer_before_request != 0) {
+            operation.host_port = Some(Arc::default());
+        }
         Ok(Reservation::Ticket { ticket })
     }).await
 }
@@ -626,13 +656,46 @@ pub(crate) async fn cancel<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason
     let observation = crate::ollama_ui_verification::controller::capture(&app, &ticket);
     blocking(&app, move |store| {
         #[cfg(all(test, target_os = "windows"))]
-        return crate::ollama_ui_verification::adapters::cancel_scope(observation,
-            || service::cancel_generation_for(store, &requested, reason));
+        let status = crate::ollama_ui_verification::adapters::cancel_scope(observation,
+            || service::cancel_generation_for(store, &requested, reason))?;
         #[cfg(not(all(test, target_os = "windows")))]
-        service::cancel_generation_for(store, &requested, reason)
+        let status = service::cancel_generation_for(store, &requested, reason)?;
+        if status.phase.terminal() {
+            let scope = owner::scope(store)?;
+            if let Some(operation) = registry().find(&scope, &requested).filter(|op| op.run == Run::Reserved) {
+                operation.close_host_port();
+            }
+        }
+        Ok(())
     }).await?;
     changed();
     read_published(&app, &ticket).await
+}
+
+pub(crate) async fn host_exchange<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, serve: bool,
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> StoreResult<HostExchange> {
+    let consumer = uuid::Uuid::parse_str(&consumer).ok().filter(|_| consumer.len() == 36).ok_or_else(|| invalid("host-consumer"))?;
+    let port = blocking(&app, move |store| {
+        let scope = owner::scope(store)?;
+        let entry = registry().find(&scope, &ticket).map(|operation| operation.host_port.as_ref().map(|port| {
+            (port.clone(), operation.target.as_ref().map(|target| target.library_identity.clone()))
+        }));
+        let Some(entry) = entry else {
+            // A record retained solely for recovery or proof cannot start a new host exchange.
+            store.generation_status(&ticket)?;
+            return Err(invalid("expired-ticket"));
+        };
+        let Some((port, target_library)) = entry else { return Ok(None) };
+        // A document following the new library cannot take the old library's pending payload.
+        if target_library != Some(store.library_identity()?) {
+            port.close();
+            return Ok(None);
+        }
+        Ok(Some(port))
+    }).await?;
+    let Some(port) = port else { return Ok(HostExchange::Closed) };
+    let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
+    port.exchange(consumer, serve, holding, answer, wait).await.map_err(|_| invalid("host-consumer-limit"))
 }
 
 pub(crate) async fn status<R: Runtime>(app: AppHandle<R>, ticket: Ticket, wait_ms: Option<u64>) -> StoreResult<RouteStatus> {
@@ -749,7 +812,16 @@ pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normali
         }
     };
     let output_receipt = match &output { OutputState::Committed(receipt) => Some(output_receipt_proof(receipt)), _ => None };
-    if !matches!(output, OutputState::None) && !affected_unit_keys.contains(&messages) { affected_unit_keys.push(messages); }
+    if !matches!(output, OutputState::None) {
+        if !affected_unit_keys.contains(&messages) { affected_unit_keys.push(messages); }
+        for field in ["scriptstate", "note"] {
+            let key = UnitKey::new(&["conversation", &status.character_id, &status.conversation_id, field])
+                .map_err(|_| invalid("unit-key"))?;
+            if !affected_unit_keys.iter().any(|affected| affected == key.as_str()) {
+                affected_unit_keys.push(key.as_str().to_owned());
+            }
+        }
+    }
     Ok(Proof {
         ticket, revision, at, affected_unit_keys,
         output_message_id: output_receipt.as_ref().map(|_| status.message_id.clone()),
@@ -771,6 +843,7 @@ fn finish(claim: &RunClaim, diagnostic: Option<LiveDiagnostic>) {
     update_operation(&claim.scope, &claim.ticket, claim.id, |operation| {
         operation.run = Run::Finished;
         operation.diagnostic_ready = true;
+        operation.close_host_port();
         if diagnostic.is_some() { operation.diagnostic = diagnostic; }
         true
     });
@@ -1292,6 +1365,13 @@ async fn offer_pause(ticket: &Ticket) { handoff_pause(ticket, false).await }
 async fn accepted_pause(ticket: &Ticket) { handoff_pause(ticket, true).await }
 
 #[cfg(test)]
+pub(super) fn attach_test_host_port(ticket: &Ticket) -> Arc<HostPort> {
+    let mut registry = registry();
+    let operation = registry.operations.iter_mut().find(|operation| &operation.ticket == ticket).unwrap();
+    operation.host_port.get_or_insert_with(Arc::default).clone()
+}
+
+#[cfg(test)]
 pub(super) fn forget_host(ticket: &Ticket) {
     registry().operations.retain(|operation| &operation.ticket != ticket);
 }
@@ -1332,6 +1412,12 @@ pub(crate) async fn native_generation_cancel(app: AppHandle, ticket: Ticket, rea
 #[tauri::command]
 pub(crate) async fn native_generation_status(app: AppHandle, ticket: Ticket, wait_ms: Option<u64>, after: Option<StatusObservation>) -> Result<RouteStatus, StoreError> {
     logged("native_generation_status", Box::pin(status_after(app, ticket, wait_ms, after)).await)
+}
+
+#[tauri::command]
+pub(crate) async fn native_generation_host_exchange(app: AppHandle, ticket: Ticket, consumer: String, serve: bool,
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> Result<HostExchange, StoreError> {
+    logged("native_generation_host_exchange", Box::pin(host_exchange(app, ticket, consumer, serve, holding, answer, wait_ms)).await)
 }
 
 #[tauri::command]

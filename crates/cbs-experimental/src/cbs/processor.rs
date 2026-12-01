@@ -431,9 +431,15 @@ impl<R: Rng + Send> Processor<R> {
             None => None,
         };
         let evaluated = parser::run_scoped(&prepared, &mut self.context, &mut local, Some(&mut self.rng), &mut arg, scope)
-            .and_then(|output| local.settle().map(|()| output))
-            .map_err(stage_error)
-            .and_then(|output| {
+            .map_err(stage_error);
+        let settled = local.settle().map_err(stage_error);
+        // Keep terminal evaluation errors. A recovery from a row-local error must still account for its work.
+        let evaluated = match (&evaluated, settled) {
+            (_, Ok(())) => evaluated,
+            (Err(StageError::Unsupported(_)) | Ok(_), Err(error)) => Err(error),
+            (Err(StageError::Limit(reason)), Err(error)) if matches!(reason.as_ref(), "text-units" | "owned-bytes" | "work") => Err(error),
+            _ => evaluated,
+        }.and_then(|output| {
                 let text = units_text(&output, budget)?;
                 let mut effects = Vec::new();
                 for write in host::writes(&self.context) {
@@ -444,7 +450,7 @@ impl<R: Rng + Send> Processor<R> {
                     effects.push(Effect::ChatVariable { name: units_text(&write.key, budget)?, value });
                 }
                 Ok(TextOutput { text, effects })
-            });
+        });
         host::finish(&mut self.context, evaluated.is_ok());
         let output = evaluated?;
         self.last_arg = arg;
@@ -620,6 +626,26 @@ mod tests {
         assert_eq!(declined.unwrap_err(), StageError::Unsupported("variable-prototype-key".into()));
         let output = p.process(&input("{{getvar::mood}}{{getvar::level}}"), &TextContext::default(), &b).unwrap();
         assert_eq!((output.text.as_unicode(), output.effects.len()), (Some("sad3"), 0));
+    }
+
+    #[test]
+    fn declined_calls_spend_their_work_and_cannot_repeat_past_the_limit() {
+        let (input_budget, _) = budget(limits());
+        let input = Text::from_str("{{screenwidth}}", &input_budget).unwrap();
+        let (small, _) = budget(Limits { max_work: 64, ..limits() });
+        let mut p = Processor::new(Snapshot { declined: vec!["screenwidth"], ..database() }, Tape::new(Vec::new()));
+        let context = TextContext::default();
+        assert_eq!(p.process(&input, &context, &small).unwrap_err(), StageError::Unsupported("declined:screenwidth".into()));
+        let exhausted = (0..64).map(|_| p.process(&input, &context, &small).unwrap_err())
+            .find(|error| *error == StageError::Limit("work".into()));
+        assert_eq!(exhausted, Some(StageError::Limit("work".into())));
+        assert_eq!(small.work(1), Err(risunest_ir::Error::Limit("work")));
+
+        // Enough preceding input to reach a full batch before the failed registration.
+        let long = Text::from_str(&format!("{}{{{{screenwidth}}}}", "{{user}}".repeat(512)), &input_budget).unwrap();
+        let (small, _) = budget(Limits { max_work: 64, ..limits() });
+        assert_eq!(p.process(&long, &context, &small).unwrap_err(), StageError::Limit("work".into()));
+        assert_eq!(small.work(1), Err(risunest_ir::Error::Limit("work")));
     }
 
     #[test]

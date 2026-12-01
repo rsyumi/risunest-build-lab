@@ -3,9 +3,9 @@ use crate::native_generation::operation::{runtime_session_id, ActiveGeneration, 
 use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, OriginalIdState, OriginalRowWitness,
     NormalizationWitness, NormalizationReceipt, NormalizationEvidence, NormalizationResolution,
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
-use crate::native_generation::inputs::{OllamaIntent, PreparationError, PreparationSnapshot};
+use crate::native_generation::inputs::{OllamaIntent, PreparationError, PreparationSnapshot, SendMode};
 use crate::native_generation::preparation_effects::PreparedVariablePlan;
-use crate::native_generation::{cbs::{Entropy, HostCapture}, prepare::{admit_ollama, next_statics}, service::GenerationError};
+use crate::native_generation::{cbs::{Entropy, HostCapture}, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -303,6 +303,8 @@ enum Normalization {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Preparation {
     preset_id: String,
+    #[serde(default, skip_serializing_if = "SendMode::is_ordinary")]
+    mode: SendMode,
     normalization: Normalization,
     ready: bool,
     error: Option<PreparationError>,
@@ -1292,10 +1294,11 @@ impl PersistentStore {
     fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> Result<Ticket, GenerationError> {
         let (snapshot, fence) = self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes)
             .map_err(history_read_decline)?;
+        send_mode::admit(&snapshot, intent.mode)?;
         normalized_history_fits(&snapshot.history.messages, max_bytes).map_err(history_read_decline)?;
         let admission = admit_ollama(&snapshot)?;
         Ok(self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
-            preset_id: intent.effective_preset_id.clone(), normalization: Normalization::Pending { assignments: None },
+            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, normalization: Normalization::Pending { assignments: None },
             ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: Some(admission.entropy),
             host: intent.host.clone(), edited_count: None, admitted_stop: admission.stops, stopped: false,
         }))?)
@@ -1579,7 +1582,7 @@ impl PersistentStore {
         if self.lww_binding_authority()? != record.target.binding_authority || self.library_identity()? != record.target.library_identity {
             return Err(invalid("stale-target"));
         }
-        let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(), host: preparation.host.clone() };
+        let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(), mode: preparation.mode, host: preparation.host.clone() };
         let lease = self.acquire_revision(self.revision()?)?.lease;
         let result = self.generation_preparation_with_fence(&intent, &lease, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
             .map(|(snapshot, fence)| (PreparationSnapshot { entropy: preparation.entropy.clone(), admitted_stop: preparation.admitted_stop, ..snapshot }, fence));
@@ -1882,6 +1885,10 @@ impl PersistentStore {
     }
 
     pub(crate) fn generation_owned_preparation_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<PreparationSnapshot>> {
+        Ok(self.generation_owned_response_snapshot(owner)?.map(|(snapshot, _)| snapshot))
+    }
+
+    pub(crate) fn generation_owned_response_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<(PreparationSnapshot, u64)>> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -1894,7 +1901,7 @@ impl PersistentStore {
             return Err(invalid("normalization-pending"));
         }
         match self.generation_preparation_for_record(&previous) {
-            Ok((snapshot, fence)) if fence == previous.fence => Ok(Some(snapshot)),
+            Ok((snapshot, fence)) if fence == previous.fence => Ok(Some((snapshot, previous.message_time))),
             Ok(_) | Err(StoreError::Validation { .. }) => { self.generation_stale(&owner.ticket, &previous)?; Ok(None) }
             Err(error) => Err(error),
         }
@@ -2200,6 +2207,15 @@ impl PersistentStore {
     // The first output row carries the send's generation metadata. A definite revision conflict that left the
     // target unchanged retries with a new frozen request, as the TS save path resends its commit.
     pub(crate) fn generation_checkpoint_with(&mut self, owner: &Owner, checkpoint: &Checkpoint, info: Option<&OutputInfo>) -> StoreResult<Status> {
+        self.generation_write_checkpoint(owner, checkpoint, None, info)
+    }
+
+    pub(crate) fn generation_output_commit(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan, info: &OutputInfo) -> StoreResult<Status> {
+        if checkpoint.sequence != 1 { return Err(invalid("checkpoint-sequence")); }
+        self.generation_write_checkpoint(owner, checkpoint, Some(effects), Some(info))
+    }
+
+    fn generation_write_checkpoint(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>) -> StoreResult<Status> {
         if checkpoint.text.len() > MAX_OUTPUT_BYTES || checkpoint.sequence == 0 { return Err(invalid("checkpoint-limit")); }
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
@@ -2220,6 +2236,7 @@ impl PersistentStore {
         }
         if previous.checkpoint.checked_add(1) != Some(checkpoint.sequence) { return Err(invalid("checkpoint-sequence")); }
         let mut retries = 0;
+        let keys = send_effect_unit_keys(&previous.target)?;
         loop {
             let (snapshot, fence) = match self.generation_snapshot(&previous.target, false) {
                 Ok(snapshot) => snapshot,
@@ -2256,13 +2273,35 @@ impl PersistentStore {
                 message.as_object_mut().ok_or_else(|| invalid("invalid-output"))?.insert("data".into(), Value::String(checkpoint.text.clone()));
                 message
             };
+            let index = output_index(&previous);
+            let mut start = index;
+            let mut delete_count = i64::from(previous.checkpoint > 0);
+            let mut rows = Vec::new();
+            let mut units = None;
+            if let Some(effects) = effects {
+                match variable_mutation(&snapshot, effects, &keys, &previous.target, index)? {
+                    EffectPlan::Settled => {}
+                    EffectPlan::Stale => return self.generation_stale(&owner.ticket, &previous),
+                    EffectPlan::Mutations(mutations) => units = Some(mutations),
+                    EffectPlan::Edits { units: mutations, messages: ConversationMutation::ReplaceRange {
+                        start: first, delete_count: replaced, messages, ..
+                    }, count } if previous.checkpoint == 0 && count == index && first + replaced == index => {
+                        start = first;
+                        delete_count = replaced;
+                        rows = messages;
+                        units = (!mutations.is_empty()).then_some(mutations);
+                    }
+                    EffectPlan::Edits { .. } => return Err(invalid("output-edits")),
+                }
+            }
+            rows.push(message);
             let request_id = uuid::Uuid::new_v4().to_string();
             let commit = WorkingSetCommit {
                 expected_revision: snapshot.revision, request_id: Some(request_id.clone()), binding_authority: Some(previous.target.binding_authority),
+                unit_mutations: units,
                 conversations: Some(vec![ConversationMutation::ReplaceRange {
                     character_id: previous.target.character_id.clone(), conversation_id: previous.target.conversation_id.clone(),
-                    start: output_index(&previous), delete_count: i64::from(previous.checkpoint > 0), messages: vec![message],
-                    conversation: None, configured_index: None,
+                    start, delete_count, messages: rows, conversation: None, configured_index: None,
                 }]), ..Default::default()
             };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,

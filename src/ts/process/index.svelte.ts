@@ -170,7 +170,9 @@ const projectPluginChatOutput = createProductionPluginChatOutputProjector(
     },
 )
 
-export async function runChatOutputListeners(char: any, chat: any, messageIndex: number, signal?: AbortSignal, diagnostics?: GenerationDiagnosticTrace){
+export async function runChatOutputListeners(
+    char: any, chat: any, messageIndex: number, signal?: AbortSignal, diagnostics?: GenerationDiagnosticTrace, isCurrent?: () => boolean,
+) {
     if(pluginV2.chatOutput.size === 0){
         return
     }
@@ -183,6 +185,7 @@ export async function runChatOutputListeners(char: any, chat: any, messageIndex:
         windowStart: getHistoryWindowStart(chat) ?? 0,
         fullHistory: !getDeviceSettings().pluginOutputCurrentChatOnly,
         signal,
+        isCurrent,
         projectScalable: projectPluginChatOutput,
         onPayload: diagnostics ? (payload) => diagnostics.listenerPayload(payload) : undefined,
         onError: (error) => console.error(error),
@@ -761,11 +764,11 @@ type SendChatArgs = {
     historyLimit?:boolean
 }
 
-export function getNativeOllamaSendRoute(arg: SendChatArgs, reroll: boolean): 'native' | 'unavailable' | 'native-send-mode' {
+export function getNativeOllamaSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
     // Native reads the whole stored conversation, so an applied history window uses TypeScript.
     if (!isTauri || DBState.db.aiModel !== 'ollama-hosted' || !getNativeOllamaGeneration()
         || getHistoryWindowMemoryMode(arg.historyLimit) !== null) return 'unavailable'
-    if (arg.nativeIntent !== 'ordinary' || arg.continue || arg.preview || arg.previewPrompt || reroll) return 'native-send-mode'
+    if (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt) return 'native-send-mode'
     return 'native'
 }
 
@@ -857,7 +860,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             return 'unknown'
         },
     }
-    const nativeRoute = getNativeOllamaSendRoute(arg, lifecycle.reroll)
+    const nativeRoute = getNativeOllamaSendRoute(arg)
     let nativeRouteSelected = nativeRoute === 'native'
     diagnostics.phase('send-admitted', 'enter')
     diagnostics.admission(nativeRoute === 'native-send-mode'
@@ -886,6 +889,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 if (background) lifecycle.onProgress = completed => background.progress(completed)
                 const result = await runNativeOllamaRoute({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
+                    intent: arg.continue ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens } : { kind: 'ordinary' },
                     signal: generationSignal.signal, isPreparationTargetCurrent: isTargetCurrent,
                     residentNullishIndices: () => {
                         const needsHistoryId = (message: unknown) => isStoredMessageRow(message) && message.chatId == null
@@ -933,6 +937,25 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     if (result.completed) {
                         runtime.assertPersistentMutationAllowed(authorityEpoch)
                         noteGenerationMessage(lifecycle.generationTarget, result.messageId)
+                        if (result.chatOutputSampled && result.messageId && pluginV2.chatOutput.size > 0 && !generationSignal.signal?.aborted) {
+                            const { characterId, conversationId } = lifecycle.generationTarget
+                            // The target can be offscreen and hold only a metadata shell after adoption.
+                            const adopted = await runtime.store.readConversation(characterId, conversationId).catch(error => {
+                                console.error(error)
+                                return null
+                            })
+                            if (adopted && isAuthorityCurrent()) {
+                                const chat = adopted.value
+                                const messageIndex = chat.message.findIndex(row => row.chatId === result.messageId)
+                                const character = DBState.db.characters.find(value => value.chaId === characterId) ?? initialCharacter
+                                if (messageIndex >= 0) {
+                                    await runChatOutputListeners(
+                                        character, chat, messageIndex, generationSignal.signal, diagnostics, isAuthorityCurrent,
+                                    )
+                                }
+                            }
+                            runtime.assertPersistentMutationAllowed(authorityEpoch)
+                        }
                         lifecycle.onProgress?.(3)
                         await notifyGenerationCompletion(result.message)
                     }
@@ -3161,10 +3184,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             bias: {}
         },'emotion', abortSignal)
 
-        if(!responseApplication.updateOutput((message) => ({
-            ...message,
-            data: message.data + rq,
-        }))){
+        const outputStillOwned = rq.type === 'success'
+            ? responseApplication.updateOutput((message) => ({ ...message, data: message.data + rq.result }))
+            : responseApplication.hasOutputOwnership()
+        if (!outputStillOwned) {
             lifecycle.diagnosticOutcome = 'stale'
             return false
         }

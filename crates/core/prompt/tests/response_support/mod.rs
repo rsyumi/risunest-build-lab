@@ -11,7 +11,7 @@ use risunest_ir::stage::{
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::response::{
-    apply_effect, Emotion, OutputScripts, OutputTriggers, ResponseEffect, ResponseInput, ResponseOutcome, ResponseSettings,
+    apply_effect, Emotion, OutputScripts, OutputTriggers, PassPolicy, ResponseEffect, ResponseInput, ResponseOutcome, ResponseSettings,
     ResponseStage, ResponseStages,
 };
 use risunest_regex::cache::ResultLimits;
@@ -113,14 +113,14 @@ impl TextProcessor for LiteralCbs {
 }
 
 /// The real script runner behind the stage's seam.
-pub struct Scripts(pub Runner<LiteralCbs>);
+pub struct Scripts<P = LiteralCbs>(pub Runner<P>);
 
-impl ScriptRunner for Scripts {
+impl<P: TextProcessor> ScriptRunner for Scripts<P> {
     fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> { self.0.run(request, budget) }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> { self.0.resume(reply, budget) }
 }
 
-impl OutputScripts for Scripts {
+impl<P: TextProcessor> OutputScripts for Scripts<P> {
     fn set_message_count(&mut self, count: usize) -> bool { self.0.set_message_count(Some(count)) }
     fn take_emotions(&mut self, budget: &Budget) -> Result<Vec<Emotion>, StageError> {
         self.0.report().emotions.iter().map(|event| Ok(Emotion {
@@ -199,6 +199,7 @@ pub fn stages(inputs: &mut Inputs, triggers: Option<Box<dyn OutputTriggers + Sen
     let processor = LiteralCbs::new(&inputs.name, inputs.scriptstate.as_ref(), budget);
     let runner = Runner::new(config, processor, ResultLimits::NORMAL);
     ResponseStages {
+        pass: PassPolicy::Strict,
         text: Box::new(LiteralCbs::new(&inputs.name, inputs.scriptstate.as_ref(), budget)),
         scripts: Box::new(Scripts(runner)),
         triggers,

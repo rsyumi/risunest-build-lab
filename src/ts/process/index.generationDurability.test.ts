@@ -718,7 +718,11 @@ describe('sendChat generation durability control flow', () => {
         await expect(sendChat()).resolves.toBe(true)
 
         expect(harness.prefetchTokenIds).toHaveBeenCalledOnce()
-        expect((harness.requestChatData.mock.calls[1] as any[])[0].bias).toEqual({ 100: 10, 101: -10 })
+        expect(harness.requestChatData).toHaveBeenCalledTimes(2)
+        const [request, purpose] = harness.requestChatData.mock.calls[1] as any[]
+        expect(purpose).toBe('emotion')
+        expect(request.bias).toEqual({ 100: 10, 101: -10 })
+        expect(harness.CharEmotion.value()[character.chaId]?.at(-1)).toEqual(['happy', 'asset', expect.any(Number)])
     })
 
     it('acknowledges before auto-continue recursion and before releasing doingChat', async () => {

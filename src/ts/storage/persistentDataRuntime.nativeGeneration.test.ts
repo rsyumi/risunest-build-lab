@@ -201,6 +201,28 @@ describe('native generation guard in the save path', () => {
         })
     })
 
+    it('adopts older rows and variables from the reply commit before the next renderer save', async () => {
+        const { store, runtime, native } = await nativeRuntime()
+        runtime.installNativeGenerationGuard(ticket(), TARGET)
+        const { revision } = await store.commit({
+            expectedRevision: (await store.readRoot()).revision,
+            unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { $mood: 'bright' } }],
+            conversations: [{ type: 'replace-range', ...TARGET, start: 0, deleteCount: 2,
+                messages: [row('m1', 'parsed older row'), row('m2'), structuredClone(NATIVE_ROW)] }],
+        })
+        native.proofs.set('1', proofAt(revision, 'completed', [MESSAGES_KEY, VARIABLES_KEY]))
+
+        await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
+        expect(liveRows()).toEqual([['m1', 'parsed older row'], ['m2', 'm2 row'], ['native-out', 'native reply']])
+        expect(liveConversation().scriptstate).toEqual({ $mood: 'bright' })
+
+        liveConversation().message[2].data = 'edited reply'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('native-output-adopted')
+        expect(await storedRows(store)).toEqual([['m1', 'parsed older row'], ['m2', 'm2 row'], ['native-out', 'edited reply']])
+        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.scriptstate).toEqual({ $mood: 'bright' })
+    })
+
     it('EDIT: holds an edit of the target, cancels once, and saves it onto the adopted output', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)
@@ -728,10 +750,19 @@ describe('native generation guard in the save path', () => {
             { windowed: true, withOutput: false }, { windowed: true, withOutput: true },
         ])("pauses editing while native's ticket list cannot be read after a reload, then guards the ticket it lists (windowed=$windowed, output=$withOutput)", async ({ windowed, withOutput }) => {
             const first = await nativeRuntime()
+            const handoffs: string[] = []
+            let restoredHostSignal: AbortSignal | undefined
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({
                 store: first.store, windowed, active: [routeStatus('running', 'none')], settle: false,
-                prepare: (value) => { value.failing.active = true },
+                prepare: (value) => {
+                    value.failing.active = true
+                    value.port.handoffRestoredHost = async (ticket, signal) => {
+                        handoffs.push(ticket.sequence)
+                        restoredHostSignal = signal
+                    }
+                },
             })
+            expect(handoffs).toEqual([])
             expect(runtime.getNativeGenerationGuards()).toEqual([])
             expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
             expect(() => runtime.markPersistentDataDirty(1)).toThrow(PersistentMutationFencedError)
@@ -744,6 +775,8 @@ describe('native generation guard in the save path', () => {
             await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
             expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding' }])
+            expect(handoffs).toEqual(['1'])
+            expect(restoredHostSignal?.aborted).toBe(false)
             if (windowed) {
                 store.rebaseConversationHistory = async () => ({ kind: 'mapped', originalCount: 2,
                     currentCount: withOutput ? 3 : 2, spans: [{ originalStart: 0, currentStart: 0, count: 2 }] })
@@ -761,6 +794,7 @@ describe('native generation guard in the save path', () => {
             native.proofs.set('1', proofAt(revision, 'cancelled', withOutput ? [MESSAGES_KEY] : []))
             native.publish(routeStatus('cancelled', withOutput ? 'committed' : 'none', revision))
             await flush
+            await vi.waitFor(() => expect(restoredHostSignal?.aborted).toBe(true))
             const expected = [['m1', 'edited m1'], ['m2', 'm2 row'], ...(withOutput ? [['native-out', 'native reply']] : [])]
             expect(await storedRows(store)).toEqual(expected)
             expect(await selectedRows(runtime)).toEqual(expected)

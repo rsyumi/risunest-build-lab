@@ -161,7 +161,7 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'number-without-thinking', 'text-cbs', 'continue-array', 'continue-high-unit',
     'output-order-modes', 'output-excluded', 'output-index-cbs', 'output-random',
     'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-static-unsupported',
-    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-midflight-variable', 'output-selected-module-fresh-defaults']
+    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults']
 
 // Traverse synthetic data without invoking Array/Object string coercion or JSON hooks.
 function copyValue(value: unknown, depth = 0, budget = { remaining: 20000 }): unknown {
@@ -471,10 +471,15 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                 expect(events('request:enter')[0].value).toEqual({ useStreaming: true, continue: entry.continue === true })
                 const applied = entry.output !== null
                 const expectedLength = original.message.length + Number(applied && !entry.continue)
+                const historyLength = entry.continue && applied ? original.message.length - 1 : original.message.length
+                const expectedHistory = original.message.slice(0, historyLength)
+                if (entry.id === 'output-midflight-variable') {
+                    expect(expectedHistory[0].data).toBe('{{getvar::same}}')
+                    expectedHistory[0] = { ...expectedHistory[0], data: 'Rewritten earlier row.' }
+                }
                 for (const rows of [memory, settled.value.message, flushed.value.message]) {
                     expect(rows, entry.id).toHaveLength(expectedLength)
-                    const unchanged = entry.continue && applied ? original.message.length - 1 : original.message.length
-                    expect(rows.slice(0, unchanged), entry.id).toEqual(original.message.slice(0, unchanged))
+                    expect(rows.slice(0, historyLength), entry.id).toEqual(expectedHistory)
                     if (applied) {
                         const output = rows.at(-1)!
                         expect(output.data, entry.id).toBe(entry.output)

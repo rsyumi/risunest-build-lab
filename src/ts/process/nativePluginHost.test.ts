@@ -1,0 +1,256 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import 'fake-indexeddb/auto'
+import { loadedStore } from '../stores.svelte'
+import { language } from 'src/lang'
+import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
+import type { RisuPlugin } from '../plugins/plugins.svelte'
+import { pluginStartupGate } from '../plugins/pluginStartupGate'
+import { localforageInstance } from '../plugins/localforage.testSupport'
+import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
+import { deferred } from '../storage/saveCoordinator.testSupport'
+import type { NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
+import { handoffNativePluginHost, startNativePluginHost } from './nativePluginHost'
+
+const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
+    runtime: boundary.native ? 'tauri' : 'web', os: 'windows',
+})))
+vi.mock('@tauri-apps/api/core', async original => ({
+    ...await original<typeof import('@tauri-apps/api/core')>(), invoke: boundary.invoke,
+}))
+
+// The synthetic host boots against the same fully initialized store graph as an app test.
+vi.hoisted(() => vi.useFakeTimers({ toFake: ['queueMicrotask'] }))
+vi.runAllTicks()
+vi.useRealTimers()
+
+const ticket = { epoch: '18446744073709551615', sequence: '9007199254740993' }
+const plugin: RisuPlugin = {
+    name: 'synthetic-native-plugin-host', version: '3.0', enabled: true, script: '',
+    realArg: {}, arguments: {}, customLink: [], argMeta: {},
+}
+
+const request = {
+    state: 'call', id: '9007199254740994',
+    call: { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic' }] },
+} satisfies NativeHostExchange
+const closed = { state: 'closed' } satisfies NativeHostExchange
+
+type ExchangeArgs = {
+    ticket: typeof ticket; consumer: string; serve: boolean; holding: string | null; answer: NativeHostAnswerPart | null; waitMs: number
+}
+
+let api: RisuaiAPIV3
+let host: ReturnType<typeof startNativePluginHost> | undefined
+let observation = deferred<NativeHostExchange>()
+
+beforeEach(async () => {
+    boundary.native = false
+    boundary.invoke.mockReset()
+    observation = deferred<NativeHostExchange>()
+    const permissions = createLocalPluginPermissionStore(() => localforageInstance(new Map()) as unknown as LocalForage)
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(plugin.script))
+    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    await permissions.grant(hash, 'replacer')
+    await permissions.recordGrant(plugin.name, 'replacer', Date.now())
+    installPluginPermissionStore(permissions)
+    await executePluginV3(plugin)
+    api = Reflect.get(getV3PluginInstance(plugin.name)!.host, 'apiFactory') as RisuaiAPIV3
+    boundary.native = true
+})
+
+afterEach(async () => {
+    host?.stop()
+    try { await host?.finished }
+    finally {
+        host = undefined
+        observation.resolve(closed)
+        boundary.native = false
+        loadedStore.set(false)
+        pluginStartupGate.state.set({ phase: 'released', since: 0 })
+        await loadV3Plugins([])
+        installPluginPermissionStore(null)
+    }
+})
+
+function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<NativeHostExchange>) {
+    boundary.invoke.mockImplementation(async (command: string, args: ExchangeArgs) => {
+        if (command !== 'native_generation_host_exchange') throw new Error(`Unexpected native command: ${command}`)
+        return respond(args)
+    })
+    return host = startNativePluginHost(ticket)
+}
+
+describe('native plugin host exchange', () => {
+    it('runs registered v3 replacers in order and retries a lost final acknowledgement without running them twice', async () => {
+        const firstEntered = deferred<void>()
+        const first = deferred<void>()
+        const seen: string[] = []
+        await api.addRisuReplacer('beforeRequest', async (messages: typeof request.call.messages, mode: string) => {
+            seen.push(`first ${mode}: ${messages[0].content}`)
+            firstEntered.resolve()
+            await first.promise
+            return [{ ...messages[0], content: 'first replacement' }]
+        })
+        await api.addRisuReplacer('beforeRequest', (messages: typeof request.call.messages, mode: string) => {
+            seen.push(`second ${mode}: ${messages[0].content}`)
+            return [{ ...messages[0], content: 'second replacement' }]
+        })
+        const answers: NativeHostAnswerPart[] = []
+        const active = serve(args => {
+            if (!args.serve) return observation.promise
+            if (!args.answer) return request
+            expect(args.holding).toBe(request.id)
+            answers.push(args.answer)
+            if (answers.length === 1) throw new Error('Synthetic lost answer acknowledgement')
+            return closed
+        })
+        await firstEntered.promise
+        expect(startNativePluginHost({ ...ticket })).toBe(active)
+        expect(seen).toEqual(['first model: synthetic'])
+        first.resolve()
+        await active.finished
+        expect(seen).toEqual(['first model: synthetic', 'second model: first replacement'])
+        expect(answers).toEqual([answers[0], answers[0]])
+        expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: [{ role: 'user', content: 'second replacement' }] })
+    })
+
+    it.each(['empty', 'identity', 'throw', 'unencodable', 'oversize'] as const)('sends the expected %s reply through the native boundary', async result => {
+        const messages = request.call.messages
+        const oversized = () => [{ role: 'user', content: '한'.repeat(6 * 1024 * 1024) }]
+        if (result === 'identity') await api.addRisuReplacer('beforeRequest', (value: unknown) => value)
+        if (result === 'throw') await api.addRisuReplacer('beforeRequest', () => { throw new Error('Synthetic plugin failure') })
+        if (result === 'unencodable') await api.addRisuReplacer('beforeRequest', () => 1n)
+        if (result === 'oversize') await api.addRisuReplacer('beforeRequest', oversized)
+        const answers: NativeHostAnswerPart[] = []
+        await serve(args => {
+            if (!args.serve) return observation.promise
+            if (!args.answer) return request
+            answers.push(args.answer)
+            return closed
+        }).finished
+        expect(answers).toMatchObject([{ id: request.id, index: 0, last: true }])
+        const outcomes = {
+            empty: { ok: true },
+            identity: { ok: true, value: messages },
+            throw: { ok: false, message: 'Synthetic plugin failure' },
+            unencodable: { ok: false, message: language.risuNest.plugins.generationPromptResult },
+            oversize: { ok: false, message: language.risuNest.plugins.generationFailure },
+        }
+        expect(JSON.parse(answers[0].text)).toEqual(outcomes[result])
+    })
+
+    it('cuts bounded reply parts before a surrogate pair and waits for an acknowledgement', async () => {
+        const pairEdge = 262_144 - '{"ok":true,"value":[{"role":"user","content":"'.length - 1
+        const messages = [{ role: 'user', content: 'x'.repeat(pairEdge) + '😀tail' }]
+        await api.addRisuReplacer('beforeRequest', () => messages)
+        const firstPart = deferred<NativeHostAnswerPart>()
+        const acknowledgement = deferred<NativeHostExchange>()
+        const parts: NativeHostAnswerPart[] = []
+        const active = serve(args => {
+            if (!args.serve) return observation.promise
+            if (!args.answer) return request
+            parts.push(args.answer)
+            if (args.answer.index === 0) {
+                firstPart.resolve(args.answer)
+                return acknowledgement.promise
+            }
+            return closed
+        })
+        expect((await firstPart.promise).text.length).toBe(262_143)
+        expect(parts).toHaveLength(1)
+        acknowledgement.resolve({ state: 'more' })
+        await active.finished
+        expect(parts).toMatchObject([{ index: 0, last: false }, { index: 1, last: true }])
+        expect(parts[1].text.startsWith('😀')).toBe(true)
+        expect(JSON.parse(parts.map(part => part.text).join(''))).toEqual({ ok: true, value: messages })
+    })
+
+    it.each(['native', 'local'] as const)('abandons a held callback after %s cancellation and sends no late answer', async source => {
+        const entered = deferred<void>()
+        const returned = deferred<typeof request.call.messages>()
+        const observed = deferred<ExchangeArgs>()
+        const seen: string[] = []
+        await api.addRisuReplacer('beforeRequest', () => {
+            seen.push('first')
+            entered.resolve()
+            return returned.promise
+        })
+        await api.addRisuReplacer('beforeRequest', () => { seen.push('second'); return request.call.messages })
+        const active = serve(args => {
+            if (!args.serve) { observed.resolve(args); return observation.promise }
+            return request
+        })
+        await entered.promise
+        expect(await observed.promise).toMatchObject({ holding: request.id, answer: null })
+        if (source === 'native') observation.resolve({ state: 'cancelled', id: request.id })
+        else active.stop()
+        await active.finished
+        returned.resolve(request.call.messages)
+        await Promise.resolve()
+        expect(seen).toEqual(['first'])
+        expect(boundary.invoke.mock.calls.map(([, args]) => args.answer)).toEqual([null, null])
+    })
+
+    it('serves a restored live slot after startup and plugin readiness', async () => {
+        const handoff = deferred<void>()
+        const controller = new AbortController()
+        const answers: NativeHostAnswerPart[] = []
+        await api.addRisuReplacer('beforeRequest', () => [{ role: 'user', content: 'restored replacement' }])
+        pluginStartupGate.state.set({ phase: 'waiting', since: Date.now() })
+        let attempts = 0
+        boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
+            if (!args.serve && !args.holding) {
+                if (++attempts === 1) throw new Error('Synthetic lost handoff reply')
+                handoff.resolve()
+                return { state: 'idle' }
+            }
+            if (!args.serve) return observation.promise
+            if (!args.answer) return request
+            answers.push(args.answer)
+            return closed
+        })
+        vi.useFakeTimers({ toFake: ['setTimeout'] })
+        const following = handoffNativePluginHost(ticket, controller.signal)
+        const expectOnlyHandoff = async () => {
+            await vi.advanceTimersByTimeAsync(60)
+            expect(boundary.invoke.mock.calls.map(([, args]) => args.serve)).toEqual([false, false])
+        }
+        try {
+            await vi.advanceTimersByTimeAsync(60)
+            await handoff.promise
+            await expectOnlyHandoff()
+            loadedStore.set(true)
+            await expectOnlyHandoff()
+            pluginStartupGate.state.set({ phase: 'released', since: 0 })
+            await expectOnlyHandoff()
+            const frame = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!
+            window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { type: 'SCRIPT_SETTLED' } }))
+            await vi.advanceTimersByTimeAsync(60)
+            await following
+            expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: [{ role: 'user', content: 'restored replacement' }] })
+        } finally {
+            controller.abort()
+            await following
+            vi.useRealTimers()
+        }
+    })
+
+    it('abandons a restored slot whose ticket settles while plugins are still starting', async () => {
+        boundary.invoke.mockResolvedValue({ state: 'idle' })
+        const controller = new AbortController()
+        const following = handoffNativePluginHost(ticket, controller.signal)
+        await Promise.resolve()
+        controller.abort()
+        await following
+        expect(boundary.invoke.mock.calls.map(([, args]) => args.serve)).toEqual([false])
+    })
+
+    it('hands off a restored ticket once with an empty slot and does not serve it', async () => {
+        boundary.invoke.mockResolvedValue(closed)
+        await handoffNativePluginHost(ticket, new AbortController().signal)
+        expect(boundary.invoke.mock.calls).toEqual([['native_generation_host_exchange', {
+            ticket, consumer: expect.any(String), serve: false, holding: null, answer: null, waitMs: 0,
+        }]])
+    })
+})

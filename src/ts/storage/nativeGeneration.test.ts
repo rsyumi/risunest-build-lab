@@ -19,6 +19,7 @@ import {
     nativeGenerationReserveOllama,
     nativeGenerationStatus,
     type NativeGenerationStatus,
+    type NativeGenerationReserveRequest,
 } from './nativeGeneration'
 
 import { NativeGenerationUnknownTicketError } from './nativeGenerationPort'
@@ -62,7 +63,8 @@ describe('native generation facade', () => {
         const request = {
             characterId: 'c', conversationId: 'v', expectedRevision: 3,
             libraryIdentity: 'lib', bindingAuthority: '18446744073709551614', effectivePresetId: 'p',
-        }
+            intent: { kind: 'continue', usedContinueTokens: 73 },
+        } satisfies NativeGenerationReserveRequest
 
         await nativeGenerationHostInit('agent')
         await nativeGenerationReserveOllama(request)
@@ -94,7 +96,7 @@ describe('native generation facade', () => {
 
         await expect(nativeGenerationReserveOllama({
             characterId: 'c', conversationId: 'v', expectedRevision: 1,
-            libraryIdentity: 'lib', bindingAuthority: '1', effectivePresetId: 'p',
+            libraryIdentity: 'lib', bindingAuthority: '1', effectivePresetId: 'p', intent: { kind: 'ordinary' },
         })).rejects.toThrow('requires Tauri')
         await expect(nativeGenerationStatus(ticket, 10)).rejects.toThrow('requires Tauri')
         await expect(nativeGenerationHostInit('agent')).rejects.toThrow('requires Tauri')
@@ -217,7 +219,7 @@ describe('native generation facade', () => {
         })
     })
 
-    it.each(['http', 'sdk', 'network', 'type', 'decode'] as const)('shows the trimmed thrown-error message for a %s failure', (category) => {
+    it.each(['http', 'sdk', 'network', 'type', 'decode', 'plugin'] as const)('shows the trimmed thrown-error message for a %s failure', (category) => {
         const failure = { field: null, stage: 'body', httpStatus: null, sdkMessage: '  model x not found\n' }
 
         expect(nativeGenerationFailureMessage({ ...failure, category })).toBe('model x not found')

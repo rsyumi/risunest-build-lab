@@ -326,7 +326,7 @@ fn setup_database(mut database: Value) -> Harness {
     store.replace_put_presets(&stage.staging_id, presets.as_array().unwrap()).unwrap();
     store.replace_add_characters(&stage.staging_id, characters.as_array().unwrap()).unwrap();
     store.replace_commit(&stage.staging_id, Some(0)).unwrap();
-    let intent = OllamaIntent { effective_preset_id: "preset-a".into(), host: None, target: Target {
+    let intent = OllamaIntent { effective_preset_id: "preset-a".into(), mode: Default::default(), host: None, target: Target {
         character_id: "character".into(), conversation_id: "conversation".into(), expected_revision: store.revision().unwrap(),
         library_identity: store.library_identity().unwrap(), binding_authority: store.lww_binding_authority().unwrap() } };
     let access = Arc::new(TestAccess { store: Mutex::new(store.open_native_job_store().unwrap()), faults: Mutex::new(VecDeque::new()) });
@@ -604,19 +604,27 @@ async fn perr_failures_keep_only_the_policy_a_fallback_row() {
 }
 
 #[tokio::test]
-async fn unsupported_output_fails_before_any_checkpoint() {
-    // Writes remain for the current-chat pass; the joined fallback text of an array is guarded too.
-    for (content, stage) in [(r#""{{setvar::mood::bright}}bright""#, "output"), (r#"["Hello {{", "char}}."]"#, "fallback")] {
-        let server = serve(vec![reply(content, None)]).await;
-        let mut harness = setup(&server.origin, json!({}), None);
-        let ready = harness.ready().await;
-        let ticket = ready.ticket().clone();
-        let execution = finish(harness.execute(ready)).await;
-        assert_eq!(phase(&execution), Phase::Failed, "{stage}");
-        assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", None, Some(stage)));
-        assert_eq!(harness.store.generation_status(&ticket).unwrap().checkpoint.0, 0);
-        assert_eq!(harness.messages().len(), 3);
-    }
+async fn buffered_reply_defers_an_unserved_row_and_keeps_non_text_policy_a() {
+    let raw = "{{setvar::mood::lost}}{{screenwidth}}";
+    let server = serve(vec![reply(&json!(raw).to_string(), None)]).await;
+    let mut harness = output_harness(&server.origin, &json!({"conversation":{"scriptstate":{"$mood":"old"}}}));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed);
+    assert_output_row(&harness, &ticket, &execution, raw);
+    assert_eq!(harness.conversation()["scriptstate"]["$mood"], "old");
+    assert_eq!(server.requests().len(), 1);
+
+    let server = serve(vec![reply(r#"["Hello {{", "char}}."]"#, None)]).await;
+    let mut harness = setup(&server.origin, json!({}), None);
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Failed);
+    assert_eq!(harness.evidence(&ticket).failure, failure("type", Some("trim"), Some("output")));
+    assert_output_row(&harness, &ticket, &execution, "Hello {{,char}}.");
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -741,8 +749,9 @@ async fn lost_output_reply_after_the_library_commit_resolves_once_without_retry(
     for faults in [vec![None, Some(Fault::LoseReply)], vec![None, Some(Fault::LoseReply), Some(Fault::Unavailable)],
         vec![None, None, Some(Fault::Unavailable)]] {
         let deferred = faults.len() == 3;
-        let server = serve(vec![reply(r#""Committed once.""#, None)]).await;
-        let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("once", "ONCE")]}}));
+        let server = serve(vec![reply(r#""{{addvar::counter::1}}Committed once.""#, None)]).await;
+        let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("once", "ONCE")]},
+            "conversation":{"scriptstate":{"$counter":"0"}}}));
         let ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         harness.output_faults(faults);
@@ -760,6 +769,12 @@ async fn lost_output_reply_after_the_library_commit_resolves_once_without_retry(
         assert_eq!(harness.store.generation_status(&ticket).unwrap().committed_revision, Some(receipt.receipt_revision));
         assert_eq!(harness.messages()[3]["data"], "Committed ONCE.");
         assert_eq!(receipt.output_hash, risunest_sync_wire::hash(b"Committed ONCE."));
+        let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
+        assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, Phase::Completed);
+        assert_eq!(reopened.revision().unwrap(), receipt.receipt_revision);
+        let conversation = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+        assert_eq!(conversation["scriptstate"]["$counter"], "1");
+        assert_eq!(conversation["message"], json!(harness.messages()));
         assert_eq!(server.requests().len(), 1);
     }
 }
@@ -1543,7 +1558,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         let definition: ResponseCase = serde_json::from_str(raw.get()).unwrap();
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case.get("nativeUnsupported").is_none() && case.get("midflightVariables").is_none()).collect();
-    assert_eq!(cases.len(), 7);
+    assert_eq!(cases.len(), 11);
     for case in &cases {
         let server = serve(vec![reply(&case["content"].to_string(), None)]).await;
         let mut harness = output_harness(&server.origin, case);
@@ -1581,7 +1596,7 @@ fn response_admission_refuses_triggercode_and_output_lua() {
 }
 
 #[tokio::test]
-async fn editoutput_refusals_are_before_dispatch_or_terminal_after_response_assembly() {
+async fn editoutput_refuses_static_effects_but_commits_a_write_assembled_by_the_reply() {
     for replacement in ["{{screenwidth}}", "{{getvar::unsafe}}", "{{setvar::mood::bright}}bright"] {
         let server = serve(vec![reply(r#""seed""#, None)]).await;
         let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("absent", replacement)]},
@@ -1598,36 +1613,39 @@ async fn editoutput_refusals_are_before_dispatch_or_terminal_after_response_asse
     // Only the response supplies the remainder of this CBS write. The configured replacement is a literal brace.
     let server = serve(vec![reply(r#""{setvar::mood::bright}}bright""#, None)]).await;
     let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("^", "{")]}}));
-    let before = harness.conversation()["scriptstate"].clone();
     let ready = harness.ready().await;
+    let revision = harness.store.revision().unwrap();
     let ticket = ready.ticket().clone();
     let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Failed);
-    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", None, Some("output")));
-    assert_eq!(harness.messages().len(), harness.message_count);
-    assert_eq!(harness.conversation()["scriptstate"], before);
-    assert_eq!(harness.evidence(&ticket).output, OutputState::None);
-    assert_eq!(server.requests().len(), 1);
-    assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Failed);
+    assert_eq!(phase(&execution), Phase::Completed);
+    assert_output_row(&harness, &ticket, &execution, "bright");
+    assert_eq!(harness.conversation()["scriptstate"]["$mood"], "bright");
+    assert_eq!(harness.store.revision().unwrap(), revision + 1);
+    assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Completed);
     assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
 async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_a() {
-    for (replacement, completed) in [("éé", true), ("ééé", false)] {
-        let server = serve(vec![reply(r#""x""#, None)]).await;
-        let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("x", replacement)]}}));
+    for (raw, replacement, expected) in [("x", "éé", Some("éé")), ("x", "ééé", Some("x")), ("xxxxxx", "ééé", None)] {
+        let server = serve(vec![reply(&json!(raw).to_string(), None)]).await;
+        let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("^x+$", replacement)]}}));
         let ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let mut limits = OwnerLimits::production();
         limits.transport.max_output_bytes = 5;
         let execution = finish(harness.execute_with(ready, limits)).await;
-        if completed {
+        if expected == Some(replacement) {
             assert_eq!(phase(&execution), Phase::Completed);
-            assert_output_row(&harness, &ticket, &execution, replacement);
         } else {
             assert_eq!(phase(&execution), Phase::Failed);
-            assert_eq!(harness.evidence(&ticket).failure, failure("limit", Some("output-bytes"), Some("output")));
+            let reason = if expected.is_some() { failure("limit", Some("output-bytes"), Some("output")) }
+                else { failure("limit", Some("formatted-output-bytes"), None) };
+            assert_eq!(harness.evidence(&ticket).failure, reason);
+        }
+        if let Some(text) = expected {
+            assert_output_row(&harness, &ticket, &execution, text);
+        } else {
             assert_eq!(harness.messages().len(), harness.message_count);
             assert!(execution.output.is_none());
         }
@@ -1660,7 +1678,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     ] { assert_eq!(hashes[name], hex::encode(Sha256::digest(source)), "{name}"); }
     let definitions: Vec<ResponseCase> = raw_response_cases().into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 13);
+    assert_eq!(scoped.len(), 15);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -1703,27 +1721,50 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
                 }));
                 commit_output_context_edit(&mut harness, variables, defaults.as_ref());
             }
+            let revision = harness.store.revision().unwrap();
             release.notify_one();
             let execution = finish(task).await;
-            let persisted = observed["afterExplicitFlush"]["messages"].as_array().unwrap().last().unwrap()["data"].as_str().unwrap();
-            let early = expected["events"].as_array().unwrap().iter().find(|event| event["stage"] == "process-output:return").unwrap()["value"]["data"].as_str().unwrap();
-            if case.native_unsupported.is_some() {
-                assert_ne!(early, persisted, "{}", case.id);
-                assert_eq!(phase(&execution), Phase::Failed);
-                assert_eq!(harness.messages().len(), harness.message_count);
-                assert_eq!(harness.conversation()["scriptstate"], before["scriptstate"]);
-                assert!(execution.output.is_none());
-            } else {
-                assert_eq!(early, persisted, "{}", case.id);
-                assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", case.id, execution.diagnostic);
-                assert_output_row(&harness, &ticket, &execution, persisted);
-            }
+            let persisted = observed["afterExplicitFlush"]["messages"].as_array().unwrap();
+            let (reply, older_rows) = persisted.split_last().unwrap();
+            assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", case.id, execution.diagnostic);
+            assert_output_row(&harness, &ticket, &execution, reply["data"].as_str().unwrap());
+            assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
+            assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
+            assert_eq!(harness.store.revision().unwrap(), revision + 1, "{}", case.id);
+            let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
+            assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, Phase::Completed);
+            assert_eq!(reopened.revision().unwrap(), revision + 1);
+            assert_eq!(reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value, harness.conversation());
             assert_eq!(server.requests().len(), 1, "{}", case.id);
         }
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 13);
+    assert_eq!(compared, 15);
+}
+
+#[test]
+fn buffered_response_updates_the_shared_cbs_history_once() {
+    use risunest_ir::{clock::Fixed, stage::{Step, TextContext, TextProcessor}, Text, Value as Ir};
+    use risunest_prompt::response::{PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
+
+    let mut harness = output_harness("http://127.0.0.1:9", &json!({}));
+    let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+    let budget = super::ollama_decode::tests::budget(&super::ollama_decode::Cancellation::new());
+    let input = |source| Text::from_str(source, &budget).unwrap();
+    let evaluation = super::prepare::admit_response(&snapshot).unwrap();
+    let (mut text, scripts) = super::prepare::output_scripts(&snapshot, &evaluation, &budget, &super::cbs::Draws::Fresh)
+        .unwrap().for_response();
+    let mut stage = ResponseStage::new(ResponseInput {
+        character: evaluation.input.character, conversation: evaluation.input.conversation, module_triggers: Vec::new(),
+        reply: Reply::Success(input("Visible reply.")), continue_generation: false, generation_id: input("synthetic-reply"),
+        saying: input("character"), generation_info: Ir::Undefined, prompt_info: Ir::Undefined, settings: ResponseSettings::default(),
+    }, ResponseStages { pass: PassPolicy::Defer, text: Box::new(text.clone()), scripts: Box::new(scripts),
+        triggers: None, clock: Box::new(Fixed(0.0)) });
+    let result = stage.start(&budget).unwrap();
+    assert!(matches!(result, Step::Done(ResponseOutcome::Applied(_))));
+    let index = text.process(&input("{{lastmessageid}}"), &TextContext::default(), &budget).unwrap().text;
+    assert_eq!(index.as_unicode().unwrap(), snapshot.history.messages.len().to_string());
 }
 
 #[tokio::test]
@@ -1779,10 +1820,53 @@ async fn editoutput_reads_response_time_variables_and_rechecks_new_unsafe_values
         } else {
             assert_eq!(phase(&execution), Phase::Failed);
             assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("regex.replacementCbs"), Some("output")));
-            assert_eq!(harness.messages().len(), harness.message_count);
-            assert!(execution.output.is_none());
+            assert_output_row(&harness, &ticket, &execution, "seed");
         }
         assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
+    for (path, value, refusal) in [
+        (&["root", "autoContinueMinTokens"][..], json!(10), Some("autoContinueMinTokens")),
+        (&["root", "igpPrompt"][..], json!("Synthetic auxiliary prompt"), Some("igpPrompt")),
+        (&["character", "character", "viewScreen"][..], json!("emotion"), Some("viewScreen")),
+        (&["character", "character", "viewScreen"][..], json!("imggen"), Some("viewScreen")),
+        (&["character", "character", "escapeOutput"][..], json!(true), None),
+    ] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""{reply} (escaped)""#, None))]).await;
+        let mut harness = setup(&server.origin, json!({}), None);
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        let before = harness.messages();
+        harness.commit(WorkingSetCommit { unit_mutations: Some(vec![lww::UnitMutation::Set {
+            key: UnitKey::new(path).unwrap(), value: value.clone(),
+        }]), ..Default::default() });
+        let stored = match path {
+            ["root", field] => harness.store.read_root(None).unwrap().value[*field].clone(),
+            ["character", id, field] => harness.store.read_character(id, None).unwrap().unwrap().value[*field].clone(),
+            _ => unreachable!("response setting fixture path"),
+        };
+        assert_eq!(stored, value, "{path:?}");
+        release.notify_one();
+        let execution = finish(task).await;
+        let evidence = harness.evidence(&ticket);
+        assert_eq!(evidence.dispatch, DispatchState::Issued);
+        if let Some(name) = refusal {
+            assert_eq!(phase(&execution), Phase::Failed, "{path:?}");
+            assert_eq!(evidence.failure, failure("unsupported-output", Some(name), Some("output")));
+            assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
+            assert_eq!(&harness.messages()[..before.len()], &before);
+            assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Failed);
+        } else {
+            assert_eq!(phase(&execution), Phase::Completed, "{path:?}");
+            assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
+        }
+        assert_eq!(server.requests().len(), 1, "{path:?}");
     }
 }
 
@@ -1833,9 +1917,8 @@ async fn editoutput_revalidates_new_unsafe_unmatched_rules_before_append() {
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Failed);
     assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("regex.replacementCbs"), Some("output")));
-    assert_eq!(harness.messages().len(), harness.message_count);
+    assert_output_row(&harness, &ticket, &execution, "seed");
     assert_eq!(harness.conversation()["scriptstate"]["$mood"], "old");
-    assert!(execution.output.is_none());
     assert_eq!(server.requests().len(), 1);
 }
 

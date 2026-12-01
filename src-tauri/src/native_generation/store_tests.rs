@@ -1993,6 +1993,48 @@ fn snapshot_restore_keeps_receipts_but_does_not_revive_output_ownership() {
 }
 
 #[test]
+fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutation() {
+    let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "generating", "startIndex": 1,
+        "anchorId": "synthetic-user", "original": [], "responseCount": 1, "outputs": {} });
+    for (patch, mode, refusal) in [
+        (json!({ "conversation": { "rerollRecovery": recovery }, "preset": { "mainPrompt": "{{screenheight}}" } }),
+            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
+        (json!({ "messages": [], "preset": { "mainPrompt": "{{screenheight}}" } }),
+            SendMode::Continue { used_continue_tokens: 0 }, PreparationError::Invalid("continue-empty-conversation".into())),
+    ] {
+        let database = super::preparation_tests::database(&patch);
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&database);
+        intent.mode = mode;
+        let revision = store.revision().unwrap();
+        let before = effects_conversation(&store);
+        let reserved = store.generation_reserve(intent.target.clone()).unwrap();
+        let journal = journal_body(&store);
+        let result = service::reserve_ollama(&mut store, &intent);
+        assert!(matches!(result, Err(GenerationError::Preparation(ref error)) if *error == refusal), "{result:?}");
+        assert_eq!(journal_body(&store), journal);
+        assert_eq!(store.generation_status(&reserved).unwrap().phase, Phase::Reserved);
+        assert_eq!(store.revision().unwrap(), revision);
+        assert_eq!(effects_conversation(&store), before);
+    }
+}
+
+#[test]
+fn preparation_records_without_a_mode_are_ordinary() {
+    let database = super::preparation_tests::database(&json!({ "conversation": { "rerollRecovery": null } }));
+    let (directory, mut store, intent) = super::preparation_tests::stored(&database);
+    let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+    let stored: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
+    assert_eq!(stored["version"], 1);
+    let preparation = &stored["journal"]["records"][ticket.sequence.0.to_string()]["preparation"];
+    assert!(preparation.get("preset_id").is_some());
+    assert!(preparation.get("mode").is_none());
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    assert_eq!(reopened.generation_status(&ticket).unwrap().phase, Phase::Reserved);
+    assert_eq!(reopened.generation_record(&ticket).unwrap().preparation.unwrap().mode, SendMode::Ordinary);
+}
+
+#[test]
 fn journal_uses_existing_schema_and_is_excluded_from_public_settings_backup_and_sync() {
     use risunest_external_storage_format::section::SectionKind;
     let (directory, mut store) = fixture();
@@ -4615,6 +4657,63 @@ fn message_edits_commit_with_the_variables_in_one_revision_and_the_output_follow
     let rows = stored_rows(&store);
     assert_eq!((&rows[..7], rows.len()), (&expected[..], 8));
     assert_eq!((&rows[7]["data"], &rows[7]["chatId"]), (&json!("Output."), &json!(record.message_id)));
+}
+
+#[test]
+fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
+    use crate::native_generation::preparation_effects::buffered_response_variables;
+    use risunest_ir::{stage::{Effect, MessageEdit}, Text, Value as Ir};
+    use risunest_prompt::response::ResponseEffect;
+    for conflict in [false, true] {
+        let (directory, mut store, intent) = effects_fixture(json!({"conversation":{"scriptstate":{"$mood":"old"}}}));
+        let (owner, _) = issued(&mut store, &intent);
+        let before = stored_rows(&store);
+        let start = before.len() - 2;
+        let mut edited = before[start..].to_vec();
+        edited[0]["data"] = json!("Rewritten earlier row.");
+        let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+        let budget = plan_budget();
+        let text = |value| Text::from_str(value, &budget).unwrap();
+        let plan = buffered_response_variables(&snapshot, vec![
+            ResponseEffect::Conversation(Effect::ChatVariable { name: text("mood"), value: Ir::Text(text("bright")) }),
+            ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData {
+                index: start as f64, data: Ir::Text(text("Rewritten earlier row.")),
+            })),
+        ]).unwrap();
+        let mut concurrent = store.open_native_job_store().unwrap();
+        BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            let variables = json!({"$mood": if conflict { "foreign" } else { "old" }, "$unrelated": "concurrent"});
+            concurrent.commit(&WorkingSetCommit { expected_revision: concurrent.revision().unwrap(),
+                unit_mutations: Some(vec![lww::UnitMutation::Set {
+                    key: UnitKey::new(&["conversation", "character", "conversation", "scriptstate"]).unwrap(), value: variables,
+                }]), ..Default::default() }).unwrap();
+        })));
+        let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+            max_context: 200.into(), stage3: 0, stage4_started: None };
+        let checkpoint = checkpoint(1, "Visible reply.");
+        let revision = store.revision().unwrap();
+        let status = store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap();
+        if conflict {
+            assert_eq!(status.phase, Phase::Stale);
+            assert_eq!(store.revision().unwrap(), revision + 1);
+            assert_eq!(stored_rows(&store), before);
+            assert_eq!(effects_conversation(&store)["scriptstate"], json!({"$mood":"foreign", "$unrelated":"concurrent"}));
+            assert!(matches!(store.generation_resolve_output(&owner, 1, &text_hash("Visible reply.")).unwrap(), OutputResolution::Uncommitted));
+        } else {
+            assert_eq!(status.phase, Phase::Running);
+            assert_eq!(store.revision().unwrap(), revision + 2);
+            assert_eq!(store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap(), status);
+            assert_eq!(store.generation_settle_owned(&owner, normal(1, "Visible reply.")).unwrap().phase, Phase::Completed);
+            let reopened = PersistentStore::open(directory.path()).unwrap();
+            assert_eq!(reopened.revision().unwrap(), revision + 2);
+            assert_eq!(effects_conversation(&reopened)["scriptstate"], json!({"$mood":"bright", "$unrelated":"concurrent"}));
+            let rows = stored_rows(&reopened);
+            assert_eq!(&rows[..start], &before[..start]);
+            assert_eq!(&rows[start..before.len()], &edited);
+            assert_eq!(rows.len(), before.len() + 1);
+            assert_eq!(rows.last().unwrap()["data"], "Visible reply.");
+        }
+    }
 }
 
 // A history edit after the preparation read the rows, even one that restores the same content, fences the edits: the

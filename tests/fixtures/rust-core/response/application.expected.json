@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/response.oracle.test.ts",
-  "fixtureSha256": "7d11effef399310c1ae35d02ec06679007105bc81548cfd2a705bc0946d0a7ad",
+  "fixtureSha256": "6af867a9766ccad42e22cb8cb033b7c6cff8fb69d1b48297b2e615f908d091e1",
   "tsSourceSha256": {
     "src/ts/characters.ts": "a805cf9045ac5a62f9d07c48695f2ea09e1ef5f0798db0e406bf2926007bed46",
     "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
-    "src/ts/process/index.svelte.ts": "4266e824998bd77b64ab8e7265e273e147c0553ed9e8bf7314bc770258eadf1d",
+    "src/ts/process/index.svelte.ts": "40fece950bf301b4908e08d202ca514ba8f8a70fcbe5b66b65454a36ff33112c",
     "src/ts/process/scripts.ts": "080d34d2a298abd952c73481bec2d9c758d9211db382f920c7fb7dc9e2c598f9",
     "src/ts/process/currentChatParserPass.ts": "8e463cdc7a708aeb8c342c869ec865c4b21b4940cc02a25c8b8661ca6cf5fca5",
     "src/ts/process/inlayScreen.ts": "4003ffc532ceff0a4b96ddb7fc06ab20bec1640fb750dc8b357806741f5a6827",
@@ -956,6 +956,172 @@
                 },
                 "promptInfo": {},
                 "chatId": "00000000-0000-4000-8000-000000000001"
+              }
+            ],
+            "lastMemory": "NewChat"
+          }
+        },
+        "hooks": [],
+        "listenerCalls": 0,
+        "emotions": null,
+        "send": {
+          "returned": true
+        },
+        "alerts": [],
+        "requests": 1
+      }
+    },
+    {
+      "id": "script-escaped-buffered-reply",
+      "result": {
+        "entry": {
+          "response": {
+            "type": "success",
+            "result": "char tag.",
+            "model": "ollama-hosted"
+          },
+          "continue": true,
+          "generationId": "00000000-0000-4000-8000-000000000001",
+          "saying": "character",
+          "generationInfo": {
+            "model": "Ollama Local synthetic-model",
+            "generationId": "00000000-0000-4000-8000-000000000001",
+            "inputTokens": 79,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "stageTiming": {
+              "stage1": 0,
+              "stage2": 0,
+              "stage3": 0,
+              "stage4": 0
+            }
+          },
+          "promptInfo": {},
+          "character": {
+            "chaId": "character",
+            "name": "Synthetic character",
+            "type": "character",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "emotionImages": [],
+            "inlayViewScreen": null,
+            "viewScreen": "none",
+            "customscript": [
+              {
+                "comment": "",
+                "in": "tag",
+                "out": "matched",
+                "type": "editoutput"
+              }
+            ],
+            "triggerscript": []
+          },
+          "presetRegex": [],
+          "settings": {
+            "removeIncompleteResponse": false,
+            "ttsAutoSpeech": false
+          },
+          "plugins": {
+            "editoutput": 0,
+            "chatOutput": 0
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              },
+              {
+                "role": "char",
+                "data": "Prefix (unchanged): ",
+                "chatId": "continue-base",
+                "saying": "character",
+                "time": 100
+              }
+            ],
+            "lastMemory": "NewChat"
+          }
+        },
+        "exit": {
+          "application": {
+            "result": "Prefix (unchanged): char matched.",
+            "emoChanged": false,
+            "resendChat": false
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              },
+              {
+                "role": "char",
+                "data": "Prefix (unchanged): char matched.",
+                "chatId": "00000000-0000-4000-8000-000000000001",
+                "saying": "character",
+                "time": 1767225600000,
+                "generationInfo": {
+                  "model": "Ollama Local synthetic-model",
+                  "generationId": "00000000-0000-4000-8000-000000000001",
+                  "inputTokens": 79,
+                  "outputTokens": 64,
+                  "maxContext": 4000,
+                  "stageTiming": {
+                    "stage1": 0,
+                    "stage2": 0,
+                    "stage3": 0,
+                    "stage4": 0
+                  }
+                },
+                "promptInfo": {}
               }
             ],
             "lastMemory": "NewChat"

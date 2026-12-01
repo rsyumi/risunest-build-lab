@@ -4,13 +4,15 @@
 mod response_support;
 
 use response_support::*;
+use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
+use risunest_ir::rng::Tape;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, LuaReply, MessageEdit, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TriggerOutput,
+    Effect, HostReply, HostRequest, LuaReply, MessageEdit, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TriggerOutput,
     TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, Value};
 use risunest_prompt::response::{
-    apply_conversation_effect, Emotion, OutputScripts, OutputTriggers, ResponseEffect, ResponseInput, ResponseOutcome,
+    apply_conversation_effect, Emotion, OutputScripts, OutputTriggers, PassPolicy, ResponseEffect, ResponseInput, ResponseOutcome,
     ResponseSettings, ResponseStage,
 };
 use std::borrow::Cow;
@@ -188,6 +190,142 @@ fn malformed_stored_values_are_read_without_rewriting_untouched_data() {
     let outputs = field(recovery, "outputs", &budget).unwrap();
     assert_eq!(json(outputs, &budget), format!(r#"{{"generation":{}}}"#, json(&rows[3], &budget)));
     assert_eq!(json(stored, &budget), json(stage.conversation(), &budget));
+}
+
+#[test]
+fn real_cbs_defers_failed_rows_without_leaking_writes_or_losing_later_rows() {
+    let fixture_budget = budget();
+    let run_budget = Budget::new(risunest_ir::Limits { max_text_units: 96, ..*fixture_budget.limits() },
+        Arc::new(AtomicBool::new(false))).unwrap();
+    let entry = entry(CHARACTER, ONE, PLAIN, 0, &fixture_budget);
+    let conversation = r#"{"message":[
+        {"role":"user","data":"{{setvar::mood::kept}}First.","chatId":"first"},
+        {"role":"user","data":"{{setvar::mood::lost}}{{screenwidth}}","chatId":"unsupported"},
+        {"role":"user","data":"{{setvar::mood::lost}}{{replace::aaaa::a::01234567890123456789012345678901}}","chatId":"limited"},
+        {"role":"user","data":"{{getvar::mood}}/{{previouscharchat}}","chatId":"later"}]}"#;
+    let run = |policy| {
+        let mut inputs = inputs(&entry, &fixture_budget);
+        inputs.input.conversation = parse(conversation, &fixture_budget);
+        let mut stages = stages(&mut inputs, None, &fixture_budget);
+        let chat = Chat {
+            messages: values(field(&inputs.input.conversation, "message", &fixture_budget).unwrap())
+                .iter().map(|row| copy(row, &fixture_budget)).collect(),
+            ..Chat::default()
+        };
+        stages.pass = policy;
+        stages.text = Box::new(Processor::new(Snapshot {
+            source: Source::Database(Box::new(Database {
+                character: Some(Character { chat, ..Character::default() }),
+                ..Database::default()
+            })),
+            declined: vec!["screenwidth"],
+            ..Snapshot::default()
+        }, Tape::new(Vec::new())));
+        let conversation = copy(&inputs.input.conversation, &fixture_budget);
+        let mut stage = ResponseStage::new(inputs.input, stages);
+        drive(&mut stage, conversation, true, &run_budget, |_, request, _| panic!("unexpected request {request:?}"))
+    };
+    let (strict, result) = run(PassPolicy::Strict);
+    assert!(matches!(&result, Err(StageError::Invalid(name)) if name == "declined:screenwidth-after-host"), "{result:?}");
+    let (deferred, result) = run(PassPolicy::Defer);
+    let Ok(ResponseOutcome::Applied(applied)) = result else { panic!("{result:?}") };
+    let deferred_rows: Vec<_> = applied.deferred.as_slice().iter().map(|row| (row.index, row.reason.as_ref())).collect();
+    assert_eq!(deferred_rows, [(1, "declined:screenwidth"), (2, "text-units")]);
+    for owner in [&strict, &deferred] {
+        assert_eq!(json(field(&owner.conversation, "scriptstate", &fixture_budget).unwrap(), &fixture_budget), r#"{"$mood":"kept"}"#);
+        let rows = values(field(&owner.conversation, "message", &fixture_budget).unwrap());
+        assert_eq!(json(field(&rows[0], "data", &fixture_budget).unwrap(), &fixture_budget), r#""First.""#);
+        let original = parse(conversation, &fixture_budget);
+        let original_rows = values(field(&original, "message", &fixture_budget).unwrap());
+        for index in [1, 2] {
+            assert_eq!(json(&rows[index], &fixture_budget), json(&original_rows[index], &fixture_budget));
+        }
+    }
+    let rows = values(field(&deferred.conversation, "message", &fixture_budget).unwrap());
+    assert_eq!(json(&rows[3], &fixture_budget), r#"{"role":"user","data":"kept/Answer.","chatId":"later"}"#);
+    assert_eq!(applied.output, 4);
+}
+
+#[test]
+fn buffered_reply_recovers_unserved_input_and_keeps_running_output_rules() {
+    let budget = budget();
+    let run_budget = Budget::new(risunest_ir::Limits { max_text_units: 96, ..*budget.limits() },
+        Arc::new(AtomicBool::new(false))).unwrap();
+    let unserved = "{{setvar::mood::lost}}{{screenwidth}}";
+    let limited = "{{setvar::mood::lost}}{{replace::aaaa::a::01234567890123456789012345678901}}";
+    let scripted = CHARACTER.replace(r#""customscript":[]"#, r#""customscript":[
+        {"comment":"","in":"MARK","out":"INTERMEDIATE","type":"editoutput"},
+        {"comment":"","in":"INTERMEDIATE","out":"Final.","type":"editoutput"}]"#);
+    for (character, raw, expected, reason, hooks) in [
+        (CHARACTER, "{{setvar::mood::kept}}{{char}}.".to_owned(), "Synthetic character.".to_owned(), None, 0),
+        (CHARACTER, unserved.to_owned(), unserved.to_owned(), Some("declined:screenwidth"), 0),
+        (CHARACTER, limited.to_owned(), limited.to_owned(), Some("text-units"), 0),
+        (scripted.as_str(), format!("{unserved} MARK"), format!("{unserved} Final."), Some("declined:screenwidth"), 1),
+    ] {
+        let entry = entry(character, &format!(r#"{{"type":"success","result":"{raw}"}}"#), PLAIN, hooks, &budget);
+        let mut inputs = inputs(&entry, &budget);
+        inputs.input.conversation = parse(&CONVERSATION.replace("calm", "old"), &budget);
+        let make_processor = || {
+            let chat = Chat {
+                messages: values(field(&inputs.input.conversation, "message", &budget).unwrap())
+                    .iter().map(|row| copy(row, &budget)).collect(),
+                variables: [("mood".encode_utf16().collect(), "old".encode_utf16().collect())].into_iter().collect(),
+                ..Chat::default()
+            };
+            Processor::new(Snapshot {
+                source: Source::Database(Box::new(Database {
+                    character: Some(Character { name: units(&inputs.name), chat, ..Character::default() }),
+                    ..Database::default()
+                })),
+                declined: vec!["screenwidth"],
+                ..Snapshot::default()
+            }, Tape::new(Vec::new()))
+        };
+        if raw == unserved {
+            let run_scripts = |mode, preserve, run_budget| {
+                let mut config = risunest_regex::runner::ScriptRunnerConfig::new(Vec::new());
+                config.preserve_unserved_output = preserve;
+                config.result_cache = false;
+                risunest_regex::runner::Runner::new(config, make_processor(), risunest_regex::cache::ResultLimits::NORMAL)
+                    .run(ScriptRequest { mode, input: text(&raw, &budget), chat_index: 1, conditions: Default::default() }, run_budget)
+            };
+            for (mode, preserve) in [(ScriptMode::EditOutput, false), (ScriptMode::EditProcess, true)] {
+                let result = run_scripts(mode, preserve, &run_budget);
+                assert!(matches!(&result, Err(StageError::Unsupported(name)) if name == "declined:screenwidth"), "{result:?}");
+            }
+            let exhausted = Budget::new(risunest_ir::Limits { max_work: 1, ..*budget.limits() },
+                Arc::new(AtomicBool::new(false))).unwrap();
+            let result = run_scripts(ScriptMode::EditOutput, true, &exhausted);
+            assert!(matches!(&result, Err(StageError::Limit(name)) if name == "work"), "{result:?}");
+        }
+        let text_processor = make_processor();
+        let script_processor = make_processor();
+        let mut config = risunest_regex::runner::ScriptRunnerConfig::new(std::mem::take(&mut inputs.scripts));
+        config.plugin_hooks.edit_output = hooks;
+        config.preserve_unserved_output = true;
+        let mut stages = stages(&mut inputs, None, &budget);
+        stages.pass = PassPolicy::Defer;
+        stages.text = Box::new(text_processor);
+        stages.scripts = Box::new(Scripts(risunest_regex::runner::Runner::new(config, script_processor,
+            risunest_regex::cache::ResultLimits::NORMAL)));
+        let conversation = copy(&inputs.input.conversation, &budget);
+        let mut stage = ResponseStage::new(inputs.input, stages);
+        let (owner, outcome) = drive(&mut stage, conversation, true, &run_budget, |index, request, _| {
+            assert!(hooks == 1 && index == 0 && matches!(request, HostRequest::PluginHook { .. }), "{request:?}");
+            HostReply::Value(Value::Undefined)
+        });
+        let Ok(ResponseOutcome::Applied(applied)) = outcome else { panic!("{raw}: {outcome:?}") };
+        assert_eq!(owner.served.len(), hooks);
+        let rows = values(field(&owner.conversation, "message", &budget).unwrap());
+        let Value::Text(stored) = field(&rows[applied.output], "data", &budget).unwrap() else { panic!("buffered text") };
+        assert_eq!(string(stored), expected);
+        let mood = if reason.is_some() { "old" } else { "kept" };
+        assert_eq!(json(field(&owner.conversation, "scriptstate", &budget).unwrap(), &budget), format!(r#"{{"$mood":"{mood}"}}"#));
+        let writes = owner.effects.iter().filter(|effect| matches!(effect, ResponseEffect::Conversation(Effect::ChatVariable { .. }))).count();
+        assert_eq!(writes, usize::from(reason.is_none()));
+        let rows: Vec<_> = applied.deferred.as_slice().iter().map(|row| (row.index, row.reason.as_ref())).collect();
+        assert_eq!(rows, reason.map(|reason| (applied.output, reason)).into_iter().collect::<Vec<_>>());
+    }
 }
 
 #[test]

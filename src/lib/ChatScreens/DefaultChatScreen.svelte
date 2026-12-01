@@ -420,7 +420,7 @@
             const selectedChat = currentCharacter?.chats[currentCharacter.chatPage]
             if (selectedChat && !submittedInput.startsWith('/') && submittedFiles.length === 0 && !hasCbsSyntax(submittedInput) &&
                 (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing)) &&
-                (canAppendNativeInput(submittedInput, continueResponse, selectedChat)
+                (canAppendNativeInput(submittedInput, continueResponse)
                     || getSelectedBoundedGenerationFallbackReason() === null) &&
                 !pluginV2.editinput?.size &&
                 ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
@@ -457,9 +457,9 @@
         }
     }
 
-    function canAppendNativeInput(input: string, continued: boolean, chat: ChatRecord): boolean {
+    function canAppendNativeInput(input: string, continued: boolean): boolean {
         if (continued || !input ||
-            getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, !!chat.rerollRecovery) !== 'native') return false
+            getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }) !== 'native') return false
         // Code triggers and Lua handlers can run for input regardless of their declared trigger type.
         return ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()].some((trigger) =>
             trigger.type === 'input' || trigger.effect[0]?.type === 'triggercode' || trigger.effect[0]?.type === 'triggerlua')
@@ -676,7 +676,7 @@
         const signal = generation.signal
         const endTarget = persistentRuntime.captureSelectedConversationTarget()
         const endRun = endTarget ? beginGenerationEndRun(endTarget, { reroll: true }) : null
-        const generate = captureGeneration(endRun, () => signal.aborted ? Promise.resolve(false) : sendChat({ signal, historyLimit: true }, generation))
+        const generate = captureGeneration(endRun, () => signal.aborted ? Promise.resolve(false) : sendChat({ signal, nativeIntent: 'ordinary', historyLimit: true }, generation))
         let completed = false
         let windowed = false
         try {
@@ -897,7 +897,7 @@
             completed = await captureGeneration(endRun, () => sendChat({
                 signal,
                 continue: continued,
-                nativeIntent: continued ? undefined : 'ordinary',
+                nativeIntent: 'ordinary',
                 historyLimit,
             }, generation))()
         } catch (error) {

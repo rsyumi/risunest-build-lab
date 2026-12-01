@@ -222,6 +222,7 @@ async_commands![
     native_generation::commands::native_generation_execute,
     native_generation::commands::native_generation_cancel,
     native_generation::commands::native_generation_status,
+    native_generation::commands::native_generation_host_exchange,
     native_generation::commands::native_generation_active,
     native_generation::commands::native_generation_capture_witness,
     native_generation::commands::native_generation_proof,

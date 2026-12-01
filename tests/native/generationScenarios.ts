@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import ollama from '../fixtures/native-generation/ollama-text.json'
 import {
     nativeGenerationActive, nativeGenerationCancel, nativeGenerationCaptureWitness, nativeGenerationExecute,
-    nativeGenerationFailureMessage, nativeGenerationHostInit, nativeGenerationProof, nativeGenerationReserveOllama,
+    nativeGenerationFailureMessage, nativeGenerationHostExchange, nativeGenerationHostInit, nativeGenerationProof, nativeGenerationReserveOllama,
     nativeGenerationStatus, type NativeGenerationStatus, type NativeGenerationTicket,
 } from '../../src/ts/storage/nativeGeneration'
 
@@ -73,7 +73,7 @@ async function reserve(): Promise<NativeGenerationTicket> {
     const reservation = await nativeGenerationReserveOllama({
         characterId, conversationId, expectedRevision: await revision(),
         libraryIdentity: await invoke<string>('pds_read_library_identity'),
-        bindingAuthority: targetAuthority, effectivePresetId: ollama.preset.id,
+        bindingAuthority: targetAuthority, effectivePresetId: ollama.preset.id, intent: { kind: 'ordinary' },
     })
     if (!('ticket' in reservation)) throw new Error(`reservation refused for ${reservation.unsupported}`)
     return reservation.ticket
@@ -168,7 +168,18 @@ async function unknownTicket(): Promise<void> {
     const ticket = await reserve()
     let error: unknown
     try { await nativeGenerationStatus({ epoch: ticket.epoch, sequence: '999999' }) } catch (failure) { error = failure }
-    check(JSON.stringify(error) === JSON.stringify({ code: 'validation', message: 'native-generation:unknown-ticket' }), 'unknown ticket error')
+    const unknown = { code: 'validation', message: 'native-generation:unknown-ticket' }
+    check(JSON.stringify(error) === JSON.stringify(unknown), 'unknown ticket error')
+    const consumer = crypto.randomUUID()
+    let exchangeError: unknown
+    try {
+        await nativeGenerationHostExchange({
+            ticket: { epoch: ticket.epoch, sequence: '999999' }, consumer, serve: false, waitMs: 0,
+        })
+    } catch (failure) { exchangeError = failure }
+    check(JSON.stringify(exchangeError) === JSON.stringify(unknown), 'unknown plugin host ticket error')
+    const handoff = await nativeGenerationHostExchange({ ticket, consumer, serve: false, waitMs: 0 })
+    check(handoff.state === 'closed', 'unsampled ticket does not open a plugin host exchange')
     await nativeGenerationCancel(ticket, 'user')
 }
 

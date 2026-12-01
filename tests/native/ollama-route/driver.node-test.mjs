@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyJsControl, verifyJsRestart, verifyUnsupportedReservation, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
-    qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopWitness, verifyTriggerStopRows } from './driver.mjs'
+    qualifyResponseOracle, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopWitness, verifyTriggerStopRows } from './driver.mjs'
 import { installCommandWitness } from './commandWitness.mjs'
 import { installExecutionProfile, assertNoJsProcessing } from '../execution-profile/profile.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
@@ -14,6 +14,36 @@ const ticket = { epoch: 'synthetic-epoch', sequence: '7' }
 const otherTickets = [{ ...ticket, epoch: 'other-epoch' }, { ...ticket, sequence: '8' }]
 const status = { ticket, phase: 'completed', output: 'committed' }
 const proof = { ticket, at: 'completed', receipts: { output: { receiptRevision: 9 } } }
+test('response witnesses require complete, current TypeScript captures with the exact stored output and a variable change', () => {
+    const path = 'tests/fixtures/native-generation/ollama-owner-response.json'
+    const source = readFileSync(new URL('../../fixtures/native-generation/ollama-owner-response.json', import.meta.url), 'utf8')
+    const fixtures = JSON.parse(source).cases
+    const capture = {
+        schema: 1,
+        complete: true,
+        faultLedger: [],
+        sourceHashes: { [path]: createHash('sha256').update(source).digest('hex') },
+        cases: ['output-braces-code', 'output-late-unsupported'].map(id => {
+            const fixture = fixtures.find(entry => entry.id === id)
+            return { id, observations: {
+                request: { count: 1 },
+                afterExplicitFlush: { messages: [{ role: 'char', data: fixture.output }] },
+                scriptstate: { before: fixture.conversation?.scriptstate, after: { preserve: 'value', $mood: 'bright' } },
+            } }
+        }),
+    }
+    assert.equal(qualifyResponseOracle(capture, 'RESP-BRACES').storedReply, 'Code: {{ name }} for Synthetic user.')
+    assert.equal(qualifyResponseOracle(capture, 'RESP-SETVAR').scriptstate.after.$mood, 'bright')
+    assert.throws(() => qualifyResponseOracle({ ...capture, complete: false }, 'RESP-BRACES'), /capture completed/)
+    assert.throws(() => qualifyResponseOracle({ ...capture, sourceHashes: {} }, 'RESP-BRACES'), /fixture hash/)
+    const changed = structuredClone(capture)
+    changed.cases[0].observations.afterExplicitFlush.messages[0].data = 'Code: for Synthetic user.'
+    assert.throws(() => qualifyResponseOracle(changed, 'RESP-BRACES'), /exact fixture output/)
+    const stale = structuredClone(capture)
+    stale.cases[1].observations.scriptstate.after.$mood = stale.cases[1].observations.scriptstate.before.$mood
+    assert.throws(() => qualifyResponseOracle(stale, 'RESP-SETVAR'), /changes the displayed variable/)
+})
+
 const event = (command, result, state = 'resolved') => ({ command, state, result })
 const terminal = () => [event('native_generation_status', status), event('native_generation_proof', proof)]
 const before = () => ({ events: [event('native_generation_host_init', null),

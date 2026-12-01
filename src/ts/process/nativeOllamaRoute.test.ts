@@ -3,10 +3,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { get } from 'svelte/store'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
-import type { NativeGenerationStatus, NativeGenerationTicket } from '../storage/nativeGeneration'
+import type { NativeGenerationStatus, NativeGenerationTicket, NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
+import type { ChatOutputListenerArg } from '../plugins/pluginChatOutputListeners'
 import { nativeTokenizeAnswer } from '../tokenizer.testSupport'
 
 const boundary = vi.hoisted(() => ({ native: false, mobile: false, invoke: vi.fn() }))
@@ -30,6 +31,17 @@ vi.mock('../generationDiagnostics', async (importOriginal) =>
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
 let popupMounted: Record<string, any> | undefined
+const removeOutputListeners: (() => void)[] = []
+
+async function observeChatOutput(history?: 'current') {
+    const { pluginV2 } = await import('../plugins/plugins.svelte')
+    const { registerChatOutputListener, removeChatOutputListener } = await import('../plugins/pluginChatOutputListeners')
+    const events: ChatOutputListenerArg[] = []
+    const listener = (event: ChatOutputListenerArg) => { events.push(event) }
+    registerChatOutputListener(pluginV2.chatOutput, listener, { history })
+    removeOutputListeners.push(() => removeChatOutputListener(pluginV2.chatOutput, listener))
+    return events
+}
 beforeAll(async () => {
     const warm = await bootChatInteractionApp({ realChat: true })
     await import('./index.svelte')
@@ -39,6 +51,7 @@ beforeAll(async () => {
 }, 180_000)
 beforeEach(() => { boundary.native = false; boundary.mobile = false; boundary.invoke.mockReset(); diagnostics.events.length = 0 })
 afterEach(async () => {
+    for (const remove of removeOutputListeners.splice(0)) remove()
     const generation = await import('./generationState')
     const navigationAllowed = generation.isNativeGenerationNavigationAllowed()
     const unmounts = await Promise.allSettled([
@@ -112,8 +125,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     let executionFinished = false
     const options = { holdCancellation: false, unsupported: '', lostExecuteReply: false, proofFailure: false, rejectExecute: false, preparationFailure: false,
         triggerStop: false, cancelBeforeExecution: false,
-        onReserve: undefined as undefined | (() => void), onExecute: undefined as undefined | (() => void),
-        onProof: undefined as undefined | (() => Promise<void>) }
+        onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
+        onProof: undefined as undefined | (() => Promise<void>),
+        onHostExchange: undefined as undefined | ((request: { serve: boolean; answer: NativeHostAnswerPart | null }) => NativeHostExchange | Promise<NativeHostExchange>),
+    }
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
     boundary.invoke.mockImplementation(async (command: string, args: Record<string, any> = {}) => {
         // The tokenizer's own command, answered as the device answers it and kept out of the route's log.
@@ -150,9 +165,12 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             }
             case 'native_generation_host_init': return
             case 'native_generation_active': return []
+            case 'native_generation_host_exchange':
+                if (!options.onHostExchange) throw new Error('Unexpected host exchange with no sampled hook')
+                return options.onHostExchange({ serve: args.serve, answer: args.answer })
             case 'native_generation_reserve_ollama':
                 reserveRequests.push(args.request)
-                options.onReserve?.()
+                await options.onReserve?.()
                 return options.unsupported ? { unsupported: options.unsupported } : { ticket }
             case 'native_generation_capture_witness': {
                 const original = leaseRegistry.get(args.original.token)
@@ -394,7 +412,7 @@ describe('ordinary native Ollama Send', () => {
                 await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(1))
             }
             await vi.waitFor(() => expect(get(doingChat)).toBe(false))
-            expect(h.commands.includes('native_generation_reserve_ollama')).toBe(triesNative)
+            expect(h.reserveRequests.map(request => request.intent)).toEqual(triesNative ? [{ kind: 'ordinary' }] : [])
             expect(windowedAtReserve).toBe(triesNative ? !complete && !cbs : undefined)
             if (nativeReply && !complete && !cbs) {
                 expect(isMetadataOnlySelectedConversation(selectedChat())).toBe(true)
@@ -730,7 +748,7 @@ describe('ordinary native Ollama Send', () => {
         const target = { characterId, conversationId }
         const capture = () => generation.captureNativeGenerationMessageEdit(target)
         const controller = new AbortController()
-        h.options.onReserve = () => expect(capture()).toBeNull()
+        h.options.onReserve = () => { expect(capture()).toBeNull() }
         h.options.onExecute = () => expect(capture()).toBeNull()
         const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal }, reservation)
         try {
@@ -835,6 +853,37 @@ describe('ordinary native Ollama Send', () => {
         } finally { complete?.release() }
     })
 
+    it('serves a sampled beforeRequest hook only after releasing the write pause', async () => {
+        const h = await fixture()
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const replacer: Parameters<typeof api.addRisuReplacer>[1] = messages =>
+            h.runtime.withPausedPersistentWrites('synthetic-plugin-write', async () => [
+                { ...messages[0], content: 'synthetic replacement' },
+            ])
+        api.addRisuReplacer('beforeRequest', replacer)
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return {
+                state: 'call', id: '1',
+                call: { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic input' }] },
+            }
+            answers.push(answer)
+            return { state: 'closed' }
+        }
+        try {
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            await h.pending()
+            await vi.waitFor(() => expect(answers).toHaveLength(1))
+            expect(h.reserveRequests[0].host.plugins.replacerBeforeRequest).toBe(1)
+            expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: [{ role: 'user', content: 'synthetic replacement' }] })
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+        } finally {
+            api.removeRisuReplacer('beforeRequest', replacer)
+        }
+    })
+
     it.each([false, true])('adopts effects before waiting and the committed reply without JS history loading (lost execute reply=%s)', async lost => {
         const h = await fixture()
         h.options.lostExecuteReply = lost
@@ -857,8 +906,11 @@ describe('ordinary native Ollama Send', () => {
             },
         })
         expect(host.timeZone.end).toBeGreaterThan(Date.now())
+        const lateEvents = await observeChatOutput()
         await h.finish()
         await expect(sending).resolves.toBe(true)
+        expect(lateEvents).toEqual([])
+        expect(h.commands).not.toContain('native_generation_host_exchange')
         const records: GenerationEndRecord[] = []
         const stop = end.subscribeGenerationEnd(record => { records.push(record) })
         try { run.finish('completed') } finally { stop() }
@@ -903,6 +955,7 @@ describe('ordinary native Ollama Send', () => {
 
     it.each([false, true])('reports native failure and retains a committed fallback row (with output=%s)', async withOutput => {
         const h = await fixture()
+        const events = await observeChatOutput()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         const failed = expect(sending).rejects.toThrow('Synthetic provider failure')
         await h.pending()
@@ -911,10 +964,12 @@ describe('ordinary native Ollama Send', () => {
         expect(await h.storedReply()).toBe(withOutput ? 'Synthetic native reply' : undefined)
         expect(await h.visibleReply()).toBe(withOutput ? 'Synthetic native reply' : undefined)
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
+        expect(events).toEqual([])
     })
 
     it.each([true, false])('Stop cancels without fallback (before execute=%s)', async before => {
         const h = await fixture()
+        const events = await observeChatOutput()
         const controller = new AbortController()
         if (before) h.options.onReserve = () => controller.abort()
         const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
@@ -923,6 +978,7 @@ describe('ordinary native Ollama Send', () => {
         expect(h.cancelReasons).toContain('user')
         expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(before ? 0 : 1)
         expect(await h.storedReply()).toBeUndefined()
+        expect(events).toEqual([])
     })
 
     it('closes a running native owner and clears its navigation allowance after settlement', async () => {
@@ -936,48 +992,99 @@ describe('ordinary native Ollama Send', () => {
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
     })
 
-    it.each([
-        { name: 'default arguments', args: {}, reply: 'Synthetic TS reply', count: 3 },
-        { name: 'Continue', args: { nativeIntent: 'ordinary' as const, continue: true }, reply: 'Synthetic interaction row 1Synthetic TS reply', count: 2 },
-    ])('stores the TypeScript reply for $name without reserving native generation', async ({ args, reply, count }) => {
+    it.each([false, true])('uses TypeScript for an unaudited send (continue=%s)', async continued => {
         const h = await fixture({ messageCount: 2 })
         const provider = h.stubProvider()
-        await expect(h.sendChat(args)).resolves.toBe(true)
+        await expect(h.sendChat(continued ? { continue: true } : {})).resolves.toBe(true)
         expect(provider).toHaveBeenCalledTimes(1)
-        expect(await h.lastStoredMessage()).toMatchObject({ data: reply, role: 'char' })
-        expect((await h.current.raw.readConversationMetadata(characterId, conversationId))?.value.totalMessages).toBe(count)
+        expect(await h.lastStoredMessage()).toMatchObject({
+            data: continued ? 'Synthetic interaction row 1Synthetic TS reply' : 'Synthetic TS reply',
+            role: 'char',
+        })
+        expect((await h.current.raw.readConversationMetadata(characterId, conversationId))?.value.totalMessages).toBe(continued ? 2 : 3)
         expect(h.commands).toEqual([])
         const admissions = diagnostics.events.filter(event => event.kind === 'admission')
         expect(admissions[0]).toMatchObject({ fallback: 'native-send-mode' })
         expect(admissions.at(-1)).toMatchObject({ route: 'complete', fallback: 'standard-hypa-v3-disabled' })
     })
 
-    it('stores a TypeScript reroll candidate without reserving native generation', async () => {
+    it('preserves the token count of an audited Continue before a TypeScript fallback', async () => {
         const h = await fixture({ messageCount: 2 })
+        h.options.unsupported = 'sendMode.continue'
+        h.database.autoContinueMinTokens = 73
+        const provider = h.stubProvider()
+
+        await expect(h.sendChat({ nativeIntent: 'ordinary', continue: true, usedContinueTokens: 73 })).resolves.toBe(true)
+        expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'continue', usedContinueTokens: 73 }])
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_reserve_ollama'])
+        expect(provider).toHaveBeenCalledTimes(1)
+        expect(await h.lastStoredMessage()).toMatchObject({ data: 'Synthetic interaction row 1Synthetic TS reply', role: 'char' })
+    })
+
+    it('reports an empty Continue before issuing any provider request', async () => {
+        const h = await fixture({ messageCount: 0 })
+        h.options.onReserve = () => { throw { code: 'validation', message: 'native-generation:invalid:continue-empty-conversation' } }
+        const provider = h.stubProvider()
+
+        await expect(h.sendChat({ nativeIntent: 'ordinary', continue: true })).rejects.toThrow('Cannot continue an empty conversation')
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_reserve_ollama'])
+        expect(provider).not.toHaveBeenCalled()
+        expect((await h.current.raw.readConversationMetadata(characterId, conversationId))?.value.totalMessages).toBe(0)
+    })
+
+    it.each(['continue', 'reroll'] as const)('falls back once after a refused %s from the chat screen', async mode => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.useSayNothing = false
+        h.options.unsupported = 'sendMode.' + mode
+        let rerollPhaseAtReservation: string | undefined
+        h.options.onReserve = async () => {
+            const stored = await h.current.raw.readConversationMetadata(characterId, conversationId)
+            rerollPhaseAtReservation = stored?.value.conversation.rerollRecovery?.phase
+        }
         const provider = h.stubProvider()
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
+        const { language } = await import('../../lang')
         const { doingChat } = await import('./generationState')
         const target = document.createElement('div')
         document.body.append(target)
         mounted = h.current.svelte.mount(DefaultChatScreen, { target })
-        const input = await vi.waitFor(() => {
-            const composer = target.querySelector('textarea.input-text')
-            expect(composer).not.toBeNull()
-            return composer!
-        })
-        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
+        const input = target.querySelector<HTMLTextAreaElement>('textarea.input-text')!
+        if (mode === 'continue') {
+            const menu = target.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
+            menu.click()
+            const action = await vi.waitFor(() => {
+                const label = [...target.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)
+                expect(label?.parentElement).toBeDefined()
+                expect(label!.parentElement!.classList.contains('text-textcolor2')).toBe(false)
+                return label!.parentElement!
+            })
+            action.click()
+        } else {
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
+        }
+
         await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(1))
         await vi.waitFor(() => expect(get(doingChat)).toBe(false))
-        expect(await h.lastStoredMessage()).toMatchObject({ data: 'Synthetic TS reply', responseVariants: {
-            candidates: [expect.objectContaining({ messages: [expect.objectContaining({ data: 'Synthetic interaction row 1' })] }),
-                expect.objectContaining({ messages: [expect.objectContaining({ data: 'Synthetic TS reply' })] })],
-        } })
-        expect(h.commands).toEqual([])
+        expect(h.reserveRequests.map(request => JSON.parse(JSON.stringify(request.intent)))).toEqual([
+            { kind: mode === 'continue' ? 'continue' : 'ordinary' },
+        ])
+        expect(rerollPhaseAtReservation).toBe(mode === 'reroll' ? 'generating' : undefined)
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_reserve_ollama'])
+        const output = await h.lastStoredMessage()
+        if (mode === 'continue') {
+            expect(output).toMatchObject({ data: 'Synthetic interaction row 1Synthetic TS reply', role: 'char' })
+        } else {
+            expect(output).toMatchObject({ data: 'Synthetic TS reply', responseVariants: {
+                candidates: [expect.objectContaining({ messages: [expect.objectContaining({ data: 'Synthetic interaction row 1' })] }),
+                    expect.objectContaining({ messages: [expect.objectContaining({ data: 'Synthetic TS reply' })] })],
+            } })
+        }
+        expect((await h.current.raw.readConversationMetadata(characterId, conversationId))?.value.totalMessages).toBe(2)
     })
 
     it.each([
-        { name: 'formatted prompt', args: { nativeIntent: 'ordinary' as const, preview: true } },
-        { name: 'Ollama request', args: { nativeIntent: 'ordinary' as const, previewPrompt: true } },
+        { name: 'formatted prompt', args: { nativeIntent: 'ordinary' as const, continue: true, preview: true } },
+        { name: 'Ollama request', args: { nativeIntent: 'ordinary' as const, continue: true, previewPrompt: true } },
     ])('previews the $name through TypeScript without generating a reply', async ({ args }) => {
         const h = await fixture({ messageCount: 2 })
         const provider = h.stubProvider()
@@ -995,11 +1102,36 @@ describe('ordinary native Ollama Send', () => {
         const h = await fixture({ escapeOutput: true, messageCount: 2 })
         h.options.unsupported = 'escapeOutput'
         const provider = h.stubProvider('Synthetic {reply} (escaped).')
+        const events = await observeChatOutput('current')
 
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
         expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_reserve_ollama'])
+        expect(h.reserveRequests[0].host.plugins.chatOutput).toBe(1)
         expect(provider).toHaveBeenCalledTimes(1)
-        expect((await h.lastStoredMessage()).data).toBe('Synthetic \uE9B8reply\uE9B9 \uE9BAescaped\uE9BB.')
+        const stored = await h.lastStoredMessage()
+        expect(stored.data).toBe('Synthetic \uE9B8reply\uE9B9 \uE9BAescaped\uE9BB.')
+        expect(events).toHaveLength(1)
+        expect(events[0].chat.message[events[0].messageIndex]).toMatchObject({ chatId: stored.chatId, role: stored.role, data: stored.data })
+    })
+
+    it('stores the auxiliary IGP reply after native refusal', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.unsupported = 'igpPrompt'
+        h.database.igpPrompt = '<|im_start|>user<|im_sep|>Synthetic auxiliary prompt<|im_end|>'
+        h.database.subModel = 'ollama-hosted'
+        const primary = 'Synthetic primary reply'
+        const auxiliary = '|Synthetic auxiliary reply'
+        const provider = h.stubProvider(auxiliary).mockResolvedValueOnce(Response.json({
+            done: true, message: { role: 'assistant', content: primary },
+        }))
+
+        await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_reserve_ollama'])
+        expect(provider).toHaveBeenCalledTimes(2)
+        expect(JSON.parse(provider.mock.calls[1][1]?.body as string).messages).toEqual([
+            { role: 'user', content: 'Synthetic auxiliary prompt' },
+        ])
+        expect(await h.lastStoredMessage()).toMatchObject({ role: 'char', data: primary + auxiliary })
     })
 
     it('sends on the TypeScript route when native history exceeds the reservation limit', async () => {
@@ -1096,6 +1228,8 @@ describe('ordinary native Ollama Send', () => {
         const originalIndex = h.current.database.getDatabase().characters.findIndex(value => value.chaId === characterId)
         await h.current.characters.changeChar(originalIndex)
         await navigation.changeChatTo(conversationId)
+        const full = await observeChatOutput()
+        const current = await observeChatOutput('current')
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         await h.pending()
         await expect(navigation.changeChatTo(otherConversation)).resolves.toBe(true)
@@ -1103,10 +1237,26 @@ describe('ordinary native Ollama Send', () => {
         await expect(h.current.characters.changeChar(otherIndex)).resolves.toBe(true)
         expect(h.cancelReasons).toEqual([])
         const selected = h.runtime.captureSelectedConversationTarget()
+        expect(full).toEqual([])
+        expect(current).toEqual([])
         await h.finish()
         await expect(sending).resolves.toBe(true)
         expect(h.runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: selected!.characterId, conversationId: selected!.conversationId })
-        expect(await h.storedReply()).toBe('Synthetic native reply')
+        expect(h.reserveRequests[0].host.plugins.chatOutput).toBe(2)
+        const adopted = (await h.current.raw.readConversation(characterId, conversationId))!.value
+        expect(adopted.message.at(-1)?.data).toBe('Synthetic native reply')
+        for (const events of [full, current]) {
+            expect(events).toHaveLength(1)
+            const [event] = events
+            expect(event).toMatchObject({ characterIndex: originalIndex, messageIndex: adopted.message.length - 1 })
+            expect(event.char.chaId).toBe(characterId)
+            expect(event.char.chats[event.chatIndex].id).toBe(conversationId)
+            expect(event.chat.message).toEqual(adopted.message)
+        }
+        expect(full[0].char.chats.find((chat: { id: string }) => chat.id === otherConversation).message).toEqual([])
+        expect(full[0].char.chats[full[0].chatIndex].message).toEqual(adopted.message)
+        expect(current[0].char.chats.find((chat: { id: string }) => chat.id === otherConversation)).not.toHaveProperty('message')
+        expect(current[0].char.chats[current[0].chatIndex]).not.toHaveProperty('message')
         expect((await h.current.raw.readConversationMetadata(characterId, otherConversation))!.value.totalMessages).toBe(0)
         expect((await h.current.raw.readConversationMetadata(otherCharacter, 'synthetic-navigation-chat'))!.value.totalMessages).toBe(0)
     })
@@ -1132,6 +1282,7 @@ describe('ordinary native Ollama Send', () => {
 
     it('ends a send its start trigger stopped without an error and records it as the TS stop does', async () => {
         const h = await fixture()
+        const events = await observeChatOutput()
         h.options.triggerStop = true
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(false)
         expect(h.current.database.getDatabase().statics.messages).toBe(73)
@@ -1139,6 +1290,7 @@ describe('ordinary native Ollama Send', () => {
         expect(await h.storedReply()).toBeUndefined()
         expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
         expect(h.cancelReasons).toEqual([])
+        expect(events).toEqual([])
         expect(diagnostics.events).toContainEqual(expect.objectContaining({ phase: 'settled', edge: 'exit', outcome: 'failed' }))
     })
 

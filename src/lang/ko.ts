@@ -2312,6 +2312,9 @@ export const languageKorean = {
             "hypaClearFailed": '하이파 임베딩 캐시를 삭제하지 못했습니다.',
         },
         plugins: {
+            generationPromptResult: '플러그인이 반환한 프롬프트를 사용할 수 없습니다.',
+            generationTextResult: '플러그인이 반환한 텍스트를 사용할 수 없습니다.',
+            generationFailure: '플러그인 오류로 메시지를 보내지 못했습니다.',
             unsupportedApiVersionInstall:
                 '플러그인 API {version} 버전은 지원하지 않습니다. API 3.0으로 업데이트된 버전을 설치하세요.',
             unsupportedApiVersionLoad:

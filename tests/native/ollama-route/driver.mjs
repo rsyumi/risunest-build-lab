@@ -10,7 +10,9 @@ import { nativeGateCases, nativeEntryScenarios, verifyNativeGateOutcome, verifyS
 const fixtureSource = readFileSync(new URL('../../fixtures/native-generation/ollama-text.json', import.meta.url), 'utf8')
 const fixtureData = JSON.parse(fixtureSource)
 const sha256 = value => createHash('sha256').update(value).digest('hex')
-const outputData = JSON.parse(readFileSync(new URL('../../fixtures/native-generation/ollama-owner-response.json', import.meta.url), 'utf8'))
+const responseFixturePath = 'tests/fixtures/native-generation/ollama-owner-response.json'
+const responseFixture = readFileSync(new URL('../../fixtures/native-generation/ollama-owner-response.json', import.meta.url), 'utf8')
+const outputData = JSON.parse(responseFixture)
 const q = JSON.stringify
 const reply = 'Synthetic native UI reply.'
 const arrayCoercionDisplayedOutput = 'alpha ,7,nested,tail'
@@ -33,6 +35,12 @@ const triggerScenarios = {
     'TRIGGER-DECLINE': { caseId: 'trigger-decline-command', native: false },
     'TRIGGER-STOP': { caseId: 'trigger-stop', native: true, units: ['scriptstate'] },
 }
+const responseScenarios = {
+    'RESP-BRACES': 'output-braces-code',
+    'RESP-SETVAR': 'output-late-unsupported',
+}
+const moodRowId = 'message-b'
+const moodPrefix = 'Synthetic mood: '
 const pluginOracleScenarios = ['PLUGIN-JS', 'PLUGIN-NATIVE', 'PLUGIN-EDITOUTPUT']
 const pluginSuffix = ' [synthetic editoutput]'
 const pluginFixture = editOutput => ({
@@ -46,8 +54,8 @@ const pluginFixture = editOutput => ({
 })
 const viewportBudget = 64
 const noPromotionHistoryRows = 96
-export const scenarios = ['SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'LORE', 'MODULE', 'LORE-MODULE',
-    ...Object.keys(triggerScenarios), ...pluginOracleScenarios, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+export const scenarios = ['SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'UNSUPPORTED-CONTINUE', 'LORE', 'MODULE', 'LORE-MODULE',
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...pluginOracleScenarios, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON and numeric content',
@@ -102,10 +110,10 @@ export function qualifyLoreOracle(oracle, source = fixtureSource, caseId = loreC
         input: messages.at(-1).data, fixtureSha256: oracle.fixtureSha256, caseId }
 }
 
-function readReviewedOracle(label, noun) {
-    const path = process.env.RISUNEST_OLLAMA_PREPARATION_ORACLE
-    assert.ok(path, `${label} scenarios require RISUNEST_OLLAMA_PREPARATION_ORACLE`)
-    const expectedHash = process.env.RISUNEST_OLLAMA_PREPARATION_ORACLE_SHA256
+function readReviewedOracle(label, noun, input = 'RISUNEST_OLLAMA_PREPARATION_ORACLE') {
+    const path = process.env[input]
+    assert.ok(path, `${label} scenarios require ${input}`)
+    const expectedHash = process.env[input + '_SHA256']
     assert.match(expectedHash ?? '', /^[0-9a-f]{64}$/, `${label} scenarios require the reviewed oracle SHA-256`)
     const source = readFileSync(path, 'utf8')
     const oracleSha256 = sha256(source)
@@ -169,6 +177,46 @@ export function qualifyTriggerOracle(oracle, source = fixtureSource, name) {
 function loadTriggerOracle(name) {
     const { oracle, oracleSha256 } = readReviewedOracle(name, 'trigger')
     return { ...qualifyTriggerOracle(oracle, fixtureSource, name), oracleSha256 }
+}
+
+export function qualifyResponseOracle(oracle, name) {
+    const caseId = responseScenarios[name]
+    assert.ok(caseId, 'Known buffered response witness')
+    assert.equal(oracle.schema, 1, 'Response oracle schema')
+    assert.equal(oracle.complete, true, 'Real TypeScript response capture completed')
+    assert.deepEqual(oracle.faultLedger, [], 'Real TypeScript response capture has no faults')
+    assert.equal(oracle.sourceHashes[responseFixturePath], sha256(responseFixture), 'Response oracle fixture hash')
+    const fixture = outputData.cases.find(entry => entry.id === caseId)
+    const cases = oracle.cases.filter(entry => entry.id === caseId)
+    assert.ok(fixture?.oracleScope === 'owner-output' && fixture.route === 'success'
+        && typeof fixture.content === 'string' && cases.length === 1, 'One captured buffered success case')
+    const { observations } = cases[0]
+    assert.equal(observations.request.count, 1, 'Real TypeScript Send issued one request')
+    const reply = observations.afterExplicitFlush.messages.at(-1)
+    assert.deepEqual({ role: reply.role, text: reply.data }, { role: 'char', text: fixture.output },
+        'Captured TypeScript reply matches the reviewed exact fixture output')
+    let scriptstate = null
+    if (name === 'RESP-BRACES') {
+        assert.ok(fixture.content.includes('{{ name }}') && fixture.content.includes('{{user}}')
+            && reply.data.includes('{{ name }}') && reply.data !== fixture.content, 'Braces exercise literal and served CBS')
+    } else {
+        scriptstate = observations.scriptstate
+        assert.deepEqual(scriptstate.before, fixture.conversation.scriptstate, 'The variable witness starts at the oracle value')
+        assert.ok(typeof scriptstate.before.$mood === 'string' && typeof scriptstate.after.$mood === 'string'
+            && scriptstate.before.$mood !== scriptstate.after.$mood, 'Real TypeScript response changes the displayed variable')
+    }
+    return { caseId, content: fixture.content, storedReply: reply.data, scriptstate }
+}
+
+function loadResponseOracle(name) {
+    const { oracle, oracleSha256 } = readReviewedOracle(name, 'response', 'RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE')
+    return { ...qualifyResponseOracle(oracle, name), oracleSha256 }
+}
+
+async function verifyResponseVariables(driver, expected) {
+    // The display rule reads active renderer state. Persistent storage alone cannot prove adoption.
+    await driver.shown(moodRowId, moodPrefix + expected.$mood, { exactBody: true })
+    assert.deepEqual((await driver.conversation()).scriptstate, expected, 'Full stored response variable map')
 }
 
 export function verifyLoreRequest(requests, lore, moduleText = null, label = 'Lore') {
@@ -277,7 +325,7 @@ export class UiDriver {
     invoke(command, args = {}) {
         return this.evaluate(`globalThis.__risunestOllamaUi.witness.inspect(${q(command)}, ${q(args)})`)
     }
-    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0) {
+    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null) {
         this.diagnostic({ event: 'seed-started' })
         await this.invoke('native_startup_status')
         this.diagnostic({ event: 'native-startup-ready' })
@@ -286,6 +334,12 @@ export class UiDriver {
         this.diagnostic({ event: 'fresh-store-confirmed' })
         const base = structuredClone(fixtureData)
         if (triggerscript) base.character.triggerscript = structuredClone(triggerscript)
+        if (responseVariables) {
+            base.conversation.scriptstate = structuredClone(responseVariables)
+            base.character.customscript = [{
+                comment: '', type: 'editdisplay', in: '^Synthetic earlier answer[.]$', out: moodPrefix + '{{getvar::mood}}',
+            }]
+        }
         if (lore) {
             const database = structuredClone(lore.expected.database)
             base.preset = database.botPresets[0]
@@ -468,6 +522,16 @@ export class UiDriver {
             button.click(); button.click()
         })()`)
     }
+    async continueResponse() {
+        await this.fill('textarea.text-input-area', input)
+        await this.click('.button-icon-send + button')
+        await until(() => this.evaluate(`(() => {
+            const item = [...document.querySelectorAll('span')].find(span => span.textContent === 'Continue Response')?.parentElement
+            if (!item || !item.getClientRects().length || item.classList.contains('text-textcolor2')) return false
+            item.click()
+            return true
+        })()`), Boolean, 'Continue Response ready')
+    }
     stop() { return this.click('button[aria-labelledby="cancel"]') }
     async ticket() {
         const witness = await until(() => this.witness(), value => value.events.some(event =>
@@ -483,11 +547,14 @@ export class UiDriver {
         return this.invoke('pds_read_conversation', { characterId, conversationId: id, lease: null }).then(result => result.value)
     }
     messages(id = conversationId) { return this.conversation(id).then(value => value.message) }
-    async shown(id, text) {
+    async shown(id, text, { exactBody = false } = {}) {
         try {
             await until(() => this.evaluate(`(() => {
                 const rows = [...document.querySelectorAll(${q(row(id))})].filter(e => e.getClientRects().length)
-                return rows.length === 1 && rows[0].innerText.includes(${q(text)})
+                if (rows.length !== 1) return false
+                return ${exactBody}
+                    ? rows[0].querySelector('.chattext')?.innerText.trim() === ${q(text)}
+                    : rows[0].innerText.includes(${q(text)})
             })()`), Boolean, 'visible output row')
         } catch (error) {
             if (error?.message === 'ollama-ui:timeout:visible output row') {
@@ -534,7 +601,7 @@ export class UiDriver {
                     invocationOrder: scalar(event.invocationOrder), completionOrder: scalar(event.completionOrder),
                     phase: scalar(event.result?.phase ?? event.result?.at), dispatch: scalar(event.result?.dispatch),
                     output: scalar(event.result?.output), checkpoint: scalar(event.result?.checkpoint),
-                    unsupported: scalar(event.result?.unsupported),
+                    unsupported: scalar(event.result?.unsupported), intentKind: scalar(event.intentKind),
                 }))
                 evidence.omittedCommands = Math.max(0, witness.events.length - 32)
             } catch { evidence.commandCaptureFailed = true }
@@ -774,6 +841,9 @@ export async function startScenario(driver, name, origin) {
             driver.lore.module = { ...structuredClone(module), customModuleToggle: 'synthetic=Synthetic module caption=caption' }
         }
         await driver.seed(origin, true, false, false, driver.lore)
+    } else if (Object.hasOwn(responseScenarios, name)) {
+        driver.response = loadResponseOracle(name)
+        await driver.seed(origin, true, false, false, null, null, 2, null, 0, driver.response.scriptstate?.before)
     } else if (pluginOracleScenarios.includes(name)) {
         await driver.seed(origin, name !== 'PLUGIN-JS', false, false, null, null, 2, pluginFixture(name === 'PLUGIN-EDITOUTPUT'))
     } else if (name === 'NATIVE-NO-PROMOTION') {
@@ -1147,7 +1217,9 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     if (Object.hasOwn(triggerScenarios, name)) return runTriggerScenario({ name, driver, fixture, manifest, restart })
     if (pluginOracleScenarios.includes(name)) return runPluginScenario({ name, driver, fixture, manifest, pluginOracle })
     const nativeGate = nativeControl ? nativeGateCases[name] ?? 'none' : null
-    fixture.setReply({ content: reply })
+    const response = driver.response
+    fixture.setReply({ content: response?.content ?? reply })
+    if (response?.scriptstate) await verifyResponseVariables(driver, response.scriptstate.before)
     const arrayCase = outputData.cases.find(value => value.id === 'array-coercion')
     assert.ok(arrayCase, 'Policy-A fixture must exist')
     if (name === 'PERR-HTTP') fixture.setReply({ status: 500, body: { error: 'Synthetic provider failure' } })
@@ -1158,26 +1230,33 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         assert.ok(numberCase, 'Numeric transform fixture must exist')
         fixture.setReply({ body: { message: { role: 'assistant', content: numberCase.content }, done: true } })
     }
+    const modeRefusal = name === 'UNSUPPORTED-CONTINUE'
     if (name === 'CANA-BODY') fixture.holdBody(32)
-    else if (!takesJsRoute(name) && !['UNSUPPORTED', 'CANB', 'SUCC-UNHELD'].includes(name)) fixture.hold()
+    else if (!modeRefusal && !takesJsRoute(name) && !['UNSUPPORTED', 'CANB', 'SUCC-UNHELD'].includes(name)) fixture.hold()
     await driver.begin()
     if (name === 'CANB' || nativeControl) await driver.arm('before-execute')
     if (name === 'LOST-COMMIT') await driver.arm('terminal-proof')
-    await driver.send(name === 'DUP-SEND')
-    if (name === 'UNSUPPORTED') {
+    if (modeRefusal) await driver.continueResponse()
+    else await driver.send(name === 'DUP-SEND')
+    if (name === 'UNSUPPORTED' || modeRefusal) {
+        const refusal = modeRefusal ? 'sendMode.continue' : unsupportedRefusal
+        const kind = modeRefusal ? 'continue' : 'ordinary'
         verifyUnsupportedReservation(await until(() => driver.witness(), value => value.events.some(event =>
-            event.command === 'native_generation_reserve_ollama' && event.state !== 'pending'), 'product reservation outcome'))
-        // The refused reservation runs no native generation, and the Send continues on the JS route.
+            event.command === 'native_generation_reserve_ollama' && event.state !== 'pending'), 'product reservation outcome'), refusal, name)
+        // A refusal runs no native generation. TypeScript picks up the same send.
         await fixture.waitForRequests(1)
         await driver.idle()
         const witness = await driver.witness()
-        verifyUnsupportedReservation(witness)
+        verifyUnsupportedReservation(witness, refusal, name)
+        assert.equal(witness.events.find(event => event.command === 'native_generation_reserve_ollama').intentKind, kind)
         verifyNativeEvents(witness, { execute: false })
         assert.ok(!witness.events.some(event => event.command === 'native_generation_capture_witness'), 'A refused reservation captures no witness')
         const snapshot = await driver.profile(true)
         verifyJsControl(snapshot, manifest)
-        const stored = await until(() => driver.messages(), rows => rows.filter(value => value.data === reply).length === 1, 'JS persisted output')
-        await driver.shown(stored.find(value => value.data === reply).chatId, reply)
+        const expectedReply = modeRefusal ? input + reply : reply
+        const stored = await until(() => driver.messages(), rows => rows.filter(value => value.data === expectedReply).length === 1, 'JS persisted output')
+        if (modeRefusal) assert.equal(stored.length, 3, 'Continue replaces the three-row conversation’s composer row')
+        await driver.shown(stored.find(value => value.data === expectedReply).chatId, expectedReply)
         assert.equal(fixture.requestCount, 1)
         return { name, passed: true, witness, snapshot, requests: 1 }
     }
@@ -1351,8 +1430,9 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         assert.equal(proof.outputMessageId, null)
     }
     const rows = await driver.messages()
-    const expectedOutput = name === 'PERR-A' ? arrayCase.output : reply
+    const expectedOutput = response?.storedReply ?? (name === 'PERR-A' ? arrayCase.output : reply)
     const expectedDisplayedOutput = name === 'PERR-A' ? arrayCoercionDisplayedOutput : expectedOutput
+    const outputDisplay = { exactBody: Boolean(response) }
     const hasOutput = status.phase === 'completed' || name === 'PERR-A' || name === 'CAN-ADMITTED'
     assert.equal(status.output, hasOutput ? 'committed' : 'none')
     const initialRows = name === 'NATIVE-NO-PROMOTION' ? noPromotionHistoryRows : 2
@@ -1363,7 +1443,8 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         assert.ok(proof.receipts.output)
         assert.equal(proof.outputMessageId, status.messageId)
         assert.equal(rows.find(value => value.chatId === status.messageId).data, expectedOutput)
-        if (name !== 'NAV') await driver.shown(status.messageId, expectedDisplayedOutput)
+        if (name !== 'NAV') await driver.shown(status.messageId, expectedDisplayedOutput, outputDisplay)
+        if (response?.scriptstate) await verifyResponseVariables(driver, response.scriptstate.after)
     }
     const conversationReads = name === 'NATIVE-NO-PROMOTION' ? (await driver.witness()).conversationReads : null
     if (conversationReads) {
@@ -1395,7 +1476,8 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
             await current.shown('message-other', otherText)
             await current.navigate('Synthetic conversation')
         }
-        if (hasOutput) await current.shown(status.messageId, expectedDisplayedOutput)
+        if (hasOutput) await current.shown(status.messageId, expectedDisplayedOutput, outputDisplay)
+        if (response?.scriptstate) await verifyResponseVariables(current, response.scriptstate.after)
         if (name === 'EDIT') await current.shown('message-a', edited)
     })
     assert.equal(fixture.requestCount, name === 'CANB' ? 0 : 1, 'Restart never redispatches')
@@ -1403,6 +1485,8 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     return { name, passed: true, requests: fixture.requestCount, ticket, status, issuedProof, proof,
         snapshot, beforeLoss, witness, beforeWitness, recoveryKind, bodyCancellation,
         ...(conversationReads ? { conversationReads } : {}),
+        ...(response ? { responseOracle: { caseId: response.caseId, oracleSha256: response.oracleSha256,
+            storedReply: expectedOutput, scriptstate: response.scriptstate } } : {}),
         committedSnapshot: beforeCommittedRows ? { beforeRows: beforeCommittedRows, recoveredRows: recoveredCommittedRows } : null,
         restartEvidence, restartVerified: true, nativeGateObservation, preAdmissionCancellation, nativeTrace, staleNativeToken,
         nativeGateRows: nativeControl ? { beforeRestart: rows, afterRestart: restartedRows } : null }

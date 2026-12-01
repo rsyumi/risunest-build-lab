@@ -46,6 +46,7 @@ export interface ChatOutputDispatchInput {
     onPayload?(payload: ChatOutputPayloadDiagnostic): void
     onError(error: unknown): void
     signal?: AbortSignal
+    isCurrent?(): boolean
 }
 
 // Listeners that asked for the current conversation only. A listener cannot
@@ -101,7 +102,8 @@ function payloadCounts(projection: PluginChatOutputProjection) {
 export async function dispatchChatOutputListeners(
     input: ChatOutputDispatchInput,
 ): Promise<void> {
-    if (input.signal?.aborted) return
+    const stopped = () => input.signal?.aborted || input.isCurrent?.() === false
+    if (stopped()) return
     if (input.listeners.size === 0) return
     const fullHistory = input.fullHistory ?? true
     const captured = [...input.listeners].map((listener) => ({
@@ -119,7 +121,7 @@ export async function dispatchChatOutputListeners(
         // Resolving the position saves pending data first, so the output is
         // stored before the event is built.
         position = await input.resolvePosition(characterId, conversationId)
-        if (input.signal?.aborted) return
+        if (stopped()) return
         projected = await input.projectScalable({
             characterId,
             conversationId,
@@ -128,10 +130,10 @@ export async function dispatchChatOutputListeners(
             windowStart: input.windowStart ?? 0,
             history: fullHistoryListeners > 0 ? 'full' : 'current',
         })
-        if (input.signal?.aborted) return
+        if (stopped()) return
         input.onPayload?.({ listeners: captured.length, fullHistoryListeners, ...payloadCounts(projected) })
     } catch (error) {
-        if (input.signal?.aborted) return
+        if (stopped()) return
         // All listeners of one output event share a single consistent event
         // object, so a projection failure skips the whole event.
         input.onError(error)
@@ -145,7 +147,7 @@ export async function dispatchChatOutputListeners(
     }
 
     for (const { listener, history } of captured) {
-        if (input.signal?.aborted) return
+        if (stopped()) return
         if (!input.listeners.has(listener)) continue
         const event = events[history]!
         try {

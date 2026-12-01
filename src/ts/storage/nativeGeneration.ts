@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from '../platform'
+import type { OpenAIChat } from '../process/index.svelte'
 import { NativeGenerationUnknownTicketError, type NativeGenerationPort } from './nativeGenerationPort'
 
 /** An unsigned 64-bit value as decimal text, so it never passes through a JS number. */
@@ -15,6 +16,10 @@ export type NativeGenerationPhase =
 
 export type NativeGenerationCancelReason = 'user' | 'edit' | 'plugin' | 'authority' | 'lifecycle'
 
+export type NativeSendIntent =
+    | { kind: 'ordinary' }
+    | { kind: 'continue'; usedContinueTokens?: number }
+
 export interface NativeGenerationReserveRequest {
     characterId: string
     conversationId: string
@@ -22,6 +27,7 @@ export interface NativeGenerationReserveRequest {
     libraryIdentity: string
     bindingAuthority: NativeGenerationDecimal
     effectivePresetId: string
+    intent: NativeSendIntent
     /** WebView state sampled at reservation. */
     host?: NativeGenerationHost
 }
@@ -44,6 +50,24 @@ export interface NativePluginParticipation {
     bodyIntercepters: number
 }
 
+export interface NativeHostCall {
+    kind: 'replacerBeforeRequest'
+    mode: string
+    messages: OpenAIChat[]
+}
+
+export interface NativeHostAnswerPart {
+    id: NativeGenerationDecimal
+    index: number
+    last: boolean
+    text: string
+}
+
+export type NativeHostExchange =
+    | { state: 'call'; id: NativeGenerationDecimal; call: NativeHostCall }
+    | { state: 'cancelled'; id: NativeGenerationDecimal }
+    | { state: 'more' | 'idle' | 'closed' }
+
 export type NativeGenerationReservation =
     | { ticket: NativeGenerationTicket }
     | { unsupported: string }
@@ -51,7 +75,7 @@ export type NativeGenerationReservation =
 export type NativeGenerationFailureCategory =
     | 'unsupported' | 'invalid' | 'tokenizer' | 'context-limit'
     | 'limit' | 'compat' | 'decode' | 'network' | 'type' | 'sdk' | 'http' | 'consumer'
-    | 'unsupported-output' | 'stale' | 'interrupted'
+    | 'unsupported-output' | 'stale' | 'interrupted' | 'plugin'
 
 export interface NativeGenerationFailure {
     category: NativeGenerationFailureCategory
@@ -126,6 +150,31 @@ export async function nativeGenerationHostInit(userAgent: string): Promise<void>
     await invoke('native_generation_host_init', { userAgent })
 }
 
+export async function nativeGenerationHostExchange(request: {
+    ticket: NativeGenerationTicket
+    consumer: string
+    serve: boolean
+    holding?: NativeGenerationDecimal
+    answer?: NativeHostAnswerPart
+    waitMs?: number
+}): Promise<NativeHostExchange> {
+    requireTauri()
+    const { ticket, consumer, serve, holding, answer, waitMs } = request
+    return invoke<NativeHostExchange>('native_generation_host_exchange', {
+        ticket, consumer, serve, holding: holding ?? null, answer: answer ?? null, waitMs: waitMs ?? null,
+    })
+}
+
+export async function retryNativeGenerationRead<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+        signal?.throwIfAborted()
+        try { return await read() } catch (error) {
+            if (attempt === 2 || signal?.aborted || isUnknownNativeGenerationTicket(error)) throw error
+            await new Promise(resolve => setTimeout(resolve, 50))
+        }
+    }
+}
+
 export async function nativeGenerationReserveOllama(
     request: NativeGenerationReserveRequest,
 ): Promise<NativeGenerationReservation> {
@@ -192,7 +241,7 @@ export async function nativeGenerationProof(
 }
 
 const providerErrorCategories: ReadonlySet<NativeGenerationFailureCategory> =
-    new Set(['http', 'sdk', 'network', 'type', 'decode'])
+    new Set(['http', 'sdk', 'network', 'type', 'decode', 'plugin'])
 
 /**
  * The text the TS route shows for the same provider outcome. TS lets the thrown
@@ -205,8 +254,15 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     return failure.sdkMessage.trim()
 }
 
+export function isUnknownNativeGenerationTicket(error: unknown): error is { code: 'validation'; message: string } {
+    return error !== null && typeof error === 'object'
+        && 'code' in error && error.code === 'validation'
+        && 'message' in error && (error.message === 'native-generation:unknown-ticket'
+            || error.message === 'native-generation:expired-ticket')
+}
+
 /** Adapts the command facade to the storage runtime's recovery and adoption port. */
-export function createNativeGenerationPort(): NativeGenerationPort {
+export function createNativeGenerationPort(handoffRestoredHost?: NativeGenerationPort['handoffRestoredHost']): NativeGenerationPort {
     const observed = new Map<string, string>()
     const key = (ticket: NativeGenerationTicket) => JSON.stringify([ticket.epoch, ticket.sequence])
     const remember = (status: NativeGenerationStatus) => {
@@ -221,16 +277,12 @@ export function createNativeGenerationPort(): NativeGenerationPort {
     }
     const result = async <T>(operation: Promise<T>): Promise<T> => {
         try { return await operation } catch (error) {
-            if (error !== null && typeof error === 'object'
-                && 'code' in error && error.code === 'validation'
-                && 'message' in error && (error.message === 'native-generation:unknown-ticket'
-                    || error.message === 'native-generation:expired-ticket')) {
-                throw new NativeGenerationUnknownTicketError(error.message)
-            }
+            if (isUnknownNativeGenerationTicket(error)) throw new NativeGenerationUnknownTicketError(error.message)
             throw error
         }
     }
     return {
+        handoffRestoredHost,
         async active() {
             const statuses = await result(nativeGenerationActive())
             for (const status of statuses) remember(status)

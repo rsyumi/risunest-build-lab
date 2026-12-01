@@ -73,6 +73,9 @@ pub struct ScriptRunnerConfig {
     pub dynamic_assets_edit_display: bool,
     /// `options.cache !== 'bypass'`.
     pub result_cache: bool,
+    /// Keeps reply text when editoutput CBS cannot evaluate it. Use after dispatch with a processor that rolls back
+    /// writes from a failed call, and let the current-chat pass report any remaining deferral.
+    pub preserve_unserved_output: bool,
     pub match_limits: MatchLimits,
     pub pattern_limits: PatternLimits,
     /// The length of the selected chat's `message` array over the whole conversation, which `@@inject` indexes
@@ -86,7 +89,7 @@ impl ScriptRunnerConfig {
         Self {
             scripts, capture_context: false, display_recovery: false, lua_listeners: false, plugin_hooks: PluginHooks::default(),
             emotions: None, dynamic_assets: false, dynamic_assets_edit_display: false, result_cache: true,
-            match_limits: DEFAULT_MATCH_LIMITS, pattern_limits: PatternLimits::default(), message_count: None,
+            preserve_unserved_output: false, match_limits: DEFAULT_MATCH_LIMITS, pattern_limits: PatternLimits::default(), message_count: None,
         }
     }
 }
@@ -367,8 +370,8 @@ impl<P: TextProcessor> Runner<P> {
         let empty = ModePlan { entries: Vec::new(), key: Vec::new() };
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
         let state = RunState { context, effects, emotion_changed: false, messages, stale };
-        let mut run = Run { config, processor, patterns, report, budget, state };
-        let mut data = run.parse(Data::from_text(data))?;
+        let mut run = Run { config, processor, patterns, report, budget, mode, state };
+        let mut data = run.parse_output_data(Data::from_text(data))?;
         let key = if config.result_cache { Some(run.cache_key(plan, mode, &mut data)?) } else {
             for pattern in plan.key.iter().filter_map(|part| part.cbs_pattern.as_ref()) {
                 run.parse(Data::from_units(pattern.clone(), budget)?)?;
@@ -396,8 +399,8 @@ impl<P: TextProcessor> Runner<P> {
         let Self { config, processor, cache, patterns, report, plans, phase, .. } = self;
         let config: &ScriptRunnerConfig = config;
         let plan = plans[mode_slot(rules.mode)].as_ref().expect("plan");
-        let mut run = Run { config, processor, patterns, report, budget, state: std::mem::take(&mut rules.state) };
         let mode = rules.mode;
+        let mut run = Run { config, processor, patterns, report, budget, mode, state: std::mem::take(&mut rules.state) };
         let mut index = rules.next;
         if let Some(source) = source {
             let entry = &plan.entries[index];
@@ -586,15 +589,36 @@ struct Run<'a, P> {
     patterns: &'a mut PatternCache,
     report: &'a mut RunReport,
     budget: &'a Budget,
+    mode: ScriptMode,
     state: RunState,
 }
 
 impl<P: TextProcessor> Run<'_, P> {
     /// `parseCbs(value)`, which returns CBS-free text unchanged.
-    fn parse(&mut self, mut data: Data) -> Result<Data, StageError> {
+    fn parse(&mut self, data: Data) -> Result<Data, StageError> {
+        self.parse_cbs(data, false)
+    }
+
+    fn parse_output_data(&mut self, data: Data) -> Result<Data, StageError> {
+        self.parse_cbs(data, self.mode == ScriptMode::EditOutput && self.config.preserve_unserved_output)
+    }
+
+    fn parse_cbs(&mut self, mut data: Data, preserve_unserved: bool) -> Result<Data, StageError> {
         if !data.has_cbs_syntax(self.budget)? { return Ok(data); }
         if let Some(error) = &self.state.stale { return Err(error.clone()); }
-        let output = self.processor.process(data.text(self.budget)?, &self.state.context, self.budget)?;
+        let input = data.text(self.budget)?;
+        let output = match self.processor.process(input, &self.state.context, self.budget) {
+            Ok(output) => output,
+            Err(error) if preserve_unserved && match &error {
+                StageError::Unsupported(_) => true,
+                StageError::Limit(name) => matches!(name.as_ref(), "text-units" | "work" | "owned-bytes"),
+                _ => false,
+            } => {
+                self.budget.work(1)?;
+                return Ok(data);
+            }
+            Err(error) => return Err(error),
+        };
         self.state.effects.extend(output.effects);
         Ok(Data::from_text(output.text))
     }
@@ -708,7 +732,7 @@ impl<P: TextProcessor> Run<'_, P> {
         let replacement = &entry.replacement;
         if !(script::starts_with(replacement, "@@") || !entry.actions.is_empty()) {
             let replaced = self.replace(entry, &compiled, data, replacement)?;
-            return self.parse(replaced).map(Outcome::Data);
+            return self.parse_output_data(replaced).map(Outcome::Data);
         }
         if !self.test(entry, &compiled, data)? {
             if directives::repeats_back(entry, chat_index) { return Ok(Outcome::Read(compiled)); }
@@ -758,7 +782,7 @@ impl<P: TextProcessor> Run<'_, P> {
             }
             Directive::Replace => {
                 let replaced = self.replace(entry, &compiled, data, replacement)?;
-                self.parse(replaced).map(Outcome::Data)
+                self.parse_output_data(replaced).map(Outcome::Data)
             }
         }
     }
