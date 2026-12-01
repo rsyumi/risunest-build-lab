@@ -4011,8 +4011,8 @@
     {
       "path": "scripts/release/verify-cloudflared.mjs",
       "mode": "100644",
-      "bytes": 7721,
-      "sha256": "8f785f69773c09f2ca423601db75fa579e6c2dadd3ccf5374566a64a7d5bc04c"
+      "bytes": 8952,
+      "sha256": "a160c582dd3cd3a5adab92d98b0983e05723c59b8bba65e5bcafaad84047e3db"
     },
     {
       "path": "scripts/retry-command.sh",
@@ -21501,8 +21501,8 @@
     {
       "path": "tests/release/verify-cloudflared.node-test.mjs",
       "mode": "100644",
-      "bytes": 5395,
-      "sha256": "ef8731f4c7634694e6d0edfbfe6c67565974375f5f59bd961e19db4d017f7f0f"
+      "bytes": 6865,
+      "sha256": "afb27523e811bba8f5872f77aef0b4e6451d18cd8f9f86df250c1dbc27cb9287"
     },
     {
       "path": "tests/suiteOwnership.mjs",
