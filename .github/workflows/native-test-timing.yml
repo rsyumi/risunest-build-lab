@@ -196,11 +196,16 @@ jobs:
           )
           cargo @cargoArgs --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $failed = $false
           $results = cargo @cargoArgs --offline
+          $code = $LASTEXITCODE
           $results | Write-Output
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!($results -cmatch '^test result: ok\. [1-9][0-9]* passed; 0 failed;')) {
-            throw 'Expected a nonempty passing app library suite'
+          Write-Output "App library exit $code"
+          if ($code -ne 0) {
+            $failed = $true
+          } elseif (!($results -cmatch '^test result: ok\. [1-9][0-9]* passed; 0 failed;')) {
+            Write-Output 'Expected a nonempty passing app library suite'
+            $failed = $true
           }
           foreach ($test in @(
             'persistent_store::generation::preparation_tests::matches_real_typescript_ollama_oracle'
@@ -219,8 +224,11 @@ jobs:
             } else {
               Write-Output "$name exit $code, test counts unavailable"
             }
-            if ($code -ne 0) { exit $code }
-            if (!$summary -or $counts[1].Value -cne 'ok' -or $counts[2].Value -ne '1' -or $counts[3].Value -ne '0' -or $counts[4].Value -ne '0') {
-              throw "Expected one passing comparator: $test"
+            if ($code -ne 0) {
+              $failed = $true
+            } elseif (!$summary -or $counts[1].Value -cne 'ok' -or $counts[2].Value -ne '1' -or $counts[3].Value -ne '0' -or $counts[4].Value -ne '0') {
+              Write-Output "Expected one passing comparator: $test"
+              $failed = $true
             }
           }
+          if ($failed) { exit 1 }
