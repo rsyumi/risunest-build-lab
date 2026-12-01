@@ -11,6 +11,10 @@ on:
         description: Quick Tunnels per runner
         type: string
         default: '4'
+      release_checks:
+        description: Runs of the snapshot's verify-cloudflared per runner
+        type: string
+        default: '0'
 permissions:
   contents: read
 concurrency:
@@ -33,13 +37,15 @@ jobs:
     env:
       SNAPSHOT_SHA: ${{ inputs.source_sha }}
       RUNS: ${{ inputs.runs }}
+      RELEASE_CHECKS: ${{ inputs.release_checks }}
     steps:
       - name: Validate dispatch
         working-directory: ${{ github.workspace }}
         run: |
           test "$GITHUB_REF" = refs/heads/main
           [[ "$SNAPSHOT_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$RUNS" =~ ^[1-8]$ ]]
+          [[ "$RUNS" =~ ^[0-8]$ ]]
+          [[ "$RELEASE_CHECKS" =~ ^[0-8]$ ]]
           git config --global core.autocrlf false
       - uses: actions/checkout@v6
         with:
@@ -62,4 +68,21 @@ jobs:
       - name: Fetch pinned cloudflared
         run: node scripts/release/vendor.mjs --target "windows-${{ matrix.arch }}" --output vendor
       - name: Probe Quick Tunnel readiness and DNS
+        if: inputs.runs != '0'
         run: node ../control/scripts/cloudflared-probe.mjs --binary vendor/cloudflared.exe --runs "$RUNS"
+      - name: Run the release lifecycle check
+        if: inputs.release_checks != '0'
+        run: |
+          failures=0
+          for i in $(seq 1 "$RELEASE_CHECKS"); do
+            start=$SECONDS
+            if node scripts/release/verify-cloudflared.mjs --binary vendor/cloudflared.exe > /dev/null 2> check.err; then
+              echo "check $i passed in $((SECONDS - start)) s"
+            else
+              failures=$((failures + 1))
+              echo "check $i failed in $((SECONDS - start)) s"
+            fi
+            grep -E 'attempt [0-9]+ of|Error: ' check.err | sed -E 's/[a-z0-9-]+\.trycloudflare\.com/<host>/g' | cut -c1-300 || true
+          done
+          echo "release checks: $RELEASE_CHECKS, failures: $failures"
+          test "$failures" -eq 0
