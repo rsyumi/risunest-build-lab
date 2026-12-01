@@ -376,12 +376,8 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     let reaches = |matches: fn(&Op) -> bool| reachable(&program, matches);
     if reaches(|op| matches!(op, Op::Lua { .. })) {
         if !dependencies.lua { return Err(unsupported("trigger-effect-triggerlua")); }
-        if reaches(|op| matches!(op, Op::Lua { code: None })) { return Err(unsupported("trigger-effect-field")); }
-        // A called run whose `manualName` is neither a string nor nullish calls Lua with that value as its mode.
-        if reaches(|op| matches!(op, Op::RunTrigger { entry: None, .. })) { return Err(unsupported("trigger-lua-mode")); }
         if !dependencies.stop_sending { return Err(unsupported("trigger-stop-sending")); }
     }
-    if reaches(|op| matches!(op, Op::FirstMessage { .. })) { greeting_shape(input)?; }
     if let Some(name) = dependencies.tokenizer {
         if reaches(counts) { return Err(StageError::Unsupported(Cow::Borrowed(name))); }
     }
@@ -399,19 +395,6 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     let mut vars = Variables::new(&input.scriptstate, &input.default_variables, &input.template_default_variables, budget)?;
     let chat = Chat::new(input, &mut vars, budget)?;
     Ok(Some(Admitted { mode, program, top, vars, chat }))
-}
-
-/// The stored shapes `v2GetFirstMessage` declines, for a program that reaches one: `alternateGreetings` neither an
-/// array nor nullish, or an array read with an `fmIndex` object or array, unless `fmIndex` is -1.
-fn greeting_shape(input: &TriggerInput) -> Result<(), StageError> {
-    if matches!(input.first_message_index, Value::Number(value) if value == -1.0) { return Ok(()); }
-    match (&input.alternate_greetings, &input.first_message_index) {
-        // `undefined[fmIndex]` throws while running, as in TS.
-        (Value::Undefined | Value::Null, _) => Ok(()),
-        (Value::Array(_), Value::Object(_) | Value::Array(_)) => Err(unsupported("trigger-conversation-shape")),
-        (Value::Array(_), _) => Ok(()),
-        _ => Err(unsupported("trigger-character-shape")),
-    }
 }
 
 /// The admission of `runTrigger(char, mode, arg)` over `input` without running it: the `StageError::Unsupported` that
@@ -575,25 +558,30 @@ fn thrown<T>(reply: HostReply) -> Result<T, StageError> {
 
 // Conversation state.
 
-/// `data` as written: a trigger can store any variable value there.
-struct Message { role: Text, data: Var }
+/// `role` read as text, empty for a nullish one, and `data` as written: a trigger can store any variable value there.
+struct Message { role: Text, data: Var, writable: bool }
+
+/// A stored message row: one that is not an object reads as one without fields, `role` reads as text and `data` keeps
+/// its stored form, undefined when it is missing.
+fn message(row: &Value, vars: &mut Variables, budget: &Budget) -> Result<Message, StageError> {
+    budget.work(1)?;
+    let role = match row.get(b"role", budget)? {
+        Some(role) => role.stored_text(budget)?,
+        None => None,
+    };
+    let role = match role { Some(role) => role, None => literal("", budget)? };
+    let data = match row.get(b"data", budget)? { Some(data) => copy_value(data, budget)?, None => Value::Undefined };
+    Ok(Message { role, data: vars.fresh(data), writable: row.object().is_some() })
+}
 
 struct Chat { messages: Vec<Message>, note: Value, author_note_binding: Option<risunest_records::author_note::Binding> }
 
 impl Chat {
     // A stored array or object is the same reference on every read.
     fn new(input: &TriggerInput, vars: &mut Variables, budget: &Budget) -> Result<Self, StageError> {
-        let Value::Array(rows) = &input.messages else { return Err(unsupported("trigger-conversation-shape")) };
+        // A `message` that is not an array reads as an empty list.
         let mut messages = Vec::new();
-        for row in rows.as_slice() {
-            budget.work(1)?;
-            match (row.get(b"role", budget)?, row.get(b"data", budget)?) {
-                (Some(Value::Text(role)), Some(data)) => {
-                    messages.push(Message { role: role.copy(budget)?, data: vars.fresh(copy_value(data, budget)?) });
-                }
-                _ => return Err(unsupported("trigger-conversation-shape")),
-            }
-        }
+        for row in input.messages.stored_list() { messages.push(message(row, vars, budget)?); }
         Ok(Self { messages, note: copy_value(&input.note, budget)?,
             author_note_binding: input.author_note_binding.as_ref().map(|binding| binding.copy(budget)).transpose()? })
     }
@@ -855,7 +843,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             Target::Call { trigger, effect } => {
                 let op = self.program.triggers.get(trigger).and_then(|trigger| trigger.body.as_ref())
                     .and_then(|body| body.effects.get(effect)).map(|effect| &effect.op);
-                let Some(Op::RunTrigger { entry: Some(entry), .. }) = op else { return Err(invalid("trigger-admission")) };
+                let Some(Op::RunTrigger { entry, .. }) = op else { return Err(invalid("trigger-admission")) };
                 (TriggerMode::Manual, entry.copy(budget)?)
             }
         };
@@ -916,13 +904,14 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         let role = |role: &MessageRole| literal(match role { MessageRole::User => "user", MessageRole::Char => "char" }, budget);
         match edit {
             MessageEdit::SetData { index, data } => {
-                if let Some(at) = at_index(*index, length) {
-                    let data = copy_value(data, budget)?;
-                    self.chat.messages[at].data = self.vars.fresh(data);
-                }
+                let row = at_index(*index, length).and_then(|at| self.chat.messages.get_mut(at));
+                let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
+                row.data = self.vars.fresh(copy_value(data, budget)?);
             }
             MessageEdit::SetRole { index, role: to } => {
-                if let Some(at) = at_index(*index, length) { self.chat.messages[at].role = role(to)?; }
+                let row = at_index(*index, length).and_then(|at| self.chat.messages.get_mut(at));
+                let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
+                row.role = role(to)?;
             }
             MessageEdit::Cut { start, end } => {
                 let from = relative_index(*start, length);
@@ -936,27 +925,18 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             }
             MessageEdit::Append { role: by, data, .. } => {
                 let data = copy_value(data, budget)?;
-                let message = Message { role: role(by)?, data: self.vars.fresh(data) };
+                let message = Message { role: role(by)?, data: self.vars.fresh(data), writable: true };
                 self.chat.messages.push(message);
             }
             MessageEdit::Insert { index, role: by, data, .. } => {
                 let data = copy_value(data, budget)?;
-                let message = Message { role: role(by)?, data: self.vars.fresh(data) };
+                let message = Message { role: role(by)?, data: self.vars.fresh(data), writable: true };
                 self.chat.messages.insert(relative_index(*index, length), message);
             }
             MessageEdit::Replace { messages: rows } => {
-                let Value::Array(rows) = rows else { return Err(unsupported("trigger-conversation-shape")) };
-                let mut messages = Vec::with_capacity(rows.as_slice().len());
-                for row in rows.as_slice() {
-                    budget.work(1)?;
-                    match (row.get(b"role", budget)?, row.get(b"data", budget)?) {
-                        (Some(Value::Text(role)), Some(data)) => {
-                            let data = copy_value(data, budget)?;
-                            messages.push(Message { role: role.copy(budget)?, data: self.vars.fresh(data) });
-                        }
-                        _ => return Err(unsupported("trigger-conversation-shape")),
-                    }
-                }
+                // An assigned value that is not an array reads as an empty list, as a stored one does.
+                let mut messages = Vec::with_capacity(rows.stored_list().len());
+                for row in rows.stored_list() { messages.push(message(row, &mut self.vars, budget)?); }
                 self.chat.messages = messages;
             }
             _ => return Err(unsupported("trigger-lua-effect")),
@@ -1124,12 +1104,16 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         join(&parts, &empty, budget)?.ok_or_else(|| type_error("trigger-join"))
     }
 
-    /// `chat.message.slice(start).map(v => v.data).join(' ')`.
+    /// `chat.message.slice(start).map(v => v.data).join(' ')`, each `data` read as text: an array or object is empty.
     fn joined(&self, start: f64) -> Result<Text, StageError> {
         let start = relative(start, self.chat.messages.len());
-        let space = literal(" ", self.budget)?;
-        let data = self.chat.messages[start..].iter().map(|message| &message.data.value);
-        join(data, &space, self.budget)?.ok_or_else(|| type_error("trigger-join"))
+        let mut output = literal("", self.budget)?;
+        for (index, message) in self.chat.messages[start..].iter().enumerate() {
+            self.budget.work(1)?;
+            if index != 0 { output.append(&literal(" ", self.budget)?)?; }
+            if let Some(data) = message.data.value.stored_text(self.budget)? { output.append(&data)?; }
+        }
+        Ok(output)
     }
 
     /// The `strict`, `loose` and `regex` searches of `exists` and `v2QuickSearchChat`; `None` for any other kind.
@@ -1140,9 +1124,8 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             let words = split(&units(haystack), &[u16::from(b' ')], self.budget)?;
             Ok(Some(words.into_iter().any(|word| strict(&Value::Text(word), &needle.value))))
         } else if equals(kind, "loose") {
-            let tables = self.input.case_tables;
-            let haystack = units(&case(&units(haystack), false, tables, self.budget)?);
-            let needle = units(&case(&units(&receiver(needle)?), false, tables, self.budget)?);
+            let haystack = units(&case(&units(haystack), false, self.budget)?);
+            let needle = units(&case(&units(&receiver(needle)?), false, self.budget)?);
             Ok(Some(index_of(&haystack, &needle).is_some()))
         } else if equals(kind, "regex") {
             let flags = Var::text(literal("", self.budget)?);
@@ -1313,11 +1296,9 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             let (left, right) = numbers()?;
             if left.is_nan() || right.is_nan() {
                 let (source, target) = (receiver(source)?, receiver(target)?);
-                // `toLocaleLowerCase()` maps differently under a tailored default locale.
-                if self.input.tailored_case { return Err(unsupported("case-locale")); }
-                let tables = self.input.case_tables;
+                // `toLocaleLowerCase()` with the root mapping: a tailored default locale is not reproduced.
                 let squash = |text: &Text| -> Result<Vec<u16>, StageError> {
-                    Ok(units(&case(&units(text), false, tables, budget)?).into_iter().filter(|unit| *unit != u16::from(b' ')).collect())
+                    Ok(units(&case(&units(text), false, budget)?).into_iter().filter(|unit| *unit != u16::from(b' ')).collect())
                 };
                 squash(&source)? == squash(&target)?
             } else {
@@ -1471,7 +1452,6 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 }
             }
             Op::Lua { code } => {
-                let code = code.as_ref().ok_or_else(|| invalid("trigger-admission"))?;
                 let request = self.lua_request(frame, low_level, index, code)?;
                 self.waiting = Some((Waiting::Lua, request));
             }
@@ -1490,10 +1470,12 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             Op::ModifyChat { index, value } => {
                 let position = self.number(frame, index)?;
                 let value = self.src(frame, value)?;
-                if let Some(at) = number_index(position).filter(|at| *at < self.chat.messages.len()) {
-                    let data = copy_value(&value.value, budget)?;
-                    self.chat.messages[at].data = value;
-                    self.emit(Effect::Message(MessageEdit::SetData { index: at as f64, data }))?;
+                if let Some(at) = number_index(position) {
+                    if let Some(row) = self.chat.messages.get_mut(at).filter(|row| row.writable) {
+                        let data = copy_value(&value.value, budget)?;
+                        row.data = value;
+                        self.emit(Effect::Message(MessageEdit::SetData { index: at as f64, data }))?;
+                    }
                 }
             }
             Op::SystemPrompt { location, value } => {
@@ -1514,7 +1496,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                     let chat_id = self.ids.next_id(budget)?;
                     let name = match role { MessageRole::User => "user", MessageRole::Char => "char" };
                     let data = copy_value(&value.value, budget)?;
-                    self.chat.messages.push(Message { role: literal(name, budget)?, data: value });
+                    self.chat.messages.push(Message { role: literal(name, budget)?, data: value, writable: true });
                     self.emit(Effect::Message(MessageEdit::Append { role: *role, data, chat_id }))?;
                 }
             }
@@ -1584,7 +1566,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             }
             Op::Case { source, upper, output } => {
                 let source = receiver(self.src(frame, source)?)?;
-                let mapped = case(&units(&source), *upper, self.input.case_tables, budget)?;
+                let mapped = case(&units(&source), *upper, budget)?;
                 self.output_text(frame, output, mapped)?;
             }
             Op::SetCharAt { source, index, value, output } => {
@@ -2024,31 +2006,25 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         }
     }
 
-    /// `char.firstMessage` or `char.alternateGreetings[chat.fmIndex]`, as stored. Admission has declined the shapes this
-    /// does not read ([`greeting_shape`]).
+    /// `char.firstMessage` or `char.alternateGreetings[chat.fmIndex]`, copied as stored. `fmIndex` reads as a number
+    /// (text and booleans through ToNumber), and `alternateGreetings` as a list, a nullish one empty as activation
+    /// leaves it.
     fn first_message(&mut self) -> Result<Var, StageError> {
         let budget = self.budget;
-        let index = &self.input.first_message_index;
-        if matches!(index, Value::Number(value) if *value == -1.0) {
+        let index = self.input.first_message_index.stored_number(budget)?;
+        if index == Some(-1.0) {
             let message = copy_value(&self.input.first_message, budget)?;
             return Ok(self.vars.fresh(message));
         }
-        match &self.input.alternate_greetings {
-            Value::Array(_) => {}
-            // `undefined[fmIndex]` throws.
-            Value::Undefined | Value::Null => return Err(invalid("alternate-greetings")),
-            _ => return Err(unsupported("trigger-character-shape")),
-        }
-        // `String(fmIndex)` as the property key.
-        let key = match index {
-            Value::Number(value) => number_key(*value, budget)?,
-            Value::Text(key) => units(key),
-            Value::Undefined => units(&literal("undefined", budget)?),
-            Value::Null => units(&literal("null", budget)?),
-            Value::Bool(value) => units(&literal(if *value { "true" } else { "false" }, budget)?),
-            _ => return Err(unsupported("trigger-conversation-shape")),
+        // A nullish, array or object `fmIndex` is a key no list holds.
+        let Some(index) = index else { return Ok(Var { value: Value::Undefined, id: 0 }) };
+        let greetings = match &self.input.alternate_greetings {
+            greetings @ Value::Array(_) => greetings,
+            _ => return Ok(Var { value: Value::Undefined, id: 0 }),
         };
-        Ok(match property(&self.input.alternate_greetings, &key, budget)? {
+        // `String(fmIndex)` as the property key.
+        let key = number_key(index, budget)?;
+        Ok(match property(greetings, &key, budget)? {
             Property::Missing => Var { value: Value::Undefined, id: 0 },
             Property::Value(value) => {
                 let value = copy_value(value, budget)?;

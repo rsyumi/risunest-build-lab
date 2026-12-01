@@ -20,8 +20,8 @@
 //!
 //! The input is built as the route owner builds it ([`owner_input`]): the modules come from the effective
 //! `moduleIntergration` and the template variables from the effective `templateDefaultVariables`, which a case with a
-//! preset stores differently in its root mirrors. The replay maps case with `CaseTables::Unicode16`, so the expected file
-//! must come from a runtime whose Unicode version is 16.0.
+//! preset stores differently in its root mirrors. The run maps case with Rust's tables, so no case maps text whose
+//! mapping differs between those and the tables of the runtime that recorded the expected file.
 
 mod support;
 
@@ -32,7 +32,6 @@ use risunest_ir::stage::{
     Effect, HostReply, HostRequest, LuaDeadline, LuaReply, LuaTrigger, LuaView, MessageEdit, StageError, TriggerMode, TriggerRunner,
 };
 use risunest_ir::text::Text;
-use risunest_cbs_experimental::cbs::processor::CaseTables;
 use risunest_ir::value::Value;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -253,7 +252,7 @@ fn relative(value: f64, length: usize) -> usize {
 
 /// The conversation after the delivered effects: messages with known ids or `new`, the note and the scriptstate entries.
 struct Conversation {
-    messages: Vec<(String, serde_json::Value, String)>,
+    messages: Vec<(serde_json::Value, serde_json::Value, String)>,
     note: serde_json::Value,
     scriptstate: Vec<(String, serde_json::Value)>,
     writes: Vec<(String, serde_json::Value)>,
@@ -295,10 +294,11 @@ fn uuid(id: &str) -> bool {
 }
 
 fn apply(chat: &Value, earlier: &[Effect], effects: &[Effect], budget: &risunest_ir::budget::Budget) -> Result<Conversation, String> {
-    let mut messages: Vec<(String, serde_json::Value, String)> = field(chat, "message", budget).and_then(Value::array).unwrap().iter()
-        .map(|row| (text_field(row, "role", budget).unwrap(), recorded(field(row, "data", budget).unwrap(), budget),
-            text_field(row, "chatId", budget).unwrap()))
-        .collect();
+    // A role is kept as stored, as the recording holds it.
+    let row = |row: &Value| (field(row, "role", budget).map_or(serde_json::Value::Null, |role| recorded(role, budget)),
+        recorded(field(row, "data", budget).unwrap(), budget), text_field(row, "chatId", budget).unwrap());
+    let mut messages: Vec<(serde_json::Value, serde_json::Value, String)> =
+        field(chat, "message", budget).and_then(Value::array).unwrap().iter().map(&row).collect();
     let known: Vec<String> = messages.iter().map(|(_, _, id)| id.clone()).collect();
     let mut note = field(chat, "note", budget).map_or(serde_json::Value::Null, |note| json(note, budget));
     let mut scriptstate: Vec<(String, serde_json::Value)> = field(chat, "scriptstate", budget).and_then(Value::object).unwrap_or(&[]).iter()
@@ -351,8 +351,7 @@ fn apply(chat: &Value, earlier: &[Effect], effects: &[Effect], budget: &risunest
                 }
             }
             Effect::Message(MessageEdit::Replace { messages: replaced }) => {
-                messages = replaced.array().expect("a replaced array").iter().map(|row| (text_field(row, "role", budget).unwrap(),
-                    recorded(field(row, "data", budget).unwrap(), budget), text_field(row, "chatId", budget).unwrap())).collect();
+                messages = replaced.array().expect("a replaced array").iter().map(&row).collect();
             }
             other => return Err(format!("unexpected effect {other:?}")),
         }
@@ -382,8 +381,6 @@ fn replays_the_typescript_trigger_oracle() {
     let digest: String = Sha256::digest(CASES).iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(expected.fixture_sha256, digest, "the expected file was recorded from other cases");
     assert_eq!(expected.schema, 1);
-    // The replay maps case with `CaseTables::Unicode16`; tables of another Unicode version can map other code points.
-    assert_eq!(expected.unicode, "16.0", "recorded with Node {}", expected.node);
     assert!(!CASES.contains(&b'\r'));
 
     let file_budget = budget();
@@ -409,7 +406,6 @@ fn replays_the_typescript_trigger_oracle() {
         let character = character(&database, &budget);
         let chat = conversation(character, &budget);
         let (root, mut input) = owner_input(&database, &budget);
-        input.case_tables = CaseTables::Unicode16;
         let previous = text_field(case, "previousTriggerId", &budget);
         input.previous_trigger_id = previous.as_deref().map(|id| risunest_ir::text::Text::from_str(id, &budget).unwrap());
         let mode_name = text_field(case, "mode", &budget).unwrap();
@@ -544,5 +540,6 @@ fn replays_the_typescript_trigger_oracle() {
     assert!(in_admission > 0 && !while_running.is_empty(), "admission declined {in_admission}, the runs {while_running:?}");
     assert!(compared >= 170, "only {compared} cases compared");
     assert!(failures >= 3 && tokenized >= 3, "{failures} errors and {tokenized} token cases compared");
-    assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
+    assert!(mismatches.is_empty(), "{} mismatches against Node {} (Unicode {}):\n{}", mismatches.len(), expected.node, expected.unicode,
+        mismatches.join("\n"));
 }

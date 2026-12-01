@@ -2,7 +2,6 @@
 //! or writes.
 
 use crate::error::JinjaError;
-use crate::CaseTables;
 use risunest_ir::num::{number_to_text, to_number};
 use risunest_ir::text::is_whitespace;
 use risunest_ir::{Budget, Text};
@@ -101,11 +100,10 @@ pub(crate) fn code_points(units: &[u16]) -> Vec<&[u16]> {
     points
 }
 
-/// `toUpperCase` or `toLowerCase`: full Unicode case mapping of each well-formed run; isolated surrogates stay. A text the
-/// engine's `tables` could map differently declines.
-pub(crate) fn case_map(units: &[u16], upper: bool, tables: CaseTables, budget: &Budget) -> Result<Vec<u16>, JinjaError> {
+/// `toUpperCase` or `toLowerCase` with Rust's case tables: the full root (untailored) Unicode case mapping of each
+/// well-formed run; isolated surrogates stay.
+pub(crate) fn case_map(units: &[u16], upper: bool, budget: &Budget) -> Result<Vec<u16>, JinjaError> {
     budget.work(units.len())?;
-    if tables.differs(units) { return Err(JinjaError::Unsupported("jinja-case-table")); }
     let mut out = Vec::with_capacity(units.len());
     let mut run_start = 0;
     let mut at = 0;

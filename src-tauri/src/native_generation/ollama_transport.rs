@@ -675,7 +675,7 @@ mod tests {
             max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
     }
     fn prepared() -> PreparedOllamaTurn {
-        PreparedOllamaTurn { messages: Vec::new(), input_tokens: 0, output_tokens: 1, max_context: 4096, last_memory: None,
+        PreparedOllamaTurn { messages: Vec::new(), input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
             character_name: "Synthetic".into(), user_name: "Earlier".into() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }

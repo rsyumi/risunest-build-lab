@@ -455,7 +455,6 @@ add('messagetime-tokenize', ['messagetime', 'messagedate', 'messageidleduration'
   [{ text: '{{messagetime}}|{{messagedate}}|{{messageidleduration}}|{{idleduration}}', chatIndex: 2 }], { tokenizeAccurate: true });
 add('messagetime-no-character', ['messagetime', 'messagedate', 'messageidleduration', 'idleduration'], 'noCharacter',
   [{ text: '[{{messagetime}}|{{messagedate}}|{{messageidleduration}}|{{idleduration}}]', chatIndex: 0 }]);
-add('messagetime-string', ['messagetime'], 'clocked', [{ text: '{{messagetime}}', chatIndex: 8, refusal: 'time-value' }]);
 add('messagetime-cairo', ['messagetime'], 'clocked', [{ text: '{{messagetime}}', chatIndex: 0, refusal: 'locale-format' }], { profile: 'cairo' });
 add('messagedate-cairo', ['messagedate'], 'clocked', [{ text: '{{messagedate}}', chatIndex: 0, refusal: 'locale-format' }], { profile: 'cairo' });
 add('messageidleduration', ['messageidleduration'], 'clocked',

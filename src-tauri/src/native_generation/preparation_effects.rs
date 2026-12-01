@@ -32,7 +32,7 @@ impl PreparedMessages {
 /// The session metadata trimming writes, including removal for `undefined`, and the value preparation read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PreparedMemory {
-    pub value: Option<String>,
+    pub value: Option<Value>,
     pub original: Option<Value>,
 }
 
@@ -44,6 +44,8 @@ pub(crate) struct PreparedVariablePlan {
     /// The names whose last write is `undefined`, which the stored variables leave out.
     pub removed: BTreeSet<String>,
     pub original: BTreeMap<String, Option<Value>>,
+    /// The malformed container this preparation read, when a variable write needs to replace it.
+    pub malformed_scriptstate: Option<Value>,
     pub note: Option<PreparedNote>,
     pub last_memory: Option<PreparedMemory>,
     /// The message edits, which TS stores with the variables (`ScriptConversationAccess.commit`).
@@ -59,7 +61,7 @@ impl PreparedVariablePlan {
 fn string(text: &Text) -> Option<String> { String::from_utf16(&text.units().collect::<Vec<_>>()).ok() }
 
 // Text as TS's next native save writes it: each isolated surrogate becomes one U+FFFD (`prepareNativePersistenceValue`).
-fn saved_text(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }
+pub(super) fn saved_text(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }
 
 // The JSON TS holds for a chat variable after its next save and reload, as `JSON.stringify` writes it: -0 is 0, a
 // non-finite number is null, an `undefined` member is left out of an object and is null in an array, and text and keys
@@ -117,9 +119,8 @@ fn edit_rows(rows: &mut Vec<Value>, edit: &MessageEdit) -> Result<(), Preparatio
     let text = |data: &Ir| match data { Ir::Text(text) => string(text).map(Value::String), _ => None }.ok_or_else(declined);
     match edit {
         MessageEdit::SetData { index, data } => {
-            let data = text(data)?;
-            if let Some(at) = at_index(*index, rows.len()) {
-                rows[at].as_object_mut().ok_or_else(declined)?.insert("data".into(), data);
+            if let Some(row) = at_index(*index, rows.len()).and_then(|at| rows[at].as_object_mut()) {
+                row.insert("data".into(), text(data)?);
             }
         }
         MessageEdit::Cut { start, end } => {
@@ -130,8 +131,8 @@ fn edit_rows(rows: &mut Vec<Value>, edit: &MessageEdit) -> Result<(), Preparatio
             rows.drain(..from);
         }
         MessageEdit::SetRole { index, role } => {
-            if let Some(at) = at_index(*index, rows.len()) {
-                rows[at].as_object_mut().ok_or_else(declined)?.insert("role".into(), role_name(role).into());
+            if let Some(row) = at_index(*index, rows.len()).and_then(|at| rows[at].as_object_mut()) {
+                row.insert("role".into(), role_name(role).into());
             }
         }
         MessageEdit::Remove { index } => {
@@ -179,6 +180,8 @@ pub(crate) fn lua_preparation_variables(snapshot: &PreparationSnapshot, effects:
 fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) -> (PreparedVariablePlan, Result<(), PreparationError>) {
     let mut plan = PreparedVariablePlan::default();
     let mut edited: Option<Vec<Value>> = None;
+    let scriptstate = snapshot.history.conversation.get("scriptstate");
+    let state = scriptstate.and_then(Value::as_object);
     let convert = |plan: &mut PreparedVariablePlan, edited: &mut Option<Vec<Value>>| -> Result<(), PreparationError> {
         for effect in effects {
             match effect {
@@ -187,11 +190,9 @@ fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) ->
                     if !saved && !as_is(value) { return Err(PreparationError::Invalid("effect.variable.value".into())); }
                     let name = saved_text(name);
                     let value = stored(value);
-                    let state = match snapshot.history.conversation.get("scriptstate") {
-                        None | Some(Value::Null) => None,
-                        Some(Value::Object(state)) => Some(state),
-                        _ => return Err(PreparationError::Invalid("scriptstate".into())),
-                    };
+                    if plan.assignments.is_empty() && state.is_none() {
+                        plan.malformed_scriptstate = scriptstate.filter(|state| !state.is_null()).cloned();
+                    }
                     let key = format!("${name}");
                     plan.original.entry(key.clone()).or_insert_with(|| state.and_then(|state| state.get(&key)).cloned());
                     plan.selected_preset_id = snapshot.selected_preset_id.clone();
@@ -217,11 +218,7 @@ fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) ->
                     plan.selected_preset_id = snapshot.selected_preset_id.clone();
                 }
                 Effect::ChatField { field, value } if field.equals_ascii(b"lastMemory") => {
-                    let value = match value {
-                        Ir::Undefined => None,
-                        Ir::Text(text) => Some(string(text).ok_or_else(|| PreparationError::Invalid("lastMemory".into()))?),
-                        _ => return Err(PreparationError::Invalid("lastMemory".into())),
-                    };
+                    let value = stored(value);
                     let original = match plan.last_memory.take() {
                         Some(memory) => memory.original,
                         None => snapshot.history.conversation.get("lastMemory").cloned(),

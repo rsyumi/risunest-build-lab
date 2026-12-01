@@ -215,29 +215,42 @@ pub(super) fn repeat_back_source(conversation: &Value, character: &Value, chat_i
         let (Some(current_role), Some(target_role)) = (role(current)?, role(target)?)
         else { return Ok(HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? }) };
         if strict_equals(&current_role, &target_role) {
-            let data = property(current, "data", budget)?.map(|data| copy(data, budget)).transpose()?;
-            return Ok(HostReply::Value(data.unwrap_or(Value::Undefined)));
+            return repeat_back_text(property(current, "data", budget)?, budget);
         }
         pointer -= 1;
     }
-    // `chat.fmIndex === -1 ? selchar.firstMessage : selchar.alternateGreetings[chat.fmIndex]`
-    let greeting = match property(conversation, "fmIndex", budget)? {
-        Some(Value::Number(index)) if *index == -1.0 => property(character, "firstMessage", budget)?,
-        index => {
-            let Some(Value::Array(greetings)) = property(character, "alternateGreetings", budget)? else {
-                return Ok(HostReply::Failed { message: Text::from_str("Cannot read properties of undefined", budget)? });
-            };
-            match index {
-                Some(Value::Number(index)) if *index >= 0.0 && index.fract() == 0.0 => greetings.as_slice().get(*index as usize),
-                _ => None,
-            }
-        }
-    };
-    Ok(HostReply::Value(greeting.map(|value| copy(value, budget)).transpose()?.unwrap_or(Value::Undefined)))
+    let conversation = risunest_records::conversation::Conversation::new(conversation)?;
+    let character = risunest_records::character::Character::new(character)?;
+    let index = conversation.greeting_index(budget)?;
+    repeat_back_text(character.greeting(index, budget)?, budget)
+}
+
+fn repeat_back_text(value: Option<&Value>, budget: &Budget) -> Result<HostReply, StageError> {
+    let text = value.unwrap_or(&Value::Undefined).stored_text(budget)?
+        .map_or_else(|| Text::from_str("", budget), Ok)?;
+    Ok(HostReply::Value(Value::Text(text)))
 }
 
 /// Whether an edit can move the messages after it.
 pub(super) fn moves_messages(effect: &Effect) -> bool {
     matches!(effect, Effect::Message(MessageEdit::Cut { .. } | MessageEdit::Remove { .. } | MessageEdit::Insert { .. }
         | MessageEdit::Replace { .. }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeat_back_reads_a_stored_greeting_or_empty_text() {
+        let budget = crate::machine::tests::budget();
+        let chat = risunest_ir::parse_json(r#"{"fmIndex":"1","message":[{"role":"char","data":"current"}]}"#, &budget).unwrap();
+        let character = risunest_ir::parse_json(r#"{"alternateGreetings":["first",27]}"#, &budget).unwrap();
+        let reply = repeat_back_source(&chat, &character, 0, &budget).unwrap();
+        assert!(matches!(reply, HostReply::Value(Value::Text(text)) if text.equals_ascii(b"27")));
+
+        let character = risunest_ir::parse_json(r#"{"alternateGreetings":{"1":"not an alternate"}}"#, &budget).unwrap();
+        let reply = repeat_back_source(&chat, &character, 0, &budget).unwrap();
+        assert!(matches!(reply, HostReply::Value(Value::Text(text)) if text.len_units() == 0));
+    }
 }

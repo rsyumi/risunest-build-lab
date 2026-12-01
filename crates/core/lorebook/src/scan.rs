@@ -9,15 +9,14 @@ use crate::matching::MessageView;
 use risunest_ir::budget::{Budget, OwnedVec};
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
-use std::borrow::Cow;
 
 /// One conversation message as the lorebook scans it.
 #[derive(Debug)]
 pub struct LoreMessage {
     /// `role === 'user'`.
     pub user: bool,
-    /// `data`; `None` when it is not a string, which TS fails on once the message is scanned.
-    pub data: Option<Text>,
+    /// The message data normalized as stored text.
+    pub data: Text,
     /// The speaker in a non-user message's prompt: `name ?? <saying character>.name ?? character name`.
     pub name: Text,
 }
@@ -33,17 +32,11 @@ pub fn slice_start(length: usize, depth: f64) -> usize {
 }
 
 /// `getBaseMessageViews`: views of `messages[start..]`, numbered from the slice start.
-pub fn message_views(messages: &[LoreMessage], start: usize, username: &Text, tailored: bool, budget: &Budget)
-    -> Result<OwnedVec<MessageView>, StageError> {
-    message_views_with_tables(messages, start, username, tailored, crate::matching::CaseTables::Native, budget)
-}
-
-pub(crate) fn message_views_with_tables(messages: &[LoreMessage], start: usize, username: &Text, tailored: bool,
-    tables: crate::matching::CaseTables, budget: &Budget) -> Result<OwnedVec<MessageView>, StageError> {
+pub fn message_views(messages: &[LoreMessage], start: usize, username: &Text, budget: &Budget) -> Result<OwnedVec<MessageView>, StageError> {
     let mut views = OwnedVec::new(budget)?;
     for (index, message) in messages[start.min(messages.len())..].iter().enumerate() {
         budget.work(1)?;
-        let Some(data) = &message.data else { return Err(StageError::Invalid(Cow::Borrowed("message-data"))) };
+        let data = &message.data;
         let (source, speaker) = if message.user { ("user", username) } else { ("char", &message.name) };
         let source = Text::from_str(&format!("message {index} by {source}"), budget)?;
         let mut prompt = Text::from_str("\u{1}{{", budget)?;
@@ -51,7 +44,7 @@ pub(crate) fn message_views_with_tables(messages: &[LoreMessage], start: usize, 
         prompt.append(&Text::from_str("}}:", budget)?)?;
         prompt.append(data)?;
         prompt.append(&Text::from_str("\u{1}", budget)?)?;
-        views.push(MessageView::with_case_tables(source, prompt, data.copy(budget)?, tailored, tables, budget)?)?;
+        views.push(MessageView::new(source, prompt, data.copy(budget)?, budget)?)?;
     }
     Ok(views)
 }

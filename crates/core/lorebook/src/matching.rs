@@ -5,21 +5,13 @@
 //! when it occurs with every U+0020 removed from both sides, or, under full-word matching, when it equals one
 //! U+0020-separated word. A regex key `/source/flags` is tested against the raw message text instead.
 //! `extentions.risu_case_sensitive` is not read.
-//!
-//! `toLocaleLowerCase` follows the default locale. Under a tailored one (`tr`, `az` or `lt`; `el` tailors only
-//! upper case) a text holding a unit [`tailored_difference`] finds is declined with `case-locale` instead.
 
 use crate::decorators::trim_units;
 use risunest_ir::budget::{Budget, OwnedVec};
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
-use std::borrow::Cow;
 
 const SPACE: u16 = b' ' as u16;
-
-/// The case tables of the engine whose lore is being evaluated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaseTables { Native, Unicode16, Foreign }
 
 /// One parsed key (`SearchKey`, `src/ts/process/lorebook.svelte.ts:92`).
 #[derive(Debug)]
@@ -32,18 +24,13 @@ pub struct SearchKey {
 }
 
 /// `parseSearchKeys`: trims each key, drops empty ones and lowercases the rest.
-pub fn parse_search_keys(keys: &[Vec<u16>], tailored: bool, budget: &Budget) -> Result<Vec<SearchKey>, StageError> {
-    parse_search_keys_with_tables(keys, tailored, CaseTables::Native, budget)
-}
-
-pub(crate) fn parse_search_keys_with_tables(keys: &[Vec<u16>], tailored: bool, tables: CaseTables, budget: &Budget)
-    -> Result<Vec<SearchKey>, StageError> {
+pub fn parse_search_keys(keys: &[Vec<u16>], budget: &Budget) -> Result<Vec<SearchKey>, StageError> {
     let mut parsed = Vec::new();
     for key in keys {
         budget.work(key.len().saturating_add(1))?;
         let raw = trim_units(key);
         if raw.is_empty() { continue; }
-        let lower = lowercase_with_tables(raw, tailored, tables, budget)?;
+        let lower = lowercase(raw, budget)?;
         let no_space = lower.iter().copied().filter(|unit| *unit != SPACE).collect();
         parsed.push(SearchKey { raw: Text::from_units(raw, budget)?, raw_units: raw.to_vec(), lower, no_space });
     }
@@ -57,34 +44,10 @@ pub fn split_keys(key: &Text, budget: &Budget) -> Result<Vec<Vec<u16>>, StageErr
     Ok(units.split(|unit| *unit == b',' as u16).map(<[u16]>::to_vec).collect())
 }
 
-/// Whether `toLocaleLowerCase` maps `units` differently under a tailored locale than under the root mapping: `I`
-/// and `İ` (`tr`, `az`), `Ì`, `Í` and `Ĩ` (`lt`), and `J` or `Į` followed by a unit from U+0300 on, which may be a
-/// combining mark above (`lt`). `I` followed by such a mark is already covered by `I`.
-pub fn tailored_difference(units: &[u16]) -> bool {
-    units.iter().enumerate().any(|(at, unit)| match unit {
-        0x49 | 0x130 | 0xcc | 0xcd | 0x128 => true,
-        0x4a | 0x12e => units.get(at + 1).is_some_and(|next| *next >= 0x300),
-        _ => false,
-    })
-}
-
-/// `String.prototype.toLocaleLowerCase` over UTF-16 units with the root mapping; `tailored` declines a text a
-/// tailored default locale would map differently. An isolated surrogate is kept and splits the text into runs, which
-/// leaves the final-sigma context as JS sees it.
-pub fn lowercase(units: &[u16], tailored: bool, budget: &Budget) -> Result<Vec<u16>, StageError> {
-    lowercase_with_tables(units, tailored, CaseTables::Native, budget)
-}
-
-pub(crate) fn lowercase_with_tables(units: &[u16], tailored: bool, tables: CaseTables, budget: &Budget)
-    -> Result<Vec<u16>, StageError> {
+/// Lowercase with Rust's root case mapping. An isolated surrogate stays in the output and splits the text into
+/// runs, which preserves the surrounding final-sigma context.
+pub fn lowercase(units: &[u16], budget: &Budget) -> Result<Vec<u16>, StageError> {
     budget.work(units.len())?;
-    if tailored && tailored_difference(units) { return Err(StageError::Unsupported(Cow::Borrowed("case-locale"))); }
-    let differs = match tables {
-        CaseTables::Native => false,
-        CaseTables::Unicode16 => risunest_ir::text::unicode16_case_differs(units),
-        CaseTables::Foreign => units.iter().any(|unit| *unit >= 128),
-    };
-    if differs { return Err(StageError::Unsupported(Cow::Borrowed("case-table"))); }
     let mut output = Vec::with_capacity(units.len());
     if units.iter().all(|unit| *unit < 0x80) {
         output.extend(units.iter().map(|unit| if (b'A' as u16..=b'Z' as u16).contains(unit) { unit + 32 } else { *unit }));
@@ -166,12 +129,8 @@ fn strip_macro(units: &[u16], prefix: &[u16], budget: &Budget) -> Result<Vec<u16
 }
 
 /// The normalization `createMessageView` applies: lowercase, then remove `{{//...}}`, then `{{comment:...}}`.
-pub fn normalize(units: &[u16], tailored: bool, budget: &Budget) -> Result<Vec<u16>, StageError> {
-    normalize_with_tables(units, tailored, CaseTables::Native, budget)
-}
-
-fn normalize_with_tables(units: &[u16], tailored: bool, tables: CaseTables, budget: &Budget) -> Result<Vec<u16>, StageError> {
-    let lower = lowercase_with_tables(units, tailored, tables, budget)?;
+pub fn normalize(units: &[u16], budget: &Budget) -> Result<Vec<u16>, StageError> {
+    let lower = lowercase(units, budget)?;
     let without_comments = strip_macro(&lower, &"{{//".encode_utf16().collect::<Vec<_>>(), budget)?;
     strip_macro(&without_comments, &"{{comment:".encode_utf16().collect::<Vec<_>>(), budget)
 }
@@ -193,16 +152,11 @@ pub struct MessageView {
 
 impl MessageView {
     /// `createMessageView(source, prompt, data)`.
-    pub fn new(source: Text, prompt: Text, data: Text, tailored: bool, budget: &Budget) -> Result<Self, StageError> {
-        Self::with_case_tables(source, prompt, data, tailored, CaseTables::Native, budget)
-    }
-
-    pub(crate) fn with_case_tables(source: Text, prompt: Text, data: Text, tailored: bool, tables: CaseTables, budget: &Budget)
-        -> Result<Self, StageError> {
+    pub fn new(source: Text, prompt: Text, data: Text, budget: &Budget) -> Result<Self, StageError> {
         let prompt_units: Vec<u16> = prompt.units().collect();
         let data_units: Vec<u16> = data.units().collect();
-        let normalized_prompt = Text::from_units(&normalize_with_tables(&prompt_units, tailored, tables, budget)?, budget)?;
-        let normalized = normalize_with_tables(&data_units, tailored, tables, budget)?;
+        let normalized_prompt = Text::from_units(&normalize(&prompt_units, budget)?, budget)?;
+        let normalized = normalize(&data_units, budget)?;
         let mut normalized_data = OwnedVec::new(budget)?;
         normalized_data.extend(&normalized)?;
         let mut no_space_data = OwnedVec::new(budget)?;
@@ -301,37 +255,20 @@ mod tests {
         let cases = [("A{{//X}}b", "ab"), ("{{//}}c", "{{//}}c"), ("{{//a\nb}}c", "{{//a\nb}}c"), ("{{COMMENT:Hi}}}x", "}x"),
             ("{{//{{comment:a}}}}z", "}}z"), ("ΣΑΣ Σ", "σας σ")];
         for (input, expected) in cases {
-            assert_eq!(normalize(&units(input), false, &budget).unwrap(), units(expected), "{input}");
+            assert_eq!(normalize(&units(input), &budget).unwrap(), units(expected), "{input}");
         }
     }
 
     #[test]
-    fn a_tailored_locale_declines_text_it_lowercases_differently() {
+    fn root_case_keeps_lone_surrogates_and_sigma_boundaries() {
         let budget = budget();
-        let declined = Err(StageError::Unsupported(Cow::Borrowed("case-locale")));
-        for text in ["I", "\u{130}", "\u{cc}", "\u{cd}", "\u{128}", "J\u{301}", "\u{12e}\u{300}", "aJ\u{483}"] {
-            assert!(tailored_difference(&units(text)), "{text}");
-            assert_eq!(lowercase(&units(text), true, &budget), declined, "{text}");
-        }
-        for text in ["i", "J", "J\u{fc}rgen", "\u{12e}", "\u{131}", "\u{3a3}\u{391}\u{3a3}"] {
-            assert!(!tailored_difference(&units(text)), "{text}");
-            assert_eq!(lowercase(&units(text), true, &budget).unwrap(), lowercase(&units(text), false, &budget).unwrap());
-        }
-    }
-
-    #[test]
-    fn captured_tables_guard_the_consumed_lowercase_input() {
-        let budget = budget();
-        let table = Err(StageError::Unsupported(Cow::Borrowed("case-table")));
-        assert_eq!(lowercase_with_tables(&units("ASCII"), false, CaseTables::Foreign, &budget).unwrap(), units("ascii"));
-        assert_eq!(lowercase_with_tables(&units("ÉΣ"), false, CaseTables::Unicode16, &budget).unwrap(), units("éς"));
-        assert_eq!(lowercase_with_tables(&units("É"), false, CaseTables::Foreign, &budget), table);
-        assert_eq!(lowercase_with_tables(&units("\u{1acf}"), false, CaseTables::Unicode16, &budget), table);
-        assert_eq!(lowercase_with_tables(&units("\u{1acf}"), false, CaseTables::Native, &budget).unwrap(), units("\u{1acf}"));
-        assert_eq!(lowercase_with_tables(&units("Ié"), true, CaseTables::Foreign, &budget),
-            Err(StageError::Unsupported(Cow::Borrowed("case-locale"))));
-        assert_eq!(lowercase_with_tables(&[0xd800, 65], false, CaseTables::Unicode16, &budget).unwrap(), [0xd800, 97]);
-        assert_eq!(normalize_with_tables(&units("{{//\u{1acf}}}"), false, CaseTables::Unicode16, &budget), table);
+        let mut input = units("IÉΣ");
+        input.push(0xd800);
+        input.extend(units("Σİ"));
+        let mut expected = units("iéς");
+        expected.push(0xd800);
+        expected.extend(units("σi\u{307}"));
+        assert_eq!(lowercase(&input, &budget).unwrap(), expected);
     }
 
     #[test]
@@ -340,7 +277,7 @@ mod tests {
         let budget = Budget::new(Limits { max_owned_bytes: 1 << 24, max_json_bytes: 1 << 20, max_text_units: 1 << 20,
             max_values: 1 << 16, max_depth: 32, max_work: 1 << 21 }, Arc::new(AtomicBool::new(false))).unwrap();
         let line = units(&"{{//a".repeat(20_000));
-        assert_eq!(normalize(&line, false, &budget).unwrap(), line);
+        assert_eq!(normalize(&line, &budget).unwrap(), line);
         let mut needle = units(&"a".repeat(5_000));
         needle.push(b'b' as u16);
         assert!(!contains(&units(&"a".repeat(100_000)), &needle, &budget).unwrap());
@@ -355,7 +292,7 @@ mod tests {
         let before = budget.owned_bytes();
         let data = "word ".repeat(1000);
         let text = |value: &str| Text::from_str(value, &budget).unwrap();
-        let view = MessageView::new(text("s"), text(&data), text(&data), false, &budget).unwrap();
+        let view = MessageView::new(text("s"), text(&data), text(&data), &budget).unwrap();
         // The prompt, data and normalized prompt (one byte per ASCII unit), then the normalized data, its copy
         // without spaces and the word ends.
         let charged = 3 * 5000 + 5000 * 2 + 4000 * 2 + 1001 * std::mem::size_of::<usize>();

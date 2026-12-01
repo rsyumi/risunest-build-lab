@@ -22,19 +22,13 @@ export interface NativeGenerationReserveRequest {
     libraryIdentity: string
     bindingAuthority: NativeGenerationDecimal
     effectivePresetId: string
-    /** What the native CBS stage reads from this JavaScript engine; without it, the functions that read it decline. */
+    /** The WebView's local time zone and startup regex exclusion at reservation. */
     host?: NativeGenerationHost
 }
 
 export interface NativeGenerationHost {
-    /** Whether the default locale's `toLocaleLowerCase` or `toLocaleUpperCase` differs from the root mapping. */
-    tailoredCase: boolean
-    /** The Unicode version of `toLowerCase` and `toUpperCase`. */
-    caseUnicode: 'before16' | 'unicode16' | 'unicode17' | 'from18'
     /** The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next, in milliseconds, up to `end`. */
     timeZone: { transitions: [number, number][]; end: number }
-    /** The Unicode version of the RegExp property and case folding tables. */
-    regexUnicode: 'before17' | 'unicode17' | 'from18'
     /** Whether this start excludes regex, so a script run takes only the character's scripts. */
     regexExcluded: boolean
 }

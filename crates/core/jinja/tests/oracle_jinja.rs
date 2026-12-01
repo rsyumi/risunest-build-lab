@@ -9,7 +9,7 @@ use risunest_ir::budget::{Budget, Limits};
 use risunest_ir::json::parse_json_text;
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
-use risunest_jinja::{CaseTables, JinjaError, LocalTime, RenderOptions, Template};
+use risunest_jinja::{JinjaError, LocalTime, RenderOptions, Template};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::sync::{atomic::AtomicBool, Arc};
@@ -99,11 +99,11 @@ fn run(case: &Case) -> Outcome {
         Some(json) => parse_json_text(&Text::from_str(json, &budget).expect("context text"), &budget).expect("context json"),
         None => Value::Undefined,
     };
+    // Case maps with Rust's tables, while the recording's Node 24.12 maps with Unicode 16 ones; no case maps a letter on
+    // which they differ.
     let options = RenderOptions {
         now: case.now.as_ref().map(|now| LocalTime { year: now.year, month: now.month, day: now.day, hour: now.hour, minute: now.minute }),
-        month_names: None,
-        // The recording's Node 24.12 maps case with Unicode 16 tables.
-        case_tables: CaseTables::Unicode16,
+        ..RenderOptions::default()
     };
     match template.render(&context, &options, &budget) {
         Ok(text) => Outcome::Rendered(text.units().collect()),

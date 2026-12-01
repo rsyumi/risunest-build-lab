@@ -731,7 +731,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         let (owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
         // A renderer command may hold device admission for a moment; one try would end the send as interrupted.
         retained_segment(&access, data, move |store, data| store.waiting_for_admission(|store| {
-            let status = store.generation_send_memory(&owner, &id, data.prepared.last_memory.as_deref())?;
+            let status = store.generation_send_memory(&owner, &id, data.prepared.last_memory.as_ref().map(Option::as_ref))?;
             if !can_dispatch || cancel.is_cancelled() { return Ok(DispatchClaim::Refused(status)); }
             store.generation_claim_dispatch(&owner, &id)
         })).await
@@ -771,8 +771,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let _preparation_retention = data.retention.take();
     let PreparedData { variables, prepared, config, response, .. } = data;
     drop(variables);
-    let info = OutputInfo { model: format!("Ollama Local {}", config.model_label()), input_tokens: prepared.input_tokens,
-        output_tokens: prepared.output_tokens, max_context: prepared.max_context, stage3: 0, stage4_started: None };
+    let info = OutputInfo { model: format!("Ollama Local {}", config.model_label()), input_tokens: prepared.input_tokens.clone(),
+        output_tokens: prepared.output_tokens.clone(), max_context: prepared.max_context.clone(), stage3: 0, stage4_started: None };
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget, response,
         max_output_bytes: limits.transport.max_output_bytes, state: OfferState::Idle, refusal: None, info, dispatched };
     #[cfg(not(all(test, target_os = "windows")))]

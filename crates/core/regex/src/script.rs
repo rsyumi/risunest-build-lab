@@ -41,22 +41,20 @@ impl CustomScript {
         Self { pattern, replacement, mode, flag, able_flag }
     }
 
-    /// Reads a `customscript` object as it is stored.
+    /// Reads a stored `customscript` entry. `in`, `out` and `flag` are read as stored text ([`Value::stored_text`]),
+    /// and a missing or null one as empty text: `flag ?? ''` for the flag, a rule that never runs for the pattern. An
+    /// entry that is not an object has no fields, so no mode runs it and it keeps its place in the list. Only the
+    /// budget fails it.
     pub fn from_value(value: &Value, budget: &Budget) -> Result<Self, StageError> {
-        let text = |key: &'static str, field: &'static str| -> Result<Text, StageError> {
-            match value.get(key.as_bytes(), budget)? {
-                Some(Value::Text(text)) => Ok(text.copy(budget)?),
-                _ => Err(StageError::Invalid(Cow::Borrowed(field))),
-            }
+        let text = |key: &[u8]| -> Result<Text, StageError> {
+            let stored = match value.get(key, budget)? { Some(field) => field.stored_text(budget)?, None => None };
+            Ok(match stored { Some(text) => text, None => Text::from_str("", budget)? })
         };
-        let pattern = text("in", "customscript.in")?;
-        let replacement = text("out", "customscript.out")?;
+        let pattern = text(b"in")?;
+        let replacement = text(b"out")?;
+        // `script.type === mode`: only text names a mode.
         let mode = match value.get(b"type", budget)? { Some(Value::Text(kind)) => parse_mode(kind), _ => None };
-        let flag = match value.get(b"flag", budget)? {
-            None | Some(Value::Undefined | Value::Null) => Text::from_str("", budget)?,
-            Some(Value::Text(flag)) => flag.copy(budget)?,
-            Some(_) => return Err(StageError::Invalid(Cow::Borrowed("customscript.flag"))),
-        };
+        let flag = text(b"flag")?;
         let able_flag = value.get(b"ableFlag", budget)?.is_some_and(Value::truthy);
         Ok(Self { pattern, replacement, mode, flag, able_flag })
     }

@@ -1,6 +1,6 @@
 use super::cbs::{Draws, Entropy, Recorder};
 use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, PreparationError, PreparationSnapshot};
-use super::preparation_effects::{lua_preparation_variables, preparation_plan, preparation_variables, PreparedVariablePlan};
+use super::preparation_effects::{lua_preparation_variables, preparation_plan, preparation_variables, saved_text, PreparedVariablePlan};
 use super::modules::Evaluation;
 use super::scripts::{edit_output_scripts, edit_process_scripts, RouteScripts, SharedText};
 use risunest_ir::chat::Role;
@@ -12,29 +12,28 @@ use risunest_prompt::accounting::{message_accounting, MessageAccounting};
 use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
 use risunest_records::{preset::Preset, root::Root, settings::Settings};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
-
-const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(super) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
     max_values: 1 << 26, max_depth: 128, max_work: usize::MAX / 4 };
 
-// TS adds one to `statics.messages` on the defaulted object; a counter it would not count exactly is refused.
-pub(crate) fn next_statics(root: &Value) -> Option<Value> {
-    match root.get("statics") {
-        None | Some(Value::Null) => Some(json!({"messages": 1, "imports": 0})),
-        Some(Value::Object(statics)) => {
-            let messages = statics.get("messages")?.as_u64().filter(|value| *value < MAX_SAFE_INTEGER)?;
-            let mut next = statics.clone();
-            next.insert("messages".into(), json!(messages + 1));
-            Some(Value::Object(next))
-        }
-        _ => None,
-    }
+// The interaction writes a fresh counter when the stored container is malformed.
+pub(crate) fn next_statics(root: &Value) -> Result<Value, PreparationError> {
+    let Some(statics) = root.get("statics").and_then(Value::as_object) else {
+        return Ok(json!({"messages": 1, "imports": 0}));
+    };
+    let error = |_| PreparationError::Invalid("statics.messages".into());
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(error)?;
+    let count = stored_scalar(statics.get("messages").unwrap_or(&Value::Null), &budget)
+        .and_then(|stored| stored.stored_number(&budget)).map_err(error)?
+        .filter(|count| count.is_finite()).unwrap_or(0.0);
+    let mut next = statics.clone();
+    next.insert("messages".into(), Value::Number(finite_metadata(count + 1.0, "statics.messages")?));
+    Ok(Value::Object(next))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -49,10 +48,11 @@ pub(crate) struct PreparedMessage {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PreparedOllamaTurn {
     pub messages: Vec<PreparedMessage>,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub max_context: u64,
-    pub last_memory: Option<String>,
+    pub input_tokens: Number,
+    pub output_tokens: Number,
+    pub max_context: Number,
+    /// None keeps the old marker. A present effect deletes it or writes its JSON value.
+    pub last_memory: Option<Option<Value>>,
     pub character_name: String,
     pub user_name: String,
 }
@@ -102,8 +102,6 @@ fn active_triggers(value: &Value) -> bool {
 fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids: bool) -> Result<Vec<&'a Value>, PreparationError> {
     let chara = &snapshot.history.character;
     if db["aiModel"] != "ollama-hosted" { return Err(unsupported("model")); }
-    // The send effects run after admission, so a behavior they cannot reproduce is refused here.
-    if next_statics(&snapshot.root).is_none() { return Err(unsupported("statics")); }
     if truth(&db["seperateModelsForAxModels"]) && truth(&db["seperateModels"]["model"]) { return Err(unsupported("modelOverride")); }
     let scripts = edit_process_scripts(snapshot, db)?;
     if active_triggers(&chara["triggerscript"]) { return Err(unsupported("triggers")); }
@@ -126,30 +124,18 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
         if truth(&db[field]) { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
-    // The current-chat parser visits even disabled rows before selecting history.
-    for entry in &snapshot.history.messages {
-        entry["data"].as_str().ok_or_else(|| PreparationError::Invalid("message.data".into()))?;
-    }
     let start = snapshot.history.messages.iter().rposition(|entry| entry["disabled"] == "allBefore");
     let mut ids = BTreeSet::new();
     for entry in snapshot.history.messages.iter().skip(start.map(|index| index + 1).unwrap_or(0)) {
-        if entry["disabled"] == true || entry["disabled"] == "allBefore" { continue; }
+        if !entry.is_object() || entry["disabled"] == true || entry["disabled"] == "allBefore" { continue; }
         let id = &entry["chatId"];
-        if !allow_nullish_ids || !id.is_null() {
-            // `message.chatId || createId()` stores a fresh ID for a falsy one and keeps a truthy non-string one.
-            match id {
-                Value::String(id) if !id.is_empty() && ids.insert(id.as_str()) => {}
-                id if !id.is_string() && truth(id) => return Err(unsupported("message.chatId")),
-                _ => return Err(unsupported("messageIdNormalization")),
-            }
+        // Nullish IDs on objects are filled before the owned run. Falsy IDs selected by the prompt need a later write.
+        if !(allow_nullish_ids && id.is_null()) && (!truth(id) || id.as_str().is_some_and(|id| !ids.insert(id))) {
+            return Err(unsupported("messageIdNormalization"));
         }
         if entry["role"] == "char" && truth(&entry["saying"]) && entry["saying"] != chara["chaId"] {
             return Err(unsupported("historySpeakerLookup"));
         }
-    }
-    // `v[0].replaceAll` throws on a pair without a string key; the machine reads the entries that are not pairs.
-    for bias in array(&db["bias"]).iter().chain(array(&chara["bias"])).filter(|bias| bias.is_array()) {
-        bias[0].as_str().ok_or_else(|| PreparationError::Invalid("bias".into()))?;
     }
     Ok(scripts)
 }
@@ -164,29 +150,29 @@ fn greeting_index(snapshot: &PreparationSnapshot) -> Value {
     if first.is_null() { json!(-1) } else { first.clone() }
 }
 
-// The names the response markers read, and the numeric settings the turn reads as whole numbers. The markers take a
-// truthy name through a template string: `currentChar?.name ?? ''`, and `getUserName()`, which is a bound persona's
-// `name` as stored and otherwise `username ?? 'User'`.
-fn names(snapshot: &PreparationSnapshot, db: &Value) -> Result<Names, PreparationError> {
-    fn marker(name: &Value) -> Result<String, PreparationError> {
-        match name {
-            Value::String(name) => Ok(name.clone()),
-            name if !truth(name) => Ok(String::new()),
-            _ => Err(unsupported("names")),
-        }
+// These scalar reads do not inspect or copy the children of a malformed container.
+fn stored_scalar(value: &Value, budget: &Budget) -> Result<Ir, risunest_ir::Error> {
+    match value {
+        Value::Array(_) => Ok(Ir::Array(OwnedVec::new(budget)?)),
+        Value::Object(_) => Ok(Ir::Object(OwnedVec::new(budget)?)),
+        _ => ir_value(value, 0, budget),
     }
-    let character_name = marker(&snapshot.history.character["name"])?;
+}
+
+// The names the response markers read. A bound persona reads its own name, and an unbound user uses the effective
+// username, with the load default when it is nullish.
+fn names(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<Names, PreparationError> {
+    let marker = |name: &Value, default: &str| {
+        stored_scalar(name, budget).and_then(|value| value.stored_text(budget))
+            .map(|text| text.as_ref().map_or_else(|| default.to_owned(), saved_text))
+            .map_err(|_| PreparationError::Invalid("response-marker".into()))
+    };
+    let character_name = marker(&snapshot.history.character["name"], "")?;
     let (_, bound) = selected_persona(&snapshot.root, &snapshot.history.conversation);
     let user_name = match bound {
-        Some(bound) => marker(&bound["name"])?,
-        None if db["username"].is_null() => "User".to_owned(),
-        None => marker(&db["username"])?,
+        Some(bound) => marker(&bound["name"], "")?,
+        None => marker(&db["username"], "User")?,
     };
-    // A stored `4000.0` is the whole number `JSON.parse` reads.
-    let whole = |value: &Value| value.as_f64()
-        .is_some_and(|value| value.is_sign_positive() && value.fract() == 0.0 && value <= MAX_SAFE_INTEGER as f64);
-    if !whole(&db["maxContext"]) { return Err(unsupported("maxContext")); }
-    if !whole(&db["maxResponse"]) { return Err(unsupported("maxResponse")); }
     Ok(Names { character_name, user_name })
 }
 
@@ -234,7 +220,7 @@ pub(super) fn prompt_input(snapshot: &PreparationSnapshot, budget: &Budget) -> R
     let mut messages = OwnedVec::new(budget)?;
     for (index, entry) in snapshot.history.messages.iter().enumerate() {
         let mut message = ir_value(entry, 2, budget)?;
-        if entry.get("chatId").is_none_or(Value::is_null) {
+        if entry.is_object() && entry["chatId"].is_null() {
             message.define(Text::from_str("chatId", budget)?, Ir::Text(Text::from_str(&format!("admission-{index}"), budget)?), budget)?;
         }
         messages.push(message)?;
@@ -253,7 +239,7 @@ pub(super) fn prompt_input(snapshot: &PreparationSnapshot, budget: &Budget) -> R
         character.define(Text::from_str("triggerscript", budget)?, Ir::Array(OwnedVec::new(budget)?), budget)?;
     }
     Ok(PromptInput { root: ir_value(&snapshot.root, 0, budget)?, preset: Some(ir_value(&snapshot.preset, 0, budget)?), character,
-        conversation, engine_case: super::cbs::engine_case(snapshot.host.as_ref()) })
+        conversation })
 }
 
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
@@ -385,7 +371,7 @@ pub(super) fn output_scripts(snapshot: &PreparationSnapshot, evaluation: &Evalua
     let scripts = edit_output_scripts(snapshot, &db).map_err(output_script_error)?;
     let text = SharedText::new(super::cbs::processor(&evaluation.input, budget, draws, snapshot.host.as_ref())?);
     let scripts = super::scripts::with_modules(snapshot, &scripts, &evaluation.modules, "editoutput", budget)?;
-    RouteScripts::new(&scripts, snapshot.host.as_ref().is_none_or(|host| host.foreign_regex_unicode()), text, budget)
+    RouteScripts::new(&scripts, &evaluation.input.character, text, budget)
 }
 
 fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget)
@@ -560,8 +546,8 @@ fn build_machine(snapshot: &PreparationSnapshot, scripts: &[&Value], evaluation:
         let Evaluation { input, modules } = evaluation;
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
-        let capture = super::lore::capture(&input, &modules, snapshot.host.as_ref(), budget)?;
-        let trigger = super::triggers::input(&input, &modules, snapshot.host.as_ref(), budget)?;
+        let capture = super::lore::capture(&input, &modules, budget)?;
+        let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
         trace.exact_counts = capture.bearing() || trigger_counts
             || (admission && super::lua_admission::has_edit_triggers(&snapshot.history.character));
@@ -571,12 +557,10 @@ fn build_machine(snapshot: &PreparationSnapshot, scripts: &[&Value], evaluation:
         // The trigger evaluates CBS against its own variables, drawing from the same `Math.random()`.
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
-        // `admit` refuses scripts without a host capture.
-        let foreign_unicode = snapshot.host.as_ref().is_none_or(|host| host.foreign_regex_unicode());
-        let scripts = RouteScripts::new(&scripts, foreign_unicode, text.clone(), budget)?;
+        let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?;
         let tokens = || Tokens { accounting, count: !admission || trace.exact_counts, screen: admission || trace.exact_counts, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone(), trace.lore_failure.clone());
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng, snapshot.host.as_ref(), admission);
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng, admission);
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
             memory, tokens: Box::new(tokens()) };
         Ok(PromptMachine::with_captured_modules(input, stages, PromptPolicy::Owned, modules))
@@ -649,13 +633,16 @@ fn take_outcome_effects(outcome: &mut PromptOutcome) -> Vec<Effect> {
     }
 }
 
-fn whole(value: f64, field: &str) -> Result<u64, PreparationError> {
-    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= MAX_SAFE_INTEGER as f64 { Ok(value as u64) }
-    else { Err(PreparationError::Invalid(field.into())) }
-}
-
-fn string(text: &Text, field: &str) -> Result<String, PreparationError> {
-    String::from_utf16(&text.units().collect::<Vec<_>>()).map_err(|_| PreparationError::Invalid(field.into()))
+fn finite_metadata(value: f64, field: &'static str) -> Result<Number, PreparationError> {
+    if !value.is_finite() { return Err(PreparationError::Invalid(field.into())); }
+    // Keep ordinary whole counters in their existing JSON form and preserve an exact fractional value.
+    let number = if value.fract() == 0.0 {
+        let value = if value == 0.0 { 0.0 } else { value };
+        serde_json::from_str(ryu_js::Buffer::new().format_finite(value)).ok()
+    } else {
+        Number::from_f64(value)
+    };
+    number.ok_or_else(|| PreparationError::Invalid(field.into()))
 }
 
 fn unescape_replacement(unit: u16) -> Option<&'static str> {
@@ -677,38 +664,27 @@ pub(super) fn unescape_text(text: &Text, budget: &Budget) -> Result<Text, risune
 }
 
 // `risuUnescape`, which `requestChatData` applies after the token recheck.
-fn unescape(text: &Text) -> Result<String, PreparationError> {
-    string(text, "message.content").map(|content| content.chars().map(|c| {
+fn unescape(text: &Text) -> String {
+    saved_text(text).chars().map(|c| {
         match u16::try_from(c as u32).ok().and_then(unescape_replacement) {
             Some(replacement) => replacement.into(), None => c.to_string(),
         }
-    }).collect())
+    }).collect()
 }
 
-fn prepared_turn(output: PromptOutput, effects: Vec<Effect>, names: Names) -> Result<PreparedOllamaTurn, PreparationError> {
-    let mut last_memory = None;
-    for effect in effects {
-        match effect {
-            Effect::ChatField { field, value } if field.equals_ascii(b"lastMemory") => last_memory = match value {
-                Ir::Undefined => None,
-                Ir::Text(memo) => Some(string(&memo, "lastMemory")?),
-                _ => return Err(PreparationError::Invalid("lastMemory".into())),
-            },
-            Effect::ChatVariable { .. } | Effect::Message(_) => {},
-            Effect::ChatField { field, .. } if field.equals_ascii(b"note") => {},
-            // Variable, author note and message effects were validated by the narrow plan converter.
-            _ => return Err(PreparationError::Invalid("effect".into())),
-        }
-    }
+fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: Names)
+    -> Result<PreparedOllamaTurn, PreparationError>
+{
     let mut messages = Vec::with_capacity(output.messages.len());
     for message in &output.messages {
         let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
-        let name = message.name.as_ref().map(|name| string(name, "message.name")).transpose()?;
-        messages.push(PreparedMessage { role: role.into(), content: unescape(&message.content)?, name });
+        let name = message.name.as_ref().map(saved_text);
+        messages.push(PreparedMessage { role: role.into(), content: unescape(&message.content), name });
     }
-    Ok(PreparedOllamaTurn { messages, input_tokens: whole(output.input_tokens, "inputTokens")?,
-        output_tokens: whole(output.output_tokens, "outputTokens")?, max_context: whole(output.max_context, "maxContext")?,
-        last_memory, character_name: names.character_name, user_name: names.user_name })
+    Ok(PreparedOllamaTurn { messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
+        output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
+        last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
+        character_name: names.character_name, user_name: names.user_name })
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.
@@ -728,8 +704,8 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     let db = effective_settings(snapshot)?;
     let scripts = admit(snapshot, &db, true)?;
     super::lua_admission::require_thread(&snapshot.history.character)?;
-    names(snapshot, &db)?;
     let (budget, evaluation) = evaluation(snapshot)?;
+    names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     let recorder = Recorder::new();
     let draws = snapshot.entropy.as_ref().map_or(Draws::Record(&recorder), Draws::Replay);
@@ -768,8 +744,8 @@ fn start_owned_with(snapshot: &PreparationSnapshot, evaluation: impl FnOnce() ->
     -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let scripts = admit(snapshot, &db, false)?;
-    let names = names(snapshot, &db)?;
     let (budget, evaluation) = evaluation()?;
+    let names = names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     let draws = snapshot.entropy.as_ref()
         .map_or(Draws::Fresh, |entropy| Draws::ReplayThenFresh { entropy, served: Arc::new(AtomicBool::new(false)) });
@@ -807,7 +783,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
         return Err(PreparationError::Invalid("stopSending".into()));
     }
     match outcome {
-        PromptOutcome::Ready(output) => { conversion?; prepared_turn(output, machine.effects, names).map(PreparedSend::Turn) }
+        PromptOutcome::Ready(output) => { conversion?; prepared_turn(output, variables, names).map(PreparedSend::Turn) }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }
         PromptOutcome::Failed { reason: PromptFailure::ContextLimit { .. }, .. } => Err(PreparationError::ContextLimit),
         PromptOutcome::Failed { .. } => Err(PreparationError::Invalid("outcome".into())),
@@ -825,7 +801,8 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
 {
     if let Ok(outcome) = &mut outcome { effects.extend(take_outcome_effects(outcome)); }
     let mut variables = PreparedVariablePlan::default();
-    let names = names(snapshot, &effective_settings(snapshot).unwrap()).unwrap();
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
+    let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
     let result = finish_preparation(snapshot, Machine { outcome, effects, probe: ProbeDisposition::Decline, exact_counts: false,
         plan: None, stored: Ok(()), lore_failure: None, host_requests: 0, lua_reached: false, lua_served: false }, names, &mut variables);
     PreparationAttempt { result, variables }

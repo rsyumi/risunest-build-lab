@@ -325,3 +325,88 @@ fn http_request_debug_leaves_out_credentials_header_values_query_and_body() {
         }
     }
 }
+
+/// The stored-value reader table, shared with the readers over other representations (`serde_json::Value`, a stage
+/// crate's own JSON), which run the same file. It is a contract of the malformed-value rule, not a TypeScript oracle:
+/// TypeScript reads such values differently from field to field, and every native reader returns these instead.
+const STORED_CASES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fixtures/rust-core/stored-values/cases.json"));
+
+// Exhaustive, so that a new variant needs rows.
+fn variant(value: &Value) -> usize {
+    match value {
+        Value::Undefined => 0,
+        Value::Null => 1,
+        Value::Bool(_) => 2,
+        Value::Number(_) => 3,
+        Value::Text(_) => 4,
+        Value::Array(_) => 5,
+        Value::Object(_) => 6,
+    }
+}
+
+/// A table text: `null` for none.
+fn table_text(value: &Value) -> Option<&str> {
+    match value {
+        Value::Null => None,
+        Value::Text(text) => Some(text.as_unicode().unwrap()),
+        _ => panic!("a table text is a string or null"),
+    }
+}
+
+/// A table number: `null` for absent, a JSON number, or `NaN` and the infinities by name.
+fn table_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Null => None,
+        Value::Number(number) => Some(*number),
+        Value::Text(name) => Some(match name.as_unicode().unwrap() {
+            "NaN" => f64::NAN,
+            "Infinity" => f64::INFINITY,
+            "-Infinity" => f64::NEG_INFINITY,
+            other => panic!("table number {other}"),
+        }),
+        _ => panic!("a table number is a number, a name or null"),
+    }
+}
+
+#[test]
+fn stored_value_readers_follow_the_case_table_for_every_variant() {
+    let budget = budget();
+    let table = parse_json(STORED_CASES, &budget).unwrap();
+    let rows = table.get(b"cases", &budget).unwrap().and_then(Value::array).unwrap();
+    assert_eq!(rows.len(), 24);
+    let mut seen = [false; 7];
+    for row in rows {
+        let field = |key: &str| row.get(key.as_bytes(), &budget).unwrap().unwrap();
+        let count = |key: &str| match field(key) { Value::Number(count) => *count as usize, _ => panic!("{key} is a count") };
+        let input = table_text(field("input"));
+        let value = input.map_or(Value::Undefined, |json| parse_json(json, &budget).unwrap());
+        let label = input.unwrap_or("undefined");
+        seen[variant(&value)] = true;
+        let read = value.stored_text(&budget).unwrap();
+        assert_eq!(read.as_ref().map(|text| text.as_unicode().unwrap()), table_text(field("text")), "stored_text of {label}");
+        let number = value.stored_number(&budget).unwrap();
+        let expected = table_number(field("number"));
+        let same = match (number, expected) { (Some(found), Some(expected)) if expected.is_nan() => found.is_nan(), (found, expected) => found == expected };
+        assert!(same, "stored_number of {label}: {number:?}, expected {expected:?}");
+        assert_eq!(value.stored_list().len(), count("list"), "stored_list of {label}");
+        assert_eq!(value.stored_fields().len(), count("fields"), "stored_fields of {label}");
+    }
+    assert_eq!(seen, [true; 7]);
+}
+
+/// Cases `serde_json` cannot hold, so they stay out of the shared table.
+#[test]
+fn stored_value_readers_keep_stored_units_and_slices() {
+    let budget = budget();
+    let isolated = parse_json(r#""a\ud800""#, &budget).unwrap();
+    assert_eq!(isolated.stored_text(&budget).unwrap().unwrap().units().collect::<Vec<_>>(), vec![0x61, 0xd800]);
+    assert!(isolated.stored_number(&budget).unwrap().unwrap().is_nan());
+    let infinite = parse_json("-1e1000", &budget).unwrap();
+    assert_eq!(infinite.stored_text(&budget).unwrap().unwrap().as_unicode(), Some("-Infinity"));
+    assert_eq!(infinite.stored_number(&budget).unwrap(), Some(f64::NEG_INFINITY));
+    let array = parse_json(r#"[{"x":1},"y"]"#, &budget).unwrap();
+    assert!(std::ptr::eq(array.stored_list(), array.array().unwrap()));
+    let object = parse_json(r#"{"b":[1],"a":2}"#, &budget).unwrap();
+    assert!(std::ptr::eq(object.stored_fields(), object.object().unwrap()));
+    assert_eq!(object.stored_fields().iter().map(|(key, _)| key.as_unicode().unwrap()).collect::<Vec<_>>(), ["b", "a"]);
+}

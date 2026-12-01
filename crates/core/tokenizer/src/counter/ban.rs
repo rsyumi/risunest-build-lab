@@ -25,18 +25,6 @@ pub fn cache_key(data: &Text, budget: &Budget) -> Result<Text, StageError> {
     Ok(key)
 }
 
-/// The tables of the JS engine's `toLocaleUpperCase` and `toLocaleLowerCase`, from the host's probes of its Unicode
-/// version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaseTables {
-    /// Rust's own tables: an engine whose case mapping is the Unicode version of Rust's.
-    Native,
-    /// Unicode 16: Rust's tables except where `risunest_ir::text::unicode16_case_differs` finds a difference.
-    Unicode16,
-    /// Tables the port does not reproduce, or an engine that was not probed: only ASCII maps alike.
-    Foreign,
-}
-
 /// What one `strongBan` call returns and stores.
 #[derive(Debug)]
 pub struct BanResult {
@@ -101,12 +89,10 @@ impl StrongBan {
     pub fn into_encoder(self) -> Encoder { self.encoder }
 
     /// `cached` is `localStorage.getItem(cache_key(data))`; TS returns its parsed value whenever it is nonempty.
-    /// `tailored_case` says the default locale tailors case mapping (`tr`, `az`, `lt`), which `toLocaleUpperCase`
-    /// follows and this stage declines as `case-locale`; a `data` the engine's `case_tables` could map differently from
-    /// Rust's is declined as `case-table`. A `bias` that is not an object is declined as `strong-ban-bias`: TS writes the
-    /// bans into an array as indices and, on a primitive, throws at the first ban.
-    pub fn start(&mut self, data: &Text, bias: Value, cached: Option<&Text>, tailored_case: bool, case_tables: CaseTables,
-        budget: &Budget) -> Result<Step<BanResult>, StageError> {
+    /// The case alternates map with Rust's root tables, where TS's `toLocaleUpperCase` and `toLocaleLowerCase` follow
+    /// the WebView engine's tables and default locale. A `bias` that is not an object is declined as
+    /// `strong-ban-bias`: TS writes the bans into an array as indices and, on a primitive, throws at the first ban.
+    pub fn start(&mut self, data: &Text, bias: Value, cached: Option<&Text>, budget: &Budget) -> Result<Step<BanResult>, StageError> {
         if self.run.is_some() || self.encoder.is_pending() { return Err(StageError::Invalid(Cow::Borrowed("strong-ban-busy"))); }
         if let Some(cached) = cached.filter(|cached| cached.len_units() != 0) {
             budget.work(cached.len_units())?;
@@ -116,16 +102,9 @@ impl StrongBan {
         }
         // `data[0].toLocaleUpperCase()` throws a TypeError on the empty string.
         if data.len_units() == 0 { return Err(StageError::Invalid(Cow::Borrowed("strong-ban-text"))); }
-        if tailored_case { return Err(StageError::Unsupported(Cow::Borrowed("case-locale"))); }
         if !matches!(bias, Value::Object(_)) { return Err(StageError::Unsupported(Cow::Borrowed("strong-ban-bias"))); }
         let units: Vec<u16> = data.units().collect();
         budget.work(units.len().saturating_mul(ALTERNATES))?;
-        let differs = match case_tables {
-            CaseTables::Native => false,
-            CaseTables::Unicode16 => risunest_ir::text::unicode16_case_differs(&units),
-            CaseTables::Foreign => units.iter().any(|unit| *unit >= 0x80),
-        };
-        if differs { return Err(StageError::Unsupported(Cow::Borrowed("case-table"))); }
         let (first, rest) = (&units[..1], &units[1..]);
         let joined = |head: Vec<u16>| { let mut head = head; head.extend_from_slice(rest); head };
         let alternates = vec![
@@ -209,23 +188,24 @@ mod tests {
     use risunest_ir::Limits;
     use std::sync::{atomic::AtomicBool, Arc};
 
-    /// The case alternates follow the engine's tables only where Rust reproduces them; a cached entry needs none.
+    /// The case alternates map with Rust's root tables: U+A7D3 upper-cases to U+A7D2 (new in Unicode 17), and `i` to
+    /// `I` whatever the default locale.
     #[test]
-    fn case_alternates_decline_where_the_engine_tables_differ() {
+    fn case_alternates_follow_the_root_mapping_of_rust_tables() {
         let limits = Limits { max_owned_bytes: 16 << 20, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16,
             max_depth: 64, max_work: 1 << 32 };
         let budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
-        let start = |data: &str, cached: Option<&str>, tables| {
-            let data = Text::from_str(data, &budget).unwrap();
-            let cached = cached.map(|cached| Text::from_str(cached, &budget).unwrap());
-            let bias = json::parse("{}", &budget).unwrap();
-            StrongBan::new(Encoder::new(TokenizerId::Plugin)).start(&data, bias, cached.as_ref(), false, tables, &budget)
-        };
-        let declined = |data: &str, tables| start(data, None, tables).err() == Some(StageError::Unsupported(Cow::Borrowed("case-table")));
-        let encodes = |data: &str, tables| matches!(start(data, None, tables), Ok(Step::NeedsHost(HostRequest::PluginTokenizer { .. })));
-        assert!(encodes("caf\u{e9}", CaseTables::Native) && encodes("caf\u{e9}", CaseTables::Unicode16) && encodes("cafe", CaseTables::Foreign));
-        assert!(declined("caf\u{e9}", CaseTables::Foreign));
-        assert!(encodes("\u{a7d3}", CaseTables::Native) && declined("\u{a7d3}", CaseTables::Unicode16));
-        assert!(matches!(start("caf\u{e9}", Some("{}"), CaseTables::Foreign), Ok(Step::Done(BanResult { store: None, .. }))));
+        let data = Text::from_str("\u{a7d3}i", &budget).unwrap();
+        let mut ban = StrongBan::new(Encoder::new(TokenizerId::Plugin));
+        let mut step = ban.start(&data, json::parse("{}", &budget).unwrap(), None, &budget);
+        let mut texts = Vec::new();
+        while let Ok(Step::NeedsHost(HostRequest::PluginTokenizer { text })) = &step {
+            texts.push(String::from_utf16_lossy(&text.units().collect::<Vec<_>>()));
+            step = ban.resume(HostReply::Tokens(vec![texts.len() as f64]), &budget);
+        }
+        assert!(matches!(step, Ok(Step::Done(BanResult { store: Some(_), .. }))), "{step:?}");
+        for alternate in ["\u{a7d2}I", "\u{a7d2}i"] {
+            assert!(texts.iter().any(|text| text.starts_with(alternate)), "{alternate:?} in {texts:?}");
+        }
     }
 }

@@ -60,9 +60,6 @@ fn invocation(v: &Value) -> Result<(Context, HashMap<Units, Units>), String> {
 fn options(req: &Value) -> parser::Options {
     parser::Options {
         displaying: req["visualize"] == true,
-        tailored_case: req["tailoredCase"] == true,
-        // The oracle page's Chromium shares Rust's case tables.
-        case_tables: parser::CaseTables::Native,
         tokenize_accurate: req["tokenizeAccurate"] == true,
     }
 }

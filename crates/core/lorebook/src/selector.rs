@@ -15,10 +15,10 @@
 //! its completed prefix even when a later capability is unsupported.
 
 use crate::decorators::{self, parse_int};
-use crate::entry::{to_number, unsupported, LoreEntry, LoreId};
-use crate::matching::{contains, parse_search_keys_with_tables, regex_literal, split_keys, CaseTables, MessageView, SearchKey};
+use crate::entry::{stored_text, LoreEntry, LoreId};
+use crate::matching::{contains, parse_search_keys, regex_literal, split_keys, MessageView, SearchKey};
 use crate::ordering::{replace_first, sort_descending};
-use crate::scan::{message_views_with_tables, slice_start, LoreMessage};
+use crate::scan::{message_views, slice_start, LoreMessage};
 use risunest_ir::budget::{Budget, OwnedVec};
 use risunest_ir::chat::Role;
 use risunest_ir::rng::Rng;
@@ -63,11 +63,11 @@ impl ChatVariables {
             None => Ok(Text::from_str("null", budget)?),
         }
     }
-    fn set(&mut self, name: &Text, value: &Text, budget: &Budget) -> Result<(), StageError> {
+    fn set(&mut self, name: &Text, value: Option<&Text>, budget: &Budget) -> Result<(), StageError> {
         budget.work(self.state.len())?;
         match self.state.iter_mut().find(|(key, _)| key == name) {
-            Some((_, slot)) => *slot = Some(value.copy(budget)?),
-            None => self.state.push((name.copy(budget)?, Some(value.copy(budget)?))),
+            Some((_, slot)) => *slot = value.map(|value| value.copy(budget)).transpose()?,
+            None => self.state.push((name.copy(budget)?, value.map(|value| value.copy(budget)).transpose()?)),
         }
         Ok(())
     }
@@ -77,18 +77,15 @@ impl ChatVariables {
 #[derive(Debug)]
 pub struct LoreInput {
     /// Character lore, chat lore, then module lorebooks.
-    pub entries: Vec<LoreEntry>,
+    pub entries: OwnedVec<LoreEntry>,
     /// The whole conversation, oldest first; `history.totalMessages` is its length.
     pub messages: Vec<LoreMessage>,
     /// `` `${DBState.db.username}` ``.
     pub username: Text,
-    /// `(chat.fmIndex ?? -1) + 1` when that is a number; `None` when `+` would concatenate.
-    pub greeting: Option<f64>,
+    /// The stored greeting index plus one.
+    pub greeting: f64,
     pub variables: ChatVariables,
     pub settings: LoreSettings,
-    /// The default locale tailors `toLocaleLowerCase` (`tr`, `az`, `lt`): a key or scanned text it would map
-    /// differently is declined with `case-locale`. The stored records do not say, so the caller sets it.
-    pub tailored_case: bool,
 }
 
 static UNDEFINED: Value = Value::Undefined;
@@ -129,96 +126,86 @@ impl LoreInput {
         Self::from_records_with_selected(root, character, conversation, entries, &modules, budget)
     }
 
-    fn character_entries(character: &Value, conversation: &Value, budget: &Budget) -> Result<Vec<LoreEntry>, StageError> {
-        let mut entries = Vec::new();
+    fn character_entries(character: &Value, conversation: &Value, budget: &Budget) -> Result<OwnedVec<LoreEntry>, StageError> {
+        let mut entries = OwnedVec::new(budget)?;
         for list in [get(character, "globalLore", budget)?, get(conversation, "localLore", budget)?] {
-            match list {
-                Value::Array(values) => for value in values.as_slice() { entries.push(LoreEntry::from_value(value, budget)?); },
-                other if nullish(other) => {}
-                _ => return Err(unsupported("lore-list")),
+            for value in list.stored_list() {
+                entries.push(LoreEntry::from_value(value, budget)?)?;
             }
         }
         Ok(entries)
     }
 
-    fn from_records_with_selected(root: &Value, character: &Value, conversation: &Value, mut entries: Vec<LoreEntry>, modules: &[&Value], budget: &Budget) -> Result<Self, StageError> {
+    fn from_records_with_selected(root: &Value, character: &Value, conversation: &Value, mut entries: OwnedVec<LoreEntry>, modules: &[&Value], budget: &Budget) -> Result<Self, StageError> {
         for value in module_lorebooks(modules, budget)? {
-            entries.push(LoreEntry::from_value(value, budget)?);
+            entries.push(LoreEntry::from_value(value, budget)?)?;
         }
 
         let lore_settings = get(character, "loreSettings", budget)?;
-        let full_word = lore_setting(lore_settings, root, "fullWordMatching", None, budget)?;
-        let recursive = lore_setting(lore_settings, root, "recursiveScanning", None, budget)?;
+        let full_word = get(lore_settings, "fullWordMatching", budget)?;
+        let recursive = get(lore_settings, "recursiveScanning", budget)?;
         let settings = LoreSettings {
-            scan_depth: to_number(lore_setting(lore_settings, root, "scanDepth", Some("loreBookDepth"), budget)?, "scanDepth", budget)?,
-            token_budget: to_number(lore_setting(lore_settings, root, "tokenBudget", Some("loreBookToken"), budget)?, "tokenBudget", budget)?,
+            scan_depth: numeric_setting(lore_settings, root, "scanDepth", "loreBookDepth", 5.0, budget)?,
+            token_budget: numeric_setting(lore_settings, root, "tokenBudget", "loreBookToken", 800.0, budget)?,
             full_word_matching: full_word.truthy(),
             recursive_scanning: nullish(recursive) || recursive.truthy(),
         };
 
         let character_name = get(character, "name", budget)?;
-        let characters = get(root, "characters", budget)?.array().unwrap_or(&[]);
+        let characters = get(root, "characters", budget)?.stored_list();
         let mut messages = Vec::new();
-        match get(conversation, "message", budget)? {
-            Value::Array(values) => for message in values.as_slice() {
-                budget.work(1)?;
-                let role = get(message, "role", budget)?;
-                let data = match get(message, "data", budget)? { Value::Text(text) => Some(text.copy(budget)?), _ => None };
-                // `msg.name ?? (msg.saying ? findCharacterbyId(msg.saying)?.name : null) ?? char.name`.
-                let name = get(message, "name", budget)?;
-                let saying = get(message, "saying", budget)?;
-                let name = if !nullish(name) {
-                    name.to_text(budget)?
-                } else if saying.truthy() {
-                    match characters.iter().find(|other| get(other, "chaId", budget).is_ok_and(|id| strict_equals(id, saying))) {
-                        Some(other) if !nullish(get(other, "name", budget)?) => get(other, "name", budget)?.to_text(budget)?,
-                        Some(_) => character_name.to_text(budget)?,
-                        None => Text::from_str("Unknown Character", budget)?,
+        for message in get(conversation, "message", budget)?.stored_list() {
+            budget.work(1)?;
+            let role = get(message, "role", budget)?;
+            let data = stored_text(get(message, "data", budget)?, budget)?;
+            // msg.name ?? (msg.saying ? findCharacterbyId(msg.saying)?.name : null) ?? char.name
+            let name = get(message, "name", budget)?;
+            let saying = get(message, "saying", budget)?;
+            let name = if !nullish(name) {
+                stored_text(name, budget)?
+            } else if saying.truthy() {
+                let mut found = None;
+                for other in characters {
+                    if strict_equals(get(other, "chaId", budget)?, saying) {
+                        found = Some(get(other, "name", budget)?);
+                        break;
                     }
-                } else {
-                    character_name.to_text(budget)?
-                };
-                messages.push(LoreMessage { user: matches!(role, Value::Text(role) if role.equals_ascii(b"user")), data, name });
-            },
-            other if nullish(other) => {}
-            _ => return Err(unsupported("messages")),
+                }
+                match found {
+                    Some(name) if !nullish(name) => stored_text(name, budget)?,
+                    Some(_) => stored_text(character_name, budget)?,
+                    None => Text::from_str("Unknown Character", budget)?,
+                }
+            } else {
+                stored_text(character_name, budget)?
+            };
+            messages.push(LoreMessage { user: matches!(role, Value::Text(role) if role.equals_ascii(b"user")), data, name });
         }
 
-        let greeting = match get(conversation, "fmIndex", budget)? {
-            Value::Undefined | Value::Null => Some(0.0),
-            Value::Number(index) => Some(index + 1.0),
-            Value::Bool(value) => Some(if *value { 2.0 } else { 1.0 }),
-            _ => None,
-        };
-
+        let greeting = get(conversation, "fmIndex", budget)?.stored_number(budget)?.unwrap_or(-1.0) + 1.0;
         let mut variables = ChatVariables::default();
-        if let Some(state) = get(conversation, "scriptstate", budget)?.object() {
-            for (key, value) in state {
-                budget.work(1)?;
-                let units: Vec<u16> = key.units().collect();
-                if units.first() != Some(&(b'$' as u16)) { continue; }
-                let value = if nullish(value) { None } else { Some(value.to_text(budget)?) };
-                variables.state.push((Text::from_units(&units[1..], budget)?, value));
-            }
+        for (key, value) in get(conversation, "scriptstate", budget)?.stored_fields() {
+            budget.work(1)?;
+            let units: Vec<u16> = key.units().collect();
+            if units.first() != Some(&(b'$' as u16)) { continue; }
+            variables.state.push((Text::from_units(&units[1..], budget)?, value.stored_text(budget)?));
         }
         for template in [get(character, "defaultVariables", budget)?, get(root, "templateDefaultVariables", budget)?] {
             parse_key_value(template, &mut variables.defaults, budget)?;
         }
 
         Ok(Self {
-            entries, messages, username: get(root, "username", budget)?.to_text(budget)?, greeting, variables, settings,
-            tailored_case: false,
+            entries, messages, username: stored_text(get(root, "username", budget)?, budget)?, greeting, variables, settings,
         })
     }
 }
 
-/// `char.loreSettings?.<name> ?? root.<fallback>`.
-fn lore_setting<'a>(settings: &'a Value, root: &'a Value, name: &str, fallback: Option<&str>, budget: &Budget) -> Result<&'a Value, StageError> {
-    let value = if nullish(settings) { &UNDEFINED } else { get(settings, name, budget)? };
-    match fallback {
-        Some(fallback) if nullish(value) => get(root, fallback, budget),
-        _ => Ok(value),
+/// A character override falls back to the root setting and then the database load default.
+fn numeric_setting(settings: &Value, root: &Value, name: &str, root_name: &str, default: f64, budget: &Budget) -> Result<f64, StageError> {
+    if let Some(value) = get(settings, name, budget)?.stored_number(budget)? {
+        return Ok(value);
     }
+    Ok(get(root, root_name, budget)?.stored_number(budget)?.unwrap_or(default))
 }
 
 /// `parseKeyValue(template)` (`src/ts/util.ts:939`): `key=value` lines whose key and value are both nonempty; only
@@ -297,7 +284,6 @@ pub struct LoreSelection<P, C, E, R> {
     rng: R,
     phase: Phase,
     policy: LorePolicy,
-    case_tables: CaseTables,
     current_site: LoreFailureSite,
     failure_site: Option<LoreFailureSite>,
     pending: Option<(Pending, Text)>,
@@ -332,9 +318,9 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     }
 
     pub fn with_policy(input: LoreInput, processor: P, counter: C, patterns: E, rng: R, policy: LorePolicy) -> Self {
-        let count = input.entries.len();
+        let count = input.entries.as_slice().len();
         Self {
-            input, processor, counter, patterns, rng, phase: Phase::Ready, policy, case_tables: CaseTables::Native,
+            input, processor, counter, patterns, rng, phase: Phase::Ready, policy,
             current_site: LoreFailureSite { entry: None, phase: LorePhase::Evaluate }, failure_site: None, pending: None,
             started: false, index: 0, again: false,
             activated: vec![false; count], actives: Vec::new(), recursive_views: Vec::new(), base_views: Vec::new(),
@@ -342,9 +328,6 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             match_log: Vec::new(), effects: Vec::new(), planned: Vec::new(), counted: 0, failure: None, committed: false,
         }
     }
-
-    /// Sets the captured case tables before selection begins; existing callers use Rust's native tables.
-    pub fn with_case_tables(mut self, tables: CaseTables) -> Self { self.case_tables = tables; self }
 
     /// The first terminal error site, retained after draining; suspended work has no terminal site.
     pub fn failure_site(&self) -> Option<LoreFailureSite> { self.failure_site }
@@ -370,9 +353,9 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     /// Every pass up to the token counts, which nothing here reads.
     fn plan(&mut self, budget: &Budget) -> Result<(), StageError> {
         loop {
-            self.at(LorePhase::Evaluate, (self.index < self.input.entries.len()).then_some(self.index));
+            self.at(LorePhase::Evaluate, (self.index < self.input.entries.as_slice().len()).then_some(self.index));
             budget.work(1)?;
-            if self.index >= self.input.entries.len() {
+            if self.index >= self.input.entries.as_slice().len() {
                 if !self.again { return Ok(()); }
                 self.again = false;
                 self.index = 0;
@@ -441,17 +424,17 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     /// A write made by the CBS evaluation, kept for later `getChatVar` reads.
     fn observe(variables: &mut ChatVariables, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         if let Effect::ChatVariable { name, value } = effect {
-            let value = value.to_text(budget)?;
-            variables.set(name, &value, budget)?;
+            let value = value.stored_text(budget)?;
+            variables.set(name, value.as_ref(), budget)?;
         }
         Ok(())
     }
 
     fn variable_effect(&mut self, prefix: &str, index: usize, budget: &Budget) -> Result<Effect, StageError> {
         let mut name = Text::from_str(prefix, budget)?;
-        name.append(&self.input.entries[index].variable_suffix(budget)?)?;
+        name.append(&self.input.entries.as_slice()[index].variable_suffix(budget)?)?;
         let value = Text::from_str("true", budget)?;
-        self.input.variables.set(&name, &value, budget)?;
+        self.input.variables.set(&name, Some(&value), budget)?;
         Ok(Effect::ChatVariable { name, value: Value::Text(value) })
     }
 
@@ -474,7 +457,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             let mut source = Text::from_str("lorebook ", budget)?;
             source.append(&active.source)?;
             let content = Text::from_units(active.prompt.as_slice(), budget)?;
-            Some(MessageView::with_case_tables(source, content.copy(budget)?, content, self.input.tailored_case, self.case_tables, budget)?)
+            Some(MessageView::new(source, content.copy(budget)?, content, budget)?)
         } else { None };
         if keep { self.at(LorePhase::Keep, Some(index)); planned.after.push(self.write_variable("__internal_ka_", index, budget)?); }
         if dont { self.at(LorePhase::Dont, Some(index)); planned.after.push(self.write_variable("__internal_da_", index, budget)?); }
@@ -491,9 +474,9 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
 
     fn run_owned(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError> {
         loop {
-            self.at(LorePhase::Evaluate, (self.index < self.input.entries.len()).then_some(self.index));
+            self.at(LorePhase::Evaluate, (self.index < self.input.entries.as_slice().len()).then_some(self.index));
             budget.work(1)?;
-            if self.index >= self.input.entries.len() {
+            if self.index >= self.input.entries.as_slice().len() {
                 if !self.again {
                     self.at(LorePhase::Finish, None);
                     return self.finish(budget).map(Step::Done);
@@ -537,7 +520,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             let mut source = Text::from_str("lorebook ", budget)?;
             source.append(&active.source)?;
             let content = Text::from_units(active.prompt.as_slice(), budget)?;
-            Some(MessageView::with_case_tables(source, content.copy(budget)?, content, self.input.tailored_case, self.case_tables, budget)?)
+            Some(MessageView::new(source, content.copy(budget)?, content, budget)?)
         } else { None };
         self.actives.push(active);
         self.activated[index] = true;
@@ -549,22 +532,20 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     /// One iteration of the entry loop up to the token count: `None` when the entry stays inactive.
     fn evaluate(&mut self, i: usize, budget: &Budget) -> Result<Option<Pending>, StageError> {
         if self.activated[i] { return Ok(None); }
-        {
-            let entry = &self.input.entries[i];
-            if !entry.always_active && !entry.has_key() { return Ok(None); }
-        }
+        let entries = self.input.entries.as_mut_slice();
+        if !entries[i].always_active && !entries[i].has_key() { return Ok(None); }
         let mut activated = true;
-        if self.input.entries[i].is_child() {
+        if entries[i].is_child() {
             activated = false;
-            let parent = (0..i).find(|j| self.input.entries[*j].id.strict_equals(&self.input.entries[i].id));
+            let parent = (0..i).find(|j| entries[*j].id.strict_equals(&entries[i].id));
             // Each entry looked at compares its id, a string one unit by unit.
-            let id_units = match &self.input.entries[i].id { LoreId::Text(id) => id.len_units(), _ => 0 };
+            let id_units = match &entries[i].id { LoreId::Text(id) => id.len_units(), _ => 0 };
             budget.work(parent.map_or(i, |j| j + 1).saturating_mul(id_units.saturating_add(1)))?;
             if let Some(j) = parent {
                 if !self.activated[j] {
-                    let comment = self.input.entries[j].comment.copy(budget)?;
-                    let content = self.input.entries[j].content.as_ref().map(|content| content.copy(budget)).transpose()?;
-                    let entry = &mut self.input.entries[i];
+                    let comment = entries[j].comment.copy(budget)?;
+                    let content = entries[j].content.copy(budget)?;
+                    let entry = &mut entries[i];
                     entry.comment = comment;
                     entry.content = content;
                     entry.always_active = true;
@@ -581,7 +562,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         let mut inject: Option<Inject> = None;
         let mut depth = 0.0;
         let mut scan_depth = settings.scan_depth;
-        let order = self.input.entries[i].insertorder.ok_or_else(|| unsupported("lore-insertorder"))?;
+        let order = entries[i].insertorder;
         let mut priority = order;
         let mut force = Force::None;
         let mut role = Role::System;
@@ -590,13 +571,11 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         let mut dont_search_recursive = false;
         let mut item_recursive: Option<bool> = None;
 
-        let entry = &self.input.entries[i];
+        let entry = &entries[i];
         let variables = &self.input.variables;
         let greeting = self.input.greeting;
-        let tailored = self.input.tailored_case;
-        let tables = self.case_tables;
         let rng = &mut self.rng;
-        let content = decorators::parse(entry.content()?, budget, |name, args| {
+        let content = decorators::parse(&entry.content, budget, |name, args| {
             let first = args.first();
             let arg_is = |values: &[&str]| first.and_then(Text::as_unicode).is_some_and(|arg| values.contains(&arg));
             let joined = || -> Vec<u16> {
@@ -648,7 +627,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
                 "is_greeting" => {
                     let int = parse_int(first);
                     if int.is_nan() { return Ok(false); }
-                    if greeting != Some(int) { activated = false; }
+                    if greeting != int { activated = false; }
                     true
                 }
                 "position" => {
@@ -679,7 +658,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
                 "additional_keys" | "exclude_keys" | "exclude_keys_all" => {
                     let keys: Vec<Vec<u16>> = args.iter().map(|arg| arg.units().collect()).collect();
                     queries.push(Query {
-                        keys: parse_search_keys_with_tables(&keys, tailored, tables, budget)?,
+                        keys: parse_search_keys(&keys, budget)?,
                         negative: name != "additional_keys",
                         all: name == "exclude_keys_all",
                     });
@@ -703,14 +682,14 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             })
         })?;
 
-        let always_active = self.input.entries[i].always_active;
+        let always_active = self.input.entries.as_slice()[i].always_active;
         if activated && force == Force::None && !always_active {
             queries.push(Query { keys: self.search_keys(i, false, budget)?, negative: false, all: false });
-            let entry = &self.input.entries[i];
+            let entry = &self.input.entries.as_slice()[i];
             if entry.has_secondkey() && entry.selective {
                 queries.push(Query { keys: self.search_keys(i, true, budget)?, negative: false, all: false });
             }
-            let regex = self.input.entries[i].use_regex;
+            let regex = self.input.entries.as_slice()[i].use_regex;
             for query in &queries {
                 let result = self.search(&query.keys, scan_depth, regex, full_word, query.all, dont_search_recursive, budget)?;
                 if result == query.negative { activated = false; break; }
@@ -723,11 +702,12 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         }
         if !activated { return Ok(None); }
 
-        let entry = &self.input.entries[i];
+        let entry = &self.input.entries.as_slice()[i];
         // `comment || `lorebook ${i}``.
-        let source = match entry.comment.truthy_text("lore-comment")? {
-            Some(comment) => comment.copy(budget)?,
-            None => Text::from_str(&format!("lorebook {i}"), budget)?,
+        let source = if entry.comment.len_units() == 0 {
+            Text::from_str(&format!("lorebook {i}"), budget)?
+        } else {
+            entry.comment.copy(budget)?
         };
         let mut prompt = OwnedVec::new(budget)?;
         prompt.extend(&content.units().collect::<Vec<_>>())?;
@@ -742,11 +722,9 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     fn search_keys(&mut self, i: usize, secondary: bool, budget: &Budget) -> Result<Vec<SearchKey>, StageError> {
         let cache = if secondary { &mut self.secondary_keys } else { &mut self.primary_keys };
         if cache[i].is_none() {
-            let entry = &self.input.entries[i];
-            let (key, field) = if secondary { (&entry.secondkey, "lore-secondkey") } else { (&entry.key, "lore-key") };
-            // Only a truthy key is searched; `key.split` throws on a non-string.
-            let key = key.truthy_text(field)?.ok_or_else(|| invalid(field))?;
-            cache[i] = Some(parse_search_keys_with_tables(&split_keys(key, budget)?, self.input.tailored_case, self.case_tables, budget)?);
+            let entry = &self.input.entries.as_slice()[i];
+            let key = if secondary { &entry.secondkey } else { &entry.key };
+            cache[i] = Some(parse_search_keys(&split_keys(key, budget)?, budget)?);
         }
         let keys = cache[i].as_ref().expect("cached keys");
         let mut copy = Vec::with_capacity(keys.len());
@@ -785,7 +763,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         let base = match self.base_views.iter().position(|(cached, _)| *cached == start) {
             Some(index) => index,
             None => {
-                let views = message_views_with_tables(&self.input.messages, start, &self.input.username, self.input.tailored_case, self.case_tables, budget)?;
+                let views = message_views(&self.input.messages, start, &self.input.username, budget)?;
                 self.base_views.push((start, views));
                 self.base_views.len() - 1
             }

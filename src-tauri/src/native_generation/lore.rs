@@ -1,9 +1,7 @@
-use super::cbs::HostCapture;
 use super::rng::SharedRng;
 use super::scripts::SharedText;
-use risunest_ir::stage::{Effect, HostReply, LoreOutput, LoreSelector, Pattern, PatternEngine, StageError, Step, TokenCounter};
+use risunest_ir::stage::{Effect, HostReply, LoreOutput, LoreSelector, StageError, Step, TokenCounter};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
-use risunest_lorebook::matching::CaseTables;
 use risunest_lorebook::selector::{LoreFailureSite, LoreInput, LorePolicy, LoreSelection};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::{modules::{module_lorebooks, SelectedModules, strict_equals}, preset::Preset, root::{copy, Root}, settings::Settings};
@@ -11,11 +9,11 @@ use risunest_regex::engine::JsPatternEngine;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub(super) struct CapturedLore { input: Option<LoreInput>, tables: CaseTables, foreign_regex: bool }
+pub(super) struct CapturedLore { input: Option<LoreInput> }
 
 impl CapturedLore { pub(super) fn bearing(&self) -> bool { self.input.is_some() } }
 
-pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, host: Option<&HostCapture>, budget: &Budget) -> Result<CapturedLore, StageError> {
+pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<CapturedLore, StageError> {
     let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
     let mut root = copy(&input.root, budget)?;
     for name in ["templateDefaultVariables"] {
@@ -25,11 +23,7 @@ pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, host: Opti
     let selected = modules.records().iter().collect::<Vec<_>>();
     let mut bearing = !module_lorebooks(&selected, budget)?.is_empty();
     for list in [input.character.get(b"globalLore", budget)?, input.conversation.get(b"localLore", budget)?] {
-        match list {
-            None | Some(Value::Undefined | Value::Null) => {},
-            Some(Value::Array(entries)) => bearing |= !entries.as_slice().is_empty(),
-            _ => return Err(StageError::Unsupported(Cow::Borrowed("lore-list"))),
-        }
+        bearing |= list.is_some_and(|value| !value.stored_list().is_empty());
     }
     let input = if bearing {
         // The stored root has no character library; the selected card is the captured speaker lookup.
@@ -45,12 +39,9 @@ pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, host: Opti
         let mut characters = OwnedVec::new(budget)?;
         characters.push(copy(&input.character, budget)?)?;
         root.define(Text::from_str("characters", budget)?, Value::Array(characters), budget)?;
-        let mut lore = LoreInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?;
-        lore.tailored_case = host.is_none_or(HostCapture::tailored_case);
-        Some(lore)
+        Some(LoreInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?)
     } else { None };
-    Ok(CapturedLore { input, tables: host.map_or(CaseTables::Foreign, HostCapture::lore_case_tables),
-        foreign_regex: host.is_none_or(HostCapture::foreign_regex_unicode) })
+    Ok(CapturedLore { input })
 }
 
 #[derive(Clone, Default)]
@@ -59,19 +50,7 @@ impl LoreFailureTrace {
     pub(super) fn site(&self) -> Option<LoreFailureSite> { *self.0.lock().unwrap_or_else(PoisonError::into_inner) }
 }
 
-struct Patterns { engine: JsPatternEngine, foreign: bool }
-impl PatternEngine for Patterns {
-    fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
-        budget.work(source.len_units().saturating_add(flags.len_units()))?;
-        if self.foreign && risunest_regex::unicode::depends_on_version(&source.units().collect::<Vec<_>>(),
-            &String::from_utf16_lossy(&flags.units().collect::<Vec<_>>())) {
-            return Err(StageError::Unsupported(Cow::Borrowed("regex-unicode")));
-        }
-        self.engine.compile(source, flags, budget)
-    }
-}
-
-struct Selection<C> { selector: Option<LoreSelection<SharedText, C, Patterns, SharedRng>>, failure: LoreFailureTrace }
+struct Selection<C> { selector: Option<LoreSelection<SharedText, C, JsPatternEngine, SharedRng>>, failure: LoreFailureTrace }
 impl<C: TokenCounter> Selection<C> {
     fn result(&self, result: Result<Step<LoreOutput>, StageError>) -> Result<Step<LoreOutput>, StageError> {
         if result.is_err() {
@@ -105,7 +84,6 @@ impl<C: TokenCounter> LoreSelector for Selection<C> {
 pub(super) fn stage<C: TokenCounter + Send + 'static>(capture: CapturedLore, text: SharedText, counter: C, rng: SharedRng,
     failure: LoreFailureTrace) -> Box<dyn LoreSelector + Send> {
     let selector = capture.input.map(|input| LoreSelection::with_policy(input, text, counter,
-        Patterns { engine: JsPatternEngine::default(), foreign: capture.foreign_regex }, rng, LorePolicy::Owned)
-        .with_case_tables(capture.tables));
+        JsPatternEngine::default(), rng, LorePolicy::Owned));
     Box::new(Selection { selector, failure })
 }

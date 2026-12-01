@@ -71,7 +71,6 @@ pub(super) fn upper(s: &[u16]) -> Units {
     map_case(s, true)
 }
 
-pub(super) use risunest_ir::text::unicode16_case_differs as case_differs;
 // Code-point boundaries of the string iterator: a surrogate pair is one step, a lone surrogate another.
 pub(super) fn code_points(s: &[u16]) -> Vec<&[u16]> {
     let mut out = Vec::with_capacity(s.len());

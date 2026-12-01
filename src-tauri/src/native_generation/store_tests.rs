@@ -2014,21 +2014,21 @@ fn receipt_count(store: &PersistentStore) -> i64 {
 }
 
 // A reservation keeps its admission's draws and the WebView's host capture until the preparation settles; a record
-// without them prepares with fresh draws and no capture. A capture journaled while the probe reported `from17`
-// (Unicode 17 or newer) still reads, and its case mapping beyond ASCII declines.
+// without them prepares with fresh draws and no capture.
 #[test]
 fn a_reservation_keeps_its_draws_until_preparation_and_a_record_without_them_prepares() {
-    use crate::native_generation::cbs::{CaseUnicode, HostCapture};
+    use crate::native_generation::cbs::HostCapture;
     let now = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();
     for kept in [true, false] {
         let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({})));
-        intent.host = Some(HostCapture::new(false, CaseUnicode::Unicode16, vec![(now - 86_400_000, 0)], now + 86_400_000));
+        intent.host = Some(HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         let key = ticket.sequence.0.to_string();
         let mut body: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
         let preparation = body["journal"]["records"][&key]["preparation"].as_object_mut().unwrap();
         assert!(preparation["entropy"]["draws"].is_array(), "{preparation:?}");
-        assert_eq!(preparation["host"]["caseUnicode"], "unicode16", "{preparation:?}");
+        assert_eq!(preparation["host"]["timeZone"]["transitions"], json!([[now - 86_400_000, 0]]), "{preparation:?}");
+        assert_eq!(preparation["host"]["regexExcluded"], false);
         if !kept {
             preparation.remove("entropy");
             preparation.remove("host");
@@ -2039,21 +2039,6 @@ fn a_reservation_keeps_its_draws_until_preparation_and_a_record_without_them_pre
         assert_eq!(settled["journal"]["records"][&key]["preparation"]["ready"], true);
         assert!(settled["journal"]["records"][&key]["preparation"].get("entropy").is_none(), "{settled}");
         assert!(settled["journal"]["records"][&key]["preparation"].get("host").is_none(), "{settled}");
-    }
-    // The CBS stage and the example messages each read the journaled tables; Unicode 16 maps both like Rust.
-    for (patch, refusal) in [
-        (json!({"preset":{"mainPrompt":"{{upper::\u{e9}}}"}}), "cbs.case-table"),
-        (json!({"character":{"exampleMessage":"<START>\n\u{c9}mile: hi"}}), "example-case-table"),
-    ] {
-        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
-        intent.host = Some(HostCapture::new(false, CaseUnicode::Unicode16, vec![(now - 86_400_000, 0)], now + 86_400_000));
-        let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
-        let key = ticket.sequence.0.to_string();
-        let mut body: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
-        body["journal"]["records"][&key]["preparation"]["host"]["caseUnicode"] = json!("from17");
-        write_body(&store, &serde_json::to_string(&body).unwrap());
-        let PreparedGeneration::Failed { error, .. } = service::prepare_reserved_ollama(&mut store, &ticket).unwrap() else { panic!("{refusal}") };
-        assert_eq!(error, PreparationError::Unsupported(refusal.into()));
     }
 }
 
@@ -2727,7 +2712,7 @@ fn protected_target_rejects_an_effect_attempt_outside_its_phase() {
 }
 
 // Ready with a lifecycle, before the memory effect.
-fn marked_ready(store: &mut PersistentStore, intent: &OllamaIntent) -> (Owner, String, Option<String>) {
+fn marked_ready(store: &mut PersistentStore, intent: &OllamaIntent) -> (Owner, String, Option<Option<Value>>) {
     let owner = effects_owner(store, intent);
     store.generation_ensure_history_ids(&owner).unwrap();
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
@@ -2742,38 +2727,46 @@ fn marked_ready(store: &mut PersistentStore, intent: &OllamaIntent) -> (Owner, S
 fn memory_effect_commits_after_ready_before_the_claim_and_only_once() {
     let (_directory, mut store, intent) = effects_fixture(json!({}));
     let (owner, lifecycle, memory) = marked_ready(&mut store, &intent);
-    let memory = memory.expect("prepared memory marker");
+    let memory = memory.expect("prepared memory effect").expect("prepared memory marker");
     assert_error(store.generation_claim_dispatch(&owner, &lifecycle), "effects-pending");
     let (revision, fence) = (store.revision().unwrap(), store.generation_record(&owner.ticket).unwrap().fence);
-    assert_error(store.generation_send_memory(&owner, &uuid::Uuid::new_v4().to_string(), Some(&memory)), "stale-lifecycle");
-    let status = store.generation_send_memory(&owner, &lifecycle, Some(&memory)).unwrap();
+    assert_error(store.generation_send_memory(&owner, &uuid::Uuid::new_v4().to_string(), Some(Some(&memory))), "stale-lifecycle");
+    let status = store.generation_send_memory(&owner, &lifecycle, Some(Some(&memory))).unwrap();
     assert_eq!((store.revision().unwrap(), status.committed_revision), (revision + 1, Some(revision + 1)));
     assert_eq!(effects_conversation(&store)["lastMemory"], json!(memory));
     assert_eq!(store.generation_record(&owner.ticket).unwrap().fence, fence);
     // Settled, it never writes again.
-    assert_eq!(store.generation_send_memory(&owner, &lifecycle, Some("Another marker.")).unwrap(), status);
+    assert_eq!(store.generation_send_memory(&owner, &lifecycle, Some(Some(&json!("Another marker.")))).unwrap(), status);
     assert_eq!(store.revision().unwrap(), revision + 1);
     assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
-    assert_error(store.generation_send_memory(&owner, &lifecycle, Some(&memory)), "dispatch-claimed");
+    assert_error(store.generation_send_memory(&owner, &lifecycle, Some(Some(&memory))), "dispatch-claimed");
     store.generation_settle_lost(&owner).unwrap();
-    // A stored marker that already matches settles without a write; an absent marker removes the stored one.
-    for next in [Some(memory.as_str()), None] {
+    // Absence preserves, an unchanged write is a no-op, JSON null remains a value, and undefined deletes.
+    for (next, expected, changes) in [
+        (None, Some(&memory), false),
+        (Some(Some(&memory)), Some(&memory), false),
+        (Some(Some(&Value::Null)), Some(&Value::Null), true),
+        (Some(None), None, true),
+    ] {
         let mut intent = intent.clone();
         intent.target.expected_revision = store.revision().unwrap();
         let (owner, lifecycle, _) = marked_ready(&mut store, &intent);
         let revision = store.revision().unwrap();
         store.generation_send_memory(&owner, &lifecycle, next).unwrap();
-        assert_eq!(store.revision().unwrap(), revision + i64::from(next.is_none()));
-        assert_eq!(effects_conversation(&store).get("lastMemory").and_then(Value::as_str), next);
+        assert_eq!(store.revision().unwrap(), revision + i64::from(changes));
+        let reopened = store.open_native_job_store().unwrap();
+        assert_eq!(effects_conversation(&reopened).get("lastMemory"), expected);
         assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
         store.generation_settle_lost(&owner).unwrap();
     }
     // Current Variables writes settle Memory atomically, including no-op writes and recovered acknowledgements.
     for mode in ["written", "matching", "lost-ack"] {
-        let patch = if mode == "matching" { json!({"conversation":{"lastMemory":"prepared marker"}}) } else { json!({}) };
+        let saved = if mode == "written" { Value::Null } else { json!(71) };
+        let patch = if mode == "matching" { json!({"conversation":{"lastMemory":71}}) } else { json!({}) };
         let (_directory, mut store, intent) = effects_fixture(patch);
         let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| vec![risunest_ir::stage::Effect::ChatField {
-            field: risunest_ir::Text::from_str("lastMemory", budget).unwrap(), value: text_value("prepared marker", budget),
+            field: risunest_ir::Text::from_str("lastMemory", budget).unwrap(),
+            value: crate::native_generation::prepare::record_value(&saved, budget).unwrap(),
         }]);
         let lifecycle = uuid::Uuid::new_v4().to_string();
         store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
@@ -2784,18 +2777,68 @@ fn memory_effect_commits_after_ready_before_the_claim_and_only_once() {
             store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_variable_ack").unwrap();
         } else { store.generation_send_variables(&owner, &lifecycle, &plan).unwrap(); }
         assert_eq!(store.revision().unwrap(), revision + i64::from(mode != "matching"));
-        assert_eq!(effects_conversation(&store)["lastMemory"], "prepared marker");
+        assert_eq!(effects_conversation(&store.open_native_job_store().unwrap()).get("lastMemory"), Some(&saved));
         // The durable proof survives a fresh store reader and does not replay over this later edit.
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![UnitMutation::Set {
             key: UnitKey::new(&["conversation", "character", "conversation", "lastMemory"]).unwrap(), value: json!("later marker"),
         }]), ..Default::default() }).unwrap();
         let revision = store.revision().unwrap();
         let mut resumed = store.open_native_job_store().unwrap();
-        resumed.generation_send_memory(&owner, &lifecycle, Some("prepared marker")).unwrap();
+        resumed.generation_send_memory(&owner, &lifecycle, Some(Some(&saved))).unwrap();
         assert_eq!(resumed.revision().unwrap(), revision);
         assert_eq!(effects_conversation(&resumed)["lastMemory"], "later marker");
         assert!(matches!(resumed.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
     }
+}
+
+#[test]
+fn normal_send_persists_raw_history_identity_and_writes_into_malformed_containers() {
+    use crate::native_generation::prepare::prepare_ollama_owned;
+    let case = json!({
+        "root":{"statics":[],"personas":[{"id":"persona-a","name":true,"personaPrompt":""}]},
+        "character":{"name":7},
+        "conversation":{"scriptstate":[],"lastMemory":"older"},
+        "preset":{"maxContext":"4200.25","maxResponse":64.5,"promptSettings":{"trimStartNewChat":true},
+            "promptTemplate":[{"type":"plain","type2":"main","role":"system","text":"{{setvar::tone::calm}}Stay in character."},
+                {"type":"chat","rangeStart":"0","rangeEnd":"end"}]},
+        "messages":[{"role":"char","disabled":"allBefore","chatId":"reset","data":"Earlier."},
+            {"role":7,"chatId":9,"data":42},{"role":"user","chatId":"question","data":"Continue."}]
+    });
+    let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
+    let original = effects_conversation(&store);
+    let (owner, lifecycle) = preparing_owner(&mut store, &intent);
+    assert_eq!(effects_conversation(&store), original);
+    store.generation_ensure_history_ids(&owner).unwrap();
+    assert_eq!(statics(&store), json!({"messages":1,"imports":0}));
+
+    let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    let attempt = prepare_ollama_owned(&snapshot);
+    let prepared = attempt.result.unwrap().turn();
+    assert_eq!((prepared.character_name.as_str(), prepared.user_name.as_str()), ("7", "true"));
+    assert_eq!(prepared.max_context.as_f64(), Some(4200.25));
+    assert_eq!(prepared.output_tokens.as_f64(), Some(64.5));
+    assert_eq!(prepared.last_memory, Some(Some(json!(9))));
+    let body: Value = serde_json::from_slice(&service::wire_body(&snapshot, &prepared)).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    assert!(messages.contains(&json!({"role":"assistant","content":"42"})));
+    assert!(messages.contains(&json!({"role":"user","content":"Continue."})));
+
+    lose_variable_ack(&store, &owner.ticket);
+    let revision = store.revision().unwrap();
+    assert!(store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Ready, &attempt.variables).is_err());
+    store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_variable_ack").unwrap();
+    let mut reopened = store.open_native_job_store().unwrap();
+    let saved = effects_conversation(&reopened);
+    assert_eq!(saved.get("lastMemory"), Some(&json!(9)));
+    assert_eq!(saved["scriptstate"], json!({"$tone":"calm"}));
+    assert_eq!(saved["message"], original["message"]);
+    assert_eq!(reopened.revision().unwrap(), revision + 1);
+    reopened.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Ready, &attempt.variables).unwrap();
+    reopened.generation_promote_preparing(&owner, &lifecycle).unwrap();
+    reopened.generation_send_memory(&owner, &lifecycle, prepared.last_memory.as_ref().map(Option::as_ref)).unwrap();
+    assert!(matches!(reopened.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
+    assert_eq!(reopened.revision().unwrap(), revision + 1);
+    assert_eq!(effects_conversation(&reopened), saved);
 }
 
 #[test]
@@ -2810,7 +2853,7 @@ fn normalization_projection_maps_after_the_memory_effect_at_checkpoint_zero() {
     store.generation_send_variables(&owner, &lifecycle, &PreparedVariablePlan::default()).unwrap();
     let normalized = projection_lease(&mut store);
     let before = mapped(projected(&store, &ticket, &witness, &original, &normalized));
-    let status = store.generation_send_memory(&owner, &lifecycle, Some("Synthetic memory marker.")).unwrap();
+    let status = store.generation_send_memory(&owner, &lifecycle, Some(Some(&json!("Synthetic memory marker.")))).unwrap();
     let current = projection_lease(&mut store);
     let after = mapped(projected(&store, &ticket, &witness, &original, &current));
     assert_eq!(status.committed_revision, Some(current.revision));
@@ -2881,7 +2924,8 @@ fn send_effect_evidence_requires_complete_original_receipts_and_preserves_target
         let (_directory, mut store, intent) = effects_fixture(json!({}));
         let (owner, lifecycle, _) = marked_ready(&mut store, &intent);
         assert_eq!(store.generation_effects_evidence(&owner.ticket).unwrap(), None);
-        store.generation_send_memory(&owner, &lifecycle, memory).unwrap();
+        let marker = memory.map(|text| json!(text));
+        store.generation_send_memory(&owner, &lifecycle, marker.as_ref().map(Some)).unwrap();
         let evidence = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
         let keys = send_effect_unit_keys(&intent.target).unwrap();
         let mut expected = keys.for_effect(SendEffect::Interaction);
@@ -2889,7 +2933,7 @@ fn send_effect_evidence_requires_complete_original_receipts_and_preserves_target
         assert_eq!(evidence.affected_unit_keys, expected.into_iter().map(|key| key.as_str().to_owned()).collect::<Vec<_>>());
         assert_eq!(evidence.receipts.len(), if memory.is_some() { 2 } else { 1 });
         let revision = store.revision().unwrap();
-        store.generation_send_memory(&owner, &lifecycle, Some("Must never overwrite the settled marker.")).unwrap();
+        store.generation_send_memory(&owner, &lifecycle, Some(Some(&json!("Must never overwrite the settled marker.")))).unwrap();
         assert_eq!(store.generation_effects_evidence(&owner.ticket).unwrap(), Some(evidence.clone()));
         assert_eq!(store.revision().unwrap(), revision);
         let body = journal_body(&store).unwrap();
@@ -2929,11 +2973,15 @@ fn output_metadata_measures_completion_until_the_store_ownership_check() {
     let (_directory, mut store, intents) = owned_fixture(1);
     let (owner, _) = issued(&mut store, &intents[0]);
     let start = std::time::Instant::now() - Duration::from_millis(1234);
-    let info = OutputInfo { model: "Synthetic timing model".into(), input_tokens: 3, output_tokens: 7, max_context: 100,
+    let info = OutputInfo { model: "Synthetic timing model".into(), input_tokens: 3.into(), output_tokens: serde_json::Number::from_f64(7.5).unwrap(),
+        max_context: serde_json::Number::from_f64(100.25).unwrap(),
         stage3: 17, stage4_started: Some(start) };
     store.generation_checkpoint_with(&owner, &checkpoint(1, "Synthetic timing output."), Some(&info)).unwrap();
     let end = u64::try_from(start.elapsed().as_millis()).unwrap();
     let row = effects_conversation(&store)["message"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(row["generationInfo"]["inputTokens"], 3);
+    assert_eq!(row["generationInfo"]["outputTokens"], 7.5);
+    assert_eq!(row["generationInfo"]["maxContext"], 100.25);
     assert_eq!(row["generationInfo"]["stageTiming"]["stage3"], 17);
     let elapsed = row["generationInfo"]["stageTiming"]["stage4"].as_u64().unwrap();
     assert!((1234..=end).contains(&elapsed));
@@ -3033,7 +3081,7 @@ fn variables_merge_the_fresh_map_once_and_preserve_arbitrary_unwritten_keys() {
     assert_eq!(plan.assignments.len(), 3);
     assert_eq!(plan.original["$__internal_ka_first"], Some(Value::Null));
     assert_eq!(plan.original["$__internal_da_second"], None);
-    assert_error(store.generation_send_memory(&owner, &lifecycle, Some("not yet")), "effects-pending");
+    assert_error(store.generation_send_memory(&owner, &lifecycle, Some(Some(&json!("not yet")))), "effects-pending");
     assert_error(store.generation_claim_dispatch(&owner, &lifecycle), "effects-pending");
     assert_error(store.generation_send_variables(&owner, &uuid::Uuid::new_v4().to_string(), &plan), "stale-lifecycle");
     variable_map(&mut store, json!({"$__internal_ka_first":null,"non-variable":{"fresh":2},"$other":"new","foreign":[1,2]}));
@@ -3088,6 +3136,18 @@ fn variables_distinguish_missing_null_noop_and_stale_written_keys() {
 }
 
 #[test]
+fn replacing_malformed_scriptstate_obeys_the_snapshot_fence() {
+    let (_directory, mut store, intent) = effects_fixture(json!({"conversation":{"scriptstate":[]}}));
+    let (owner, lifecycle, plan) = variables_ready(&mut store, &intent, &["tone"]);
+    // The plan read an array. A later whole-field clear must not be replaced by the prepared write.
+    variable_map(&mut store, Value::Null);
+    let revision = store.revision().unwrap();
+    assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Stale);
+    assert_eq!(effects_conversation(&store).get("scriptstate"), Some(&Value::Null));
+    assert_eq!(store.revision().unwrap(), revision);
+}
+
+#[test]
 fn cancellation_between_variable_and_memory_segments_preserves_only_admitted_effects() {
     for after_variables in [false, true] {
         let (_directory, mut store, intent) = effects_fixture(json!({}));
@@ -3100,7 +3160,7 @@ fn cancellation_between_variable_and_memory_segments_preserves_only_admitted_eff
         store.generation_cancel(&owner.ticket).unwrap();
         let revision = store.revision().unwrap();
         store.generation_send_variables(&owner, &lifecycle, &plan).unwrap();
-        store.generation_send_memory(&owner, &lifecycle, Some("must not be written")).unwrap();
+        store.generation_send_memory(&owner, &lifecycle, Some(Some(&json!("must not be written")))).unwrap();
         assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Refused(_)));
         let after = effects_conversation(&store);
         assert_eq!(store.revision().unwrap(), revision);
@@ -3166,7 +3226,7 @@ fn lose_variable_ack(store: &PersistentStore, ticket: &Ticket) {
 
 #[test]
 fn real_lore_failure_prefix_survives_lost_ack_without_repreparation() {
-    use crate::native_generation::cbs::{CaseUnicode, HostCapture};
+    use crate::native_generation::cbs::HostCapture;
     let now = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();
     for lost_ack in [false, true] {
         let mut case = json!({
@@ -3178,7 +3238,7 @@ fn real_lore_failure_prefix_survives_lost_ack_without_repreparation() {
         case["messages"] = super::preparation_tests::cases()["effectMessages"].clone();
         case["messages"][0]["name"] = json!("Synthetic foreign speaker");
         let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
-        intent.host = Some(HostCapture::new(false, CaseUnicode::Unicode16, vec![(now - 86_400_000, 0)], now + 86_400_000));
+        intent.host = Some(HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         let before = effects_conversation(&store);
         let error = PreparationError::Tokenizer("disallowed_special_token".into());
@@ -3616,15 +3676,15 @@ fn preparing_failure_before_normalization_rolls_back_and_retries_without_effects
     let (owner, lifecycle) = preparing_owner(&mut store, &intent);
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     let nonempty = variables_from_snapshot(&snapshot, &["__internal_ka_a"]);
-    // A captured send whose current statics no longer admit fails before Interaction or ID normalization.
+    // Enabling a preset chain makes this route ineligible before Interaction or ID normalization.
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![
-        RootMutation::Set { key: "statics".into(), value: json!("invalid current statics") },
+        RootMutation::Set { key: "presetChain".into(), value: json!("another preset") },
     ]), ..Default::default() }).unwrap();
     let error = match store.generation_ensure_history_ids(&owner) {
         Err(GenerationError::Preparation(error)) => error,
         other => panic!("expected the real pre-normalization failure: {other:?}"),
     };
-    assert_eq!(error, PreparationError::Unsupported("statics".into()));
+    assert_eq!(error, PreparationError::Unsupported("presetChain".into()));
     let (before, revision, receipts, conversation) = (journal_body(&store).unwrap(), store.revision().unwrap(),
         receipt_count(&store), effects_conversation(&store));
     for outcome in [PreparingOutcome::Ready, PreparingOutcome::UserStopped, PreparingOutcome::Stopped] {

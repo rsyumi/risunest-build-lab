@@ -16,32 +16,16 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
-// `char.customscript` after the load's `??= []`, and `db.presetRegex ?? []`.
-fn list<'a>(value: &'a Value) -> Result<&'a [Value], PreparationError> {
-    match value {
-        Value::Null => Ok(&[]),
-        Value::Array(scripts) => Ok(scripts),
-        _ => Err(unsupported("regex.scripts")),
-    }
-}
-
 /// The stored scripts for one mode, preset then character, with the startup regex exclusion applied.
 fn scripts<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, mode: &str) -> Result<Vec<&'a Value>, PreparationError> {
-    let preset = list(&db["presetRegex"])?;
-    let character = list(&snapshot.history.character["customscript"])?;
-    if preset.iter().chain(character).any(|script| !script.is_object()) { return Err(unsupported("regex.scripts")); }
+    let preset = db["presetRegex"].as_array().map_or(&[][..], Vec::as_slice);
+    let character = snapshot.history.character["customscript"].as_array().map_or(&[][..], Vec::as_slice);
     let Some(host) = snapshot.host.as_ref() else {
         if preset.iter().chain(character).any(|script| script["type"] == mode) { return Err(unsupported("regex.host")); }
         return Ok(Vec::new());
     };
     let preset = if host.regex_excluded() { &[] } else { preset };
-    let scripts: Vec<&Value> = preset.iter().chain(character).filter(|script| script["type"] == mode).collect();
-    // `CustomScript::from_value` reads text `in` and `out` and an optional text `flag`.
-    if scripts.iter().any(|script| !script["in"].is_string() || !script["out"].is_string()
-        || !matches!(script.get("flag"), None | Some(Value::Null | Value::String(_)))) {
-        return Err(unsupported("regex.scripts"));
-    }
-    Ok(scripts)
+    Ok(preset.iter().chain(character).filter(|script| script["type"] == mode).collect())
 }
 
 pub(super) fn edit_process_scripts<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value) -> Result<Vec<&'a Value>, PreparationError> {
@@ -52,31 +36,17 @@ pub(super) fn edit_output_scripts<'a>(snapshot: &'a PreparationSnapshot, db: &'a
     scripts(snapshot, db, "editoutput")
 }
 
-// Module regex uses truthy concat; startup exclusion skips even reading this contribution.
+// Startup exclusion skips the selected modules' regex contributions.
 pub(super) fn with_modules(snapshot: &PreparationSnapshot, base: &[&Value], modules: &SelectedModules, mode: &str,
     budget: &Budget) -> Result<Vec<Ir>, StageError> {
     let mut scripts = base.iter().map(|script| super::prepare::ir_value(script, 2, budget)).collect::<Result<Vec<_>, _>>()?;
     if snapshot.host.as_ref().is_some_and(|host| host.regex_excluded()) { return Ok(scripts); }
-    let mut append = |script: &Ir| -> Result<(), StageError> {
-        let refusal = || StageError::Unsupported(Cow::Borrowed("regex.scripts"));
-        if !matches!(script, Ir::Object(_)) { return Err(refusal()); }
-        if !matches!(script.get(b"type", budget)?, Some(Ir::Text(value)) if value.equals_ascii(mode.as_bytes())) { return Ok(()); }
-        if snapshot.host.is_none() { return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))); }
-        if !matches!(script.get(b"in", budget)?, Some(Ir::Text(_)))
-            || !matches!(script.get(b"out", budget)?, Some(Ir::Text(_)))
-            || !matches!(script.get(b"flag", budget)?, None | Some(Ir::Undefined | Ir::Null | Ir::Text(_))) {
-            return Err(refusal());
-        }
-        scripts.push(copy(script, budget)?);
-        Ok(())
-    };
     for module in modules.records() {
-        if !module.truthy() { continue; }
-        if let Some(regex) = module.get(b"regex", budget)?.filter(|value| value.truthy()) {
-            match regex {
-                Ir::Array(entries) => for entry in entries.as_slice() { append(entry)?; },
-                entry => append(entry)?,
-            }
+        let Some(regex) = module.get(b"regex", budget)? else { continue };
+        for script in regex.stored_list() {
+            if !matches!(script.get(b"type", budget)?, Some(Ir::Text(value)) if value.equals_ascii(mode.as_bytes())) { continue; }
+            if snapshot.host.is_none() { return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))); }
+            scripts.push(copy(script, budget)?);
         }
     }
     Ok(scripts)
@@ -102,16 +72,32 @@ impl TextProcessor for SharedText {
 
 pub(super) struct RouteScripts(Runner<SharedText>);
 
+fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<Vec<(Text, Text)>>, StageError> {
+    if matches!(character.get(b"type", budget)?, Some(Ir::Text(kind)) if kind.equals_ascii(b"simple")) {
+        return Ok(None);
+    }
+    let Some(images) = character.get(b"emotionImages", budget)?.and_then(Ir::array) else { return Ok(None) };
+    let mut emotions = Vec::new();
+    for image in images {
+        if let Some([Ir::Text(name), Ir::Text(path), ..]) = image.array() {
+            emotions.push((name.copy(budget)?, path.copy(budget)?));
+        }
+    }
+    Ok(Some(emotions))
+}
+
 impl RouteScripts {
-    /// `scripts` are the stored records of [`edit_process_scripts`]; `foreign_unicode` is
-    /// `HostCapture::foreign_regex_unicode`.
-    pub(super) fn new(scripts: &[Ir], foreign_unicode: bool, text: SharedText, budget: &Budget) -> Result<Self, StageError> {
+    /// `scripts` are the stored records for this mode.
+    pub(super) fn new(scripts: &[Ir], character: &Ir, text: SharedText, budget: &Budget) -> Result<Self, StageError> {
         let scripts = scripts.iter().map(|script| CustomScript::from_value(script, budget)).collect::<Result<Vec<_>, _>>()?;
         let mut config = ScriptRunnerConfig::new(scripts);
+        let emotion_prefix = "@@emo ";
+        if config.scripts.iter().any(|script| script.replacement.units().take(emotion_prefix.len()).eq(emotion_prefix.encode_utf16())) {
+            config.emotions = emotion_images(character, budget)?;
+        }
         // TS keeps `processScriptCache` across sends, so a later send can return what an earlier one stored. The route
         // reproduces a send whose every call misses it, which is what the oracles record: each send starts cold.
         config.result_cache = true;
-        config.foreign_unicode = foreign_unicode;
         Ok(Self(Runner::new(config, text, ResultLimits::NORMAL)))
     }
 
@@ -138,7 +124,6 @@ fn script_error(error: StageError) -> StageError {
         StageError::Unsupported(name) if name.starts_with("cbs") => StageError::Unsupported(name),
         StageError::Unsupported(name) => match &*name {
             "@@inject" => StageError::Unsupported(Cow::Borrowed("regex.inject")),
-            "regex-unicode" => StageError::Unsupported(Cow::Borrowed("regex.unicode")),
             _ => StageError::Unsupported(Cow::Borrowed("regex.engine")),
         },
         error => error,
@@ -199,7 +184,7 @@ mod tests {
     fn a_run_that_writes_declines() {
         let budget = Budget::new(Limits { max_owned_bytes: 1 << 24, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16,
             max_depth: 64, max_work: 1 << 30 }, Arc::new(AtomicBool::new(false))).unwrap();
-        let mut scripts = RouteScripts::new(&[], false, SharedText::new(Box::new(Writes)), &budget).unwrap();
+        let mut scripts = RouteScripts::new(&[], &Ir::Null, SharedText::new(Box::new(Writes)), &budget).unwrap();
         let request = |input: &str| ScriptRequest { mode: ScriptMode::EditProcess, input: Text::from_str(input, &budget).unwrap(), chat_index: -1,
             conditions: CbsConditions::default() };
         assert!(matches!(scripts.run(request("plain"), &budget), Ok(Step::Done(_))));

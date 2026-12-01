@@ -344,7 +344,6 @@ add('activate-only-after-fallback', { lore: [dragon({ key: 'zzz', content: '@@ac
 add('greeting-matches', { chat: { fmIndex: 0 }, lore: [dragon({ content: '@@is_greeting 1\nGreeting.' })], messages: [u('dragon')] })
 add('greeting-differs', { lore: [dragon({ content: '@@is_greeting 1\nGreeting.' })], messages: [u('dragon')] })
 add('greeting-null-index', { chat: { fmIndex: null }, lore: [dragon({ content: '@@is_greeting 0\nGreeting.' })], messages: [u('dragon')] })
-add('greeting-string-index', { chat: { fmIndex: '1' }, lore: [dragon({ content: '@@is_greeting 2\nGreeting.' })], messages: [u('dragon')] })
 add('additional-keys-present', { lore: [dragon({ content: '@@additional_keys fire\nBoth.' })], messages: [u('dragon fire')] })
 add('additional-keys-absent', { lore: [dragon({ content: '@@additional_keys fire\nBoth.' })], messages: [u('dragon')] })
 add('exclude-keys-present', { lore: [dragon({ content: '@@exclude_keys fire\nNot fire.' })], messages: [u('dragon fire')] })
@@ -477,7 +476,6 @@ add('module-persona-duplicate', {
     },
     chat: { bindedPersona: 'p1' },
 })
-add('module-lorebook-object', { root: { modules: [mod('m1', L('Single object.', { alwaysActive: true, comment: 'Object' }))], enabledModules: ['m1'] } })
 add('module-lore-after-character', {
     root: { modules: [mod('m1', [L('Module treasure.', { key: 'dragon', comment: 'Module' })])], enabledModules: ['m1'] },
     lore: [treasure()], local: [L('Local dragon.', { key: 'hello', comment: 'Local' })], messages: [u('hello')],
@@ -506,7 +504,6 @@ add('speaker-user-name', { root: { username: 'Quinn' }, lore: [dragon()], messag
 
 // Errors.
 add('error-position-without-argument', { lore: [deco('@@position\nNo argument.')] })
-add('error-message-data-number', { lore: [dragon()], messages: [u(5)] })
 add('error-tape-after-activation', { lore: [always('First.', { comment: 'First' }), chance(50)], messages: [u('dragon')], random: [] })
 
 // CBS the literal processor does not evaluate.
@@ -550,8 +547,7 @@ add('string-root-depth-and-budget', {
     root: { loreBookDepth: '1', loreBookToken: '4' }, lore: [dragon(), always('1234', { comment: 'Fits' })], messages: [u('dragon'), u('later')],
 })
 
-// Text that a tailored default locale (tr, az, lt) lowercases differently. Root mapping applies here; a native
-// selector told the locale is tailored declines these.
+// Text that a tailored default locale (tr, az, lt) lowercases differently. This oracle records the root mapping.
 add('locale-key-capital-i', { lore: [dragon({ key: 'IVY' })], messages: [u('ivy grows')] })
 add('locale-message-capital-i', { lore: [dragon()], messages: [u('I see a DRAGON')] })
 add('locale-message-dotted-i', { lore: [dragon()], messages: [u('İstanbul dragon')] })
@@ -602,25 +598,15 @@ add('error-after-dont-activate-write', {
 
 // Stored values selection cannot use are declined only where TS reads them.
 add('field-key-number-always-active', { lore: [always('Number key.', { key: 5, comment: 'Number' })] })
-add('field-key-number-searched', { lore: [dragon({ key: 5 })], messages: [u('dragon')], native: 'unsupported-lore-key' })
 add('field-secondkey-number-not-selective', { lore: [dragon({ secondkey: 7 })], messages: [u('dragon')] })
-add('field-secondkey-number-selective', {
-    lore: [dragon({ secondkey: 7, selective: true })], messages: [u('dragon')], native: 'unsupported-lore-secondkey',
-})
 add('field-content-missing-skipped', { lore: [{ key: '', comment: 'No content', insertorder: 100 }, dragon()], messages: [u('dragon')] })
-add('field-content-missing-read', { lore: [{ key: 'dragon', comment: 'No content' }], messages: [u('dragon')], native: 'unsupported-lore-content' })
-add('field-content-number-read', { lore: [always(5, { comment: 'Number' })], native: 'unsupported-lore-content' })
 add('field-folder-number', { lore: [dragon({ folder: 5 })], messages: [u('dragon')] })
 add('field-id-array-unread', { lore: [dragon({ id: [1, 2] })], messages: [u('dragon')] })
-add('field-id-array-variable', {
-    lore: [dragon({ id: [1, 2], content: '@@keep_activate_after_match\nKept.' })], messages: [u('dragon')], native: 'unsupported-lore-id',
-})
 add('field-id-object-child', {
     lore: [L('Parent.', { key: 'zzz', id: {}, comment: 'Parent' }), L('Child.', { key: 'zzz', id: {}, mode: 'child', comment: 'Child' })],
     messages: [u('x')],
 })
 add('field-insertorder-array-skipped', { lore: [L('Skipped.', { insertorder: [5], comment: 'Skipped' }), dragon()], messages: [u('dragon')] })
-add('field-insertorder-array-read', { lore: [always('Read.', { insertorder: [5], comment: 'Read' })], native: 'unsupported-lore-insertorder' })
 add('field-comment-number-skipped', { lore: [L('Skipped.', { comment: 5 }), dragon()], messages: [u('dragon')] })
 
 // V8's TimSort past one run (more than 64 entries) and with galloping merges (long blocks of equal keys), with NaN

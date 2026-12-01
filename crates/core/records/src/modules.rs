@@ -75,21 +75,15 @@ pub fn select_conversation_modules<'a>(sources: &ModuleSources<'a>, budget: &Bud
 pub fn select_conversation_modules_with_integration<'a>(sources: &ModuleSources<'a>, integration: Option<&'a Value>, budget: &Budget) -> Result<Vec<&'a Value>, Error> {
     let root = sources.root;
     let mut ids: Vec<Key<'a>> = Vec::new();
-    match root.get(b"enabledModules", budget)? {
-        None | Some(Value::Undefined | Value::Null) => {}
-        Some(Value::Array(values)) => ids.extend(values.as_slice().iter().map(Key::Value)),
-        Some(_) => return Err(Error::Type { operation: "enabledModules" }),
+    if let Some(enabled) = root.get(b"enabledModules", budget)? {
+        ids.extend(enabled.stored_list().iter().map(Key::Value));
     }
-    // `concat` spreads an array and appends any other value as one element.
-    let concat = |value: &'a Value, ids: &mut Vec<Key<'a>>| match value {
-        Value::Array(values) => ids.extend(values.as_slice().iter().map(Key::Value)),
-        other => ids.push(Key::Value(other)),
-    };
-    if let Some(chat) = sources.chat_modules.filter(|value| !matches!(value, Value::Null)) { concat(chat, &mut ids); }
-    if let Some(character) = sources.character_modules.filter(|value| value.truthy()) { concat(character, &mut ids); }
-    if let Some(integration) = integration.filter(|value| value.truthy()) {
-        let Value::Text(integration) = integration else { return Err(Error::Type { operation: "moduleIntergration" }) };
-        for part in split_units(integration, b',' as u16, budget)? {
+    for scope in [sources.chat_modules, sources.character_modules].into_iter().flatten() {
+        ids.extend(scope.stored_list().iter().map(Key::Value));
+    }
+    if let Some(integration) = integration.unwrap_or(&Value::Undefined).stored_text(budget)?
+        .filter(|text| text.len_units() != 0) {
+        for part in split_units(&integration, b',' as u16, budget)? {
             ids.push(Key::Text(part.trim(budget)?));
         }
     }
@@ -97,27 +91,22 @@ pub fn select_conversation_modules_with_integration<'a>(sources: &ModuleSources<
 
     let mut selected = Vec::new();
     if let Some(modules) = root.get(b"modules", budget)? {
-        match modules {
-            Value::Undefined | Value::Null => {}
-            Value::Array(modules) => {
-                for module in modules.as_slice() {
-                    if matches!(module, Value::Undefined | Value::Null) { return Err(Error::Type { operation: "modules" }); }
-                    let id = property(module, b"id", budget)?;
-                    let mut matched = contains(&ids, id, budget)?;
-                    if !matched {
-                        let namespace = property(module, b"namespace", budget)?;
-                        matched = namespace.truthy() && contains(&ids, namespace, budget)?;
-                    }
-                    if matched { selected.push(module); }
-                }
+        for module in modules.stored_list() {
+            budget.work(1)?;
+            if module.object().is_none() { continue; }
+            let id = property(module, b"id", budget)?;
+            let mut matched = contains(&ids, id, budget)?;
+            if !matched {
+                let namespace = property(module, b"namespace", budget)?;
+                matched = namespace.truthy() && contains(&ids, namespace, budget)?;
             }
-            _ => return Err(Error::Type { operation: "modules" }),
+            if matched { selected.push(module); }
         }
     }
     let mut modules = deduplicate(selected, budget)?;
     if let Some(persona) = sources.bound_persona {
         let embedded = property(persona, b"embeddedModule", budget)?;
-        if embedded.truthy() { modules.push(embedded); }
+        if embedded.object().is_some() { modules.push(embedded); }
     }
     deduplicate(modules, budget)
 }
@@ -128,14 +117,9 @@ pub fn module_lorebooks<'a>(modules: &[&'a Value], budget: &Budget) -> Result<Ve
     for module in modules {
         if !module.truthy() { continue; }
         let lorebook = property(module, b"lorebook", budget)?;
-        if !lorebook.truthy() { continue; }
-        match lorebook {
-            Value::Array(values) => {
-                budget.work(values.as_slice().len())?;
-                entries.extend(values.as_slice().iter());
-            }
-            other => entries.push(other),
-        }
+        let lorebook = lorebook.stored_list();
+        budget.work(lorebook.len())?;
+        entries.extend(lorebook);
     }
     Ok(entries)
 }
@@ -248,15 +232,23 @@ mod tests {
     }
 
     #[test]
-    fn non_array_module_lists_concat_as_one_id() {
-        let json = r#"{"modules":[{"id":"solo","name":"solo"},{"id":"s","name":"s"}],"character":{"modules":"solo"},"chat":{"modules":"s"}}"#;
-        assert_eq!(select(json), ["solo", "s"]);
+    fn non_array_module_lists_do_not_select_modules() {
+        let json = r#"{"modules":[{"id":"solo","name":"solo"},{"id":"s","name":"s"},{"id":"global","name":"global"}],
+            "enabledModules":["global"],"character":{"modules":"solo"},"chat":{"modules":"s"}}"#;
+        assert_eq!(select(json), ["global"]);
+    }
+
+    #[test]
+    fn malformed_module_containers_do_not_hide_a_selected_module() {
+        let json = r#"{"modules":[null,{"id":"7","name":"integrated"}],"enabledModules":{},"moduleIntergration":7,
+            "character":{},"chat":{}}"#;
+        assert_eq!(select(json), ["integrated"]);
     }
 
     #[test]
     fn module_lorebooks_concatenate_in_module_order() {
         let budget = budget();
-        let database = parse_json(r#"[{"lorebook":[{"key":"a"},{"key":"b"}]},{"lorebook":null},{},{"lorebook":[{"key":"c"}]}]"#, &budget).unwrap();
+        let database = parse_json(r#"[{"lorebook":[{"key":"a"},{"key":"b"}]},{"lorebook":{"key":"ignored"}},{},{"lorebook":[{"key":"c"}]}]"#, &budget).unwrap();
         let modules: Vec<&Value> = database.array().unwrap().iter().collect();
         let keys: Vec<String> = module_lorebooks(&modules, &budget).unwrap().iter().map(|entry| match entry.get(b"key", &budget).unwrap() {
             Some(Value::Text(key)) => key.as_unicode().unwrap().to_owned(),
@@ -268,7 +260,7 @@ mod tests {
     fn captured_selection_uses_explicit_integration_and_owns_canonical_order() {
         let budget = budget();
         let capture = {
-            let database = parse_json(r#"{"modules":[{"id":7,"name":"number","lorebook":[{"key":"first"}]},{"id":"n","namespace":"alias","name":"namespace"},{"id":"stale","name":"stale"}],"enabledModules":["alias"],"moduleIntergration":"stale","character":{"modules":7},"chat":{"bindedPersona":"p"},"personas":[{"id":"p","embeddedModule":{"id":7,"name":"duplicate"}}]}"#, &budget).unwrap();
+            let database = parse_json(r#"{"modules":[{"id":7,"name":"number","lorebook":[{"key":"first"}]},{"id":"n","namespace":"alias","name":"namespace"},{"id":"stale","name":"stale"}],"enabledModules":["alias"],"moduleIntergration":"stale","character":{"modules":[7]},"chat":{"bindedPersona":"p"},"personas":[{"id":"p","embeddedModule":{"id":7,"name":"duplicate"}}]}"#, &budget).unwrap();
             let sources = ModuleSources::for_conversation(&database, database.get(b"character", &budget).unwrap().unwrap(),
                 database.get(b"chat", &budget).unwrap().unwrap(), &budget).unwrap();
             assert_eq!(names(&select_conversation_modules(&sources, &budget).unwrap(), &budget), ["number", "namespace", "stale"]);

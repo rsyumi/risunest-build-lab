@@ -1,14 +1,12 @@
 //! How the stages' effects change the stored conversation, as TS stores them.
 
 use crate::modules::strict_equals;
-use crate::root::{copy, nullish};
+use crate::root::copy;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, MessageEdit, StageError};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use std::borrow::Cow;
 use std::ops::Range;
-
-fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
 fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 
@@ -104,9 +102,7 @@ fn rebuild(messages: &mut OwnedVec<Value>, range: std::ops::Range<usize>, skip: 
     Ok(())
 }
 
-/// Applies one edit to a conversation's stored `message` by the rule its [`MessageEdit`] variant names. `Replace`
-/// assigns whatever was stored; every other edit needs an array (`Invalid("conversation.message")`), and a `SetData` or
-/// `SetRole` that finds a message that is not an object is `Invalid("message")`, where TS throws assigning to it.
+/// Applies one edit to the stored message list. Out-of-window writes and writes to non-object rows are skipped.
 pub fn edit_messages(stored: &mut Value, edit: &MessageEdit, budget: &Budget) -> Result<(), StageError> {
     edit_window_messages(stored, 0, edit, budget)
 }
@@ -118,23 +114,22 @@ pub fn edit_messages(stored: &mut Value, edit: &MessageEdit, budget: &Budget) ->
 pub fn edit_window_messages(stored: &mut Value, window_start: usize, edit: &MessageEdit, budget: &Budget)
     -> Result<(), StageError> {
     if let MessageEdit::Replace { messages: replacement } = edit {
-        if !matches!(replacement, Value::Array(_)) { return Err(invalid("message-replace")); }
-        *stored = copy(replacement, budget)?;
+        *stored = if replacement.array().is_some() { copy(replacement, budget)? } else { Value::Array(OwnedVec::new(budget)?) };
         return Ok(());
     }
-    let Value::Array(messages) = stored else { return Err(invalid("conversation.message")) };
+    if !message_edit_applies(stored, window_start, edit) { return Ok(()); }
+    if stored.array().is_none() { *stored = Value::Array(OwnedVec::new(budget)?); }
+    let Value::Array(messages) = stored else { unreachable!("message list") };
     let length = messages.as_slice().len();
     match edit {
         MessageEdit::SetData { index, data } => {
             let Some(at) = window_at_index(*index, window_start, length) else { return Ok(()) };
             let message = &mut messages.as_mut_slice()[at];
-            if !matches!(message, Value::Object(_)) { return Err(invalid("message")); }
             define(message, "data", copy(data, budget)?, budget)
         }
         MessageEdit::SetRole { index, role } => {
             let Some(at) = window_at_index(*index, window_start, length) else { return Ok(()) };
             let message = &mut messages.as_mut_slice()[at];
-            if !matches!(message, Value::Object(_)) { return Err(invalid("message")); }
             define(message, "role", Value::Text(role_text(*role, budget)?), budget)
         }
         MessageEdit::Cut { start, end } => {
@@ -157,6 +152,22 @@ pub fn edit_window_messages(stored: &mut Value, window_start: usize, edit: &Mess
     }
 }
 
+/// Whether processing a message edit can change the loaded history. A caller that adopts edited history can
+/// inspect this before cloning the message list.
+pub fn message_edit_applies(stored: &Value, window_start: usize, edit: &MessageEdit) -> bool {
+    let rows = stored.stored_list();
+    let length = rows.len();
+    match edit {
+        MessageEdit::SetData { index, .. } | MessageEdit::SetRole { index, .. } => {
+            window_at_index(*index, window_start, length).is_some_and(|at| rows[at].object().is_some())
+        }
+        MessageEdit::Cut { start, end } => window_slice(*start, *end, window_start, length) != (0..length),
+        MessageEdit::Remove { index } => window_splice_index(*index, window_start, length).is_some_and(|at| at < length),
+        MessageEdit::Insert { index, .. } => window_splice_index(*index, window_start, length).is_some(),
+        _ => true,
+    }
+}
+
 /// Applies one `ir` effect to the stored conversation as TS stores it. `setChatVar` writes `scriptstate['$' + name]`
 /// (`setChatVarOnConversation`, `src/ts/parser/chatVar.svelte.ts:29-39`); a character field belongs to the character,
 /// not the conversation, and changes nothing here.
@@ -170,12 +181,11 @@ pub fn apply_window_conversation_effect(conversation: &mut Value, window_start: 
     -> Result<(), StageError> {
     match effect {
         Effect::ChatVariable { name, value } => {
-            if nullish(conversation.get(b"scriptstate", budget)?) {
+            if conversation.get(b"scriptstate", budget)?.and_then(Value::object).is_none() {
                 let empty = Value::Object(OwnedVec::new(budget)?);
                 define(conversation, "scriptstate", empty, budget)?;
             }
             let state = property_mut(conversation, "scriptstate", budget)?.expect("scriptstate");
-            if !matches!(state, Value::Object(_)) { return Err(invalid("conversation.scriptstate")); }
             let mut key = Text::from_str("$", budget)?;
             key.append(name)?;
             budget.work(state.object().expect("object").len())?;
@@ -189,10 +199,48 @@ pub fn apply_window_conversation_effect(conversation: &mut Value, window_start: 
             Ok(conversation.define(field.copy(budget)?, value, budget)?)
         }
         Effect::Message(edit) => {
-            let stored = property_mut(conversation, "message", budget)?.ok_or_else(|| invalid("conversation.message"))?;
-            edit_window_messages(stored, window_start, edit, budget)
+            if let Some(stored) = property_mut(conversation, "message", budget)? {
+                return edit_window_messages(stored, window_start, edit, budget);
+            }
+            let mut stored = Value::Undefined;
+            if !message_edit_applies(&stored, window_start, edit) { return Ok(()); }
+            edit_window_messages(&mut stored, window_start, edit, budget)?;
+            define(conversation, "message", stored, budget)
         }
         Effect::CharacterField { .. } => Ok(()),
         _ => Err(unsupported("effect")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use risunest_ir::{parse_json, Limits};
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    #[test]
+    fn variable_and_message_writes_only_replace_a_container_when_needed() {
+        let budget = Budget::new(Limits { max_owned_bytes: 1 << 20, max_json_bytes: 1 << 16,
+            max_text_units: 1 << 16, max_values: 1 << 16, max_depth: 64, max_work: 1 << 20 },
+            Arc::new(AtomicBool::new(false))).unwrap();
+        let mut chat = parse_json(r#"{"scriptstate":[],"message":{}}"#, &budget).unwrap();
+        let insert = Effect::Message(MessageEdit::Insert {
+            index: 3.0, role: MessageRole::User, data: Value::Number(7.0), chat_id: Text::from_str("new", &budget).unwrap(),
+        });
+        apply_window_conversation_effect(&mut chat, 8, &insert, &budget).unwrap();
+        assert!(chat.get(b"message", &budget).unwrap().unwrap().object().is_some());
+
+        let write = Effect::ChatVariable { name: Text::from_str("level", &budget).unwrap(), value: Value::Bool(false) };
+        apply_window_conversation_effect(&mut chat, 8, &write, &budget).unwrap();
+        let state = chat.get(b"scriptstate", &budget).unwrap().unwrap();
+        assert!(matches!(state.get(b"$level", &budget).unwrap(), Some(Value::Bool(false))));
+
+        let append = Effect::Message(MessageEdit::Append {
+            role: MessageRole::User, data: Value::Number(7.0), chat_id: Text::from_str("new", &budget).unwrap(),
+        });
+        apply_window_conversation_effect(&mut chat, 8, &append, &budget).unwrap();
+        let rows = chat.get(b"message", &budget).unwrap().unwrap().stored_list();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0].get(b"data", &budget).unwrap(), Some(Value::Number(7.0))));
     }
 }

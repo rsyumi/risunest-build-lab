@@ -7,9 +7,8 @@
 //! [`PromptMachine::resume`]; the Lua `editRequest` listeners are the machine's own host request.
 //!
 //! The conversation is the complete stored conversation (no history window). Inputs this stage does not prepare
-//! natively yet are refused as `StageError::Unsupported(name)`: `groupChat`, `presetChain`, `promptInfoInsideChat`,
-//! `modules`, `hypaV3`, `additionalText`, `postHistoryInstructions`, `messageIdNormalization`, `historyRewrite`,
-//! `prebuiltAssetCommand`, `inlay`, `assetPrompt`, and `lorebook` for stored lore entries.
+//! natively yet are refused as `StageError::Unsupported(name)`, including group chats, preset chains, history writes,
+//! asset prompts and inlays that need host data.
 
 use crate::{accounting, examples, history, items, notes, placement::Placement};
 use risunest_ir::chat::{AssetRef, Multimodal, MultimodalData, PromptMessage, Role};
@@ -19,7 +18,6 @@ use risunest_ir::stage::{
     TriggerOutput, TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
-pub use risunest_jinja::CaseTables;
 use risunest_records::character::Character;
 use risunest_records::conversation::Conversation;
 use risunest_records::preset::Preset;
@@ -32,7 +30,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-/// The stored records one send reads, and the WebView engine's case mapping.
+/// The stored records one send reads.
 #[derive(Debug)]
 pub struct PromptInput {
     /// The stored root record.
@@ -43,17 +41,6 @@ pub struct PromptInput {
     pub character: Value,
     /// The selected conversation with its complete `message` array, every message with its `chatId`.
     pub conversation: Value,
-    /// The `toLocaleLowerCase` the example messages are read with.
-    pub engine_case: EngineCase,
-}
-
-/// The WebView engine's `toLocaleLowerCase`, as the host probed it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EngineCase {
-    /// The engine's case tables.
-    pub tables: CaseTables,
-    /// The default locale tailors case mapping (`tr`, `az`, `lt`).
-    pub tailored: bool,
 }
 
 /// The stages a send runs through, each built over the same records.
@@ -504,7 +491,8 @@ pub(crate) struct Model {
 
 impl Model {
     pub(crate) fn read(settings: &Settings<'_>, budget: &Budget) -> Result<Self, StageError> {
-        let model = js::units(settings.text("aiModel", budget)?.ok_or_else(|| invalid("settings.aiModel"))?, budget)?;
+        let model = settings.text("aiModel", budget)?.as_ref().map_or_else(
+            || Ok(js::s("gemini-3-flash-preview")), |model| js::units(model, budget))?;
         let gpt = model.starts_with(&js::s("gpt"));
         let merges_system = gpt || model.starts_with(&js::s("claude")) || js::equals(&model, "openrouter") || js::equals(&model, "reverse_proxy");
         Ok(Self { gpt, merges_system, novelai: model.starts_with(&js::s("novelai")) })
@@ -540,8 +528,12 @@ fn stored(ctx: &mut Ctx) -> Vec<Effect> {
 fn adopted_messages(ctx: &Ctx, conversation: Conversation<'_>, budget: &Budget) -> Result<Option<Value>, StageError> {
     let changes = |effect: &&Effect| matches!(effect, Effect::Message(_))
         || matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"message"));
-    if !ctx.effects.iter().any(|effect| changes(&effect)) { return Ok(None); }
-    let messages = conversation.get("message", budget)?.ok_or_else(|| invalid("conversation.message"))?;
+    let messages = conversation.get("message", budget)?.unwrap_or(&Value::Undefined);
+    let applied = |effect: &&Effect| match effect {
+        Effect::Message(edit) => risunest_records::edits::message_edit_applies(messages, 0, edit),
+        _ => changes(effect),
+    };
+    if !ctx.effects.iter().any(|effect| applied(&effect)) { return Ok(None); }
     let mut adopted = Value::Object(OwnedVec::new(budget)?);
     adopted.define(Text::from_str("message", budget)?, copy(messages, budget)?, budget)?;
     for effect in ctx.effects.iter().filter(changes) { crate::response::apply_conversation_effect(&mut adopted, effect, budget)?; }
@@ -556,7 +548,7 @@ fn start_trigger() -> TriggerRequest {
 
 async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModules>) -> Result<PromptOutcome, StageError> {
     let budget = ctx.budget();
-    let preset = input.preset.as_ref().map(Preset::new).transpose()?;
+    let preset = input.preset.as_ref().filter(|preset| preset.object().is_some()).map(Preset::new).transpose()?;
     let db = Settings::derive(Root::new(&input.root)?, preset, &budget)?;
     let character = Character::new(&input.character)?;
     let conversation = Conversation::new(&input.conversation)?;
@@ -569,15 +561,10 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     // decide come here.
     ctx.stages.triggers.admit(&start_trigger(), &budget)?;
     let model = Model::read(&db, &budget)?;
-    let max_context = db.number("maxContext", &budget)?.ok_or_else(|| invalid("settings.maxContext"))?;
-    let max_response = db.number("maxResponse", &budget)?.ok_or_else(|| invalid("settings.maxResponse"))?;
+    let max_context = db.number("maxContext", &budget)?.filter(|value| value.is_finite()).unwrap_or(4000.0);
+    let max_response = db.number("maxResponse", &budget)?.filter(|value| value.is_finite()).unwrap_or(500.0);
     let empty = Value::Object(OwnedVec::new(&budget)?);
-    let prompt_settings = match db.get("promptSettings", &budget)? {
-        Some(value @ Value::Object(_)) => Fields::new(value, "promptSettings")?,
-        // TS reads it optional-chained without a template; with one, `promptSettings.x` throws.
-        None | Some(Value::Null) if !db.truthy("promptTemplate", &budget)? => Fields::new(&empty, "promptSettings")?,
-        _ => return Err(unsupported("promptSettings")),
-    };
+    let prompt_settings = db.object("promptSettings", &budget)?.unwrap_or(Fields::new(&empty, "promptSettings")?);
     let max_thought_depth = history::max_thought_depth(prompt_settings, &budget)?;
     let greeting = if selection.reset_by_all_before { None } else { Some(history::greeting_source(character, conversation, &budget)?) };
     history::parse_current_chat(ctx, &rows)?;
@@ -604,7 +591,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     tokens += items::count_items(ctx, &prompt, &lore, &template, description, &db, character, prompt_settings, &mut state).await?;
     let budget = ctx.budget();
     let mut chats: Vec<usize> = Vec::new();
-    for example in examples::read(character, input.engine_case, &budget)? {
+    for example in examples::read(character, &budget)? {
         let content = ctx.parse_plain(&example.content)?;
         let mut entry = message(example.role, &content, &budget)?;
         entry.name = example.name.map(|name| Text::from_str(name, &budget)).transpose()?;
@@ -619,7 +606,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         chats.push(prompt.add(start));
     }
     if let Some(greeting) = greeting {
-        let greeting = history::greeting(ctx, greeting, character, &template, prompt_settings).await?;
+        let greeting = history::greeting(ctx, &greeting, character, &template, prompt_settings).await?;
         tokens += ctx.count(&greeting).await?;
         chats.push(prompt.add(greeting));
     }
@@ -638,8 +625,9 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         }
         None => (rows, selection),
     };
-    tokens += history::messages(ctx, &mut prompt, &mut chats, &rows, &selection, character, &db, &template, prompt_settings,
-        max_thought_depth).await?;
+    let mut raw_memos = OwnedVec::new(&budget)?;
+    tokens += history::messages(ctx, &mut prompt, &mut chats, &mut raw_memos, &rows, &selection, character, &db, &template,
+        prompt_settings, max_thought_depth).await?;
     tokens += lore.count_depth(ctx).await?;
 
     let budget = ctx.budget();
@@ -657,7 +645,12 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         // `chats[0].memo` with no chat left throws.
         let first = chats.first().ok_or_else(|| invalid("chats"))?;
         let budget = ctx.budget();
-        let memo = match &prompt.arena[*first].memo { Some(memo) => Value::Text(memo.copy(&budget)?), None => Value::Undefined };
+        budget.work(raw_memos.as_slice().len())?;
+        let memo = if let Some((_, raw)) = raw_memos.as_slice().iter().find(|(index, _)| index == first) {
+            copy(raw, &budget)?
+        } else {
+            match &prompt.arena[*first].memo { Some(memo) => Value::Text(memo.copy(&budget)?), None => Value::Undefined }
+        };
         ctx.record(Effect::ChatField { field: Text::from_str("lastMemory", &budget)?, value: memo })?;
     }
     let biases = notes::biases(ctx, &db, character)?;
@@ -749,7 +742,6 @@ async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>) 
 
 /// UTF-16 string operations with the JS semantics the preparation relies on.
 pub(crate) mod js {
-    use super::unsupported;
     use risunest_ir::stage::StageError;
     use risunest_ir::{Budget, Text, Value};
 
@@ -769,22 +761,9 @@ pub(crate) mod js {
     pub(crate) fn trim_start(units: &[u16], budget: &Budget) -> Result<S, StageError> {
         self::units(&text(units, budget)?.trim_start(budget)?, budget)
     }
-    /// `String(value)`; `None` is `undefined`.
-    pub(crate) fn string(value: Option<&Value>, name: &'static str, budget: &Budget) -> Result<S, StageError> {
-        // An object with its own `toString` would run code.
-        let text = value.unwrap_or(&Value::Undefined).to_text(budget).map_err(|_| unsupported(name))?;
-        units(&text, budget)
-    }
-    /// `Number(value)` for the operand of an arithmetic operator; `None` is `undefined`.
-    pub(crate) fn number(value: Option<&Value>, name: &'static str, budget: &Budget) -> Result<f64, StageError> {
-        Ok(match value {
-            None | Some(Value::Undefined) => f64::NAN,
-            Some(Value::Null) => 0.0,
-            Some(Value::Bool(value)) => f64::from(u8::from(*value)),
-            Some(Value::Number(value)) => *value,
-            Some(Value::Text(text)) => risunest_ir::num::to_number(text, budget)?,
-            Some(value) => risunest_ir::num::to_number(&value.to_text(budget).map_err(|_| unsupported(name))?, budget)?,
-        })
+    pub(crate) fn stored_units(value: Option<&Value>, budget: &Budget) -> Result<S, StageError> {
+        if let Some(Value::Text(text)) = value { return units(text, budget); }
+        value.unwrap_or(&Value::Undefined).stored_text(budget)?.as_ref().map_or(Ok(Vec::new()), |text| units(text, budget))
     }
     pub(crate) fn find(units: &[u16], needle: &[u16], from: usize) -> Option<usize> {
         if needle.is_empty() { return (from <= units.len()).then_some(from); }
@@ -1093,7 +1072,7 @@ pub(crate) mod tests {
     /// [`start_triggers`] counting with `counter` and drawing appended message IDs from `ids`.
     fn start_triggers_with<C, I>(input: &PromptInput, budget: &Budget, counter: C, ids: I) -> Box<dyn TriggerRunner + Send>
     where C: TokenCounter + Send + 'static, I: risunest_triggers::input::MessageIds + Send + 'static {
-        use risunest_cbs_experimental::cbs::processor::{CaseTables, Character as CbsCharacter, Chat, Database, Processor, Snapshot, Source};
+        use risunest_cbs_experimental::cbs::processor::{Character as CbsCharacter, Chat, Database, Processor, Snapshot, Source};
         use risunest_triggers::input::TriggerInput;
         use risunest_triggers::runner::TriggerRun;
         let text = |record: &Value, key: &str| match get(record, key, budget) {
@@ -1129,7 +1108,7 @@ pub(crate) mod tests {
                 default_variables: text(character, "defaultVariables").unwrap_or_default(),
                 chat: Chat {
                     id: text(conversation, "id"),
-                    first_message_index: match get(conversation, "fmIndex", budget) { Some(Value::Number(index)) => *index as i64, _ => -1 },
+                    first_message_index: match get(conversation, "fmIndex", budget) { Some(Value::Number(index)) => *index, _ => -1.0 },
                     note, author_note_binding,
                     variables,
                     messages: get(conversation, "message", budget).and_then(Value::array).unwrap_or_default().iter()
@@ -1142,10 +1121,9 @@ pub(crate) mod tests {
             ..Database::default()
         };
         let processor = Processor::new(Snapshot { user: text(&input.root, "username").unwrap_or_default(),
-            source: Source::Database(Box::new(snapshot)), case_tables: CaseTables::Unicode16, ..Snapshot::default() }, risunest_ir::rng::Tape::new(Vec::new()));
+            source: Source::Database(Box::new(snapshot)), ..Snapshot::default() }, risunest_ir::rng::Tape::new(Vec::new()));
         // The send rows were captured on Node 24.12 (Unicode 16).
         let mut triggers = TriggerInput::from_records_with_modules(&root, character, conversation, &modules, budget).unwrap();
-        triggers.case_tables = CaseTables::Unicode16;
         Box::new(TriggerRun::new(triggers, processor, counter, risunest_regex::engine::JsPatternEngine::default(),
             risunest_ir::rng::Tape::new(Vec::new()), ids))
     }
@@ -1306,7 +1284,7 @@ pub(crate) mod tests {
             accounting: accounting::message_accounting(&settings, budget).unwrap(),
             pending: None,
         };
-        let name = js::units(Character::new(&character).unwrap().display_name(budget).unwrap(), budget).unwrap();
+        let name = js::units(&Character::new(&character).unwrap().display_name(budget).unwrap(), budget).unwrap();
         let hooks = get(params, "hooks", budget).and_then(Value::array).map_or(0, <[Value]>::len);
         let stored_last_memory = get(&conversation, "lastMemory", budget).map_or("null".into(), |value| stringify(value, budget));
         let stored_scriptstate = get(&conversation, "scriptstate", budget).filter(|value| !matches!(value, Value::Null))
@@ -1316,8 +1294,7 @@ pub(crate) mod tests {
         let scripts: Box<dyn ScriptRunner + Send> = if is_text(get(params, "decline", budget), "regex") { Box::new(NoRegex) }
             else { Box::new(HookScripts { hooks, pending: None }) };
         // The recording's Node 24.12 lowers with Unicode 16 tables under an untailored locale.
-        let engine_case = EngineCase { tables: CaseTables::Unicode16, tailored: false };
-        let input = PromptInput { root, preset, character, conversation, engine_case };
+        let input = PromptInput { root, preset, character, conversation };
         let triggers = match trigger_tokens {
             Some(counter) => start_triggers_with(&input, budget, counter, risunest_triggers::input::RandomIds(risunest_ir::rng::OsEntropy)),
             None => start_triggers(&input, budget),
@@ -1551,7 +1528,7 @@ pub(crate) mod tests {
     #[test]
     fn prompt_preparation_matches_the_send_oracle() {
         let (cases, declined, mismatches) = replay(SEND_EXPECTED, SEND_CASES, false);
-        assert_eq!((cases, declined), (110, 3));
+        assert_eq!((cases, declined), (109, 3));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -1803,9 +1780,6 @@ pub(crate) mod tests {
         let character = |key: &'static str, json: &'static str| move |replay: &mut Replay, budget: &Budget| set(&mut replay.input.character, key, json, budget);
         let conversation = |key: &'static str, json: &'static str| move |replay: &mut Replay, budget: &Budget| set(&mut replay.input.conversation, key, json, budget);
         let message = |json: &'static str| conversation("message", json);
-        let template = |cards: &'static str| move |replay: &mut Replay, budget: &Budget| {
-            set(replay.input.preset.as_mut().expect("a selected preset"), "promptTemplate", cards, budget);
-        };
         assert_eq!(declined(&character("type", "\"group\"")), "groupChat");
         assert_eq!(declined(&character("additionalText", "\"Extra.\"")), "additionalText");
         assert_eq!(declined(&message(r#"[{"role":"user","data":"No id."}]"#)), "messageIdNormalization");
@@ -1816,24 +1790,11 @@ pub(crate) mod tests {
             set(&mut replay.input.character, "additionalAssets", r#"[["pic","pic.png","png"]]"#, budget);
             set(&mut replay.input.conversation, "message", r#"[{"role":"char","data":"{{AssetPrompt::pic}}","chatId":"m"}]"#, budget);
         }), "assetPrompt");
-        assert_eq!(declined(&character("globalLore", "{}")), "lorebook");
-        assert_eq!(declined(&conversation("localLore", "{}")), "lorebook");
         // The utility bot template has a global note card.
         assert_eq!(declined(&|replay: &mut Replay, budget: &Budget| {
             set(&mut replay.input.character, "utilityBot", "true", budget);
             set(&mut replay.input.character, "prebuiltAssetCommand", "true", budget);
         }), "prebuiltAssetCommand");
-        // The load keeps an array `promptSettings` in the root; only a selected preset replaces it.
-        assert_eq!(declined(&|replay: &mut Replay, budget: &Budget| {
-            replay.input.preset = None;
-            set(&mut replay.input.root, "promptTemplate", r#"[{"type":"chat","rangeStart":0,"rangeEnd":"end"}]"#, budget);
-            set(&mut replay.input.root, "promptSettings", "[]", budget);
-        }), "promptSettings");
-        assert_eq!(declined(&template(r#"[{"type":"chat","rangeStart":"0","rangeEnd":"end"}]"#)), "promptTemplate.range");
-        assert_eq!(declined(&template(r#"[{"type":"cache","depth":"1","role":"all"}]"#)), "promptTemplate.depth");
-        assert_eq!(declined(&conversation("fmIndex", "5")), "fmIndex");
-        assert_eq!(declined(&conversation("fmIndex", "\"0\"")), "fmIndex");
-        assert_eq!(declined(&conversation("fmIndex", "null")), "fmIndex");
         // The current chat parser pass would store a rewritten message.
         assert_eq!(declined(&|replay: &mut Replay, _: &Budget| replay.stages.text = Box::new(Rewrite)), "historyRewrite");
     }
@@ -2068,8 +2029,8 @@ pub(crate) mod tests {
     #[test]
     fn captured_modules_admit_only_supported_contributions_before_lore() {
         use risunest_records::modules::ModuleSources;
-        for contribution in [r#""trigger":[{}]"#, r#""trigger":{}"#, r#""assets":[["name","path","ext"]]"#,
-            r#""assets":{}"#, r#""customModuleToggle":"toggle""#, r#""mcp":{"url":"https://example.invalid"}"#] {
+        for contribution in [r#""trigger":[{}]"#, r#""assets":[["name","path","ext"]]"#,
+            r#""customModuleToggle":"toggle""#, r#""mcp":{"url":"https://example.invalid"}"#] {
             let (mut replay, budget) = base_replay(|_, _, _| {});
             set(&mut replay.input.root, "modules", &format!(r#"[{{"id":"selected",{contribution}}}]"#), &budget);
             set(&mut replay.input.character, "modules", r#"["selected"]"#, &budget);
@@ -2081,10 +2042,11 @@ pub(crate) mod tests {
             assert!(matches!(machine.start(&budget).unwrap(), Step::Done(PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), effects }) if name == "modules" && effects.is_empty()));
         }
         let (mut replay, budget) = base_replay(|_, _, _| {});
-        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":[],"assets":[],"customModuleToggle":"","mcp":{},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
-        set(&mut replay.input.character, "modules", "7", &budget);
+        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":{},"assets":true,"customModuleToggle":"","mcp":{},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
+        set(&mut replay.input.character, "modules", "[7]", &budget);
         let sources = ModuleSources::for_conversation(&replay.input.root, &replay.input.character, &replay.input.conversation, &budget).unwrap();
         let modules = SelectedModules::capture(&sources, None, &budget).unwrap();
+        assert_eq!(modules.records().len(), 1);
         admit_selected_modules(&modules, &budget).unwrap();
         let mut machine = PromptMachine::with_captured_modules(replay.input, replay.stages, PromptPolicy::Owned, modules);
         let mut step = machine.start(&budget).unwrap();
@@ -2145,7 +2107,7 @@ pub(crate) mod tests {
     fn default_machine_refuses_canonical_numeric_module_selection() {
         let (mut replay, budget) = base_replay(|_, _, _| {});
         set(&mut replay.input.root, "modules", r#"[{"id":7}]"#, &budget);
-        set(&mut replay.input.character, "modules", "7", &budget);
+        set(&mut replay.input.character, "modules", "[7]", &budget);
         assert_eq!(declined_at_start(replay, &budget), "modules");
     }
 
@@ -2382,21 +2344,82 @@ pub(crate) mod tests {
         assert_eq!(contents(&outcome), expected);
     }
 
-    // Contract tests: TS reads these as `String(value)` or optional-chained, but its normalization never stores such
-    // values, so no recorded send reaches them.
     #[test]
-    fn non_string_prompt_fields_read_as_their_string_form() {
-        let (mut replay, budget) = base_replay(|_, _, _| {});
-        // Without a selected preset the stored root fields are read as they are.
+    fn stored_prompt_text_normalizes_primitives_and_containers() {
+        let (mut replay, budget) = base_replay(|character, conversation, budget| {
+            set(character, "desc", "12", budget);
+            set(character, "systemPrompt", r#""{{original}}Set up the scene.""#, budget);
+            set(character, "globalLore", "{}", budget);
+            set(conversation, "note", "false", budget);
+        });
         replay.input.preset = None;
-        for (key, json) in [("additionalPrompt", "null"), ("descriptionPrefix", "7"), ("promptPreprocess", "true"), ("mainPrompt", "[1,2]"),
-            ("promptTemplate", "null"), ("promptSettings", "null")] {
+        for (key, json) in [("additionalPrompt", "null"), ("descriptionPrefix", "7"), ("promptPreprocess", "true"),
+            ("mainPrompt", "[1,2]"), ("globalNote", "true"), ("promptTemplate", "{}"), ("promptSettings", "7")] {
             set(&mut replay.input.root, key, json, &budget);
         }
+        replay.stages.text = Box::new(Passthrough);
         let contents = contents(&drive(replay, &budget, |request| panic!("{request:?}")).unwrap());
-        assert_eq!(contents[0], "system:1,2\nnull");
-        assert!(contents.contains(&"system:7Synthetic description.".to_string()), "{contents:?}");
-        assert!(contents.contains(&"system:[Start a new chat]".to_string()), "{contents:?}");
+        assert_eq!(contents[0], "system:Set up the scene.\nThe assistant must act as {{char}}. user is {{user}}.");
+        assert!(contents.contains(&"system:712".to_string()), "{contents:?}");
+        assert!(contents.iter().any(|entry| entry.contains("true")), "{contents:?}");
+        assert!(contents.iter().any(|entry| entry.contains("false")), "{contents:?}");
+    }
+
+    #[test]
+    fn normalized_history_ids_keep_the_stored_value_in_last_memory() {
+        let (mut replay, budget) = base_replay(|_, conversation, budget| {
+            set(conversation, "message", r#"[
+                {"data":"Skipped.","chatId":"skipped","disabled":"allBefore"},
+                {"role":7,"data":42,"chatId":9},
+                {"role":"user","data":"Follow-up.","chatId":"current"}
+            ]"#, budget);
+        });
+        let preset = replay.input.preset.as_mut().unwrap();
+        set(preset, "promptTemplate", r#"[null,{"type":"chat","rangeStart":"0","rangeEnd":"end"},{"type":"cache","depth":"1","role":"all"}]"#, &budget);
+        set(preset, "promptSettings", r#"{"trimStartNewChat":true,"maxThoughtTagDepth":{}}"#, &budget);
+        set(preset, "maxContext", r#""4000""#, &budget);
+        set(preset, "maxResponse", "{}", &budget);
+        let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
+        assert_eq!(contents(&outcome), ["assistant:42", "user:Follow-up."]);
+        let PromptOutcome::Ready(output) = outcome else { unreachable!() };
+        assert_eq!(output.max_context, 4000.0);
+        assert_eq!(output.max_tokens, 500.0);
+        assert_eq!(changes(&output.effects), ["lastMemory:9"]);
+        assert!(output.messages[0].memo.as_ref().unwrap().equals_ascii(b"9"));
+        assert_eq!(output.messages[0].cache_point, None);
+        assert_eq!(output.messages[1].cache_point, Some(true));
+    }
+
+    #[test]
+    fn malformed_chat_ml_fields_do_not_hide_the_other_cards() {
+        let prepare = |card: &str| {
+            let (mut replay, budget) = base_replay(|_, _, _| {});
+            let template = format!(r#"[{{"type":"chatML","text":{card}}},{{"type":"chat","rangeStart":0,"rangeEnd":"end"}}]"#);
+            set(replay.input.preset.as_mut().unwrap(), "promptTemplate", &template, &budget);
+            drive(replay, &budget, |request| panic!("{request:?}"))
+        };
+        let output = prepare("42").unwrap();
+        assert!(contents(&output).iter().any(|entry| entry.starts_with("user:")));
+        assert!(matches!(prepare(r#""Missing the ChatML header.""#), Err(StageError::Invalid(name)) if name == "promptTemplate.chatML"));
+    }
+
+    #[test]
+    fn absent_thought_depth_uses_the_default_and_a_text_index_selects_a_greeting() {
+        let (mut replay, budget) = base_replay(|character, conversation, budget| {
+            set(character, "alternateGreetings", r#"[17,"Later greeting."]"#, budget);
+            set(conversation, "fmIndex", r#""1""#, budget);
+            set(conversation, "message", r#"[{"role":"user","data":"<Thoughts>Keep thought.</Thoughts>Body.","chatId":"current"}]"#, budget);
+        });
+        let preset = replay.input.preset.as_mut().unwrap();
+        set(preset, "promptTemplate", r#"[{"type":"chat","rangeStart":0,"rangeEnd":"end"}]"#, &budget);
+        set(preset, "promptSettings", r#"{"maxThoughtTagDepth":{},"postEndInnerFormat":5}"#, &budget);
+        let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
+        let PromptOutcome::Ready(output) = outcome else { panic!("{outcome:?}") };
+        assert!(output.messages.iter().any(|entry| entry.content.equals_ascii(b"Later greeting.")));
+        let user = output.messages.iter().find(|entry| entry.role == Role::User).unwrap();
+        assert!(user.content.equals_ascii(b"Body."));
+        assert!(user.thoughts.as_ref().unwrap()[0].equals_ascii(b"Keep thought."));
+        assert!(output.messages.last().unwrap().content.equals_ascii(b"5"));
     }
 
     /// CBS that leaves every text as it is.

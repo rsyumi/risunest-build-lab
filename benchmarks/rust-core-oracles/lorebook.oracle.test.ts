@@ -138,22 +138,6 @@ function regexTable(database: Fields) {
     return patterns.length ? { texts, patterns } : undefined
 }
 
-// Whether any text selection could lowercase (keys, decorator arguments, lore content, message text and speaker
-// names) lowercases differently under a tailored locale. The native selector may decline such a case when told the
-// default locale is tailored; it must not decline any other.
-function tailoredCase(database: Fields) {
-    const characters = database.characters as Fields[]
-    const chat = (characters[0].chats as Fields[])[0]
-    const lore = [...((characters[0].globalLore as loreBook[]) ?? []), ...((chat.localLore as loreBook[]) ?? []), ...getModuleLorebooks()]
-    const messages = (chat.message as { data: unknown; name?: unknown }[]) ?? []
-    const texts = [
-        ...lore.flatMap(entry => [entry.key, entry.secondkey, entry.content]),
-        ...messages.flatMap(message => [message.data, message.name]),
-        database.username, ...characters.map(character => character.name),
-    ].filter((text): text is string => typeof text === 'string')
-    return texts.some(text => ['tr', 'az', 'lt', 'el'].some(locale => text.toLocaleLowerCase(locale) !== text.toLowerCase()))
-}
-
 afterEach(() => {
     for (const dispose of startup.dispose.splice(0)) dispose()
     observedSetter.events = null
@@ -271,7 +255,6 @@ it('records real loadLoreBookV3Prompt selections over synthetic databases', asyn
             writes,
             random: drawn,
             tokenizer: tokenizer.slice(),
-            tailoredCase: tailoredCase(database),
             ...(regex ? { regex } : {}),
             ...(error ? { error } : {}),
             ...(ordered ? { orderedObservation: { events: ordered.events,

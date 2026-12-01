@@ -17,19 +17,16 @@ pub(crate) enum Kind { Persona, Description, AuthorNote, Lorebook, PostEverythin
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Bound { Number(Option<f64>), End }
 
-/// One `promptTemplate` card with the fields its type reads. A field TS reads as a string is `None` when it is not one,
-/// so the card fails only where TS would read it.
+/// One `promptTemplate` card with the fields its type reads.
 #[derive(Debug)]
 pub(crate) struct Card {
     kind: Kind,
     role: Option<js::S>,
-    /// `role2`: `None` when falsy, `Err` for a name `convertPromptRole` lacks.
-    role2: Option<Result<Role, ()>>,
-    /// `innerFormat` when truthy; `Err` when it is not a string.
-    inner: Option<Result<js::S, ()>>,
+    role2: Option<Role>,
+    inner: Option<js::S>,
     text: Option<js::S>,
     type2: Option<js::S>,
-    default_text: Option<Result<js::S, ()>>,
+    default_text: js::S,
     range_start: Bound,
     range_end: Bound,
     original_on_system: bool,
@@ -40,18 +37,16 @@ pub(crate) struct Card {
 impl Card {
     fn new(kind: Kind) -> Self {
         Self {
-            kind, role: None, role2: None, inner: None, text: None, type2: None, default_text: None,
+            kind, role: None, role2: None, inner: None, text: None, type2: None, default_text: Vec::new(),
             range_start: Bound::Number(None), range_end: Bound::Number(None), original_on_system: false, depth: f64::NAN,
         }
     }
 
     fn read(value: &Value, budget: &Budget) -> Result<Self, StageError> {
-        // `card.type` on `null` throws.
-        if matches!(value, Value::Null | Value::Undefined) { return Err(invalid("promptTemplate")); }
         let Value::Object(_) = value else { return Ok(Self::new(Kind::Other)) };
         let fields = Fields::new(value, "promptTemplate")?;
         let text = |key: &str| -> Result<Option<js::S>, StageError> {
-            match fields.get(key, budget)? { Some(Value::Text(text)) => Ok(Some(js::units(text, budget)?)), _ => Ok(None) }
+            fields.text(key, budget)?.as_ref().map(|text| js::units(text, budget)).transpose()
         };
         let kind = match text("type")? {
             None => Kind::Other,
@@ -65,48 +60,31 @@ impl Card {
         };
         let mut card = Self::new(kind);
         card.role = text("role")?;
-        card.role2 = match fields.get("role2", budget)? {
-            Some(value) if value.truthy() => Some(match value {
-                Value::Text(role) if role.equals_ascii(b"user") => Ok(Role::User),
-                Value::Text(role) if role.equals_ascii(b"bot") => Ok(Role::Assistant),
-                Value::Text(role) if role.equals_ascii(b"system") => Ok(Role::System),
-                _ => Err(()),
-            }),
-            _ => None,
-        };
-        card.inner = match fields.get("innerFormat", budget)? {
-            Some(Value::Text(text)) if text.len_units() != 0 => Some(Ok(js::units(text, budget)?)),
-            Some(value) if value.truthy() => Some(Err(())),
-            _ => None,
-        };
-        card.text = text("text")?;
+        card.role2 = text("role2")?.filter(|role| !role.is_empty()).map(|role| {
+            if js::equals(&role, "user") { Role::User }
+            else if js::equals(&role, "bot") { Role::Assistant }
+            else { Role::System }
+        });
+        card.inner = text("innerFormat")?.filter(|text| !text.is_empty());
+        card.text = if kind == Kind::ChatMl {
+            match fields.get("text", budget)? {
+                Some(Value::Text(source)) => Some(js::units(source, budget)?),
+                _ => None,
+            }
+        } else { text("text")? };
         card.type2 = text("type2")?;
-        card.default_text = match fields.get("defaultText", budget)? {
-            None | Some(Value::Null) => None,
-            Some(Value::Text(text)) => Some(Ok(js::units(text, budget)?)),
-            Some(_) => Some(Err(())),
-        };
-        let bound = |key: &str| -> Result<Bound, StageError> {
-            Ok(match fields.get(key, budget)? {
-                None => Bound::Number(None),
-                Some(Value::Null | Value::Bool(false)) => Bound::Number(Some(0.0)),
-                Some(Value::Bool(true)) => Bound::Number(Some(1.0)),
-                Some(Value::Number(value)) => Bound::Number(Some(*value)),
-                Some(Value::Text(text)) if key == "rangeEnd" && text.equals_ascii(b"end") => Bound::End,
-                // JS compares a string bound as a string.
-                Some(_) => return Err(unsupported("promptTemplate.range")),
-            })
-        };
-        card.range_start = bound("rangeStart")?;
-        card.range_end = bound("rangeEnd")?;
-        card.original_on_system = fields.truthy("chatAsOriginalOnSystem", budget)?;
-        // `depthRemaining === 0` before `depthRemaining--`: `null` and `false` step down from -1 and never reach zero.
-        card.depth = match fields.get("depth", budget)? {
-            Some(Value::Number(value)) => *value,
-            Some(Value::Bool(true)) => 1.0,
-            Some(Value::Text(_)) => return Err(unsupported("promptTemplate.depth")),
-            _ => f64::NAN,
-        };
+        card.default_text = text("defaultText")?.unwrap_or_default();
+        if kind == Kind::Chat {
+            card.range_start = Bound::Number(read_bound(&fields, "rangeStart", budget)?);
+            card.range_end = match fields.get("rangeEnd", budget)? {
+                Some(Value::Text(text)) if text.equals_ascii(b"end") => Bound::End,
+                _ => Bound::Number(read_bound(&fields, "rangeEnd", budget)?),
+            };
+            card.original_on_system = fields.truthy("chatAsOriginalOnSystem", budget)?;
+        }
+        if kind == Kind::Cache {
+            card.depth = fields.number("depth", budget)?.unwrap_or(f64::NAN);
+        }
         Ok(card)
     }
 
@@ -119,14 +97,19 @@ impl Card {
     }
 
     // `convertPromptRole[card.role]`.
-    fn prompt_role(&self) -> Result<Role, StageError> {
+    fn prompt_role(&self) -> Role {
         match self.role.as_deref() {
-            Some(role) if js::equals(role, "system") => Ok(Role::System),
-            Some(role) if js::equals(role, "user") => Ok(Role::User),
-            Some(role) if js::equals(role, "bot") => Ok(Role::Assistant),
-            _ => Err(invalid("promptTemplate.role")),
+            Some(role) if js::equals(role, "user") => Role::User,
+            Some(role) if js::equals(role, "bot") => Role::Assistant,
+            _ => Role::System,
         }
     }
+}
+
+fn read_bound(fields: &Fields<'_>, key: &str, budget: &Budget) -> Result<Option<f64>, StageError> {
+    let value = fields.get(key, budget)?;
+    if matches!(value, Some(Value::Null)) { return Ok(Some(0.0)); }
+    Ok(value.unwrap_or(&Value::Undefined).stored_number(budget)?)
 }
 
 /// The template a send uses: `usingPromptTemplate`, and the cards with the postEverything card added and the utility
@@ -143,7 +126,6 @@ impl Template {
                 if !cards.iter().any(|card| card.kind == Kind::PostEverything) { cards.push(Card::new(Kind::PostEverything)); }
                 Some(cards)
             }
-            Some(value) if value.truthy() => return Err(invalid("settings.promptTemplate")),
             _ => None,
         };
         let using = cards.is_some();
@@ -189,33 +171,25 @@ pub(crate) fn closing(text: &[u16], start: usize, dot_all: bool) -> Option<usize
 }
 
 // `applyPromptBlockRole(chats, card.role2)`.
-fn block_role(messages: &mut [PromptMessage], role2: &Option<Result<Role, ()>>) -> Result<(), StageError> {
-    match role2 {
-        None => Ok(()),
-        Some(Err(())) if messages.is_empty() => Ok(()),
-        Some(Err(())) => Err(invalid("promptTemplate.role2")),
-        Some(Ok(role)) => { for message in messages { message.role = *role; } Ok(()) }
+fn block_role(messages: &mut [PromptMessage], role: Option<Role>) {
+    if let Some(role) = role {
+        for message in messages { message.role = role; }
     }
 }
 
 // The persona, description, author note and memory cards: copies of the prepared messages, wrapped in `innerFormat`.
 fn block(ctx: &mut Ctx, lore: &Placement, mut messages: Vec<PromptMessage>, card: &Card, positioned: bool) -> Result<Vec<PromptMessage>, StageError> {
     let budget = ctx.budget();
-    if card.kind != Kind::Description { block_role(&mut messages, &card.role2)?; }
+    if card.kind != Kind::Description { block_role(&mut messages, card.role2); }
     let Some(inner) = &card.inner else { return Ok(messages) };
     if messages.is_empty() { return Ok(messages); }
-    let inner = inner.as_ref().map_err(|()| invalid("promptTemplate.innerFormat"))?;
     for message in &mut messages {
         let location = match card.kind { Kind::Persona => "persona", Kind::Description => "description", Kind::AuthorNote => "authornote", _ => "" };
         let format = if positioned { lore.position(inner, Some(&js::s(location)), &budget)? } else { inner.clone() };
         let format = ctx.parse_plain(&format)?;
         let mut content = js::units(&message.content, &budget)?;
         if card.kind == Kind::AuthorNote && content.is_empty() {
-            content = match &card.default_text {
-                Some(Ok(text)) => text.clone(),
-                Some(Err(())) => return Err(invalid("promptTemplate.defaultText")),
-                None => Vec::new(),
-            };
+            content.clone_from(&card.default_text);
         }
         message.content = js::text(&js::replace(&format, &js::s("{{slot}}"), &content, false, &budget)?, &budget)?;
     }
@@ -230,7 +204,7 @@ fn copies(prompt: &Prompt, indices: &[usize], budget: &Budget) -> Result<Vec<Pro
 fn description(prompt: &Prompt, base: usize, card: &Card, budget: &Budget) -> Result<Vec<PromptMessage>, StageError> {
     let mut messages = copies(prompt, &prompt.groups.description, budget)?;
     if let Some(at) = prompt.groups.description.iter().position(|index| *index == base) {
-        block_role(&mut messages[at..at + 1], &card.role2)?;
+        block_role(&mut messages[at..at + 1], card.role2);
     }
     Ok(messages)
 }
@@ -240,14 +214,14 @@ fn plain(ctx: &mut Ctx, lore: &Placement, card: &Card, db: &Settings<'_>, charac
     let budget = ctx.budget();
     if card.kind == Kind::Jailbreak && !db.truthy("jailbreakToggle", &budget)? { return Ok(None); }
     if card.kind == Kind::Cot && !db.truthy("chainOfThought", &budget)? { return Ok(None); }
-    let text = card.text.as_deref().ok_or_else(|| invalid("promptTemplate.text"))?;
+    let text = card.text.as_deref().unwrap_or_default();
     let location = match card.kind {
         Kind::Jailbreak => Some(js::s("jailbreak")), Kind::Cot => Some(js::s("cot")), _ => card.type2.clone(),
     };
     let mut content = lore.position(text, location.as_deref(), &budget)?;
     if card.type2.as_deref().is_some_and(|type2| js::equals(type2, "globalNote")) {
         if let Some(replace) = character.text("replaceGlobalNote", &budget)?.filter(|text| text.len_units() != 0) {
-            let replace = lore.position(&js::units(replace, &budget)?, location.as_deref(), &budget)?;
+            let replace = lore.position(&js::units(&replace, &budget)?, location.as_deref(), &budget)?;
             content = js::replace(&replace, &js::s("{{original}}"), &content, true, &budget)?;
         }
         if character.truthy("prebuiltAssetCommand", &budget)? && js::find(text, &js::s("{{//@customimageinstruction}}"), 0).is_none() {
@@ -256,13 +230,12 @@ fn plain(ctx: &mut Ctx, lore: &Placement, card: &Card, db: &Settings<'_>, charac
     }
     let role = card.role.as_deref().map(|role| js::text(role, &budget)).transpose()?;
     let content = ctx.parse(&content, TextContext { role, ..TextContext::default() })?;
-    Ok(Some(message(card.prompt_role()?, &content, &budget)?))
+    Ok(Some(message(card.prompt_role(), &content, &budget)?))
 }
 
 fn chat_ml(ctx: &mut Ctx, card: &Card) -> Result<Vec<PromptMessage>, StageError> {
     let budget = ctx.budget();
-    let text = card.text.as_deref().ok_or_else(|| invalid("promptTemplate.text"))?;
-    // A text without the starter makes `parseChatML` return `null`, which TS then iterates.
+    let Some(text) = card.text.as_deref() else { return Ok(Vec::new()) };
     let parts = parse_chat_ml(text, &budget)?.ok_or_else(|| invalid("promptTemplate.chatML"))?;
     let mut messages = Vec::with_capacity(parts.len());
     for ChatMlPart { role, content, thoughts } in parts {
@@ -276,11 +249,8 @@ fn chat_ml(ctx: &mut Ctx, card: &Card) -> Result<Vec<PromptMessage>, StageError>
 
 fn post_end(using: bool, prompt_settings: Fields<'_>, budget: &Budget) -> Result<Option<PromptMessage>, StageError> {
     if !using { return Ok(None); }
-    match prompt_settings.get("postEndInnerFormat", budget)? {
-        Some(Value::Text(text)) if text.len_units() != 0 => Ok(Some(PromptMessage::new(Role::System, text.copy(budget)?))),
-        Some(value) if value.truthy() => Err(invalid("promptSettings.postEndInnerFormat")),
-        _ => Ok(None),
-    }
+    Ok(prompt_settings.text("postEndInnerFormat", budget)?.filter(|text| text.len_units() != 0)
+        .map(|text| PromptMessage::new(Role::System, text)))
 }
 
 /// The first template pass, or the `unformated` count without a template: the tokens of every prepared item.
@@ -398,7 +368,7 @@ fn chat_range(card: &Card, length: usize) -> Option<(usize, usize)> {
     if let (Some(start), Some(end)) = (start, end) { if start >= end { return None; } }
     let relative = |value: Option<f64>, absent: usize| -> usize {
         let Some(value) = value else { return absent };
-        let value = value.trunc();
+        let value = if value.is_nan() { 0.0 } else { value.trunc() };
         if value < 0.0 { (total + value).max(0.0) as usize } else { value.min(total) as usize }
     };
     let (start, end) = (relative(start, 0), relative(end, length));
@@ -413,18 +383,15 @@ pub(crate) async fn assemble(ctx: &mut Ctx, prompt: &mut Prompt, lore: &Placemen
     let budget = ctx.budget();
     let mut formated = Vec::new();
     let Some(cards) = &template.cards else {
-        let Some(Value::Array(order)) = db.get("formatingOrder", &budget)? else { return Err(invalid("settings.formatingOrder")) };
-        let mut keys = Vec::with_capacity(order.as_slice().len() + 1);
-        for key in order.as_slice() {
-            // `unformated[key]` for a key it lacks is not iterable.
-            let Value::Text(key) = key else { return Err(invalid("settings.formatingOrder")) };
-            keys.push(js::units(key, &budget)?);
+        let order = db.get("formatingOrder", &budget)?.map(Value::stored_list).unwrap_or_default();
+        for key in order {
+            let key = js::stored_units(Some(key), &budget)?;
+            if let Some(entries) = prompt.groups.by_key(&key).cloned() {
+                push_prompts(prompt, &mut formated, &entries, model, &budget)?;
+            }
         }
-        keys.push(js::s("postEverything"));
-        for key in keys {
-            let entries = prompt.groups.by_key(&key).ok_or_else(|| invalid("settings.formatingOrder"))?.clone();
-            push_prompts(prompt, &mut formated, &entries, model, &budget)?;
-        }
+        let entries = prompt.groups.post_everything.clone();
+        push_prompts(prompt, &mut formated, &entries, model, &budget)?;
         return Ok(formated);
     };
     let send_chat_as_system = template.using && prompt_settings.truthy("sendChatAsSystem", &budget)?;
@@ -546,7 +513,7 @@ mod tests {
             param: Text::from_str("", &budget).unwrap(), lore: false });
         let lore = Placement::new(vec![injection, fragment("pt_named", "must not resolve", &budget)]);
         let mut card = Card::new(Kind::Memory);
-        card.inner = Some(Ok(js::s("Memory {{slot}} {{position::named}}")));
+        card.inner = Some(js::s("Memory {{slot}} {{position::named}}"));
         let messages = block(&mut ctx, &lore, vec![message(Role::System, &js::s("summary."), &budget).unwrap()], &card, false).unwrap();
         assert_eq!(text(&js::units(&messages[0].content, &budget).unwrap()), "Memory summary. {{position::named}}");
     }

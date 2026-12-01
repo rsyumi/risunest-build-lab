@@ -1,11 +1,11 @@
 //! Bounds the oracle cannot reach: nesting and recursion that would overflow the stack, budget limits, cancellation,
-//! and the host-supplied clock, month names and case tables.
+//! the host-supplied clock and month names, and case mapping with Rust's tables.
 
 use risunest_ir::budget::{Budget, Error, Limits};
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
-use risunest_jinja::{CaseTables, JinjaError, LocalTime, MonthNames, RenderOptions, Template};
+use risunest_jinja::{JinjaError, LocalTime, MonthNames, RenderOptions, Template};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 
 const LIMITS: Limits = Limits {
@@ -139,22 +139,13 @@ fn month_names_come_from_the_host() {
     assert_eq!(render_with("{{ strftime_now('%d') }}", LIMITS, &clock_only).unwrap(), "03");
 }
 
-/// Case mapping follows the engine's case tables the host names: Rust's own maps every text, Unicode 16 every text
-/// but the letters Unicode 17 changed, and other or unprobed tables only ASCII.
 #[test]
-fn case_mapping_comes_from_the_host_case_tables() {
-    let options = |case_tables| RenderOptions { case_tables, ..RenderOptions::default() };
-    let declined = |source: &str, tables| {
-        matches!(render_with(source, LIMITS, &options(tables)), Err(JinjaError::Unsupported("jinja-case-table")))
-    };
-    let cased = "{{ 'ꟓé'.upper() }}|{{ 'ÉA'.lower() }}|{{ 'éa'.capitalize() }}|{{ 'É' is upper }}|{{ ['é', 'B'] | sort | join(',') }}";
-    assert_eq!(render_with(cased, LIMITS, &options(CaseTables::Native)).unwrap(), "꟒É|éa|Éa|true|B,é");
-    assert_eq!(render_with("{{ 'é'.upper() }}", LIMITS, &options(CaseTables::Unicode16)).unwrap(), "É");
-    assert!(declined("{{ 'ꟓ'.upper() }}", CaseTables::Unicode16));
-    assert_eq!(render_with("{{ 'abc'.upper() }}|{{ 'abc' is lower }}", LIMITS, &RenderOptions::default()).unwrap(), "ABC|true");
-    for source in ["{{ 'é'.upper() }}", "{{ 'É'.lower() }}", "{{ 'éa'.capitalize() }}", "{{ 'é' is lower }}", "{{ ['é', 'b'] | sort }}"] {
-        assert!(declined(source, CaseTables::Foreign), "{source}");
-    }
+fn case_mapping_uses_rusts_root_tables() {
+    let cased = "{{ 'ꟓé'.upper() }}|{{ 'ÉA'.lower() }}|{{ 'éa'.capitalize() }}|{{ 'É' is upper }}|{{ 'é' is upper }}|\
+        {{ ['é', 'B'] | sort | join(',') }}|{{ 'İI'.lower() }}|{{ 'iı'.upper() }}|{{ 'ΑΣ'.lower() }}";
+    let expected = format!("{}|{}|Éa|true|false|B,é|{}|{}|{}", "ꟓé".to_uppercase(), "ÉA".to_lowercase(), "İI".to_lowercase(),
+        "iı".to_uppercase(), "ΑΣ".to_lowercase());
+    assert_eq!(render_with(cased, LIMITS, &RenderOptions::default()).unwrap(), expected);
 }
 
 #[test]

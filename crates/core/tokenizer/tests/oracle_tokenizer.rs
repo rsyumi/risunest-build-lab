@@ -12,7 +12,7 @@ use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, StageError, Step, TextContext, TextOutput, TextProcessor, TokenCounter, TokenInput};
 use risunest_ir::{json, Budget, Limits, Text, Value};
 use risunest_tokenizer::counter::account::{accurate_text, character_texts, chat_texts, CharacterFields, TextTotals, DYNAMIC, PERSISTANT};
-use risunest_tokenizer::counter::ban::{cache_key, CaseTables, StrongBan};
+use risunest_tokenizer::counter::ban::{cache_key, StrongBan};
 use risunest_tokenizer::counter::encode::Encoder;
 use risunest_tokenizer::counter::google::{GoogleCloud, GoogleCloudMemo};
 use risunest_tokenizer::counter::{ChatAccounting, Counter};
@@ -421,8 +421,7 @@ fn oracle_strong_ban() {
         let bias = json::parse(case["bias"].as_str().unwrap(), &budget).unwrap();
         let mut ban = StrongBan::new(encoder);
         let mut host = Host::new(case["reply"].as_str());
-        // The recording's Node 24.12 maps case with Unicode 16 tables.
-        let result = host.drive(ban.start(&data, bias, cached.as_ref(), false, CaseTables::Unicode16, &budget), |reply| ban.resume(reply, &budget));
+        let result = host.drive(ban.start(&data, bias, cached.as_ref(), &budget), |reply| ban.resume(reply, &budget));
         // localStorage after the call: what the owner writes back, or the entry it read.
         let stored = result.as_ref().ok().and_then(|result| result.store.as_ref()).or(cached.as_ref()).map(|stored| stored.units().collect::<Vec<_>>());
         let expected_stored = (!expected["stored"].is_null()).then(|| units(&expected["stored"]));

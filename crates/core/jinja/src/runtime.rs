@@ -725,7 +725,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             "mapping" => matches!(a, V::Object(_) | V::Kwargs(_)),
             "sequence" => matches!(a, V::Array(_) | V::Tuple(_) | V::Object(_) | V::Kwargs(_) | V::Str(_)),
             "lower" | "upper" => match a {
-                V::Str(text) => units::case_map(text, name == "upper", self.options.case_tables, self.budget)?[..] == text[..],
+                V::Str(text) => units::case_map(text, name == "upper", self.budget)?[..] == text[..],
                 _ => false,
             },
             "defined" => !matches!(a, V::Undefined),
@@ -913,8 +913,8 @@ impl<'a, 'b> Interp<'a, 'b> {
         let budget = self.budget;
         budget.work(text.len())?;
         match method {
-            StrMethod::Upper => self.text(units::case_map(text, true, self.options.case_tables, budget)?),
-            StrMethod::Lower => self.text(units::case_map(text, false, self.options.case_tables, budget)?),
+            StrMethod::Upper => self.text(units::case_map(text, true, budget)?),
+            StrMethod::Lower => self.text(units::case_map(text, false, budget)?),
             StrMethod::Strip => self.text(units::trim(text).to_vec()),
             StrMethod::Rstrip => self.text(units::trim_end(text).to_vec()),
             StrMethod::Lstrip => self.text(units::trim_start(text).to_vec()),
@@ -930,7 +930,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             }
             StrMethod::Capitalize => {
                 let Some(&first) = text.first() else { return self.text(Vec::new()) };
-                let mut out = if (0xd800..=0xdfff).contains(&first) { vec![first] } else { units::case_map(&[first], true, self.options.case_tables, budget)? };
+                let mut out = if (0xd800..=0xdfff).contains(&first) { vec![first] } else { units::case_map(&[first], true, budget)? };
                 out.extend_from_slice(&text[1..]);
                 self.text(out)
             }
@@ -1051,7 +1051,7 @@ impl<'a, 'b> Interp<'a, 'b> {
             sort_keys.push(match key {
                 V::Null => SortKey::Null,
                 V::Undefined => SortKey::Undefined,
-                V::Str(text) => SortKey::Text(if case_sensitive { text.to_vec() } else { units::case_map(text, false, self.options.case_tables, self.budget)? }),
+                V::Str(text) => SortKey::Text(if case_sensitive { text.to_vec() } else { units::case_map(text, false, self.budget)? }),
                 other => match other.numeric_like() { Some(number) => SortKey::Number(number), None => SortKey::Other },
             });
         }

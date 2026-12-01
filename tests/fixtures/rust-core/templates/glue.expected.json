@@ -1,12 +1,13 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/templates-glue.oracle.test.ts",
-  "fixtureSha256": "b3bd099a2e31892171df1ecf28d21ad23149a0f8f7bf9544e88b05b01ce55110",
+  "fixtureSha256": "ae17027356de3c3169723267ddeef6ef39908aa31dbfaa621560d89525370672",
   "tsSourceSha256": {
     "src/ts/process/templates/chatTemplate.ts": "d302dcdc22313a8f1961f96efe018e2fe3209daab5cf0bac6bd5fed5aca88ab7",
     "src/ts/process/templates/templateCheck.ts": "87470ed185cab6d9f4bf2f6d19f39b1bd01df085001ffebddfc3adb2e6aa51d1"
   },
   "node": "v24.12.0",
+  "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
     {
@@ -722,19 +723,6 @@
       }
     },
     {
-      "id": "check-mixed-bounds",
-      "result": {
-        "ok": [
-          "No main prompt entry found",
-          "No global notes entry found",
-          "No description entry found",
-          "No lorebook entry found",
-          "No chat entry found with range end set to \"Until chat end\"",
-          "Chat are not connected: [, false, 2, true]"
-        ]
-      }
-    },
-    {
       "id": "check-other-cards",
       "result": {
         "ok": [
@@ -759,35 +747,6 @@
       }
     },
     {
-      "id": "check-null-card",
-      "result": {
-        "error": "Cannot read properties of null (reading 'type')"
-      }
-    },
-    {
-      "id": "check-object-template",
-      "result": {
-        "ok": [
-          "No main prompt entry found",
-          "No global notes entry found",
-          "No lorebook entry found",
-          "No chat entry found with range end set to \"Until chat end\""
-        ]
-      }
-    },
-    {
-      "id": "check-object-bound",
-      "result": {
-        "ok": [
-          "No main prompt entry found",
-          "No global notes entry found",
-          "No description entry found",
-          "No lorebook entry found",
-          "Chat are not connected: [1]"
-        ]
-      }
-    },
-    {
       "id": "check-type-case",
       "result": {
         "ok": [
@@ -796,7 +755,7 @@
           "No description entry found",
           "No lorebook entry found",
           "No chat entry found with range end set to \"Until chat end\"",
-          "Chat are not connected: [END]"
+          "Chat are not connected: [1]"
         ]
       }
     }

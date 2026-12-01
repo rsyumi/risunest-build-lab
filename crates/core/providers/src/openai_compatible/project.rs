@@ -11,12 +11,11 @@
 use super::owner::{resolve_target, CustomModelRef, TargetSource};
 use super::params;
 use super::request::RequestInputs;
-use super::settings::{OpenRouterProvider, ParameterValues, SamplingSettings, Settings};
+use super::settings::{OpenRouterProvider, Settings};
 use super::BuildError;
 use crate::catalog::{self, Provider, Source};
 use crate::common::js;
-use crate::stored::{self, Sample};
-use risunest_ir::chat::Role;
+use crate::stored::{self, named, Reader};
 use risunest_ir::provider::{LlmFlag, ModelDescriptor};
 use risunest_ir::{Budget, Error, Text, Value};
 
@@ -127,131 +126,6 @@ impl std::fmt::Debug for Projected {
     }
 }
 
-struct Reader<'a> {
-    source: &'a dyn Source,
-    budget: &'a Budget,
-}
-
-impl Reader<'_> {
-    fn get(&self, name: &str) -> Option<&Value> { self.source.get(name) }
-
-    fn text(&self, name: &str) -> Result<Text, Error> {
-        match stored::text(self.get(name), self.budget)? { Some(text) => Ok(text), None => Text::from_str("", self.budget) }
-    }
-
-    fn optional_text(&self, name: &str) -> Result<Option<Text>, Error> { stored::text(self.get(name), self.budget) }
-
-    fn flag(&self, name: &str) -> bool { stored::truthy(self.get(name)) }
-
-    /// A number field. An array or an object takes the field default; `fallback` is what TS reads for a field that is
-    /// absent and has no default.
-    fn number(&self, name: &str, fallback: f64) -> Result<f64, Error> {
-        if let Some(number) = stored::number(self.get(name), self.budget)? { return Ok(number); }
-        if !matches!(self.get(name), Some(Value::Array(_) | Value::Object(_))) { return Ok(fallback); }
-        Ok(stored::number(self.source.default(name), self.budget)?.unwrap_or(fallback))
-    }
-
-    /// The entries of a stored object, each value read as text.
-    fn text_entries(&self, name: &str) -> Result<Vec<(Text, Text)>, Error> {
-        stored::entries(self.get(name)).iter().map(|(key, value)| Ok((key.copy(self.budget)?, self.text_of(Some(value))?))).collect()
-    }
-
-    /// `db.additionalParams`: the `[key, value]` entries, each read as text; an entry that is not an array is skipped.
-    fn pair_list(&self, name: &str) -> Result<Vec<(Text, Text)>, Error> {
-        let mut output = Vec::new();
-        for item in stored::items(self.get(name)) {
-            let Some(pair) = item.array() else { continue };
-            output.push((self.text_of(pair.first())?, self.text_of(pair.get(1))?));
-        }
-        Ok(output)
-    }
-
-    fn text_of(&self, value: Option<&Value>) -> Result<Text, Error> {
-        match stored::text(value, self.budget)? { Some(text) => Ok(text), None => Text::from_str("", self.budget) }
-    }
-
-    fn text_list(&self, value: Option<&Value>) -> Result<Vec<Text>, Error> {
-        stored::items(value).iter().filter_map(|item| stored::text(Some(item), self.budget).transpose()).collect()
-    }
-}
-
-/// `(database name, separate-set name, divided by 100, a word)` for each `ParameterValues` field, in field order.
-const SAMPLING: [(&str, &str, bool, bool); 11] = [
-    ("temperature", "temperature", true, false), ("top_k", "top_k", false, false),
-    ("repetition_penalty", "repetition_penalty", false, false), ("min_p", "min_p", false, false), ("top_a", "top_a", false, false),
-    ("top_p", "top_p", false, false), ("frequencyPenalty", "frequency_penalty", true, false),
-    ("PresensePenalty", "presence_penalty", true, false), ("thinkingTokens", "thinking_tokens", false, false),
-    ("reasoningEffort", "reasoning_effort", false, true), ("verbosity", "verbosity", false, true),
-];
-
-/// The value [`params::apply_parameters`] reads for a sample. On the database path an absent value is left out of the
-/// body (`-1000`), and an absent scaled one is `undefined / 100`, sent as `null` (`NaN`); a separate set skips both.
-/// `null / 100` is `0`; an unscaled `null` is sent as `null` (`NaN`), and a separate set skips it.
-fn encode(sample: Sample, scaled: bool, word: bool, separate: bool) -> f64 {
-    match sample {
-        Sample::Number(number) => number,
-        _ if word => f64::NAN,
-        Sample::Absent => if separate || scaled { f64::NAN } else { -1000.0 },
-        Sample::Null => if scaled { 0.0 } else { f64::NAN },
-    }
-}
-
-fn parameter_values(read: &dyn Fn(usize) -> Result<f64, Error>) -> Result<ParameterValues, Error> {
-    Ok(ParameterValues {
-        temperature: read(0)?, top_k: read(1)?, repetition_penalty: read(2)?, min_p: read(3)?, top_a: read(4)?, top_p: read(5)?,
-        frequency_penalty: read(6)?, presence_penalty: read(7)?, thinking_tokens: read(8)?, reasoning_effort: read(9)?, verbosity: read(10)?,
-    })
-}
-
-fn field<'a>(value: Option<&'a Value>, key: &Text) -> Option<&'a Value> {
-    stored::entries(value).iter().find(|(name, _)| name.equals(key)).map(|(_, value)| value)
-}
-
-fn named<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
-    stored::entries(value).iter().find(|(name, _)| name.equals_ascii(key.as_bytes())).map(|(_, value)| value)
-}
-
-/// The separate-parameter sets of a stored table. A set that is `null` is left out, so choosing it throws as
-/// `sepParams.temperature` does; `skip_falsy` leaves out every falsy set, as the `!sepParams` check of the overrides
-/// does. A set that is not an object reads every field as absent.
-fn separate_sets(table: Option<&Value>, defaults: Option<&Value>, skip_falsy: bool, budget: &Budget) -> Result<Vec<(Text, ParameterValues)>, Error> {
-    let mut output = Vec::new();
-    for (key, set) in stored::entries(table) {
-        if matches!(set, Value::Undefined | Value::Null) || (skip_falsy && !set.truthy()) { continue; }
-        let default_set = field(defaults, key);
-        let values = parameter_values(&|index| {
-            let (_, name, scaled, word) = SAMPLING[index];
-            Ok(encode(stored::sample(named(Some(set), name), named(default_set, name), budget)?, scaled, word, true))
-        })?;
-        output.push((key.copy(budget)?, values));
-    }
-    Ok(output)
-}
-
-fn sampling_settings(reader: &Reader<'_>) -> Result<SamplingSettings, Error> {
-    let budget = reader.budget;
-    let base = parameter_values(&|index| {
-        let (name, _, scaled, word) = SAMPLING[index];
-        Ok(encode(stored::sample(reader.get(name), reader.source.default(name), budget)?, scaled, word, false))
-    })?;
-    let table = reader.get("seperateParameters");
-    let defaults = reader.source.default("seperateParameters");
-    Ok(SamplingSettings {
-        base,
-        separate_enabled: reader.flag("seperateParametersEnabled"),
-        separate_by_model: reader.flag("seperateParametersByModel"),
-        by_mode: separate_sets(table, defaults, false, budget)?,
-        overrides: separate_sets(named(table, "overrides"), named(defaults, "overrides"), true, budget)?,
-    })
-}
-
-/// `db.systemRoleReplacement || 'user'`. A role name the chat format does not have reads as `user`.
-fn role(text: Option<Text>) -> Option<Role> {
-    let text = text?;
-    [("system", Role::System), ("user", Role::User), ("assistant", Role::Assistant), ("function", Role::Function)]
-        .into_iter().find(|(name, _)| text.equals_ascii(name.as_bytes())).map(|(_, role)| role)
-}
-
 /// Projects the stored settings onto a request for `descriptor`, the [`catalog::describe`] result of the target id,
 /// in the model mode `mode` (`model`, `submodel`, `memory`, ...). An id outside the catalog declines as `model`, and a
 /// `customAPIFormat` that is no `LLMFormat` number as `format`.
@@ -316,10 +190,10 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         gen_time: reader.number("genTime", f64::NAN)?,
         additional_params,
         system_content_replacement: reader.optional_text("systemContentReplacement")?.filter(|text| text.len_units() != 0),
-        system_role_replacement: role(reader.optional_text("systemRoleReplacement")?),
+        system_role_replacement: reader.role("systemRoleReplacement")?,
     };
 
-    let sampling = params::apply_parameters(&descriptor.parameters, &sampling_settings(&reader)?, mode, &descriptor.id, budget)?;
+    let sampling = params::apply_parameters(&descriptor.parameters, &reader.sampling_settings()?, mode, &descriptor.id, budget)?;
     let main_model = reader.text("aiModel")?;
     let main_flags = if main_model.equals(&ai_model) { None } else { Some(catalog::describe(&main_model, source, budget)?.flags) };
     let main_model_has_image_input = main_flags.as_deref().unwrap_or(&descriptor.flags).contains(&LlmFlag::HasImageInput);

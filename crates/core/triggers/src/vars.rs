@@ -68,7 +68,8 @@ impl Variables {
                     }
                 }
             }
-            _ => return Err(unsupported("trigger-conversation-shape")),
+            // A `scriptstate` that is not an object reads as empty.
+            _ => {}
         }
         for (key, value) in key_values(character_defaults, budget)?.into_iter().chain(key_values(template_defaults, budget)?) {
             if !variables.defaults.contains_key(&key) { variables.defaults.insert(key, crate::js::text(&value, budget)?); }
@@ -83,19 +84,23 @@ impl Variables {
         Var { value, id: self.last_id }
     }
 
-    /// `access.getVariable(key)`: a pending value other than `undefined` as is, else the stored value as a string,
-    /// else the default, else `'null'`.
+    /// `access.getVariable(key)`: a pending value other than `undefined` as is, else the stored value read as text (an
+    /// array or object as empty text), else the default, else `'null'`.
     pub fn get(&self, key: &[u16], budget: &Budget) -> Result<Var, StageError> {
         budget.work(key.len().saturating_add(1))?;
         if let Some(pending) = self.pending.get(key).filter(|pending| !matches!(pending.value, Value::Undefined)) {
             return Ok(pending.copy(budget)?);
         }
-        Ok(Var::text(match self.stored.get(key) {
-            None | Some(Value::Undefined | Value::Null) => match self.defaults.get(key) {
+        let stored = match self.stored.get(key) {
+            Some(value) => value.stored_text(budget)?,
+            None => None,
+        };
+        Ok(Var::text(match stored {
+            Some(text) => text,
+            None => match self.defaults.get(key) {
                 Some(value) => value.copy(budget)?,
                 None => literal("null", budget)?,
             },
-            Some(value) => value.to_text(budget)?,
         }))
     }
 

@@ -15,7 +15,7 @@ pub struct Persona<'a>(Fields<'a>);
 impl<'a> Persona<'a> {
     pub fn new(value: &'a Value) -> Result<Self, StageError> { Ok(Self(Fields::new(value, "persona")?)) }
     pub fn fields(&self) -> Fields<'a> { self.0 }
-    pub fn id(&self, budget: &Budget) -> Result<Option<&'a Text>, StageError> { self.0.text("id", budget) }
+    pub fn id(&self, budget: &Budget) -> Result<Option<&'a Text>, StageError> { self.0.identity("id", budget) }
     /// The raw property, `None` when absent; `getUserName` and `getPersonaPrompt` read bound personas this way.
     pub fn get(&self, field: &str, budget: &Budget) -> Result<Option<&'a Value>, StageError> { self.0.get(field, budget) }
 }

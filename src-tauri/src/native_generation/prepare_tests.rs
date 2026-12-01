@@ -1,4 +1,4 @@
-use crate::native_generation::{cbs::{CaseUnicode, Entropy, HostCapture}, inputs::{OllamaIntent, PreparationError, PreparationSnapshot}, operation::Target,
+use crate::native_generation::{cbs::{Entropy, HostCapture}, inputs::{OllamaIntent, PreparationError, PreparationSnapshot}, operation::Target,
     prepare::prepare_ollama};
 use crate::persistent_store::{PersistentStore, WorkingSetCommit, RootMutation, ConversationMutation};
 use serde_json::{json, Value};
@@ -105,18 +105,14 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"preset":{"aiModel":"ollama-cloud"}}), "model"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
-        // `editprocess` scripts read the host capture, and TS throws on a list or entry it cannot spread or filter.
+        // The host records whether to include preset and module regex.
         (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
         (json!({"character":{"customscript":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
-        (json!({"character":{"customscript":"x"}}), "regex.scripts"),
-        (json!({"character":{"customscript":[null]}}), "regex.scripts"),
-        (json!({"character":{"customscript":[{"type":"editprocess","in":7,"out":"y"}]}}), "regex.scripts"),
         // The start trigger stage runs `start` triggers; a `request` or `output` trigger has no runner yet.
         (json!({"character":{"triggerscript":[{"comment":"","type":"request","conditions":[],"effect":[{"type":"v2StopTrigger"}]}]}}), "triggers"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"v2StopTrigger"}]}]}}), "triggers"),
         // TS runs a trigger led by `triggercode` in every mode, with that effect doing nothing; the route leaves it to TS.
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
-        (json!({"conversation":{"localLore":{}}}), "lore-list"),
         (json!({"root":{"plugins":[{"name":"synthetic-enabled-plugin","enabled":true,"version":"3.0"}]}}), "plugins"),
         (json!({"root":{"enabledModules":["active"],"modules":[{"id":"active","regex":[{"type":"editprocess"}],"trigger":[{"type":"start","effect":[{"type":"v2StopTrigger"}]}]}]}}), "modules"),
         (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory"),
@@ -136,14 +132,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
         (json!({"messages":[{"role":"char","data":"Foreign speaker.","chatId":"speaker","saying":"other-character"}]}), "historySpeakerLookup"),
         (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
-        (json!({"root":{"statics":{"messages":"many"}}}), "statics"),
-        // The turn reads these as whole numbers, and the response markers a truthy name through a template string.
-        (json!({"preset":{"maxContext":4000.5}}), "maxContext"),
-        (json!({"preset":{"maxContext":"4000"}}), "maxContext"),
-        (json!({"preset":{"maxResponse":64.5}}), "maxResponse"),
-        (json!({"root":{"personas":[persona("persona-a", json!(7), json!("Synthetic persona.")), persona("persona-b", json!("Bound user"), json!("Bound persona."))]}}), "names"),
-        (json!({"root":{"personas":[persona("persona-a", json!("Synthetic user"), json!("Synthetic persona.")), persona("persona-b", json!(7), json!("Bound persona."))]},
-            "conversation":{"bindedPersona":"persona-b"}}), "names"),
+
     ]
 }
 
@@ -160,7 +149,6 @@ fn machine_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
-        (json!({"conversation":{"localLore":7}}), "lore-list"),
         (json!({"root":{"enabledModules":["plain"],"modules":[{"id":"plain","name":"Plain module","assets":[["synthetic","asset","bin"]]}]}}), "modules"),
         // The current chat parser pass stores the history it rewrites, even in disabled rows and rows before a reset.
         (json!({"messages":[{"role":"user","chatId":"disabled","disabled":true,"data":"{{user}}"}]}), "historyRewrite"),
@@ -175,60 +163,20 @@ fn machine_refusals() -> Vec<(Value, &'static str)> {
         (json!({"preset":{"mainPrompt":"{{screenheight}}"}}), "cbs.screenheight"),
         (json!({"conversation":{"note":"{{metadata::version}}"}}), "cbs.metadata"),
         (json!({"character":{"desc":"{{trigger_id}}"}}), "cbs.trigger_id"),
-        // A stored value TS throws on only where a function reads it.
-        (json!({"preset":{"promptTemplate":[{"type":"authornote","defaultText":7},{"type":"chat","rangeStart":0,"rangeEnd":"end"}]},
-            "conversation":{"note":""},"messages":[{"role":"user","chatId":"read","data":"{{authornote}}"}]}), "cbs.snapshot"),
-        (json!({"conversation":{"scriptstate":{"$odd":{"toString":"x"}}},"preset":{"mainPrompt":"{{getvar::odd}}"}}), "cbs.snapshot"),
-        (json!({"conversation":{"fmIndex":0.5},"preset":{"mainPrompt":"{{firstmsgindex}}"},
-            "messages":[{"role":"char","chatId":"reset","disabled":"allBefore","data":"Reset."},{"role":"user","chatId":"selected","data":"Selected question."}]}), "cbs.snapshot"),
-        (json!({"root":{"personas":[persona("persona-a", json!("Synthetic user"), json!("Synthetic persona.")), persona("persona-b", Value::Null, json!("Bound persona."))]},
-            "conversation":{"bindedPersona":"persona-b"},"preset":{"mainPrompt":"{{user}}"}}), "cbs.snapshot"),
-        (json!({"character":{"desc":null},"preset":{"mainPrompt":"{{description}}"}}), "cbs.snapshot"),
-        // Stored shapes TS sends without an error, which the route does not reproduce: a greeting index into a stored
-        // greeting list that is not an array, a role or message ID that is not a string, and a bias entry that is not a
-        // pair of a string and a number.
-        (json!({"character":{"alternateGreetings":"Greeting text"},"conversation":{"fmIndex":0}}), "fmIndex"),
-        (json!({"character":{"alternateGreetings":{"0":"Object greeting."}},"conversation":{"fmIndex":0}}), "fmIndex"),
-        (json!({"conversation":{"fmIndex":0.5}}), "fmIndex"),
-        (json!({"messages":[{"role":7,"chatId":"role","data":"Question."}]}), "message.role"),
-        (json!({"messages":[{"chatId":"role","data":"Question."}]}), "message.role"),
-        (json!({"messages":[{"role":"user","chatId":7,"data":"Question."}]}), "message.chatId"),
         // `message.chatId || createId()` stores a fresh ID for a falsy one.
         (json!({"messages":[{"role":"user","chatId":0,"data":"Question."}]}), "messageIdNormalization"),
-        (json!({"character":{"bias":"ab"}}), "bias"),
-        (json!({"preset":{"bias":["ab"]}}), "bias"),
-        (json!({"preset":{"bias":[["key","1"]]}}), "bias"),
         (json!({"preset":{"mainPrompt":"{{dice::4097d6}}"}}), "cbs.random-draws"),
-        (json!({"preset":{"mainPrompt":"{{lower::Synthetic}}"}}), "cbs.case-locale"),
-        (json!({"preset":{"mainPrompt":"{{capitalize::\u{10d0}}}"}}), "cbs.case-table"),
         (json!({"preset":{"globalNote":"{{time}}"}}), "cbs.local-time"),
         (json!({"character":{"firstMessage":"{{date::YYYY}}"}}), "cbs.local-time"),
         (json!({"preset":{"bias":[["{{screenwidth}}",1]]}}), "cbs.screenwidth"),
-        (json!({"character":{"nickname":7}}), "cbs.snapshot"),
-        (json!({"character":{"additionalAssets":5}}), "cbs.snapshot"),
-        // `descriptionPrefix + desc` adds two values that are not strings, arrays or objects as numbers.
-        (json!({"preset":{"promptPreprocess":true},"root":{"descriptionPrefix":1},"character":{"desc":2}}), "character.desc"),
-        (json!({"preset":{"promptPreprocess":true},"root":{"descriptionPrefix":null},"character":{"desc":true}}), "character.desc"),
         // Host-state CBS without a Send oracle case.
         (json!({"preset":{"mainPrompt":"{{history}}"}}), "cbs"),
-        (json!({"preset":{"promptTemplate":[{"type":"chat","rangeStart":"0","rangeEnd":"end"}]}}), "promptTemplate.range"),
     ]
 }
 
-// Stored values TS throws on, which fail the send in admission, with the failure name: a truthy author note, message
-// name template or module list that is not a string, and a character bias that `concat` appends as one entry whose
-// `v[0]` is not a string.
+// Authored ChatML without a header fails the same parser validation as regular ChatML input.
 fn machine_failures() -> Vec<(Value, &'static str)> {
-    let chat = json!({"type":"chat","rangeStart":0,"rangeEnd":"end"});
-    vec![
-        (json!({"conversation":{"note":7}}), "conversation.note"),
-        (json!({"preset":{"promptTemplate":[{"type":"plain","type2":"main","text":"Main.","role":"system"}, chat],
-            "promptSettings":{"sendName":true},"messageNameTemplate":7}}), "settings.messageNameTemplate"),
-        (json!({"preset":{"moduleIntergration":7}}), "moduleIntergration"),
-        (json!({"character":{"bias":7}}), "bias"),
-        (json!({"character":{"bias":true}}), "bias"),
-        (json!({"character":{"bias":null}}), "character.bias"),
-    ]
+    vec![(json!({"preset":{"promptTemplate":[{"type":"chatML","text":"No header."}]}}), "promptTemplate.chatML")]
 }
 
 // A stored conversation without `fmIndex`, which the shared fixture always has.
@@ -282,7 +230,7 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let prepared = prepare_ollama(&snapshot).unwrap();
     assert_eq!(prepared.messages.first().unwrap().content, "Synthetic main.");
     assert_eq!(prepared.messages.last().unwrap().content, "Synthetic author note.");
-    assert_eq!(prepared.last_memory.as_deref(), Some("NewChat"));
+    assert_eq!(prepared.last_memory, Some(Some(json!("NewChat"))));
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     assert_eq!(store.read_root(None).unwrap().value, root);
     assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value, conversation);
@@ -300,7 +248,7 @@ fn preset_defaults_and_protected_values_override_stale_mirrors() {
     snapshot.root["maxContext"] = json!(1);
     snapshot.preset.as_object_mut().unwrap().remove("maxContext");
     let prepared = prepare_ollama(&snapshot).unwrap();
-    assert_eq!(prepared.max_context, 4000);
+    assert_eq!(prepared.max_context.as_u64(), Some(4000));
     assert_eq!(prepared.messages[0].content, "Synthetic main.");
     snapshot.root["doNotChangeFallbackModels"] = json!(true);
     snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["active-protected-fallback"]}});
@@ -447,12 +395,7 @@ fn prepared_cases_cover_reset_trimming_defaults_and_inactive_settings() {
 fn effective_unsupported_options_are_rejected_before_any_reservation() {
     let patches = route_refusals();
     for (patch, expected) in patches {
-        let (_directory, mut store, mut intent) = stored(&database(&patch));
-        if expected == "regex.scripts" {
-            let now = i64::try_from(now()).unwrap();
-            intent.host = Some(HostCapture::new(false, CaseUnicode::Unicode16,
-                vec![(now - 400 * 86_400_000, 0)], now + 86_400_000));
-        }
+        let (_directory, mut store, intent) = stored(&database(&patch));
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported(expected.into()), "{patch}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
@@ -462,13 +405,13 @@ fn effective_unsupported_options_are_rejected_before_any_reservation() {
 #[test]
 fn next_statics_counts_one_send_exactly_and_keeps_unknown_fields() {
     use crate::native_generation::prepare::next_statics;
-    for absent in [json!({}), json!({"statics":null})] { assert_eq!(next_statics(&absent), Some(json!({"messages":1,"imports":0}))); }
-    assert_eq!(next_statics(&json!({"statics":{"messages":9007199254740990u64,"imports":3,"future":[1]}})),
-        Some(json!({"messages":9007199254740991u64,"imports":3,"future":[1]})));
-    for refused in [json!({"statics":{"messages":9007199254740991u64}}), json!({"statics":{"messages":-1}}), json!({"statics":{"messages":1.5}}),
-        json!({"statics":{}}), json!({"statics":"many"})] {
-        assert_eq!(next_statics(&refused), None, "{refused}");
+    for empty in [json!({}), json!({"statics":null}), json!({"statics":["unusable"]})] {
+        assert_eq!(next_statics(&empty).unwrap(), json!({"messages":1,"imports":0}));
     }
+    assert_eq!(next_statics(&json!({"statics":{"messages":9007199254740990u64,"imports":3,"future":[1]}})).unwrap(),
+        json!({"messages":9007199254740991u64,"imports":3,"future":[1]}));
+    assert_eq!(next_statics(&json!({"statics":{"messages":"9.5","imports":3}})).unwrap(), json!({"messages":10.5,"imports":3}));
+    assert_eq!(next_statics(&json!({"statics":{"messages":"many","future":[1]}})).unwrap(), json!({"messages":1,"future":[1]}));
 }
 
 #[test]
@@ -691,12 +634,9 @@ fn machine_refusals_come_before_host_requests_and_reservation() {
     }
 }
 
-// The host capture decides the CBS that reads it: a tailored locale declines locale case mapping and names with `I`,
-// tables other than Unicode 16 or 17 or a code point Unicode 16 maps differently decline case mapping beyond ASCII, and
-// local time declines outside the captured zone or with a capture that does not describe one. A fitting capture
-// reserves.
+// Local time requires a fitting captured zone. Root Rust case mapping runs without a host capture.
 #[test]
-fn the_host_capture_decides_case_mapping_and_local_time() {
+fn time_checks_the_host_capture_and_case_uses_rust_tables() {
     use crate::native_generation::service::{self, GenerationError};
     let reserve = |prompt: &str, host: HostCapture| {
         let (_directory, mut store, mut intent) = stored(&database(&json!({"preset":{"mainPrompt":prompt}})));
@@ -711,21 +651,13 @@ fn the_host_capture_decides_case_mapping_and_local_time() {
     let (day, end) = (86_400_000, now + 86_400_000);
     // From more than a year back, which a format's day of the year reads.
     let start = now - 400 * day;
-    let capture = |tailored, tables| HostCapture::new(tailored, tables, vec![(start, 3_600_000)], end);
-    let zone = |transitions: Vec<(i64, i64)>| HostCapture::new(false, CaseUnicode::Unicode16, transitions, end);
+    let zone = |transitions: Vec<(i64, i64)>| HostCapture::new(transitions, end);
+    let (_directory, mut store, intent) = stored(&database(&json!({"preset":{"mainPrompt":concat!("{{lower::I}} {{upper::a", "\u{a7d3}", "}}")}})));
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    assert_eq!(prepare_ollama(&snapshot).unwrap().messages[0].content, "i A\u{a7d2}");
     for (prompt, host, refusal) in [
-        ("{{lower::Synthetic}}", capture(true, CaseUnicode::Unicode16), Some("cbs.case-locale")),
-        ("{{ISODATE}}", capture(true, CaseUnicode::Unicode16), Some("cbs.case-locale")),
-        ("{{lower::Synthetic}} {{UPPER::\u{e9}}} {{ISODATE}}", capture(false, CaseUnicode::Unicode16), None),
-        ("{{upper::\u{e9}}}", capture(false, CaseUnicode::From17), Some("cbs.case-table")),
-        ("{{capitalize::\u{e9}}}", capture(false, CaseUnicode::Before16), Some("cbs.case-table")),
-        ("{{upper::a\u{a7d3}}}", capture(false, CaseUnicode::Unicode16), Some("cbs.case-table")),
-        ("{{upper::a\u{a7d3}}} {{lower::\u{c9}}} {{capitalize::\u{e9}}}", capture(false, CaseUnicode::Unicode17), None),
-        ("{{upper::\u{e9}}}", capture(false, CaseUnicode::From18), Some("cbs.case-table")),
-        ("{{upper::abc}}", capture(false, CaseUnicode::From17), None),
-        ("{{upper::abc}}", capture(false, CaseUnicode::From18), None),
-        ("{{date}} {{time}} {{date::HH:mm DDDD}}", capture(false, CaseUnicode::Before16), None),
-        ("{{date::YYYY::1000}}", capture(false, CaseUnicode::Unicode16), Some("cbs.local-time")),
+        ("{{date}} {{time}} {{date::HH:mm DDDD}}", zone(vec![(start, 3_600_000)]), None),
+        ("{{date::YYYY::1000}}", zone(vec![(start, 0)]), Some("cbs.local-time")),
         // An hour ahead, so the clock cannot pass it while the rows run.
         ("{{date}}", zone(vec![(now + 3_600_000, 0)]), Some("cbs.local-time")),
         ("{{date}}", zone(vec![(start, 0), (start - 1, 0)]), Some("cbs.local-time")),
@@ -733,7 +665,7 @@ fn the_host_capture_decides_case_mapping_and_local_time() {
         ("{{date}}", zone(vec![(start, 0), (end, 0)]), Some("cbs.local-time")),
         ("{{date}}", zone(Vec::new()), Some("cbs.local-time")),
         ("{{date}}", zone((0..1025).map(|k| (start + k, 0)).collect()), Some("cbs.local-time")),
-        ("{{date}}", HostCapture::new(false, CaseUnicode::Unicode16, vec![(start, 0)], 8_640_000_000_000_001), Some("cbs.local-time")),
+        ("{{date}}", HostCapture::new(vec![(start, 0)], 8_640_000_000_000_001), Some("cbs.local-time")),
         ("{{date}}", zone((0..1024).map(|k| (start + k, 0)).collect()), None),
         ("{{date}}", zone(vec![(start, 0), (now - 1_000, -day + 1)]), None),
     ] {
@@ -784,16 +716,31 @@ fn isolated_surrogates_never_reach_preparation() {
     assert!(prepared.messages.iter().any(|message| message.role == "user" && message.content == data), "{:?}", prepared.messages);
 }
 
+#[test]
+fn isolated_units_created_during_preparation_are_replaced_in_the_wire_body() {
+    use crate::native_generation::{prepare::preparation_from_outcome, service};
+    use risunest_ir::{chat::{PromptMessage, Role}, Text};
+    use risunest_prompt::machine::{PromptOutcome, PromptOutput};
+    let (_directory, mut store, intent) = stored(&database(&json!({})));
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    let budget = effect_budget();
+    let message = PromptMessage::new(Role::User, Text::from_units(&[0xD800, 0xE9B8, b'x' as u16, 0xE9B9, 0xDC00], &budget).unwrap());
+    let outcome = PromptOutcome::Ready(PromptOutput { messages: vec![message], input_tokens: 8.0, output_tokens: 64.0, max_tokens: 64.0,
+        max_context: 4096.0, biases: Vec::new(), effects: Vec::new() });
+    let prepared = preparation_from_outcome(&snapshot, Ok(outcome), Vec::new()).result.unwrap().turn();
+    let body: Value = serde_json::from_slice(&service::wire_body(&snapshot, &prepared)).unwrap();
+    assert_eq!(body["messages"], json!([{"role":"user","content":"\u{fffd}{x}\u{fffd}"}]));
+}
+
 // `editprocess` scripts run natively at the greeting and at each history message. What the route cannot reproduce
 // declines before any host request and reserves nothing: a conversation read, a message write, an emotion, a search
-// past the native limits, a pattern the native engine does not compile, and a pattern whose result follows the Unicode
-// version when the WebView's RegExp tables are not Unicode 17. A start that excludes regex runs only the character's.
+// past the native limits, or a pattern the native engine does not compile. Exclusion runs only character regex.
 #[test]
 fn editprocess_scripts_run_natively_or_decline_before_host_requests() {
-    use crate::native_generation::{cbs::RegexUnicode, prepare::admission_host_requests, service::{self, GenerationError}};
+    use crate::native_generation::{prepare::admission_host_requests, service::{self, GenerationError}};
     let now = i64::try_from(now()).unwrap();
-    let host = |unicode, excluded| HostCapture::new(false, CaseUnicode::Unicode16, vec![(now - 400 * 86_400_000, 0)], now + 86_400_000)
-        .with_regex(unicode, excluded);
+    let host = |excluded| HostCapture::new(vec![(now - 400 * 86_400_000, 0)], now + 86_400_000)
+        .with_regex_excluded(excluded);
     let script = |pattern: &str, out: &str, flag: &str| json!({"type":"editprocess","in":pattern,"out":out,"flag":flag,"ableFlag":!flag.is_empty()});
     let reserve = |patch: &Value, host: HostCapture| {
         let (directory, store, mut intent) = stored(&database(patch));
@@ -801,20 +748,18 @@ fn editprocess_scripts_run_natively_or_decline_before_host_requests() {
         (directory, store, intent)
     };
     let declines = [
-        (json!({}), script("absent", "@@repeat_back end", ""), RegexUnicode::Unicode17, "regex.repeatBack"),
-        (json!({}), script("question", "@@inject", ""), RegexUnicode::Unicode17, "regex.inject"),
-        (json!({}), script("greeting", "@@emo happy", ""), RegexUnicode::Unicode17, "regex.emo"),
-        (json!({"firstMessage":"a".repeat(40)}), script("(a+)+b", "x", ""), RegexUnicode::Unicode17, "regex.limit"),
-        (json!({}), script("[a]", "x", "gv"), RegexUnicode::Unicode17, "regex.engine"),
-        (json!({}), script("\\p{L}", "x", "gu"), RegexUnicode::Before17, "regex.unicode"),
-        (json!({}), script("\u{e9}", "x", "gi"), RegexUnicode::From18, "regex.unicode"),
+        (json!({}), script("absent", "@@repeat_back end", ""), "regex.repeatBack"),
+        (json!({}), script("question", "@@inject", ""), "regex.inject"),
+        (json!({"emotionImages":[["happy","assets/happy.png"]]}), script("greeting", "@@emo happy", ""), "regex.emo"),
+        (json!({"firstMessage":"a".repeat(40)}), script("(a+)+b", "x", ""), "regex.limit"),
+        (json!({}), script("[a]", "x", "gv"), "regex.engine"),
     ];
-    for (character, script, unicode, refusal) in declines {
+    for (character, script, refusal) in declines {
         let mut character = character;
         character["customscript"] = json!([script]);
         let patch = json!({"character":character});
         let refusal = PreparationError::Unsupported(refusal.into());
-        let (_directory, mut store, intent) = reserve(&patch, host(unicode, false));
+        let (_directory, mut store, intent) = reserve(&patch, host(false));
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(admission_host_requests(&snapshot), (Err(refusal.clone()), 0), "{patch}");
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal), "{patch}");
@@ -828,26 +773,33 @@ fn editprocess_scripts_run_natively_or_decline_before_host_requests() {
     let greeting = |messages: &[crate::native_generation::prepare::PreparedMessage], expected: &str| {
         assert!(messages.iter().any(|message| message.role == "assistant" && message.content == expected), "{expected}: {messages:?}");
     };
-    // Unicode 17 tables run the patterns other tables decline.
+    // A matching pattern without a usable emotion image leaves the greeting unchanged.
+    for images in [json!([["sad","assets/sad.png"]]), json!([["happy"]])] {
+        let patch = json!({"character":{"emotionImages":images,"customscript":[script("greeting", "@@emo happy", "")]}});
+        greeting(&prepared(&patch, host(false)), "Synthetic greeting.");
+    }
+    // Rust runs Unicode property and case-insensitive patterns.
     let unicode = json!({"character":{"customscript":[script("\\p{Lu}", "U", "gu"), script("\u{c9}", "e", "gi")],
         "firstMessage":"Synthetic \u{e9}greeting."}});
-    greeting(&prepared(&unicode, host(RegexUnicode::Unicode17, false)), "Uynthetic egreeting.");
+    greeting(&prepared(&unicode, host(false)), "Uynthetic egreeting.");
+    let malformed = json!({"character":{"firstMessage":"Take 7 steps.",
+        "customscript":[null, {"type":"editprocess","in":7,"out":false}]}});
+    greeting(&prepared(&malformed, host(false)), "Take false steps.");
     // `presetRegex` runs before the character's scripts, and not at all in a start that excludes regex.
     let ordered = json!({"preset":{"regex":[script("greeting", "PRESET", "")]},"character":{"customscript":[script("Synthetic", "CHAR", "")]}});
-    greeting(&prepared(&ordered, host(RegexUnicode::Before17, false)), "CHAR PRESET.");
-    greeting(&prepared(&ordered, host(RegexUnicode::Before17, true)), "CHAR greeting.");
+    greeting(&prepared(&ordered, host(false)), "CHAR PRESET.");
+    greeting(&prepared(&ordered, host(true)), "CHAR greeting.");
 }
 
 // Every refusal name the route can return maps to the lane that removes it.
 #[test]
 fn every_admission_refusal_is_in_the_ledger() {
     use std::collections::BTreeSet;
-    // Names built at run time: boolean options, host refusals and L05's primary/secondary key selector.
-    // L05 forwards PatternEngine's CompileError::Unsupported limits and the compatibility compiler's table refusals.
+    // Names built at run time include boolean options, host refusals and pattern-engine limits.
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
-    const BUILT: [&str; 17] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
-        "lua", "plugins", "hostRequest", "lore-key", "lore-secondkey", "regex-pattern-units", "regex-alternation-depth",
+    const BUILT: [&str; 15] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
+        "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
@@ -875,7 +827,13 @@ fn every_admission_refusal_is_in_the_ledger() {
         let source = std::fs::read_to_string(&path).unwrap();
         let production = tests.find(&source).map_or(source.as_str(), |test| &source[..test.start()]);
         for pattern in &refusals {
-            found.extend(pattern.captures_iter(production).map(|captures| captures[1].to_owned()));
+            found.extend(pattern.captures_iter(production).map(|captures| {
+                let name = &captures[1];
+                match name.split_once(':') {
+                    Some((family @ ("lua-host" | "lua-std"), _)) => family.to_owned(),
+                    _ => name.to_owned(),
+                }
+            }));
         }
     }
     found.extend(BUILT.iter().map(|name| (*name).to_owned()));
@@ -900,22 +858,20 @@ fn a_missing_greeting_index_reads_the_character_default() {
     }
 }
 
-// `characterFormatUpdate` gives a chat without a truthy `id` a random one before the send, and `pick` and `rollp` hash
-// `chaId + chat.id`, so a snapshot without one refuses those two and admits the other functions. The store keeps a
-// nonempty id, so the test edits the snapshot.
+// The durable store assigns a chat ID before Send. Direct snapshots treat missing and empty IDs alike.
 #[test]
-fn a_chat_without_an_id_refuses_only_the_hash_picks() {
-    use crate::native_generation::prepare::admit_ollama;
-    for (id, hashable) in [(Some(json!("conversation")), true), (None, false), (Some(json!("")), false)] {
-        for (main, hashed) in [("{{pick::a::b}}", true), ("{{rollp::2d6}}", true), ("{{char}}", false)] {
-            let (_directory, mut store, intent) = stored(&database(&json!({"preset":{"mainPrompt":main}})));
-            let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-            let conversation = snapshot.history.conversation.as_object_mut().unwrap();
-            match &id { Some(id) => { conversation.insert("id".into(), id.clone()); } None => { conversation.remove("id"); } }
-            let refusal = (hashed && !hashable).then(|| PreparationError::Unsupported("cbs.snapshot".into()));
-            assert_eq!(admit_ollama(&snapshot).err(), refusal, "{main} {id:?}");
-        }
-    }
+fn missing_and_empty_chat_ids_share_the_same_hash_read() {
+    let main = "{{pick::a::b}} {{rollp::2d6}}";
+    let (_directory, mut store, intent) = stored(&database(&json!({"preset":{"mainPrompt":main}})));
+    let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    snapshot.history.conversation.as_object_mut().unwrap().remove("id");
+    let absent = prepare_ollama(&snapshot).unwrap().messages;
+    snapshot.history.conversation["id"] = json!("");
+    let empty = prepare_ollama(&snapshot).unwrap().messages;
+    assert_eq!(absent, empty);
+    let (choice, roll) = absent[0].content.split_once(' ').expect("a pick and a roll");
+    assert!(matches!(choice, "a" | "b"));
+    assert!((2..=12).contains(&roll.parse::<u32>().unwrap()));
 }
 
 // A reserved send prepares, or fails only on its context limit or the tokenizer: admission refuses everything else.
@@ -1030,10 +986,9 @@ fn a_random_branch_declines_in_admission_and_preparation_alike() {
     assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }));
 }
 
-// A stored value the CBS snapshot cannot hold refuses only a send that calls a function reading it, where TS throws.
-// A stored shape TS reads as another value prepares what that value prepares.
+// Stored fields use the same defaults and normalization as the prompt and CBS readers.
 #[test]
-fn stored_values_no_called_function_reads_are_admitted() {
+fn stored_value_normalization_admits_and_prepares_the_equivalent_text() {
     use crate::native_generation::service::{self, PreparedGeneration};
     let chat = json!({"type":"chat","rangeStart":0,"rangeEnd":"end"});
     let without = |patch: &Value, record: &str, key: &str| {
@@ -1062,15 +1017,15 @@ fn stored_values_no_called_function_reads_are_admitted() {
         (database(&json!({"conversation":{"scriptstate":{"$odd":{"toString":"x"}}}})), Some(database(&json!({})))),
         // `characterFormatUpdate` gives a character without `triggerscript` an empty list.
         (without(&json!({}), "character", "triggerscript"), Some(database(&json!({})))),
-        // A falsy note, preset chain, module list or name template reads as an empty one.
-        (database(&json!({"conversation":{"note":0}})), Some(database(&json!({"conversation":{"note":""}})))),
-        (database(&json!({"conversation":{"note":false}})), Some(database(&json!({"conversation":{"note":""}})))),
+        // Text fields convert primitives. The inactive preset chain and empty module selection stay dormant.
+        (database(&json!({"conversation":{"note":0}})), Some(database(&json!({"conversation":{"note":"0"}})))),
+        (database(&json!({"conversation":{"note":false}})), Some(database(&json!({"conversation":{"note":"false"}})))),
         (database(&json!({"root":{"presetChain":0}})), Some(database(&json!({"root":{"presetChain":""}})))),
         (database(&json!({"preset":{"moduleIntergration":0}})), Some(database(&json!({"preset":{"moduleIntergration":""}})))),
-        (database(&named(json!(0))), Some(database(&named(json!(""))))),
-        // `'' + desc` concatenates whatever `desc` holds, and so does a string `descriptionPrefix`.
-        (without(&json!({}), "character", "desc"), Some(database(&json!({"character":{"desc":"undefined"}})))),
-        (database(&json!({"character":{"desc":null}})), Some(database(&json!({"character":{"desc":"null"}})))),
+        (database(&named(json!(0))), Some(database(&named(json!("0"))))),
+        // Missing and null description read as empty. A numeric description stays visible in its string form.
+        (without(&json!({}), "character", "desc"), Some(database(&json!({"character":{"desc":""}})))),
+        (database(&json!({"character":{"desc":null}})), Some(database(&json!({"character":{"desc":""}})))),
         (database(&json!({"preset":{"promptPreprocess":true},"character":{"desc":2}})),
             Some(database(&json!({"preset":{"promptPreprocess":true},"character":{"desc":"2"}})))),
         // A reset leaves the greeting unread, and the history reads neither the role nor the ID of a disabled row or one
@@ -1602,7 +1557,6 @@ fn the_start_trigger_reads_the_effective_records_and_declines_before_host_reques
         attempt.result.unwrap();
         attempt.variables.assignments
     };
-    let triggers = || Some(PreparationError::Unsupported("triggers".into()));
     let fixture = cases();
     let row = |id: &str| database(fixture["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap());
     // The template defaults of the selected preset, over the stored root mirror.
@@ -1616,14 +1570,10 @@ fn the_start_trigger_reads_the_effective_records_and_declines_before_host_reques
         "preset":{"moduleIntergration":selected}}));
     assert_eq!(assignments(&snapshot_of(&integration(""), None)), Vec::<(String, Value)>::new());
     assert_eq!(admit_ollama(&snapshot_of(&integration("mirror"), None)).err(), Some(PreparationError::Unsupported("modules".into())));
-    // Case beyond ASCII maps with the Unicode 17 tables the WebView reported; other tables, or none, decline.
+    // Trigger case mapping can run without host capture.
     let upper = database(&json!({"character":{"triggerscript":start(json!([
         {"type":"v2ToUpperCase","outputVar":"upper","source":"\u{e0}b","sourceType":"value","indent":0}]))}}));
-    let now = i64::try_from(now()).unwrap();
-    let host = |unicode| Some(HostCapture::new(false, unicode, vec![(now - 400 * 86_400_000, 0)], now + 86_400_000));
-    assert_eq!(assignments(&snapshot_of(&upper, host(CaseUnicode::Unicode17))), [("upper".to_owned(), json!("\u{c0}B"))]);
-    assert_eq!(admit_ollama(&snapshot_of(&upper, host(CaseUnicode::From18))).err(), triggers());
-    assert_eq!(admit_ollama(&snapshot_of(&upper, None)).err(), triggers());
+    assert_eq!(assignments(&snapshot_of(&upper, None)), [("upper".to_owned(), json!("\u{c0}B"))]);
     // `{{getvar}}` of a truthy number the trigger read throws a TypeError in TS, and of an object holding `var` reads that
     // `var`; both decline. A string reads as written.
     let read = |element: &str| database(&json!({"conversation":{"scriptstate":{"$vals":format!("[{element}]")}},
@@ -1694,33 +1644,31 @@ fn a_configured_retry_count_is_admitted() {
 
 #[test]
 fn editoutput_static_admission_covers_unmatched_rules_before_any_host_or_reservation() {
-    use crate::native_generation::{cbs::RegexUnicode, prepare::admission_host_requests, service::{self, GenerationError}};
+    use crate::native_generation::{prepare::admission_host_requests, service::{self, GenerationError}};
     let now = now() as i64;
-    let host = |unicode, excluded| HostCapture::new(false, CaseUnicode::Unicode16, vec![(now - 86_400_000, 0)], now + 86_400_000)
-        .with_regex(unicode, excluded);
+    let host = |excluded| HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000)
+        .with_regex_excluded(excluded);
     let rule = |pattern: &str, replacement: &str, flag: &str| json!({"type":"editoutput","in":pattern,"out":replacement,"flag":flag,"ableFlag":!flag.is_empty()});
     let cases = [
-        (rule("{{char}}", "safe", "g<cbs>"), RegexUnicode::Unicode17, "regex.dynamicPattern"),
-        (rule("absent", "@@repeat_back end", ""), RegexUnicode::Unicode17, "regex.repeatBack"),
-        (rule("absent", "@@inject", ""), RegexUnicode::Unicode17, "regex.inject"),
-        (rule("absent", "@@emo calm", ""), RegexUnicode::Unicode17, "regex.emo"),
-        (rule("absent", "safe", "gv"), RegexUnicode::Unicode17, "regex.engine"),
-        (rule("\\p{L}", "safe", "gu"), RegexUnicode::Before17, "regex.unicode"),
-        (rule("é", "safe", "gi"), RegexUnicode::From18, "regex.unicode"),
-        (rule("absent", "{{screenwidth}}", ""), RegexUnicode::Unicode17, "regex.replacementCbs"),
-        (rule("absent", "{{getvar::{{random::safe::unsafe}}}}", ""), RegexUnicode::Unicode17, "regex.replacementCbs"),
-        (rule("absent", "{{getvar::$1}}", ""), RegexUnicode::Unicode17, "regex.replacementCbs"),
-        (rule("absent", "{{description}}", ""), RegexUnicode::Unicode17, "regex.replacementCbs"),
-        (rule("absent", "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", ""), RegexUnicode::Unicode17, "regex.replacementCbs"),
-        (rule("absent", "{{setvar::x::value}}", ""), RegexUnicode::Unicode17, "regex.replacementCbs"),
+        (rule("{{char}}", "safe", "g<cbs>"), "regex.dynamicPattern"),
+        (rule("absent", "@@repeat_back end", ""), "regex.repeatBack"),
+        (rule("absent", "@@inject", ""), "regex.inject"),
+        (rule("absent", "@@emo calm", ""), "regex.emo"),
+        (rule("absent", "safe", "gv"), "regex.engine"),
+        (rule("absent", "{{screenwidth}}", ""), "regex.replacementCbs"),
+        (rule("absent", "{{getvar::{{random::safe::unsafe}}}}", ""), "regex.replacementCbs"),
+        (rule("absent", "{{getvar::$1}}", ""), "regex.replacementCbs"),
+        (rule("absent", "{{description}}", ""), "regex.replacementCbs"),
+        (rule("absent", "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", ""), "regex.replacementCbs"),
+        (rule("absent", "{{setvar::x::value}}", ""), "regex.replacementCbs"),
     ];
-    let mut cases: Vec<_> = cases.into_iter().map(|(script, unicode, name)| (vec![script], unicode, name)).collect();
+    let mut cases: Vec<_> = cases.into_iter().map(|(script, name)| (vec![script], name)).collect();
     let large_nan_plan: Vec<_> = (0..64).map(|index| rule("absent", "safe", if index == 0 { "g<order NaN>" } else { "g" })).collect();
-    cases.push((large_nan_plan, RegexUnicode::Unicode17, "regex.engine"));
-    for (scripts, unicode, name) in cases {
+    cases.push((large_nan_plan, "regex.engine"));
+    for (scripts, name) in cases {
         let patch = json!({"character":{"customscript":scripts},"conversation":{"scriptstate":{"$safe":"literal","$unsafe":"{{screenwidth}}"}}});
         let (_directory, mut store, mut intent) = stored(&database(&patch));
-        intent.host = Some(host(unicode, false));
+        intent.host = Some(host(false));
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(admission_host_requests(&snapshot), (Err(PreparationError::Unsupported(name.into())), 0), "{patch}");
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(PreparationError::Unsupported(ref value))) if value == name), "{patch}");
@@ -1731,14 +1679,14 @@ fn editoutput_static_admission_covers_unmatched_rules_before_any_host_or_reserva
     let scripts = json!([rule("(", "{{screenwidth}}", ""), rule("", "{{description}}", ""), rule("seed", "{{getvar::{{getvar::key}}}} {{char}} {{user}}", "")]);
     let patch = json!({"character":{"customscript":scripts},"conversation":{"scriptstate":{"$key":"safe","$safe":"literal","$unused":"{{screenwidth}}"}}});
     let (_directory, mut store, mut intent) = stored(&database(&patch));
-    intent.host = Some(host(RegexUnicode::Unicode17, false));
+    intent.host = Some(host(false));
     assert!(crate::native_generation::prepare::admit_ollama(&store.generation_preparation_snapshot(&intent).unwrap()).is_ok());
     // Exclusion removes an unsafe preset rule; the engine admits property classes and a small NaN-order plan.
     for patch in [json!({"preset":{"regex":[rule("absent", "{{screenwidth}}", "")]}}),
         json!({"character":{"customscript":[rule("\\p{L}", "safe", "gu")]}}),
         json!({"character":{"customscript":[rule("absent", "safe", "g<order NaN>")]}})] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
-        intent.host = Some(host(RegexUnicode::Unicode17, true));
+        intent.host = Some(host(true));
         assert!(crate::native_generation::prepare::admit_ollama(&store.generation_preparation_snapshot(&intent).unwrap()).is_ok(), "{patch}");
     }
     for (patch, name) in [
@@ -1748,7 +1696,7 @@ fn editoutput_static_admission_covers_unmatched_rules_before_any_host_or_reserva
         (json!({"root":{"plugins":[{"enabled":true,"version":"3.0","name":"synthetic"}]}}), "plugins"),
     ] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
-        intent.host = Some(host(RegexUnicode::Unicode17, false));
+        intent.host = Some(host(false));
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(PreparationError::Unsupported(ref value))) if value == name), "{patch}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
@@ -1796,9 +1744,11 @@ fn variable_plan_keeps_assignment_order_and_original_presence() {
     for state in [json!([]), json!(7), json!(false), json!("invalid")] {
         snapshot.history.conversation["scriptstate"] = state;
         let (plan, result) = preparation_variables(&snapshot, &effects);
-        assert_eq!(result, Err(PreparationError::Invalid("scriptstate".into())));
-        assert!(plan.assignments.is_empty());
-        assert_eq!(preparation_plan(&snapshot, &effects).1, Err(PreparationError::Unsupported("effect".into())));
+        assert_eq!(result, Ok(()));
+        assert_eq!(plan.assignments, names.map(|name| (name.to_owned(), json!("true"))));
+        assert!(plan.original.values().all(Option::is_none));
+        assert_eq!(plan.malformed_scriptstate.as_ref(), snapshot.history.conversation.get("scriptstate"));
+        assert_eq!(preparation_plan(&snapshot, &effects), (plan, Ok(())));
     }
 }
 
@@ -1901,9 +1851,9 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
         Effect::ChatField { field: Text::from_str("lastMemory", &budget).unwrap(), value: Ir::Text(Text::from_str("memory", &budget).unwrap()) }];
     let unrepresentable = || Effect::ChatVariable { name: Text::from_str("unrepresentable", &budget).unwrap(), value: Ir::Undefined };
     let attempt = preparation_from_outcome(&snapshot, Ok(ready(1.0, effects())), Vec::new());
-    assert_eq!(attempt.result.unwrap().turn().last_memory.as_deref(), Some("memory"));
+    assert_eq!(attempt.result.unwrap().turn().last_memory, Some(Some(json!("memory"))));
     let memory = attempt.variables.last_memory.as_ref().unwrap();
-    assert_eq!((memory.value.as_deref(), &memory.original), (Some("memory"), &snapshot.history.conversation.get("lastMemory").cloned()));
+    assert_eq!((&memory.value, &memory.original), (&Some(json!("memory")), &snapshot.history.conversation.get("lastMemory").cloned()));
     assert_eq!(attempt.variables.assignments, [("__internal_ka_written".to_owned(), json!("true"))]);
     for original in [PreparationError::Invalid("start-stage".into()), PreparationError::Invalid("resume-stage".into()),
         PreparationError::Tokenizer("tokenizer-original".into())] {
@@ -1911,7 +1861,7 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
         prefix.push(unrepresentable());
         let attempt = preparation_from_outcome(&snapshot, Err(original.clone()), prefix);
         assert_eq!(attempt.result.unwrap_err(), original);
-        assert_eq!(attempt.variables.last_memory.as_ref().unwrap().value.as_deref(), Some("memory"));
+        assert_eq!(attempt.variables.last_memory.as_ref().unwrap().value, Some(json!("memory")));
         assert_eq!(attempt.variables.assignments, [("__internal_ka_written".to_owned(), json!("true"))]);
     }
     for (reason, expected) in [
@@ -1925,7 +1875,7 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
         prefix.push(unrepresentable());
         let attempt = preparation_from_outcome(&snapshot, Ok(PromptOutcome::Failed { reason, effects: prefix }), Vec::new());
         assert_eq!(attempt.result.unwrap_err(), expected);
-        assert_eq!(attempt.variables.last_memory.as_ref().unwrap().value.as_deref(), Some("memory"));
+        assert_eq!(attempt.variables.last_memory.as_ref().unwrap().value, Some(json!("memory")));
         assert_eq!(attempt.variables.assignments.len(), 1);
     }
     // Where the admission stopped, the send stops with the writes it can store, and a run that does not stop fails.
@@ -1943,13 +1893,15 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     assert_eq!(attempt.result.unwrap_err(), PreparationError::Invalid("stopSending".into()));
     assert_eq!(attempt.variables.assignments.len(), 1);
     snapshot.admitted_stop = false;
-    let attempt = preparation_from_outcome(&snapshot, Ok(ready(0.5, effects())), Vec::new());
+    let attempt = preparation_from_outcome(&snapshot, Ok(ready(f64::INFINITY, effects())), Vec::new());
     assert_eq!(attempt.result.unwrap_err(), PreparationError::Invalid("inputTokens".into()));
     assert_eq!(attempt.variables.assignments.len(), 1);
-    let invalid_memory = vec![lore_variable("__internal_ka_written", &budget),
+    let null_memory = vec![lore_variable("__internal_ka_written", &budget),
         Effect::ChatField { field: Text::from_str("lastMemory", &budget).unwrap(), value: Ir::Null }];
-    let attempt = preparation_from_outcome(&snapshot, Ok(ready(1.0, invalid_memory)), Vec::new());
-    assert_eq!(attempt.result.unwrap_err(), PreparationError::Invalid("lastMemory".into()));
+    let attempt = preparation_from_outcome(&snapshot, Ok(ready(0.5, null_memory)), Vec::new());
+    let turn = attempt.result.unwrap().turn();
+    assert_eq!(turn.last_memory, Some(Some(Value::Null)));
+    assert_eq!(turn.input_tokens.as_f64(), Some(0.5));
     assert_eq!(attempt.variables.assignments.len(), 1);
     let mut invalid = effects();
     invalid.push(unrepresentable());
@@ -1968,8 +1920,7 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
 
 
 fn lore_host() -> HostCapture {
-    HostCapture::new(false, CaseUnicode::Unicode16, vec![(0, 0)], 8_640_000_000_000_000)
-        .with_regex(crate::native_generation::cbs::RegexUnicode::Unicode17, false)
+    HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000)
 }
 
 fn lore_entry(id: &str, content: &str) -> Value {
@@ -2033,30 +1984,32 @@ fn lore_text_counts_have_no_message_overhead_and_budget_exclusion_keeps_writes()
 }
 
 #[test]
-fn lore_probe_preserves_earlier_tokenizer_failure_and_owned_prefix_before_recursive_refusal() {
+fn lore_probe_preserves_earlier_tokenizer_failure_and_owned_prefix_before_a_pattern_refusal() {
     use crate::native_generation::{prepare::{admit_ollama, prepare_ollama_owned}, service};
     for module_only in [false, true] {
         for fails in [true, false] {
             let current = if fails { "<|endoftext|> I" } else { "I" };
             let mut case = json!({"character":{"loreSettings":{"recursiveScanning":true},"globalLore":[
                 lore_entry("lead", "@@keep_activate_after_match\nlead."),
-                lore_entry("current", &format!("@@keep_activate_after_match\n@@dont_activate_after_match\n{current}"))]}});
+                lore_entry("current", &format!("@@keep_activate_after_match\n@@dont_activate_after_match\n{current}")),
+                json!({"key":"/[a]/v","content":"Unused.","useRegex":true,"insertorder":100})]}});
             if module_only {
                 let entries = case["character"].as_object_mut().unwrap().remove("globalLore").unwrap();
                 case["root"] = json!({"modules":[{"id":"selected","lorebook":entries}],"enabledModules":["selected"]});
             }
             let (_directory, mut store, mut intent) = stored(&lore_database(&case));
-            intent.host = Some(HostCapture::new(true, CaseUnicode::Unicode16, vec![(0, 0)], 8_640_000_000_000_000));
+            intent.host = Some(lore_host());
             let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
             let admission = admit_ollama(&snapshot);
             use risunest_lorebook::selector::{LoreFailureSite, LorePhase};
             assert_eq!(crate::native_generation::prepare::admission_lore_failure_site(&snapshot),
-                Some(LoreFailureSite { entry: Some(1), phase: if fails { LorePhase::Count } else { LorePhase::Recursive } }));
+                Some(if fails { LoreFailureSite { entry: Some(1), phase: LorePhase::Count } }
+                    else { LoreFailureSite { entry: Some(2), phase: LorePhase::Evaluate } }));
             if fails { snapshot.entropy = Some(admission.unwrap().entropy); }
-            else { assert_eq!(admission.unwrap_err(), PreparationError::Unsupported("case-locale".into())); }
+            else { assert_eq!(admission.unwrap_err(), PreparationError::Unsupported("unicode_sets".into())); }
             let attempt = prepare_ollama_owned(&snapshot);
             let expected = if fails { PreparationError::Tokenizer("disallowed_special_token".into()) }
-                else { PreparationError::Unsupported("case-locale".into()) };
+                else { PreparationError::Unsupported("unicode_sets".into()) };
             assert_eq!(attempt.result.unwrap_err(), expected);
             let names = if fails { vec!["__internal_ka_lead"] }
                 else { vec!["__internal_ka_lead", "__internal_ka_current", "__internal_da_current"] };
@@ -2148,37 +2101,18 @@ fn preparation_shares_one_tape_between_cbs_lore_probability_and_later_prompt() {
 #[test]
 fn lore_capabilities_refuse_before_reservation_and_unused_lore_settings_stay_dormant() {
     use crate::native_generation::{prepare::admit_ollama, service};
-    let mut unsafe_pattern = lore_entry("pattern", "matched.");
-    unsafe_pattern["alwaysActive"] = json!(false);
-    unsafe_pattern["key"] = json!("/\\p{L}/u");
-    unsafe_pattern["useRegex"] = json!(true);
     for (patch, expected) in [
-        (json!({"character":{"globalLore":[unsafe_pattern]}}), "regex-unicode"),
-        (json!({"character":{"globalLore":[lore_entry("unicode", "é")] ,"loreSettings":{"recursiveScanning":true}}}), "case-table"),
         (json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}}), "cbs.screenwidth"),
         (json!({"character":{"globalLore":[lore_entry("large", &"x".repeat(1_048_577))]}}), "tokenizer-input-limit"),
         (json!({"root":{"modules":[{"id":"selected","mcp":{"url":"synthetic"}}]},"preset":{"moduleIntergration":"selected"}}), "modules"),
     ] {
         let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
-        intent.host = Some(HostCapture::new(false, CaseUnicode::From17, vec![(0, 0)], 8_640_000_000_000_000));
+        intent.host = Some(lore_host());
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported(expected.into()));
         assert!(service::reserve_ollama(&mut store, &intent).is_err());
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
-        if matches!(expected, "regex-unicode" | "case-table") {
-            let mut supported = snapshot;
-            supported.host = Some(lore_host());
-            assert!(admit_ollama(&supported).is_ok(), "{expected}");
-        }
-        if expected == "case-table" {
-            for (case_unicode, refusal) in [(CaseUnicode::Unicode17, None), (CaseUnicode::From18, Some("case-table"))] {
-                intent.host = Some(HostCapture::new(false, case_unicode, vec![(0, 0)], 8_640_000_000_000_000)
-                    .with_regex(crate::native_generation::cbs::RegexUnicode::Unicode17, false));
-                let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-                assert_eq!(admit_ollama(&snapshot).err(), refusal.map(|name| PreparationError::Unsupported(name.into())), "{case_unicode:?}");
-            }
-        }
     }
     let db = database(&json!({"root":{"loreBookDepth":{"unused":true},"loreBookToken":[],"modules":[{"id":"unselected","lorebook":"unused"}]},
         "character":{"loreSettings":{"scanDepth":{},"tokenBudget":[],"recursiveScanning":true}},
@@ -2194,7 +2128,7 @@ fn lore_capabilities_refuse_before_reservation_and_unused_lore_settings_stay_dor
 fn lore_full_history_uses_captured_speakers_and_declines_uncaptured_names() {
     use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
     for (saying, named, reset, refusal) in [
-        ("character", false, false, Some("case-locale")),
+        ("character", false, false, None),
         ("character", true, false, None),
         ("foreign", false, false, Some("historySpeakerLookup")),
         ("foreign", true, false, None),
@@ -2211,7 +2145,7 @@ fn lore_full_history_uses_captured_speakers_and_declines_uncaptured_names() {
         entry["key"] = json!("needle");
         let case = json!({"character":{"name":"I","globalLore":[entry]},"messages":messages});
         let (_directory, mut store, mut intent) = stored(&lore_database(&case));
-        intent.host = Some(HostCapture::new(true, CaseUnicode::Unicode16, vec![(0, 0)], 8_640_000_000_000_000));
+        intent.host = Some(lore_host());
         let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let admission = admit_ollama(&snapshot);
         if let Some(refusal) = refusal {
@@ -2250,7 +2184,7 @@ fn selected_module_lore_and_scripts_follow_canonical_order_and_regex_exclusion()
             "conversation":{"modules":["ns.b"],"bindedPersona":"bound","localLore":[]}
         });
         let (_directory, mut store, mut intent) = stored(&lore_database(&case));
-        intent.host = Some(lore_host().with_regex(crate::native_generation::cbs::RegexUnicode::Unicode17, excluded));
+        intent.host = Some(lore_host().with_regex_excluded(excluded));
         let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(snapshot.root["moduleIntergration"], "D");
         assert_eq!(snapshot.preset["moduleIntergration"], " ns.c ");
@@ -2317,10 +2251,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         })));
         intent.host = Some(lore_host());
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let error = admit_ollama(&snapshot).unwrap_err();
-        if malformed.get("regex").is_some() { assert_eq!(error, PreparationError::Unsupported("regex.scripts".into())); }
-        assert!(service::reserve_ollama(&mut store, &intent).is_err());
-        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert!(admit_ollama(&snapshot).is_ok(), "{malformed}");
+        assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{malformed}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
     let (_directory, mut store, mut intent) = stored(&lore_database(&json!({
@@ -2330,13 +2262,13 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
     intent.host = Some(lore_host());
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     let attempt = crate::native_generation::prepare::prepare_ollama_owned(&snapshot);
-    assert_eq!(attempt.variables.assignments, [("__internal_ka_single".to_owned(), json!("true"))]);
-    assert!(attempt.result.unwrap().turn().messages.iter().any(|message| message.content.contains("SINGLE_MODULE_ENTRY")));
+    assert!(attempt.variables.assignments.is_empty());
+    assert!(!attempt.result.unwrap().turn().messages.iter().any(|message| message.content.contains("SINGLE_MODULE_ENTRY")));
     let (_directory, mut store, mut intent) = stored(&lore_database(&json!({
         "root":{"modules":[{"id":"selected","regex":7}],"enabledModules":["selected"]},
         "preset":{"moduleIntergration":""},"character":{"customscript":[{"type":"editprocess","in":"First question\\.","out":"CHARACTER_ONLY"}]}
     })));
-    intent.host = Some(lore_host().with_regex(crate::native_generation::cbs::RegexUnicode::Unicode17, true));
+    intent.host = Some(lore_host().with_regex_excluded(true));
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert!(admit_ollama(&snapshot).is_ok());
     let messages = prepare_ollama(&snapshot).unwrap().messages.into_iter().map(|message| message.content).collect::<Vec<_>>().join("\n");
@@ -2423,14 +2355,15 @@ fn deleted_author_note_presets_keep_distinct_prompt_and_cbs_defaults() {
 
 
 #[test]
-fn linked_author_notes_decline_invalid_preset_lists_instead_of_sending_a_deleted_note() {
+fn malformed_author_note_preset_lists_are_read_as_deleted() {
     use crate::native_generation::prepare::prepare_ollama_owned;
     for presets in [json!({}), json!(false), json!("invalid")] {
         let (_directory, mut store, intent) = stored(&database(&json!({"root":{"authorNotePresets":presets},
             "conversation":{"note":"\u{1f600}","authorNotePreset":{"id":"p","fingerprint":"2:cb31c4b8"}}})));
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let attempt = prepare_ollama_owned(&snapshot);
-        assert_eq!(attempt.result.unwrap_err(), PreparationError::Unsupported("author-note-presets".into()));
+        let prepared = attempt.result.unwrap().turn();
+        assert!(!prepared.messages.iter().any(|message| message.content.contains('\u{1f600}')));
         assert!(attempt.variables.assignments.is_empty() && attempt.variables.note.is_none());
     }
 }

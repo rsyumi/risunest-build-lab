@@ -7,7 +7,6 @@
 // callStack and functions, with chatID, role, runVar, rmVar, visualize and cbsConditions from the TextContext,
 // and projectedChatID, historyOffset, historyAccess, currentTime and triggerId from the CallArgs.
 // `Date.now()` reads the processor's clock.
-pub use super::parser::CaseTables;
 use super::parser::{self, ArgState, Options};
 use super::{families, host, Budget, Context, Units};
 use risunest_ir::clock::{Clock, System};
@@ -24,11 +23,6 @@ pub struct Snapshot {
     /// What `{{user}}` returns: `getUserName()`, or `username` when the caller sets `consistantChar`.
     pub user: Units,
     pub source: Source,
-    /// The default locale tailors case mapping (`tr`, `az`, `lt`, ...); `lower`, `upper` and names with `I` decline.
-    pub tailored_case: bool,
-    /// The Unicode tables of the JS engine's case mapping; the default declines `lower`, `upper` and `capitalize`
-    /// as `case-table` for text they would map beyond ASCII.
-    pub case_tables: CaseTables,
     /// `arg.consistantChar`: `{{user}}` reads `username` and `{{char}}` reads `botname`.
     pub consistant_char: bool,
     /// `arg.tokenizeAccurate`: `{{random}}` with choices takes the first one, still drawing `Math.random`, and
@@ -244,19 +238,19 @@ pub struct Chat {
     /// `id`; None is undefined.
     pub id: Option<Units>,
     /// `fmIndex`: -1 for `firstMessage`, else the alternate greeting it selects.
-    pub first_message_index: i64,
+    pub first_message_index: f64,
     /// The effective author note; None is undefined.
     pub note: Option<Value>,
     /// The stored link, reevaluated against subsequent raw note assignments.
     pub author_note_binding: Option<risunest_records::author_note::Binding>,
-    /// `scriptstate['$' + key].toString()` for every key whose stored value is neither null nor undefined.
+    /// `scriptstate['$' + key]` read as text for every key whose stored value is neither null nor undefined.
     pub variables: HashMap<Units, Units>,
-    /// The keys whose stored value `toString()` throws on, which a function reading them declines.
+    /// Keys whose stored value reads as empty text, for a caller that leaves them out of `variables`.
     pub unreadable_variables: HashSet<Units>,
     /// `GLGlobalVariables`.
     pub local_variables: HashMap<Units, Units>,
-    /// `message`, each row an object in its stored property order. A row without a string `role` and `data`
-    /// declines the registrations that read rows.
+    /// `message`, each row an object in its stored property order. A row that is not an object reads as one without
+    /// fields, and its `role` and `data` read as text where a registration reads them as text.
     pub messages: Vec<Value>,
     /// `localLore ?? []`.
     pub local_lore: Vec<Value>,
@@ -297,7 +291,7 @@ impl<R: Rng + Send> Processor<R> {
     }
     /// [`Processor::new`] with `Date.now()` read from `clock`.
     pub fn with_clock(snapshot: Snapshot, rng: R, clock: Arc<dyn Clock + Send + Sync>) -> Self {
-        let Snapshot { user, source, tailored_case, case_tables, consistant_char, tokenize_accurate, arg, declined } = snapshot;
+        let Snapshot { user, source, consistant_char, tokenize_accurate, arg, declined } = snapshot;
         let user = if consistant_char { super::units("username") } else { user };
         let mut context = match source {
             Source::Reads(Reads { chat_variables, default_variables, global_variables }) => Context {
@@ -310,7 +304,7 @@ impl<R: Rng + Send> Processor<R> {
             Source::Database(database) => host::context(*database, user, consistant_char, clock),
         };
         context.declined = declined;
-        let options = Options { tailored_case, case_tables, tokenize_accurate, ..Options::default() };
+        let options = Options { tokenize_accurate, ..Options::default() };
         Self { context, options, last_arg: arg.clone(), next_arg: arg, rng }
     }
     pub fn rng(&self) -> &R {
@@ -589,28 +583,12 @@ mod tests {
         ] {
             assert_eq!(process(&mut p, text, &context, &b), Err(StageError::Unsupported(reason.into())), "{text}");
         }
-        let mut tailored = Processor::new(Snapshot { tailored_case: true, ..snapshot() }, Tape::new(Vec::new()));
-        assert_eq!(process(&mut tailored, "{{lower::I}}", &context, &b), Err(StageError::Unsupported("case-locale".into())));
-        assert_eq!(process(&mut tailored, "{{length::abc}}", &context, &b).unwrap(), "3");
-        // Under foreign case tables, the default, only ASCII maps, and capitalize maps only its first unit.
-        let mut foreign = Processor::new(snapshot(), Tape::new(Vec::new()));
-        for (text, expected) in [("{{upper::abc}}", Ok("ABC")), ("{{lower::ABC}}", Ok("abc")), ("{{capitalize::hello}}", Ok("Hello")),
-            ("{{capitalize::h\u{10d0}}}", Ok("H\u{10d0}")), ("{{upper::\u{10d0}}}", Err("case-table")), ("{{lower::\u{c9}}}", Err("case-table")),
-            ("{{capitalize::\u{10d0}a}}", Err("case-table"))] {
-            assert_eq!(process(&mut foreign, text, &context, &b), expected.map(String::from).map_err(|reason| StageError::Unsupported(reason.into())), "{text}");
-        }
-        // Under Unicode 16 tables text maps beyond ASCII unless it holds a code point Rust's tables map or class
-        // differently: U+A7D3 gains a capital in Unicode 17, and U+1ACF is a case-ignorable mark there.
-        let mut unicode16 = Processor::new(Snapshot { case_tables: CaseTables::Unicode16, ..snapshot() }, Tape::new(Vec::new()));
-        for (text, expected) in [("{{upper::\u{10d0}}}", Ok("\u{1c90}")), ("{{lower::\u{c9}\u{3a3}}}", Ok("\u{e9}\u{3c2}")),
-            ("{{capitalize::\u{10d0}a}}", Ok("\u{1c90}a")), ("{{capitalize::\u{a7d3}}}", Err("case-table")),
-            ("{{capitalize::a\u{a7d3}}}", Ok("A\u{a7d3}")), ("{{upper::a\u{a7d3}}}", Err("case-table")),
-            ("{{lower::\u{391}\u{1acf}\u{3a3}}}", Err("case-table"))] {
-            assert_eq!(process(&mut unicode16, text, &context, &b), expected.map(String::from).map_err(|reason| StageError::Unsupported(reason.into())), "{text}");
-        }
-        let mut native = Processor::new(Snapshot { case_tables: CaseTables::Native, ..snapshot() }, Tape::new(Vec::new()));
-        for (text, expected) in [("{{upper::a\u{a7d3}}}", "A\u{a7d2}"), ("{{lower::\u{391}\u{1acf}\u{3a3}}}", "\u{3b1}\u{1acf}\u{3c2}")] {
-            assert_eq!(process(&mut native, text, &context, &b).unwrap(), expected, "{text}");
+        // Root mapping handles I, Unicode 17 capitalization, and final sigma context.
+        for (text, expected) in [("{{lower::I}}", "i"), ("{{LOWER::I}}", "i"), ("{{upper::abc}}", "ABC"), ("{{capitalize::hello}}", "Hello"),
+            ("{{upper::\u{10d0}}}", "\u{1c90}"), ("{{lower::\u{c9}\u{3a3}}}", "\u{e9}\u{3c2}"), ("{{capitalize::\u{10d0}a}}", "\u{1c90}a"),
+            ("{{capitalize::h\u{10d0}}}", "H\u{10d0}"), ("{{capitalize::\u{a7d3}}}", "\u{a7d2}"), ("{{upper::a\u{a7d3}}}", "A\u{a7d2}"),
+            ("{{lower::\u{391}\u{1acf}\u{3a3}}}", "\u{3b1}\u{1acf}\u{3c2}")] {
+            assert_eq!(process(&mut p, text, &context, &b).unwrap(), expected, "{text}");
         }
     }
 
@@ -645,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_getchatvar_cannot_read_declines_its_readers_until_a_kept_write_replaces_it() {
+    fn a_variable_getchatvar_cannot_read_reads_as_empty_text_until_a_kept_write_replaces_it() {
         let (b, _) = budget(limits());
         let input = |text: &str| Text::from_str(text, &b).unwrap();
         let run = TextContext { run_var: true, ..TextContext::default() };
@@ -655,16 +633,18 @@ mod tests {
             database.character.as_mut().unwrap().chat.unreadable_variables = [units("odd")].into_iter().collect();
             snapshot
         };
-        let declined = || StageError::Unsupported("unreadable-variable".into());
-        let mut p = Processor::new(unreadable(), Tape::new(Vec::new()));
-        for text in ["{{getvar::odd}}", "{{addvar::odd::1}}", "{{setdefaultvar::odd::d}}", "{{#when::var::odd}}T{{/when}}"] {
-            assert_eq!(p.process(&input(text), &run, &b).unwrap_err(), declined(), "{text}");
+        // The stored value is an object, which reads as empty text: no default applies to it.
+        for (text, expected) in [("[{{getvar::odd}}]", "[]"), ("[{{#when::var::odd}}T{{/when}}]", "[]"),
+            ("{{addvar::odd::1}}{{getvar::odd}}", "1"), ("{{setdefaultvar::odd::d}}{{getvar::odd}}", "d")] {
+            let mut p = Processor::new(unreadable(), Tape::new(Vec::new()));
+            assert_eq!(p.process(&input(text), &run, &b).unwrap().text.as_unicode(), Some(expected), "{text}");
         }
+        let mut p = Processor::new(unreadable(), Tape::new(Vec::new()));
         assert_eq!(p.process(&input("{{getvar::mood}}{{getvar::level}}"), &run, &b).unwrap().text.as_unicode(), Some("calm1"));
-        // A declined call restores the value it replaced, which stays unreadable.
+        // A declined call restores the value it replaced, which reads as empty text again.
         let failed = p.process(&input("{{setvar::odd::v}}{{getglobalvar::toString}}"), &run, &b);
         assert_eq!(failed.unwrap_err(), StageError::Unsupported("variable-prototype-key".into()));
-        assert_eq!(p.process(&input("{{getvar::odd}}"), &run, &b).unwrap_err(), declined());
+        assert_eq!(p.process(&input("[{{getvar::odd}}]"), &run, &b).unwrap().text.as_unicode(), Some("[]"));
         assert_eq!(p.process(&input("{{setvar::odd::v}}{{getvar::odd}}"), &run, &b).unwrap().text.as_unicode(), Some("v"));
         assert_eq!(p.process(&input("{{getvar::odd}}"), &run, &b).unwrap().text.as_unicode(), Some("v"));
         let mut applied = Processor::new(unreadable(), Tape::new(Vec::new()));
@@ -854,7 +834,7 @@ mod tests {
         let Source::Database(db) = &mut source.source else { unreachable!() };
         db.author_notes = vec![units("fallback")];
         db.character.as_mut().unwrap().first_message = Some(units("greeting"));
-        db.character.as_mut().unwrap().chat.first_message_index = -1;
+        db.character.as_mut().unwrap().chat.first_message_index = -1.0;
         db.character.as_mut().unwrap().chat.messages = [
             r#"{"role":"user","data":"first","chatId":"old","extra":{"x":[1,true]}}"#,
             r#"{"role":"char","data":"second","time":1000}"#,
@@ -882,21 +862,68 @@ mod tests {
         assert_eq!(process(&mut p, "{{authornote}}", &TextContext::default(), &b).unwrap(), "Ncalm");
         p.apply(&Effect::ChatField { field: t("note"), value: Value::Text(t("")) }, &b).unwrap();
         assert_eq!(process(&mut p, "{{authornote}}", &TextContext::default(), &b).unwrap(), "fallback");
-        // A falsy non-string falls through as well, and a truthy one keeps the tag.
-        p.apply(&Effect::ChatField { field: t("note"), value: Value::Number(0.0) }, &b).unwrap();
-        assert_eq!(process(&mut p, "{{authornote}}", &TextContext::default(), &b).unwrap(), "fallback");
-        for note in [Value::Number(5.0), risunest_ir::parse_json(r#"{"k":"v"}"#, &b).unwrap()] {
-            p.apply(&Effect::ChatField { field: t("note"), value: note }, &b).unwrap();
-            assert_eq!(process(&mut p, "{{authornote}}|{{getvar::mood}}", &TextContext::default(), &b).unwrap(), "{{authornote}}|calm");
+        // A note other than a string reads as text: a number or boolean in its string form, and an array, an object or
+        // null as an empty note, which falls through.
+        for (note, shown) in [("0", "0"), ("5", "5"), ("false", "false"), (r#"{"k":"v"}"#, "fallback"), ("[1]", "fallback"), ("null", "fallback")] {
+            p.apply(&Effect::ChatField { field: t("note"), value: risunest_ir::parse_json(note, &b).unwrap() }, &b).unwrap();
+            assert_eq!(process(&mut p, "{{authornote}}|{{getvar::mood}}", &TextContext::default(), &b).unwrap(), format!("{shown}|calm"), "{note}");
         }
         p.set_call(CallArgs { projected_chat_id: Some(1), history_offset: Some(4), ..CallArgs::default() });
         assert_eq!(process(&mut p, "{{previouschatlog::4}}|{{role}}", &TextContext { chat_index: 0, ..TextContext::default() }, &b).unwrap(),
             "second|{{role}}");
+
+        let messages = risunest_ir::parse_json(r#"[{"chatId":"old"}]"#, &b).unwrap();
+        p.apply(&Effect::Message(MessageEdit::Replace { messages }), &b).unwrap();
+        p.apply(&Effect::Message(MessageEdit::SetData { index: 0.0, data: Value::Text(t("edited {{getvar::mood}}")) }), &b).unwrap();
+        let history = |p: &mut Processor<Tape>| {
+            let output = process(p, "{{history}}", &TextContext::default(), &b).unwrap();
+            let parsed = risunest_ir::parse_json(&output, &b).unwrap();
+            parsed.array().unwrap()[1].to_text(&b).unwrap()
+        };
+        assert_eq!(history(&mut p).as_unicode(), Some(r#"{"chatId":"old","data":"edited calm"}"#));
+        p.apply(&Effect::Message(MessageEdit::SetRole { index: 0.0, role: MessageRole::User }), &b).unwrap();
+        assert_eq!(history(&mut p).as_unicode(), Some(r#"{"chatId":"old","data":"edited calm","role":"user"}"#));
     }
 
-    // Message data need not be a string: each reader converts a loaded or edited value as the product does.
     #[test]
-    fn message_data_other_than_a_string_follows_each_reader() {
+    fn history_field_writes_skip_nonobject_rows_before_later_reads() {
+        let (b, _) = budget(limits());
+        let rows = || risunest_ir::parse_json(r#"[7,null,{"role":"char","data":"old"}]"#, &b).unwrap();
+        let t = |s| Text::from_str(s, &b).unwrap();
+        for assigned in [false, true] {
+            let mut source = history_snapshot(&b);
+            if !assigned {
+                let Source::Database(db) = &mut source.source else { unreachable!() };
+                let Value::Array(rows) = rows() else { unreachable!() };
+                db.character.as_mut().unwrap().chat.messages = rows.as_slice().iter()
+                    .map(|row| risunest_records::root::copy(row, &b).unwrap()).collect();
+            }
+            let mut processor = Processor::new(source, Tape::new(Vec::new()));
+            if assigned { processor.apply(&Effect::Message(MessageEdit::Replace { messages: rows() }), &b).unwrap(); }
+            let read = |p: &mut Processor<Tape>| process(p, "{{history::role}}", &TextContext::default(), &b).unwrap();
+            let unchanged = read(&mut processor);
+            for effect in [
+                MessageEdit::SetData { index: 0.0, data: Value::Text(t("ignored")) },
+                MessageEdit::SetRole { index: 1.0, role: MessageRole::User },
+            ] {
+                processor.apply(&Effect::Message(effect), &b).unwrap();
+                assert_eq!(read(&mut processor), unchanged);
+            }
+            for effect in [
+                MessageEdit::SetData { index: 2.0, data: Value::Text(t("changed")) },
+                MessageEdit::SetRole { index: 2.0, role: MessageRole::User },
+            ] {
+                processor.apply(&Effect::Message(effect), &b).unwrap();
+            }
+            let edited = risunest_ir::parse_json(&read(&mut processor), &b).unwrap();
+            assert!(matches!(&edited.array().unwrap()[2], Value::Text(text) if text.equals_ascii(b"user: changed")));
+        }
+    }
+
+    // Message data need not be a string: each reader that reads it as text gives a number or boolean in its string form,
+    // an array or object as empty text, and a nullish value as the reader's default.
+    #[test]
+    fn message_data_other_than_a_string_reads_as_text() {
         let (b, _) = budget(limits());
         let json = |s: &str| risunest_ir::parse_json(s, &b).unwrap();
         let mut source = history_snapshot(&b);
@@ -905,59 +932,59 @@ mod tests {
         let mut p = Processor::new(source, Tape::new(Vec::new()));
         let eval = |p: &mut Processor<Tape>, s: &str| process(p, s, &TextContext::default(), &b);
         let roles = |last: &str| format!(r#"["user: first","char: second",{last}]"#);
-        let readers = ["{{lastmessage}}", "{{previouschatlog::2}}", "{{previouscharchat}}"];
-        // `history` with arguments writes `'' + data`; the readers that reparse `data` keep their tag.
-        assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), roles(r#""char: 1,,2.5,true""#));
-        assert_eq!(eval(&mut p, "{{history::x}}").unwrap(), r#"["first","second","1,,2.5,true"]"#);
-        assert_eq!(eval(&mut p, "{{history}}|{{charhistory}}").unwrap(), "{{history}}|{{charhistory}}");
+        let readers = ["{{lastmessage}}", "{{previouschatlog::2}}", "{{previouscharchat}}"].join("|");
+        assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), roles(r#""char: ""#));
+        assert_eq!(eval(&mut p, "{{history::x}}").unwrap(), r#"["first","second",""]"#);
+        assert_eq!(eval(&mut p, "{{charhistory}}").unwrap(),
+            r#"["{\"role\":\"char\",\"data\":\"second\",\"time\":1000}","{\"role\":\"char\",\"data\":\"\"}"]"#);
         assert_eq!(eval(&mut p, "{{userhistory}}").unwrap(),
             r#"["{\"role\":\"user\",\"data\":\"first\",\"chatId\":\"old\",\"extra\":{\"x\":[1,true]}}"]"#);
         let set = |p: &mut Processor<Tape>, data: &str| {
             p.apply(&Effect::Message(MessageEdit::SetData { index: 2.0, data: json(data) }), &b).unwrap();
         };
-        // The callbacks that return `data` keep the tag for a falsy value, except that `?? 'Out of range'` reads null.
-        for (data, log) in [("0", "{{previouschatlog::2}}"), ("false", "{{previouschatlog::2}}"), ("null", "Out of range")] {
+        for (data, text) in [("0", "0"), ("false", "false"), ("-1.5e-7", "-1.5e-7"), ("1e21", "1e+21"), ("true", "true"), ("[]", ""),
+            (r#"{"text":"t","var":null}"#, ""), (r#"{"text":"t","var":{"x":"1"}}"#, ""), (r#"[1,[{"k":"v"}]]"#, "")] {
             set(&mut p, data);
-            assert_eq!(eval(&mut p, &readers.join("|")).unwrap(), [readers[0], log, readers[2]].join("|"));
-            assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), roles(&format!(r#""char: {data}""#)));
+            assert_eq!(eval(&mut p, &readers).unwrap(), [text; 3].join("|"), "{data}");
+            assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), roles(&format!(r#""char: {text}""#)), "{data}");
+            assert_eq!(eval(&mut p, "{{history::x}}").unwrap(), format!(r#"["first","second","{text}"]"#), "{data}");
         }
-        // A truthy value other than a string throws out of the parse.
-        for (data, text) in [("-1.5e-7", "-1.5e-7"), ("1e21", "1e+21"), ("true", "true"), ("[]", ""), (r#"{"text":"t","var":null}"#, "")] {
-            set(&mut p, data);
-            for reader in readers {
-                assert_eq!(eval(&mut p, reader), Err(StageError::Invalid("matcher-result".into())), "{data} {reader}");
-            }
-            if !data.starts_with('{') {
-                assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), roles(&format!(r#""char: {text}""#)));
-            }
-        }
-        // An object whose `var` holds a value declines, and so does ToString of an object.
-        set(&mut p, r#"{"text":"t","var":{"x":"1"}}"#);
-        for reader in readers {
-            assert_eq!(eval(&mut p, reader), Err(StageError::Unsupported("matcher-result-var".into())));
-        }
-        for data in [r#"{"text":"t","var":{"x":"1"}}"#, r#"{"k":"v"}"#, r#"[1,[{"k":"v"}]]"#] {
-            set(&mut p, data);
-            for reader in ["{{history::role}}", "{{history::x}}"] {
-                assert_eq!(eval(&mut p, reader), Err(StageError::Unsupported("message-data-object".into())));
-            }
-        }
+        // The callbacks that return `data` keep the tag for null, except that `?? 'Out of range'` reads it.
+        set(&mut p, "null");
+        assert_eq!(eval(&mut p, &readers).unwrap(), "{{lastmessage}}|Out of range|{{previouscharchat}}");
+        assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), roles(r#""char: ""#));
         let t = |s| Text::from_str(s, &b).unwrap();
         let append = |data| Effect::Message(MessageEdit::Append { role: MessageRole::User, data, chat_id: t("new") });
         p.apply(&append(Value::Number(0.0)), &b).unwrap();
         let context = TextContext { chat_index: 4, ..TextContext::default() };
-        assert_eq!(process(&mut p, "{{previoususerchat}}|{{lastmessage}}|{{previouschatlog::3}}", &context, &b).unwrap(),
-            "{{previoususerchat}}|{{lastmessage}}|{{previouschatlog::3}}");
+        assert_eq!(process(&mut p, "{{previoususerchat}}|{{lastmessage}}|{{previouschatlog::3}}", &context, &b).unwrap(), "0|0|0");
         p.apply(&Effect::Message(MessageEdit::Cut { start: 0.0, end: Some(3.0) }), &b).unwrap();
         p.apply(&append(Value::Bool(true)), &b).unwrap();
-        assert_eq!(process(&mut p, "{{previoususerchat}}", &context, &b), Err(StageError::Invalid("matcher-result".into())));
+        assert_eq!(process(&mut p, "{{previoususerchat}}", &context, &b).unwrap(), "true");
         set(&mut p, "5");
         assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), r#"["user: first","char: second","char: 5","user: true"]"#);
-        // `data = undefined` keeps a key that JSON rows cannot hold.
-        for edit in [append(Value::Undefined), Effect::Message(MessageEdit::SetData { index: 0.0, data: Value::Undefined })] {
-            assert_eq!(p.apply(&edit, &b), Err(StageError::Unsupported("message-undefined".into())));
-        }
-        assert_eq!(eval(&mut p, "{{lastmessageid}}|{{previouschatlog::0}}").unwrap(), "3|first");
+        // `data = undefined` reads as a nullish value.
+        p.apply(&append(Value::Undefined), &b).unwrap();
+        p.apply(&Effect::Message(MessageEdit::SetData { index: 0.0, data: Value::Undefined }), &b).unwrap();
+        assert_eq!(eval(&mut p, "{{lastmessageid}}|{{previouschatlog::0}}|{{lastmessage}}").unwrap(), "4|Out of range|{{lastmessage}}");
+        assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), r#"["user: ","char: second","char: 5","user: true","user: "]"#);
+    }
+
+    #[test]
+    fn a_message_time_of_another_type_reads_as_a_number() {
+        // Text and booleans through ToNumber; an array or object, like a missing time, reads as `?? 0` does.
+        let (b, _) = budget(limits());
+        let mut source = history_snapshot(&b);
+        let Source::Database(db) = &mut source.source else { unreachable!() };
+        db.character.as_mut().unwrap().chat.messages = [
+            r#"{"role":"user","data":"a","time":"2000"}"#,
+            r#"{"role":"char","data":"b","time":true}"#,
+            r#"{"role":"user","data":"c","time":"x"}"#,
+            r#"{"role":"char","data":"d","time":[5]}"#,
+            r#"{"role":"user","data":"e","time":null}"#,
+        ].into_iter().map(|s| risunest_ir::parse_json(s, &b).unwrap()).collect();
+        let mut p = Processor::new(source, Tape::new(Vec::new()));
+        assert_eq!(process(&mut p, "{{messageunixtimearray}}", &TextContext::default(), &b).unwrap(), r#"["2000","1","NaN","0","0"]"#);
     }
 
     #[test]
@@ -988,8 +1015,6 @@ mod tests {
         assert_eq!(p.apply(&edit, &small), Err(StageError::Limit("owned-bytes".into())));
         assert_eq!(process(&mut p, "{{previouschatlog::0}}", &TextContext::default(), &b).unwrap(), "first");
         let replaced = |json: &str| Effect::Message(MessageEdit::Replace { messages: risunest_ir::parse_json(json, &b).unwrap() });
-        assert_eq!(p.apply(&replaced("{}"), &b), Err(StageError::Invalid("message-replace".into())));
-        assert_eq!(process(&mut p, "{{previouschatlog::0}}", &TextContext::default(), &b).unwrap(), "first");
         p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 2, rows: Vec::new(), complete: None, searches: Vec::new() }),
             ..CallArgs::default() });
         assert_eq!(p.apply(&edit, &b), Err(StageError::Unsupported("history-unprepared".into())));
@@ -1020,12 +1045,20 @@ mod tests {
         p.apply(&cut, &b).unwrap();
         assert_eq!(process(&mut p, "{{lastmessageid}}", &TextContext::default(), &b).unwrap(), "-1");
 
-        // An assigned message that is not a regular one leaves the count readable and declines the rows, as a loaded one.
+        // An assigned value that is not an array is an empty history. An assigned message that is not a regular one reads
+        // as a loaded one does: a role in its string form, and a row that is not an object as one without fields.
         let mut p = Processor::new(history_snapshot(&b), Tape::new(Vec::new()));
-        p.apply(&replaced(r#"[{"role":5,"data":"x"},{"role":"user","data":"y"}]"#), &b).unwrap();
-        assert_eq!(process(&mut p, "{{lastmessageid}}", &TextContext::default(), &b).unwrap(), "1");
-        assert_eq!(process(&mut p, "{{previouschatlog::1}}", &TextContext::default(), &b), Err(StageError::Unsupported("history-row".into())));
-        assert_eq!(p.apply(&cut, &b), Err(StageError::Unsupported("history-row".into())));
+        p.apply(&replaced("{}"), &b).unwrap();
+        assert_eq!(process(&mut p, "{{lastmessageid}}|{{previouschatlog::0}}", &TextContext::default(), &b).unwrap(), "-1|Out of range");
+        p.apply(&replaced(r#"[{"role":5,"data":"x"},"loose",{"role":"user","data":"y"}]"#), &b).unwrap();
+        assert_eq!(process(&mut p, "{{lastmessageid}}|{{previouschatlog::2}}|{{previouschatlog::1}}", &TextContext::default(), &b).unwrap(),
+            "2|y|Out of range");
+        assert_eq!(process(&mut p, "{{history::role}}", &TextContext::default(), &b).unwrap(), r#"["5: x",": ","user: y"]"#);
+        for (index, role) in [(0, "5"), (1, "{{role}}"), (2, "user")] {
+            assert_eq!(process(&mut p, "{{role}}", &TextContext { chat_index: index, ..TextContext::default() }, &b).unwrap(), role);
+        }
+        p.apply(&cut, &b).unwrap();
+        assert_eq!(process(&mut p, "{{lastmessageid}}", &TextContext::default(), &b).unwrap(), "-1");
     }
 
     #[test]

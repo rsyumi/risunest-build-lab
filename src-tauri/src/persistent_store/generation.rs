@@ -178,29 +178,25 @@ fn variable_mutation(history: &StoredHistory, plan: &PreparedVariablePlan, keys:
     if plan.last_memory.as_ref().is_some_and(|planned| memory != planned.original.as_ref()) { return Ok(EffectPlan::Stale); }
     let mut mutations = Vec::new();
     if !plan.assignments.is_empty() {
-        let mut current = match history.conversation.get("scriptstate") {
-            None | Some(Value::Null) => serde_json::Map::new(),
-            Some(Value::Object(map)) => map.clone(),
-            _ => return Ok(EffectPlan::Stale),
-        };
+        let stored = history.conversation.get("scriptstate");
+        let malformed = stored.filter(|state| !state.is_null() && !state.is_object());
+        let stored_map = stored.and_then(Value::as_object);
+        if stored_map.is_none() && malformed != plan.malformed_scriptstate.as_ref() { return Ok(EffectPlan::Stale); }
+        let mut current = stored_map.cloned().unwrap_or_default();
         if plan.original.iter().any(|(key, expected)| current.get(key) != expected.as_ref()) { return Ok(EffectPlan::Stale); }
         let before = current.clone();
         for (name, value) in &plan.assignments { current.insert(format!("${name}"), value.clone()); }
         // A variable whose last write is `undefined` is left out, as TS's next save leaves it out; the others keep their order.
         for name in &plan.removed { current.shift_remove(&format!("${name}")); }
-        if current != before { mutations.push(UnitMutation::Set { key: keys.variables.clone(), value: Value::Object(current) }); }
+        if malformed.is_some() || current != before {
+            mutations.push(UnitMutation::Set { key: keys.variables.clone(), value: Value::Object(current) });
+        }
     }
     if let Some(planned) = plan.note.as_ref().filter(|planned| note != Some(&planned.value)) {
         mutations.push(UnitMutation::Set { key: keys.note.clone(), value: planned.value.clone() });
     }
     if let Some(planned) = &plan.last_memory {
-        let value = planned.value.as_ref().map(|memory| json!(memory));
-        if memory != value.as_ref() {
-            mutations.push(match value {
-                Some(value) => UnitMutation::Set { key: keys.memory.clone(), value },
-                None => UnitMutation::Delete { key: keys.memory.clone() },
-            });
-        }
+        if let Some(mutation) = memory_mutation(&keys.memory, memory, planned.value.as_ref()) { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
         let integer = |value: usize| i64::try_from(value).map_err(|_| invalid("variable-plan"));
@@ -210,6 +206,14 @@ fn variable_mutation(history: &StoredHistory, plan: &PreparedVariablePlan, keys:
         return Ok(EffectPlan::Edits { units: mutations, messages, count: integer(edits.count())? });
     }
     Ok(if mutations.is_empty() { EffectPlan::Settled } else { EffectPlan::Mutations(mutations) })
+}
+
+fn memory_mutation(key: &UnitKey, current: Option<&Value>, value: Option<&Value>) -> Option<UnitMutation> {
+    if current == value { return None; }
+    Some(match value {
+        Some(value) => UnitMutation::Set { key: key.clone(), value: value.clone() },
+        None => UnitMutation::Delete { key: key.clone() },
+    })
 }
 
 // How a preparation that sends no request ends: with its original error, Failed, or at the start trigger's
@@ -265,9 +269,9 @@ pub(crate) struct EffectsEvidence {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OutputInfo {
     pub(crate) model: String,
-    pub(crate) input_tokens: u64,
-    pub(crate) output_tokens: u64,
-    pub(crate) max_context: u64,
+    pub(crate) input_tokens: serde_json::Number,
+    pub(crate) output_tokens: serde_json::Number,
+    pub(crate) max_context: serde_json::Number,
     // Whole milliseconds from the dispatch claim to the output offer.
     pub(crate) stage3: u64,
     // Completion starts after response application and ends at the final ownership check, before the row freezes.
@@ -817,11 +821,13 @@ fn row_hash(row: &Value) -> StoreResult<String> {
     Ok(risunest_sync_wire::hash(&serde_json::to_vec(row)?))
 }
 
+fn needs_history_id(row: &Value) -> bool { row.is_object() && row["chatId"].is_null() }
+
 fn normalized_history_fits(messages: &[Value], max_bytes: usize) -> StoreResult<()> {
     let mut bytes = 0usize;
     for row in messages {
         let mut normalized;
-        let value = if row["chatId"].is_null() {
+        let value = if needs_history_id(row) {
             normalized = row.clone();
             normalized.as_object_mut().ok_or_else(|| invalid("invalid-message"))?
                 .insert("chatId".into(), json!("00000000-0000-4000-8000-000000000000"));
@@ -852,7 +858,7 @@ fn capture_fence(db: &Connection, target: &Target, count: i64) -> StoreResult<Fe
 }
 
 fn normalization_commit(target: &Target, messages: &[Value], assignments: &[IdAssignment], expected_revision: i64, request_id: &str) -> StoreResult<WorkingSetCommit> {
-    let expected_indices: Vec<_> = messages.iter().enumerate().filter_map(|(index, row)| row["chatId"].is_null().then_some(index)).collect();
+    let expected_indices: Vec<_> = messages.iter().enumerate().filter_map(|(index, row)| needs_history_id(row).then_some(index)).collect();
     if assignments.iter().map(|entry| entry.index).collect::<Vec<_>>() != expected_indices { return Err(invalid("assignment-integrity")); }
     let mut ranges: Vec<(usize, Vec<Value>)> = Vec::new();
     for assignment in assignments {
@@ -1102,7 +1108,7 @@ impl PersistentStore {
         let mut assignments = Vec::new();
         for (index, (old, new)) in old.iter().zip(&new).enumerate() {
             let mut expected = old.clone();
-            if old["chatId"].is_null() {
+            if needs_history_id(old) {
                 let Some(id) = new["chatId"].as_str() else { return Ok(unavailable(U::HistoryChanged)) };
                 if !canonical_uuid(id) || !ids.insert(id.to_owned()) { return Ok(unavailable(U::HistoryChanged)); }
                 let Some(object) = expected.as_object_mut() else { return Ok(unavailable(U::HistoryChanged)) };
@@ -1690,7 +1696,7 @@ impl PersistentStore {
         let now = now_millis()?;
         let keys = send_effect_unit_keys(&previous.target)?;
         self.generation_commit_effect(owner, previous, SendEffect::Interaction, None, None, None, false, external_hard, &mut |_, root| {
-            let value = next_statics(root).ok_or_else(|| PreparationError::Unsupported("statics".into()))?;
+            let value = next_statics(root)?;
             Ok(EffectPlan::Mutations(vec![UnitMutation::Set { key: keys.statics.clone(), value },
                 UnitMutation::Set { key: keys.interaction.clone(), value: json!(now) }]))
         })
@@ -1755,9 +1761,9 @@ impl PersistentStore {
         Ok(status(&owner.ticket, &self.generation_finish_preparation_end(&owner.ticket, &record)?))
     }
 
-    // Settles the marker when the Variables write did not store it; one that did settles here without a write.
+    // Settles the marker when the Variables write did not store it. The absence of an effect preserves the marker.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn generation_send_memory(&mut self, owner: &Owner, lifecycle_id: &str, last_memory: Option<&str>) -> StoreResult<Status> {
+    pub(crate) fn generation_send_memory(&mut self, owner: &Owner, lifecycle_id: &str, last_memory: Option<Option<&Value>>) -> StoreResult<Status> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -1773,12 +1779,8 @@ impl PersistentStore {
         if !effect_settled(&previous, SendEffect::Variables) { return Err(invalid("effects-pending")); }
         let key = send_effect_unit_keys(&previous.target)?.memory;
         let record = self.generation_commit_effect(owner, previous, SendEffect::Memory, None, None, None, false, None, &mut |history, _| {
-            Ok(match (last_memory, history.conversation.get("lastMemory")) {
-                (Some(memory), Some(Value::String(current))) if current == memory => EffectPlan::Settled,
-                (None, None) => EffectPlan::Settled,
-                (Some(memory), _) => EffectPlan::Mutations(vec![UnitMutation::Set { key: key.clone(), value: json!(memory) }]),
-                (None, Some(_)) => EffectPlan::Mutations(vec![UnitMutation::Delete { key: key.clone() }]),
-            })
+            let mutation = last_memory.and_then(|value| memory_mutation(&key, history.conversation.get("lastMemory"), value));
+            Ok(mutation.map_or(EffectPlan::Settled, |mutation| EffectPlan::Mutations(vec![mutation])))
         }).map_err(effect_error)?;
         Ok(status(&owner.ticket, &record))
     }
@@ -1829,7 +1831,7 @@ impl PersistentStore {
                 let mut ids: std::collections::BTreeSet<String> = snapshot.history.messages.iter()
                     .filter_map(|row| row["chatId"].as_str().map(str::to_owned)).collect();
                 ids.insert(previous.message_id.clone());
-                for (index, row) in snapshot.history.messages.iter().enumerate().filter(|(_, row)| row["chatId"].is_null()) {
+                for (index, row) in snapshot.history.messages.iter().enumerate().filter(|(_, row)| needs_history_id(row)) {
                     let id = loop {
                         let id = uuid::Uuid::new_v4().to_string();
                         if ids.insert(id.clone()) { break id; }

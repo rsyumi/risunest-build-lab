@@ -1,8 +1,8 @@
 //! Static proof for the configured CBS in an output replacement.
 
-use risunest_cbs_experimental::cbs::{compile, units, ws, Node, Units};
+use risunest_cbs_experimental::cbs::{compile, units, Node, Units};
 use risunest_cbs_experimental::cbs::processor::{Snapshot, Source};
-use risunest_cbs_experimental::cbs::parser::has_cbs_syntax;
+use risunest_cbs_experimental::cbs::parser::{has_cbs_syntax, registered_function_id};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Charge};
 use std::borrow::Cow;
@@ -13,7 +13,6 @@ const PROTOTYPE_KEYS: &[&str] = &["__defineGetter__", "__defineSetter__", "__loo
     "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "toString", "valueOf"];
 
 fn declined() -> StageError { StageError::Unsupported(Cow::Borrowed("regex.replacementCbs")) }
-fn unreadable() -> StageError { StageError::Unsupported(Cow::Borrowed("cbs.snapshot")) }
 
 // Numeric results contain no parser delimiters, but cannot select a statically known variable key.
 enum Values { Finite(Vec<Units>), Numeric }
@@ -97,25 +96,11 @@ impl Proof<'_> {
             None if nodes.len() == 1 => first.len(),
             None => return Err(declined()),
         };
-        let name = &first[..end];
-        if self.snapshot.tailored_case && name.iter().any(|unit| matches!(unit, 0x49 | 0x130)) { return Err(declined()); }
-        let mut normalized = String::new();
-        for unit in name.iter().copied().filter(|unit| !ws(*unit) && !matches!(unit, 95 | 45)) {
-            if unit > 127 { return Err(declined()); }
-            normalized.push((unit as u8).to_ascii_lowercase() as char);
+        let id = registered_function_id(&first[..end]).ok_or_else(declined)?;
+        if !matches!(id, "char" | "user" | "chatindex" | "getvar" | "getglobalvar" | "random" | "blank" | "br") {
+            return Err(declined());
         }
-        let id = match normalized.as_str() {
-            "char" | "bot" => "char",
-            "user" => "user",
-            "chatindex" => "chatindex",
-            "getvar" => "getvar",
-            "getglobalvar" => "getglobalvar",
-            "random" => "random",
-            "blank" | "none" => "blank",
-            "br" | "newline" => "br",
-            _ => return Err(declined()),
-        };
-        if self.snapshot.declined.contains(&id) { return Err(unreadable()); }
+        if self.snapshot.declined.contains(&id) { return Err(declined()); }
         let expanded = self.expand(nodes)?;
         let mut output = Vec::new();
         for body in &expanded {
@@ -170,7 +155,6 @@ impl Proof<'_> {
                         .filter(|value| !value.is_empty() && value.as_slice() != [110, 117, 108, 108])
                         .or_else(|| database.global_variables.get(lookup)).map(Vec::as_slice)
                 } else if let Some(character) = &database.character {
-                    if character.chat.unreadable_variables.contains(lookup) { return Err(unreadable()); }
                     self.budget.work(character.default_variables.len().saturating_add(database.template_default_variables.len()))?;
                     character.chat.variables.get(lookup).map(Vec::as_slice).or_else(|| key.and_then(|key| {
                         default_value(&character.default_variables, key).or_else(|| default_value(&database.template_default_variables, key))
@@ -235,7 +219,6 @@ mod tests {
         character.chat.variables.insert(units("mood"), units("calm"));
         character.chat.variables.insert(units("key"), units("mood"));
         character.chat.variables.insert(units("unused"), units("{{screenwidth}}"));
-        character.chat.unreadable_variables.insert(units("broken"));
         let database = Database { character: Some(character), template_default_variables: units("mood=template\nother=second"), ..Database::default() };
         Snapshot { user: units("Synthetic user"), source: Source::Database(Box::new(database)), ..Snapshot::default() }
     }
@@ -243,7 +226,7 @@ mod tests {
     #[test]
     fn admits_every_choice_and_resolves_nested_reads_without_drawing() {
         let snapshot = snapshot();
-        for source in ["{", "}}", "$1 $& $<word>", "{{char}} {{user}} {{chatindex}} {{chat_index}} {{random}}",
+        for source in ["{", "}}", "$1 $& $<word>", "{{char}} {{user}} {{chatindex}} {{CHAT_INDEX}} {{random}} {{BLANK}}",
             "{{getvar::{{getvar::key}}}}", "{{random::{{char}}::{{user}}}}", "{{random::one,two}}",
             "{{getvar::{{random::mood::fallback::other}}}}"] {
             assert!(admit(&snapshot, &units(source), &budget()).is_ok(), "{source}");
@@ -253,7 +236,7 @@ mod tests {
     #[test]
     fn refuses_unmatched_configured_host_reads_and_every_generated_choice() {
         let snapshot = snapshot();
-        for source in ["{{screenwidth}}", "{{data}}", "{{getvar::unused}}", "{{getvar::broken}}", "{{{{getvar::key}}}}",
+        for source in ["{{screenwidth}}", "{{data}}", "{{getvar::unused}}", "{{{{getvar::key}}}}",
             "{{getvar::$1}}", "{{getvar::{{data}}}}", "{{getvar::{{random::mood::broken}}}}",
             "{{random::[\"safe\",\"\\u007b\\u007bscreenwidth\\u007d\\u007d\"]}}", "{{description}}",
             "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", "{{u::007b007b}}", "{{#if 0}}{{screenwidth}}{{/if}}"] {
@@ -287,6 +270,6 @@ mod tests {
         assert!(admit(&snapshot, &units("{{user}}"), &budget()).is_err());
         snapshot.declined.push("user");
         snapshot.user = units("unused placeholder");
-        assert!(matches!(admit(&snapshot, &units("{{user}}"), &budget()), Err(StageError::Unsupported(name)) if name == "cbs.snapshot"));
+        assert!(matches!(admit(&snapshot, &units("{{user}}"), &budget()), Err(StageError::Unsupported(name)) if name == "regex.replacementCbs"));
     }
 }

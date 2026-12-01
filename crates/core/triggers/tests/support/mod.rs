@@ -243,7 +243,7 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
     let author_note_binding = risunest_records::author_note::Binding::from_records(database, chat, budget).unwrap();
     let note = risunest_records::author_note::resolve(author_note_binding.as_ref(), field(chat, "note", budget), budget).unwrap()
         .map(|note| copy(note, budget));
-    let first_message_index = match field(chat, "fmIndex", budget) { Some(Value::Number(index)) => *index as i64, _ => -1 };
+    let first_message_index = match field(chat, "fmIndex", budget) { Some(Value::Number(index)) => *index, _ => -1.0 };
     let messages = field(chat, "message", budget).and_then(Value::array).unwrap_or(&[]).iter().map(|row| copy(row, budget)).collect();
     let greetings = field(character, "alternateGreetings", budget).and_then(Value::array).unwrap_or(&[]).iter()
         .filter_map(|greeting| if let Value::Text(text) = greeting { Some(units(&string(text))) } else { None }).collect();

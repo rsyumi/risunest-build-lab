@@ -8,19 +8,15 @@
 //! [`LoreEntry::extra`] in stored order. The fields selection reads are coerced to the types it uses, so an entry is
 //! not a lossless copy of the stored object.
 //!
-//! A stored value selection cannot treat as TS does is declined only where TS reads it: a truthy non-string `key`
-//! or `secondkey` when that key is searched, a missing or non-string `content`, an array or object `insertorder`
-//! and a truthy non-string `comment` when the entry is evaluated, and an array or object `id` when it names a chat
-//! variable. An entry TS skips never declines.
+//! Stored text, order and entry shape are normalized for selection without modifying the records.
 
 use risunest_ir::budget::{Budget, OwnedVec};
 use risunest_ir::num::{number_to_text, to_int32};
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
-use std::borrow::Cow;
 
-/// A stored `id`, compared with `===` and stringified as `'__internal_ka_' + id` does.
+/// A stored ID used in strict child lookup and in an activation variable name.
 #[derive(Debug)]
 pub enum LoreId {
     Undefined,
@@ -28,7 +24,7 @@ pub enum LoreId {
     Bool(bool),
     Number(f64),
     Text(Text),
-    /// An array or object: never `===` another entry's copy, and declined (`lore-id`) where TS stringifies it.
+    /// A structured ID has object identity and reads as empty text in a chat variable name.
     Object,
 }
 
@@ -45,50 +41,14 @@ impl LoreId {
     pub fn is_nullish(&self) -> bool { matches!(self, Self::Undefined | Self::Null) }
 }
 
-/// A stored field TS uses as a string once it is truthy.
-#[derive(Debug)]
-pub enum StoredText {
-    Text(Text),
-    /// A falsy non-string (`undefined`, `null`, `false`, `0`, `NaN`).
-    Falsy,
-    /// A truthy non-string, which selection declines where TS reads it.
-    Other,
-}
-
-impl StoredText {
-    fn from_value(value: &Value, budget: &Budget) -> Result<Self, StageError> {
-        Ok(match value {
-            Value::Text(text) => Self::Text(text.copy(budget)?),
-            other if other.truthy() => Self::Other,
-            _ => Self::Falsy,
-        })
-    }
-    /// `!!field`.
-    pub fn truthy(&self) -> bool {
-        match self { Self::Text(text) => text.len_units() != 0, Self::Falsy => false, Self::Other => true }
-    }
-    /// The string a truthy field holds: `None` when it is falsy, declined with `field` when it is not a string.
-    pub fn truthy_text(&self, field: &'static str) -> Result<Option<&Text>, StageError> {
-        match self {
-            Self::Text(text) if text.len_units() != 0 => Ok(Some(text)),
-            Self::Other => Err(unsupported(field)),
-            _ => Ok(None),
-        }
-    }
-    pub fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
-        Ok(match self { Self::Text(text) => Self::Text(text.copy(budget)?), Self::Falsy => Self::Falsy, Self::Other => Self::Other })
-    }
-}
-
 #[derive(Debug)]
 pub struct LoreEntry {
-    pub key: StoredText,
-    pub secondkey: StoredText,
-    /// `insertorder` as the sort's subtraction converts it; `None` for an array or object.
-    pub insertorder: Option<f64>,
-    pub comment: StoredText,
-    /// `content` when it is a string.
-    pub content: Option<Text>,
+    pub key: Text,
+    pub secondkey: Text,
+    /// The numeric sort order. An absent order compares as NaN.
+    pub insertorder: f64,
+    pub comment: Text,
+    pub content: Text,
     /// `mode` when it is a string.
     pub mode: Option<Text>,
     pub always_active: bool,
@@ -101,32 +61,39 @@ pub struct LoreEntry {
     pub extra: Vec<(Text, Value)>,
 }
 
-pub(crate) fn unsupported(field: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(field)) }
+pub(crate) fn stored_text(value: &Value, budget: &Budget) -> Result<Text, StageError> {
+    match value.stored_text(budget)? {
+        Some(text) => Ok(text),
+        None => Ok(Text::from_str("", budget)?),
+    }
+}
 
 impl LoreEntry {
-    /// Copies a stored entry; only a stored entry that is not an object is declined here.
+    /// A non-object entry has no fields but retains its index.
     pub fn from_value(value: &Value, budget: &Budget) -> Result<Self, StageError> {
-        let Some(fields) = value.object() else { return Err(unsupported("lore-entry")) };
+        budget.work(1)?;
         let mut entry = Self {
-            key: StoredText::Falsy, secondkey: StoredText::Falsy, insertorder: Some(f64::NAN), comment: StoredText::Falsy,
-            content: None, mode: None, always_active: false, selective: false, use_regex: false, id: LoreId::Undefined,
+            key: Text::from_str("", budget)?, secondkey: Text::from_str("", budget)?, insertorder: f64::NAN,
+            comment: Text::from_str("", budget)?, content: Text::from_str("", budget)?,
+            mode: None, always_active: false, selective: false, use_regex: false, id: LoreId::Undefined,
             folder: None, extra: Vec::new(),
         };
-        for (name, field) in fields {
+        for (name, field) in value.stored_fields() {
             budget.work(1)?;
             let Some(name_text) = name.as_unicode() else {
                 entry.extra.push((name.copy(budget)?, copy_value(field, budget)?));
                 continue;
             };
             match name_text {
-                "key" => entry.key = StoredText::from_value(field, budget)?,
-                "secondkey" => entry.secondkey = StoredText::from_value(field, budget)?,
+                "key" => entry.key = stored_text(field, budget)?,
+                "secondkey" => entry.secondkey = stored_text(field, budget)?,
+                // In the sort's subtraction an explicit null is zero.
                 "insertorder" => entry.insertorder = match field {
-                    Value::Array(_) | Value::Object(_) => None,
-                    field => Some(to_number(field, "lore-insertorder", budget)?),
+                    Value::Null => 0.0,
+                    field => field.stored_number(budget)?.unwrap_or(f64::NAN),
                 },
-                "comment" => entry.comment = StoredText::from_value(field, budget)?,
-                "content" => entry.content = match field { Value::Text(text) => Some(text.copy(budget)?), _ => None },
+                "comment" => entry.comment = stored_text(field, budget)?,
+                "content" => entry.content = stored_text(field, budget)?,
                 "mode" => entry.mode = match field { Value::Text(text) => Some(text.copy(budget)?), _ => None },
                 "alwaysActive" => entry.always_active = field.truthy(),
                 "selective" => entry.selective = field.truthy(),
@@ -153,34 +120,18 @@ impl LoreEntry {
     pub fn is_child(&self) -> bool { self.mode.as_ref().is_some_and(|mode| mode.equals_ascii(b"child")) }
     /// `mode === 'folder'`.
     pub fn is_folder(&self) -> bool { self.mode.as_ref().is_some_and(|mode| mode.equals_ascii(b"folder")) }
-    /// `!!key`.
-    pub fn has_key(&self) -> bool { self.key.truthy() }
-    /// `!!secondkey`.
-    pub fn has_secondkey(&self) -> bool { self.secondkey.truthy() }
-    /// `content`, which TS parses for decorators: declined when it is missing or not a string.
-    pub fn content(&self) -> Result<&Text, StageError> { self.content.as_ref().ok_or_else(|| unsupported("lore-content")) }
+    pub fn has_key(&self) -> bool { self.key.len_units() != 0 }
+    pub fn has_secondkey(&self) -> bool { self.secondkey.len_units() != 0 }
 
     /// `id ?? pickHashRand(5555, content).toString()`, the suffix of the keep and dont activate chat variables.
     pub fn variable_suffix(&self, budget: &Budget) -> Result<Text, StageError> {
         Ok(match &self.id {
-            LoreId::Undefined | LoreId::Null => number_to_text(pick_hash_rand(5555, self.content()?, budget)?, budget)?,
+            LoreId::Undefined | LoreId::Null => number_to_text(pick_hash_rand(5555, &self.content, budget)?, budget)?,
             LoreId::Bool(value) => Text::from_str(if *value { "true" } else { "false" }, budget)?,
             LoreId::Number(value) => number_to_text(*value, budget)?,
             LoreId::Text(text) => text.copy(budget)?,
-            LoreId::Object => return Err(unsupported("lore-id")),
+            LoreId::Object => Text::from_str("", budget)?,
         })
-    }
-}
-
-/// `ToNumber` for the primitives a stored field holds; a string goes through `ir::num::to_number`.
-pub fn to_number(value: &Value, field: &'static str, budget: &Budget) -> Result<f64, StageError> {
-    match value {
-        Value::Undefined => Ok(f64::NAN),
-        Value::Null => Ok(0.0),
-        Value::Bool(value) => Ok(if *value { 1.0 } else { 0.0 }),
-        Value::Number(value) => Ok(*value),
-        Value::Text(text) => Ok(risunest_ir::num::to_number(text, budget)?),
-        Value::Array(_) | Value::Object(_) => Err(unsupported(field)),
     }
 }
 

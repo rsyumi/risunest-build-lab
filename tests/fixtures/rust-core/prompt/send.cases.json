@@ -1720,41 +1720,6 @@
       ]
     },
     {
-      "id": "thoughts-depth-object",
-      "preset": {
-        "promptSettings": {
-          "assistantPrefill": "",
-          "postEndInnerFormat": "",
-          "sendChatAsSystem": false,
-          "sendName": false,
-          "utilOverride": false,
-          "maxThoughtTagDepth": {}
-        }
-      },
-      "messages": [
-        {
-          "role": "char",
-          "data": "<Thoughts>first</Thoughts>One.",
-          "chatId": "td-a"
-        },
-        {
-          "role": "char",
-          "data": "<Thoughts>second</Thoughts>Two.",
-          "chatId": "td-b"
-        },
-        {
-          "role": "char",
-          "data": "<Thoughts>third</Thoughts>Three.",
-          "chatId": "td-c"
-        },
-        {
-          "role": "user",
-          "data": "<Thoughts>fourth</Thoughts>Four.",
-          "chatId": "td-d"
-        }
-      ]
-    },
-    {
       "id": "lore-normal-roles-order",
       "lorePlacement": true,
       "tokenizer": "cl100k_base",

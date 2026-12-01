@@ -6,9 +6,6 @@
 //! declined with that name. Regex keys run through `risunest-regex::engine::JsPatternEngine`. Token counts go through
 //! the tokenizer crate's plugin counter, with its memo under `useTokenizerCaching`, and the harness answers
 //! `Math.ceil(length / 4)` tokens, as the oracle's `tokenizerFunc` does. `Math.random()` is the case's tape.
-//!
-//! Each case runs twice: under the root case mapping the oracle recorded, and with `tailored_case`, where the
-//! selector may only decline (`case-locale`) and only a case the oracle marks `tailoredCase`.
 
 use risunest_ir::budget::{Budget, Limits};
 use risunest_ir::chat::Role;
@@ -22,9 +19,9 @@ use risunest_ir::stage::{
 };
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
-use risunest_lorebook::matching::CaseTables;
+use risunest_lorebook::entry::LoreEntry;
 use risunest_lorebook::selector::{LoreFailureSite, LoreInput, LorePhase, LorePolicy, LoreSelection};
-use risunest_cbs_experimental::cbs::processor::{CaseTables as CbsCaseTables, Processor, Snapshot};
+use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
 use risunest_regex::engine::JsPatternEngine;
 use risunest_tokenizer::counter::{ChatAccounting, Counter};
 use risunest_tokenizer::id::TokenizerId;
@@ -56,9 +53,6 @@ struct Recorded {
     writes: Vec<(String, String)>,
     random: usize,
     tokenizer: Vec<TokenCall>,
-    // Some text selection may lowercase maps differently under `tr`, `az`, `lt` or `el`.
-    #[serde(rename = "tailoredCase")]
-    tailored_case: bool,
     #[serde(rename = "regex", default)]
     _regex: Option<serde::de::IgnoredAny>,
     #[serde(default)]
@@ -260,12 +254,11 @@ struct Replayed {
     tokenizer: Vec<TokenCall>,
 }
 
-fn select(database: &Value, random: Vec<f64>, patterns: impl PatternEngine, tailored: bool, budget: &Budget) -> Replayed {
-    let mut input = match LoreInput::from_database(database, 0, budget) {
+fn select(database: &Value, random: Vec<f64>, patterns: impl PatternEngine, budget: &Budget) -> Replayed {
+    let input = match LoreInput::from_database(database, 0, budget) {
         Ok(input) => input,
         Err(error) => return Replayed { result: Err(error), effects: Vec::new(), match_log: Vec::new(), random: 0, tokenizer: Vec::new() },
     };
-    input.tailored_case = tailored;
     // A memo case names its own plugin provider, which is part of the TS cache key, so the TS cache starts empty
     // like this memo.
     let mut counter = Counter::new(TokenizerId::Plugin, ChatAccounting::default());
@@ -405,7 +398,6 @@ fn replays_the_typescript_lorebook_oracle() {
     let mut mismatches = Vec::new();
     let (mut compared, mut failures, mut memo) = (0, 0, 0);
     let mut unsupported = std::collections::BTreeMap::<String, usize>::new();
-    let (mut tailored_compared, mut locale_declines) = (0, Vec::new());
     for (case, recorded) in cases.iter().zip(&expected.cases) {
         let budget = budget();
         let id = string(field(case, "id", &budget).and_then(|id| if let Value::Text(id) = id { Some(id) } else { None }).unwrap());
@@ -421,48 +413,26 @@ fn replays_the_typescript_lorebook_oracle() {
         let result = &recorded.result;
         if matches!(field(&database, "useTokenizerCaching", &budget), Some(Value::Bool(true))) { memo += 1; }
 
-        for tailored in [false, true] {
-            let replayed = select(&database, random.clone(), JsPatternEngine::default(), tailored, &budget);
-            let locale = if tailored { "tailored " } else { "" };
-            let mut differ = |what: &str, detail: String| mismatches.push(format!("{id}: {locale}{what}: {detail}"));
-            if tailored && declined(&replayed.result, "case-locale") {
-                if !result.tailored_case { differ("case-locale", "declined although no tailored locale lowercases its text differently".into()); }
-                if !replayed.tokenizer.is_empty() || !replayed.effects.is_empty() {
-                    differ("case-locale", format!("declined after {} host requests and {} writes", replayed.tokenizer.len(), replayed.effects.len()));
-                }
-                locale_declines.push(id.clone());
-                continue;
+        let replayed = select(&database, random, JsPatternEngine::default(), &budget);
+        let mut differ = |what: &str, detail: String| mismatches.push(format!("{id}: {what}: {detail}"));
+        if let Some(native) = &native {
+            let name = native.strip_prefix("unsupported-").expect("native names a decline");
+            *unsupported.entry(name.to_string()).or_insert(0) += 1;
+            if !declined(&replayed.result, name) {
+                differ("native", format!("expected Unsupported({name}), got {:?}", replayed.result.as_ref().map(|output| output.fragments.len())));
             }
-            if let Some(native) = &native {
-                let name = native.strip_prefix("unsupported-").expect("native names a decline");
-                if !tailored { *unsupported.entry(name.to_string()).or_insert(0) += 1; }
-                if !declined(&replayed.result, name) {
-                    differ("native", format!("expected Unsupported({name}), got {:?}", replayed.result.as_ref().map(|output| output.fragments.len())));
-                }
-                if !replayed.tokenizer.is_empty() || !replayed.effects.is_empty() {
-                    differ("native", format!("declined after {} host requests and {} writes", replayed.tokenizer.len(), replayed.effects.len()));
-                }
-                continue;
+            if !replayed.tokenizer.is_empty() || !replayed.effects.is_empty() {
+                differ("native", format!("declined after {} host requests and {} writes", replayed.tokenizer.len(), replayed.effects.len()));
             }
-            let threw = compare(&replayed, result, &database, &budget, &mut differ);
-            if tailored {
-                tailored_compared += 1;
-            } else {
-                compared += 1;
-                if threw { failures += 1; }
-            }
+            continue;
         }
+        compared += 1;
+        if compare(&replayed, result, &database, &budget, &mut differ) { failures += 1; }
     }
-    println!("lorebook oracle: {compared} compared ({failures} errors, {memo} with the tokenizer memo), declined {unsupported:?}; \
-        tailored locale: {tailored_compared} compared, {} declined case-locale; {} mismatches", locale_declines.len(), mismatches.len());
+    println!("lorebook oracle: {compared} compared ({failures} errors, {memo} with the tokenizer memo), declined {unsupported:?}; {} mismatches",
+        mismatches.len());
     assert!(compared >= 120, "only {compared} cases compared");
     assert!(memo >= 5, "only {memo} cases with the tokenizer memo");
-    for witness in ["locale-key-capital-i", "locale-message-capital-i", "locale-message-dotted-i", "locale-lithuanian-grave",
-        "locale-lithuanian-j-accent", "locale-username", "locale-recursive-content"] {
-        assert!(locale_declines.iter().any(|id| id == witness), "{witness} was not declined under a tailored locale");
-    }
-    // Its `I` sits only in a message beyond the scan depth, which selection never lowercases.
-    assert!(!locale_declines.iter().any(|id| id == "locale-unscanned-message"), "locale-unscanned-message was declined");
     assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
 }
 
@@ -499,7 +469,7 @@ fn only_a_regex_syntax_error_fails_the_key_and_other_engine_errors_propagate() {
             Some(name) => StageError::Unsupported(Cow::Owned(name.into())),
             None => StageError::Invalid(Cow::Owned(error.into())),
         };
-        select(&database, Vec::new(), RefusingEngine(error), false, &budget).result
+        select(&database, Vec::new(), RefusingEngine(error), &budget).result
     };
     assert_eq!(sources(&run("regex-syntax")), ["Always"]);
     assert_eq!(run("unsupported:regex-lookbehind").unwrap_err(), StageError::Unsupported(Cow::Borrowed("regex-lookbehind")));
@@ -507,29 +477,102 @@ fn only_a_regex_syntax_error_fails_the_key_and_other_engine_errors_propagate() {
 }
 
 #[test]
-fn a_comment_that_is_not_a_string_declines_only_where_it_names_an_active_entry() {
+fn stored_text_in_lore_and_messages_is_normalized_before_selection() {
     let budget = budget();
-    let run = |lore: &str| {
-        let database = case_database(&format!(r#"{{"character":{{"globalLore":[{lore}]}}}}"#), &budget);
-        select(&database, Vec::new(), JsPatternEngine::default(), false, &budget).result
-    };
-    assert_eq!(run(r#"{"key":"","content":"A.","alwaysActive":true,"comment":5}"#).unwrap_err(),
-        StageError::Unsupported(Cow::Borrowed("lore-comment")));
-    assert_eq!(sources(&run(r#"{"key":"","content":"A.","comment":5},{"key":"","content":"B.","alwaysActive":true,"comment":"B"}"#)), ["B"]);
+    let database = case_database(r#"{"character":{"globalLore":[null,
+        {"key":[],"content":"Should not activate.","comment":"Empty key"},
+        {"key":0,"secondkey":false,"selective":true,"content":7,"insertorder":[5]},
+        {"alwaysActive":true,"content":{"toString":null},"comment":false,"insertorder":100},
+        {"alwaysActive":true,"comment":"Missing content","insertorder":100}]},
+        "chat":{"message":[{"role":"user","data":0},{"role":"user","data":false}],
+            "localLore":{"alwaysActive":true,"content":"Not a list."}},
+        "root":{"enabledModules":["sparse"],"modules":[{"id":"sparse",
+            "lorebook":{"alwaysActive":true,"content":"Also not a list."}}]}}"#, &budget);
+    let replayed = select(&database, Vec::new(), JsPatternEngine::default(), &budget);
+    assert_eq!(sources(&replayed.result), ["Missing content", "false", "lorebook 2"]);
+    let output = replayed.result.unwrap();
+    let fragments: Vec<_> = output.fragments.iter()
+        .map(|fragment| (string(&fragment.prompt), number(fragment.order, &budget), fragment.tokens)).collect();
+    assert_eq!(fragments, [("", "100", 0), ("", "100", 0), ("7", "NaN", 1)]
+        .map(|(prompt, order, tokens)| (prompt.to_string(), order.to_string(), tokens)));
+    assert_eq!(replayed.match_log.iter().map(|entry| (entry.activated.as_str(), entry.source.as_str())).collect::<Vec<_>>(),
+        [("0", "message 0 by user"), ("false", "message 1 by user")]);
+    assert!(output.effects.is_empty());
+}
+
+#[test]
+fn absent_numeric_lore_settings_fall_back_to_root_depth_and_budget() {
+    let budget = budget();
+    let database = case_database(r#"{"root":{"loreBookDepth":"1","loreBookToken":"1"},
+        "character":{"loreSettings":{"scanDepth":[],"tokenBudget":{}},"globalLore":[
+            {"key":"old","content":"Old.","comment":"Old","insertorder":10},
+            {"key":"new","content":"Kept","comment":"Current","insertorder":1},
+            {"alwaysActive":true,"content":"Too many tokens.","comment":"Over budget","insertorder":20}]},
+        "chat":{"message":[{"role":"user","data":"old"},{"role":"user","data":"new"}]}}"#, &budget);
+    let replayed = select(&database, Vec::new(), JsPatternEngine::default(), &budget);
+    assert_eq!(sources(&replayed.result), ["Current"]);
+    assert_eq!(replayed.match_log.iter().map(|entry| entry.activated.as_str()).collect::<Vec<_>>(), ["new"]);
+}
+
+#[test]
+fn stored_greeting_index_and_structured_lore_id_use_native_normalization() {
+    let budget = budget();
+    let database = case_database(r#"{"character":{"globalLore":[
+        {"key":"dragon","content":"@@is_greeting 2\n@@keep_activate_after_match\nKept.",
+         "comment":"Greeting","id":[1,2],"insertorder":100}]},
+        "chat":{"fmIndex":"1","message":[{"role":"user","data":"dragon"}]}}"#, &budget);
+    // TypeScript adds 1 by concatenating "1" with "1". Rust reads the numeric index first.
+    let replayed = select(&database, Vec::new(), JsPatternEngine::default(), &budget);
+    assert_eq!(sources(&replayed.result), ["Greeting"]);
+    assert_variable_prefix(&replayed.result.unwrap().effects, &["__internal_ka_"]);
+}
+
+#[test]
+fn a_malformed_message_list_contributes_no_search_text() {
+    let budget = budget();
+    let database = case_database(r#"{"character":{"globalLore":[
+        {"key":"dragon","content":"No match.","comment":"Keyword","insertorder":100},
+        {"alwaysActive":true,"content":"Always.","comment":"Always","insertorder":100}]},
+        "chat":{"message":{"role":"user","data":"dragon"}}}"#, &budget);
+    let replayed = select(&database, Vec::new(), JsPatternEngine::default(), &budget);
+    assert_eq!(sources(&replayed.result), ["Always"]);
+    assert!(replayed.match_log.is_empty());
+}
+
+#[test]
+fn sparse_lore_entries_obey_input_memory_and_work_limits() {
+    let generous = budget();
+    let sparse = ["null"; 32].join(",");
+    let cases = [
+        format!(r#"{{"character":{{"globalLore":[{sparse}]}}}}"#),
+        format!(r#"{{"chat":{{"localLore":[{sparse}]}}}}"#),
+        format!(r#"{{"root":{{"enabledModules":["sparse"],"modules":[{{"id":"sparse","lorebook":[{sparse}]}}]}}}}"#),
+    ];
+    for case in cases {
+        let database = case_database(&case, &generous);
+        let limited = Budget::new(Limits {
+            max_owned_bytes: Budget::context_bytes() + 4 * std::mem::size_of::<LoreEntry>(),
+            ..*generous.limits()
+        }, Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(LoreInput::from_database(&database, 0, &generous).unwrap().entries.as_slice().len(), 32);
+        assert_eq!(LoreInput::from_database(&database, 0, &limited).unwrap_err(), StageError::Limit("owned-bytes".into()));
+    }
+    let limited = Budget::new(Limits { max_work: 1, ..*generous.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
+    LoreEntry::from_value(&Value::Null, &limited).unwrap();
+    assert_eq!(LoreEntry::from_value(&Value::Null, &limited).unwrap_err(), StageError::Limit("work".into()));
 }
 
 struct Driven { result: Result<LoreOutput, StageError>, requests: usize, effects: Vec<Effect> }
 
 /// Selection over generated lore, the host answering its `n`th request with `reply(n)`.
-fn drive(lore: &str, tailored: bool, patterns: impl PatternEngine, counter: impl TokenCounter, reply: impl FnMut(usize) -> HostReply) -> Driven {
-    drive_case(&format!(r#"{{"character":{{"globalLore":[{lore}]}}}}"#), tailored, patterns, counter, reply)
+fn drive(lore: &str, patterns: impl PatternEngine, counter: impl TokenCounter, reply: impl FnMut(usize) -> HostReply) -> Driven {
+    drive_case(&format!(r#"{{"character":{{"globalLore":[{lore}]}}}}"#), patterns, counter, reply)
 }
 
-fn drive_case(case: &str, tailored: bool, patterns: impl PatternEngine, counter: impl TokenCounter, mut reply: impl FnMut(usize) -> HostReply) -> Driven {
+fn drive_case(case: &str, patterns: impl PatternEngine, counter: impl TokenCounter, mut reply: impl FnMut(usize) -> HostReply) -> Driven {
     let budget = budget();
     let database = case_database(case, &budget);
-    let mut input = LoreInput::from_database(&database, 0, &budget).unwrap();
-    input.tailored_case = tailored;
+    let input = LoreInput::from_database(&database, 0, &budget).unwrap();
     let mut selection = LoreSelection::new(input, LiteralText, counter, patterns, Tape::new(Vec::new()));
     let selection: &mut dyn LoreSelector = &mut selection;
     let mut requests = 0;
@@ -565,31 +608,17 @@ const SECOND: &str = r#"{"key":"","content":"@@keep_activate_after_match\nSecond
 
 #[test]
 fn every_decline_returns_before_the_first_host_request_and_write() {
-    let lead = drive(LEAD, false, no_regex(), plugin(), two_tokens);
+    let lead = drive(LEAD, no_regex(), plugin(), two_tokens);
     assert_eq!(lead.requests, 1);
     assert_eq!(variables(&lead.result.unwrap().effects), ["__internal_ka_lead"]);
-    for (name, entry, tailored) in [
-        ("lore-insertorder", r#"{"key":"","content":"B.","alwaysActive":true,"insertorder":[1],"comment":"B"}"#, false),
-        ("lore-content", r#"{"key":"","alwaysActive":true,"insertorder":100,"comment":"B"}"#, false),
-        ("lore-key", r#"{"key":5,"content":"B.","insertorder":100,"comment":"B"}"#, false),
-        ("lore-secondkey", r#"{"key":"b","secondkey":5,"selective":true,"content":"B.","insertorder":100,"comment":"B"}"#, false),
-        ("lore-id", r#"{"key":"","content":"@@dont_activate_after_match\nB.","alwaysActive":true,"insertorder":100,"comment":"B","id":[1]}"#, false),
-        ("lore-comment", r#"{"key":"","content":"B.","alwaysActive":true,"insertorder":100,"comment":5}"#, false),
-        ("case-locale", r#"{"key":"Ice","content":"B.","insertorder":100,"comment":"B"}"#, true),
-        ("case-locale", r#"{"key":"","content":"In the recursive scan.","alwaysActive":true,"insertorder":100,"comment":"B"}"#, true),
-        ("cbs", r#"{"key":"","content":"{{user}}","alwaysActive":true,"insertorder":100,"comment":"B"}"#, false),
-        ("regex-lookbehind", r#"{"key":"/b/","content":"B.","useRegex":true,"insertorder":100,"comment":"B"}"#, false),
+    for (name, entry) in [
+        ("cbs", r#"{"key":"","content":"{{user}}","alwaysActive":true,"insertorder":100,"comment":"B"}"#),
+        ("unicode_sets", r#"{"key":"/[a]/v","content":"B.","useRegex":true,"insertorder":100,"comment":"B"}"#),
     ] {
-        let engine = RefusingEngine(StageError::Unsupported(Cow::Borrowed("regex-lookbehind")));
-        let driven = drive(&format!("{LEAD},{entry}"), tailored, engine, plugin(), two_tokens);
+        let driven = drive(&format!("{LEAD},{entry}"), JsPatternEngine::default(), plugin(), two_tokens);
         assert_eq!(driven.result.unwrap_err(), StageError::Unsupported(Cow::Owned(name.into())), "{entry}");
         assert_eq!((driven.requests, driven.effects.len()), (0, 0), "{entry}");
     }
-    // Only the scanned message needs tailored lowercasing. The already planned lead still makes no host call or write.
-    let case = format!(r#"{{"character":{{"globalLore":[{LEAD},{{"key":"dragon","content":"B.","insertorder":100,"comment":"B"}}]}},"chat":{{"message":[{{"role":"user","data":"I saw dragon"}}]}}}}"#);
-    let message = drive_case(&case, true, no_regex(), plugin(), two_tokens);
-    assert_eq!(message.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("case-locale")));
-    assert_eq!((message.requests, message.effects.len()), (0, 0));
 }
 
 /// Counts the first text without the host and declines the next.
@@ -626,11 +655,11 @@ fn a_throw_follows_the_counts_before_it_and_a_decline_after_a_committing_request
     let budget = budget();
     // TS counts the lead and writes its keep variable, then throws on `@@position` without an argument.
     let thrown = drive(&format!(r#"{LEAD},{{"key":"","content":"@@position\nB.","alwaysActive":true,"insertorder":100}}"#),
-        false, no_regex(), plugin(), two_tokens);
+        no_regex(), plugin(), two_tokens);
     assert_eq!(thrown.result.unwrap_err(), StageError::Invalid(Cow::Borrowed("lore-position-argument")));
     assert_eq!((thrown.requests, variables(&thrown.effects)), (1, vec!["__internal_ka_lead".to_string()]));
     let ordered = drive(&format!(r#"{LEAD},{SECOND},{{"key":"","content":"@@position\nB.","alwaysActive":true,"insertorder":100}}"#),
-        false, no_regex(), plugin(), two_tokens);
+        no_regex(), plugin(), two_tokens);
     assert_eq!(ordered.result.unwrap_err(), StageError::Invalid(Cow::Borrowed("lore-position-argument")));
     assert_eq!((ordered.requests, variables(&ordered.effects)),
         (2, vec!["__internal_ka_lead".to_string(), "__internal_ka_second".to_string()]));
@@ -644,7 +673,7 @@ fn a_throw_follows_the_counts_before_it_and_a_decline_after_a_committing_request
         counter.resume(failure(), &budget).unwrap_err()
     };
     assert!(!matches!(counter_failure, StageError::Unsupported(_)));
-    let failed = drive(&format!("{LEAD},{SECOND}"), false, no_regex(), plugin(), |n| match n {
+    let failed = drive(&format!("{LEAD},{SECOND}"), no_regex(), plugin(), |n| match n {
         0 => two_tokens(n),
         _ => failure(),
     });
@@ -654,17 +683,17 @@ fn a_throw_follows_the_counts_before_it_and_a_decline_after_a_committing_request
     // again; refusing a request after one TS could not repeat, such as a Google Cloud `countTokens` call, does not.
     for refused_at in [0, 1] {
         let refuse = |n| if n == refused_at { HostReply::Unsupported(Cow::Borrowed("host-tokenizer")) } else { two_tokens(n) };
-        let late = drive(&format!("{LEAD},{SECOND}"), false, no_regex(), plugin(), refuse);
+        let late = drive(&format!("{LEAD},{SECOND}"), no_regex(), plugin(), refuse);
         assert_eq!(late.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("host-tokenizer")));
         assert_eq!((late.requests, late.effects.len()), (refused_at + 1, 0));
-        let committed = drive(&format!("{LEAD},{SECOND}"), false, no_regex(), HttpCounter, refuse);
+        let committed = drive(&format!("{LEAD},{SECOND}"), no_regex(), HttpCounter, refuse);
         assert_eq!(committed.result.unwrap_err(), StageError::Invalid(Cow::Borrowed("host-tokenizer")));
         assert_eq!(committed.requests, refused_at + 1);
         let expected = if refused_at == 0 { Vec::<String>::new() } else { vec!["__internal_ka_lead".to_string()] };
         assert_eq!(variables(&committed.effects), expected);
     }
     // A counter that declines before any request still declines, and returns no writes.
-    let early = drive(&format!("{LEAD},{SECOND}"), false, no_regex(), DecliningCounter { counts: 0 }, two_tokens);
+    let early = drive(&format!("{LEAD},{SECOND}"), no_regex(), DecliningCounter { counts: 0 }, two_tokens);
     assert_eq!(early.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("tokenizer")));
     assert_eq!((early.requests, early.effects.len()), (0, 0));
 
@@ -687,13 +716,12 @@ fn a_throw_follows_the_counts_before_it_and_a_decline_after_a_committing_request
 type OwnedSelection = LoreSelection<Processor<Tape>, Counter, JsPatternEngine, Tape>;
 
 fn processor(draws: &[f64]) -> Processor<Tape> {
-    Processor::new(Snapshot { case_tables: CbsCaseTables::Native, ..Snapshot::default() }, Tape::new(draws.to_vec()))
+    Processor::new(Snapshot::default(), Tape::new(draws.to_vec()))
 }
 
-fn owned_case(case: &str, processor: Processor<Tape>, tailored: bool, budget: &Budget) -> OwnedSelection {
+fn owned_case(case: &str, processor: Processor<Tape>, budget: &Budget) -> OwnedSelection {
     let database = case_database(case, budget);
-    let mut input = LoreInput::from_database(&database, 0, budget).unwrap();
-    input.tailored_case = tailored;
+    let input = LoreInput::from_database(&database, 0, budget).unwrap();
     LoreSelection::with_policy(input, processor, plugin(), JsPatternEngine::default(), Tape::new(Vec::new()), LorePolicy::Owned)
 }
 
@@ -711,26 +739,27 @@ fn assert_variable_prefix(effects: &[Effect], names: &[&str]) {
 }
 
 #[test]
-fn owned_current_count_and_writes_precede_recursive_refusal() {
+fn owned_current_count_and_writes_precede_later_unsupported_regex() {
     let case = format!(r#"{{"character":{{"globalLore":[{LEAD},
         {{"key":"","content":"@@keep_activate_after_match\n@@dont_activate_after_match\nI current.",
-        "alwaysActive":true,"insertorder":100,"comment":"Current","id":"current"}}]}}}}"#);
+        "alwaysActive":true,"insertorder":100,"comment":"Current","id":"current"}},
+        {{"key":"/[a]/v","content":"Unsupported regex.","useRegex":true,"insertorder":100}}]}}}}"#);
     for reply_kind in ["counted", "failed", "unsupported"] {
         let budget = budget();
-        let mut selection = owned_case(&case, processor(&[]), true, &budget);
+        let mut selection = owned_case(&case, processor(&[]), &budget);
         assert_eq!(requested_text(selection.select(&budget).unwrap()), "Lead.");
         assert_eq!(requested_text(selection.resume(two_tokens(0), &budget).unwrap()), "I current.");
         assert_eq!(selection.failure_site(), None);
-        let (reply, error, phase, names): (_, _, _, &[&str]) = match reply_kind {
-            "counted" => (two_tokens(1), StageError::Unsupported("case-locale".into()), LorePhase::Recursive,
+        let (reply, error, entry, phase, names): (_, _, _, _, &[&str]) = match reply_kind {
+            "counted" => (two_tokens(1), StageError::Unsupported("unicode_sets".into()), 2, LorePhase::Evaluate,
                 &["__internal_ka_lead", "__internal_ka_current", "__internal_da_current"]),
             "failed" => (HostReply::Failed { message: Text::from_str("ordered count rejected", &budget).unwrap() },
-                StageError::Host(units("ordered count rejected")), LorePhase::Count, &["__internal_ka_lead"]),
+                StageError::Host(units("ordered count rejected")), 1, LorePhase::Count, &["__internal_ka_lead"]),
             _ => (HostReply::Unsupported("owned-count-refusal".into()), StageError::Unsupported("owned-count-refusal".into()),
-                LorePhase::Count, &["__internal_ka_lead"]),
+                1, LorePhase::Count, &["__internal_ka_lead"]),
         };
         assert_eq!(selection.resume(reply, &budget).unwrap_err(), error, "{reply_kind}");
-        let site = Some(LoreFailureSite { entry: Some(1), phase });
+        let site = Some(LoreFailureSite { entry: Some(entry), phase });
         assert_eq!(selection.failure_site(), site);
         assert_variable_prefix(&selection.take_effects(), names);
         assert!(selection.take_effects().is_empty());
@@ -750,7 +779,7 @@ fn owned_resume_keeps_evaluated_text_and_live_variables() {
         {"key":"","content":"{{getvar::__internal_ka_current}}/{{getvar::__internal_da_current}}",
             "alwaysActive":true,"insertorder":100,"comment":"Later","id":"later"}]}}"#;
     // Only one CBS draw is available. Re-evaluating the suspended entry would exhaust it.
-    let mut selection = owned_case(case, processor(&[0.0]), false, &budget);
+    let mut selection = owned_case(case, processor(&[0.0]), &budget);
     assert_eq!(requested_text(selection.select(&budget).unwrap()), "first");
     assert!(selection.take_effects().is_empty());
     assert_eq!(requested_text(selection.resume(two_tokens(0), &budget).unwrap()), "true/true");
@@ -772,7 +801,7 @@ fn owned_variable_prefix_survives_real_cbs_propagation_and_next_write_limits() {
     // Bound the resumed call, without copying the implementation's allocation/work totals into the test.
     for work in 1..=256 {
         let budget = budget();
-        let mut selection = owned_case(case, processor(&[]), false, &budget);
+        let mut selection = owned_case(case, processor(&[]), &budget);
         assert_eq!(requested_text(selection.select(&budget).unwrap()), "payload");
         let limited = Budget::new(Limits { max_work: work, ..*budget.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
         let result = selection.resume(two_tokens(0), &limited);
@@ -794,50 +823,26 @@ fn owned_variable_prefix_survives_real_cbs_propagation_and_next_write_limits() {
 }
 
 #[test]
-fn owned_case_guards_follow_consumed_keys_and_history() {
-    let cases = [
-        r#"{"character":{"globalLore":[{"key":"\u1acf","content":"Key.","insertorder":100}]}}"#,
-        r#"{"character":{"globalLore":[{"key":"dragon","secondkey":"\u1acf","selective":true,"content":"Secondary.","insertorder":100}]}}"#,
-        r#"{"character":{"globalLore":[{"key":"","content":"@@additional_keys \u1acf\nDirective.","alwaysActive":true,"insertorder":100}]}}"#,
-        r#"{"character":{"globalLore":[{"key":"dragon","content":"History.","insertorder":100}]},"chat":{"message":[{"role":"user","data":"dragon\u1acf"}]}}"#,
-    ];
-    for case in cases {
-        let budget = budget();
-        let mut selection = owned_case(case, processor(&[]), false, &budget).with_case_tables(CaseTables::Unicode16);
-        assert_eq!(selection.select(&budget).unwrap_err(), StageError::Unsupported("case-table".into()));
-        assert_eq!(selection.failure_site(), Some(LoreFailureSite { entry: Some(0), phase: LorePhase::Evaluate }));
-        assert!(selection.take_effects().is_empty());
-    }
-    // An older message outside scanDepth is not normalized.
+fn owned_recursion_uses_root_case_and_matches_raw_text_instead_of_counted_cbs() {
     let budget = budget();
-    let case = r#"{"character":{"loreSettings":{"scanDepth":1,"recursiveScanning":false},"globalLore":[
-        {"key":"dragon","content":"Matched.","insertorder":100}]},"chat":{"message":[
-        {"role":"user","data":"\u1acf"},{"role":"user","data":"dragon"}]}}"#;
-    let mut selection = owned_case(case, processor(&[]), false, &budget).with_case_tables(CaseTables::Unicode16);
-    assert_eq!(requested_text(selection.select(&budget).unwrap()), "Matched.");
-    assert!(matches!(selection.resume(two_tokens(0), &budget), Ok(Step::Done(_))));
-}
-
-#[test]
-fn owned_recursive_case_guard_reads_raw_content_not_the_counted_cbs_result() {
-    let budget = budget();
-    let case = r#"{"character":{"globalLore":[{"key":"","content":"@@keep_activate_after_match\n{{user}}",
-        "alwaysActive":true,"insertorder":100,"comment":"Current","id":"current"}]}}"#;
-    let text = Processor::new(Snapshot { user: units("\u{1acf}"), case_tables: CbsCaseTables::Native, ..Snapshot::default() }, Tape::new(Vec::new()));
-    let mut selection = owned_case(case, text, false, &budget).with_case_tables(CaseTables::Unicode16);
-    assert_eq!(requested_text(selection.select(&budget).unwrap()), "\u{1acf}");
-    let Step::Done(output) = selection.resume(two_tokens(0), &budget).unwrap() else { panic!("unfinished selection") };
-    assert_variable_prefix(&output.effects, &["__internal_ka_current"]);
-    assert_eq!(string(&output.fragments[0].prompt), "{{user}}");
-
-    let case = r#"{"character":{"globalLore":[{"key":"","content":"@@keep_activate_after_match\n\u1acf",
-        "alwaysActive":true,"insertorder":100,"comment":"Current","id":"current"}]}}"#;
-    let mut selection = owned_case(case, processor(&[]), false, &budget).with_case_tables(CaseTables::Unicode16);
-    assert_eq!(requested_text(selection.select(&budget).unwrap()), "\u{1acf}");
-    assert_eq!(selection.resume(two_tokens(0), &budget).unwrap_err(), StageError::Unsupported("case-table".into()));
-    assert_eq!(selection.failure_site(), Some(LoreFailureSite { entry: Some(0), phase: LorePhase::Recursive }));
+    let database = case_database(r#"{"character":{"globalLore":[
+        {"alwaysActive":true,"content":"@@keep_activate_after_match\n{{user}} I\ua7d2","id":"current","insertorder":100},
+        {"key":"i\ua7d3","content":"Root case matched.","comment":"Root","insertorder":100},
+        {"key":"expanded","content":"Expanded CBS matched.","comment":"CBS","insertorder":100}]}}"#, &budget);
+    let input = LoreInput::from_database(&database, 0, &budget).unwrap();
+    let text = Processor::new(Snapshot { user: units("expanded"), ..Snapshot::default() }, Tape::new(Vec::new()));
+    let mut selection = LoreSelection::with_policy(input, text, plugin(), JsPatternEngine::default(), Tape::new(Vec::new()), LorePolicy::Owned);
+    assert_eq!(requested_text(selection.select(&budget).unwrap()), "expanded I\u{a7d2}");
+    assert_eq!(requested_text(selection.resume(two_tokens(0), &budget).unwrap()), "Root case matched.");
+    assert_eq!(selection.failure_site(), None);
     assert_variable_prefix(&selection.take_effects(), &["__internal_ka_current"]);
-    assert!(selection.take_effects().is_empty());
+    let Step::Done(output) = selection.resume(two_tokens(0), &budget).unwrap() else { panic!("unfinished selection") };
+    assert_eq!(output.fragments.iter().map(|fragment| string(&fragment.prompt)).collect::<Vec<_>>(),
+        ["Root case matched.", "{{user}} I\u{a7d2}"]);
+    let matched = &output.match_log;
+    assert_eq!(matched.len(), 1);
+    assert_eq!(string(&matched[0].activated), "i\u{a7d3}");
+    assert_eq!(string(&matched[0].source), "lorebook lorebook 0");
 }
 
 struct ObservedCount<'a> {
@@ -943,48 +948,40 @@ fn owned_selection_matches_real_typescript_phase_observations() {
         let target = target.as_unicode().unwrap();
         let trace = ordered_trace(observation, mode, target);
         let database = parse_json(&database_text(base, case, &budget), &budget).unwrap();
-        for tailored in [false, true] {
-            let mut input = LoreInput::from_database(&database, 0, &budget).unwrap();
-            input.tailored_case = tailored;
-            let mut selection = LoreSelection::with_policy(input, processor(&[]), plugin(), JsPatternEngine::default(),
-                Tape::new(Vec::new()), LorePolicy::Owned);
-            let mut step = selection.select(&budget);
-            let mut writes = Vec::new();
-            for counted in &trace.counts {
-                assert_eq!(requested_text(step.unwrap()), counted.text, "{}", recorded.id);
-                writes.extend(ordered_writes(&selection.take_effects()));
-                assert_eq!(writes, counted.before, "completed prefix before {}", counted.text);
-                assert_eq!(selection.failure_site(), None);
-                let reply = match counted.result {
-                    Ok(tokens) => HostReply::Tokens(vec![0.0; tokens]),
-                    Err(error) => HostReply::Failed { message: Text::from_str(&error.message, &budget).unwrap() },
-                };
-                step = selection.resume(reply, &budget);
-            }
-            if mode == "count-reject" {
-                assert_eq!(step.unwrap_err(), StageError::Host(units("ordered-current-tokenizer-failure")));
-                assert_eq!(selection.failure_site(), Some(LoreFailureSite { entry: Some(2), phase: LorePhase::Count }));
-                writes.extend(ordered_writes(&selection.take_effects()));
-                assert_eq!(writes, trace.writes);
-                assert!(trace.recursive_prefix.is_none());
-                let error = recorded.result.error.as_ref().expect("real TS count threw");
-                assert_eq!((error.name.as_str(), error.message.as_str()), ("Error", "ordered-current-tokenizer-failure"));
-            } else if tailored {
-                assert_eq!(step.unwrap_err(), StageError::Unsupported("case-locale".into()));
-                assert_eq!(selection.failure_site(), Some(LoreFailureSite { entry: Some(2), phase: LorePhase::Recursive }));
-                writes.extend(ordered_writes(&selection.take_effects()));
-                assert_eq!(Some(&writes), trace.recursive_prefix.as_ref());
-                assert!(recorded.result.error.is_none(), "the native-only guard is not a TS exception");
-            } else {
-                let Step::Done(output) = step.unwrap() else { panic!("unfinished selection") };
-                writes.extend(ordered_writes(&output.effects));
-                assert_eq!(writes, trace.writes);
-                assert_eq!(Some(actives(&output, &budget)), recorded.result.actives);
-                assert_eq!(selection.failure_site(), None);
-                assert!(recorded.result.error.is_none());
-            }
-            assert!(selection.take_effects().is_empty());
+        let input = LoreInput::from_database(&database, 0, &budget).unwrap();
+        let mut selection = LoreSelection::with_policy(input, processor(&[]), plugin(), JsPatternEngine::default(),
+            Tape::new(Vec::new()), LorePolicy::Owned);
+        let mut step = selection.select(&budget);
+        let mut writes = Vec::new();
+        for counted in &trace.counts {
+            assert_eq!(requested_text(step.unwrap()), counted.text, "{}", recorded.id);
+            writes.extend(ordered_writes(&selection.take_effects()));
+            assert_eq!(writes, counted.before, "completed prefix before {}", counted.text);
+            assert_eq!(selection.failure_site(), None);
+            let reply = match counted.result {
+                Ok(tokens) => HostReply::Tokens(vec![0.0; tokens]),
+                Err(error) => HostReply::Failed { message: Text::from_str(&error.message, &budget).unwrap() },
+            };
+            step = selection.resume(reply, &budget);
         }
+        if mode == "count-reject" {
+            assert_eq!(step.unwrap_err(), StageError::Host(units("ordered-current-tokenizer-failure")));
+            assert_eq!(selection.failure_site(), Some(LoreFailureSite { entry: Some(2), phase: LorePhase::Count }));
+            writes.extend(ordered_writes(&selection.take_effects()));
+            assert_eq!(writes, trace.writes);
+            assert!(trace.recursive_prefix.is_none());
+            let error = recorded.result.error.as_ref().expect("real TS count threw");
+            assert_eq!((error.name.as_str(), error.message.as_str()), ("Error", "ordered-current-tokenizer-failure"));
+        } else {
+            let Step::Done(output) = step.unwrap() else { panic!("unfinished selection") };
+            writes.extend(ordered_writes(&output.effects));
+            assert_eq!(writes, trace.writes);
+            assert_eq!(Some(&writes), trace.recursive_prefix.as_ref());
+            assert_eq!(Some(actives(&output, &budget)), recorded.result.actives);
+            assert_eq!(selection.failure_site(), None);
+            assert!(recorded.result.error.is_none());
+        }
+        assert!(selection.take_effects().is_empty());
     }
     assert_eq!(observed, ["ordered-current-keep-dont-recursive", "ordered-current-count-reject", "ordered-current-count-defer"],
         "fresh real TS observations are required for all three owned cases");
@@ -999,7 +996,7 @@ fn under_work_limit(lore: &[String], work: usize) -> Result<LoreOutput, StageErr
     let case = format!(r#"{{"root":{{"loreBookToken":1000000000}},"character":{{"globalLore":[{}]}}}}"#, lore.join(","));
     let database = case_database(&case, &budget);
     let limited = Budget::new(Limits { max_work: work, ..*budget.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
-    select(&database, Vec::new(), JsPatternEngine::default(), false, &limited).result
+    select(&database, Vec::new(), JsPatternEngine::default(), &limited).result
 }
 
 #[test]

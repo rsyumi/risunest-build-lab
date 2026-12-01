@@ -335,22 +335,3 @@ impl Text {
     /// `String.prototype.trimEnd`.
     pub fn trim_end(&self, budget: &Budget) -> Result<Self, Error> { self.trim_edges(false, true, budget) }
 }
-
-/// The code points, as inclusive ranges, whose `toLocaleLowerCase`, `toLocaleUpperCase` or Final_Sigma context class
-/// (case-ignorable, cased or neither) in a Unicode 16 JS engine (Node 24.12, ICU 77.1) differs from Rust's tables,
-/// which are Unicode 17. Every other code point maps and classes alike, and both engines map a string one code point
-/// at a time with only Final_Sigma reading the context, so text without these maps alike.
-const CASE_DIFFERS: &[(u32, u32)] = &[
-    (0x295, 0x295), (0x1acf, 0x1add), (0x1ae0, 0x1aeb), (0xa7ce, 0xa7cf), (0xa7d2, 0xa7d5), (0xa7f1, 0xa7f1),
-    (0x10ec5, 0x10ec5), (0x10efa, 0x10efb), (0x11b60, 0x11b60), (0x11b62, 0x11b64), (0x11b66, 0x11b66),
-    (0x11dd9, 0x11dd9), (0x16ea0, 0x16eb8), (0x16ebb, 0x16ed3), (0x16ff2, 0x16ff3), (0x1e6e3, 0x1e6e3),
-    (0x1e6e6, 0x1e6e6), (0x1e6ee, 0x1e6ef), (0x1e6f5, 0x1e6f5), (0x1e6ff, 0x1e6ff),
-];
-/// Whether the text contains a code point whose Unicode 16 case mapping or context class differs.
-pub fn unicode16_case_differs(s: &[u16]) -> bool {
-    char::decode_utf16(s.iter().copied()).filter_map(Result::ok).any(|c| {
-        let code = c as u32;
-        CASE_DIFFERS.binary_search_by(|&(start, end)| if end < code { std::cmp::Ordering::Less } else if start > code {
-            std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).is_ok()
-    })
-}

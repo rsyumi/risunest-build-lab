@@ -1,7 +1,6 @@
 //! What a trigger run reads, copied from the stored records, and the message ids it draws.
 
 use crate::js::{copy_value, unsupported};
-use risunest_cbs_experimental::cbs::processor::CaseTables;
 use risunest_ir::budget::{Budget, OwnedVec};
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Effect, StageError};
@@ -38,16 +37,10 @@ pub struct TriggerInput {
     pub template_default_variables: Value,
     /// `CurrentTriggerIdStore` before the run; None is null.
     pub previous_trigger_id: Option<Text>,
-    /// The default locale tailors case mapping (`tr`, `az`, `lt`, ...), so `≒` on text declines (`case-locale`).
-    pub tailored_case: bool,
-    /// The Unicode tables of the engine's `toLowerCase` and `toUpperCase`, as the host probes them. Text these tables
-    /// could map other than Rust's declines (`trigger-case-table`) where an effect or condition maps its case.
-    pub case_tables: CaseTables,
 }
 
 impl TriggerInput {
-    /// The input for `conversation` of `character` under `root`, with no previous trigger ID, untailored case mapping
-    /// and unprobed case tables, for tests. It reads the stored root mirrors (`moduleIntergration`,
+    /// The input for `conversation` of `character` under `root`, with no previous trigger ID. It reads the stored root mirrors (`moduleIntergration`,
     /// `templateDefaultVariables`), which the effective preset can override, so an owner builds its input with
     /// [`TriggerInput::from_records_with_modules`].
     pub fn from_records(root: &Value, character: &Value, conversation: &Value, budget: &Budget) -> Result<Self, StageError> {
@@ -92,8 +85,6 @@ impl TriggerInput {
             default_variables: field(character, "defaultVariables")?,
             template_default_variables: field(root, "templateDefaultVariables")?,
             previous_trigger_id: None,
-            tailored_case: false,
-            case_tables: CaseTables::Foreign,
         })
     }
 
@@ -102,12 +93,13 @@ impl TriggerInput {
     /// `src/ts/storage/activeConversationSession.ts:1910-1937`), the note replaces the conversation's, and a message edit
     /// changes `message` by its [`MessageEdit`] rule (`risunest_records::edits::edit_messages`). A field or character
     /// property the run does not read changes nothing. No stage writes `scriptstate`, `message` or `fmIndex` as a chat
-    /// field, so those decline as `trigger-applied-effect`.
+    /// field, so those decline as `trigger-applied-effect`. A `scriptstate` that is not an object reads as empty, so a
+    /// chat variable written into it stores a fresh object holding the write, and a `message` that is not an array reads
+    /// as an empty list, which the edit then changes.
     pub fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         match effect {
             Effect::ChatVariable { name, value } => {
-                if matches!(self.scriptstate, Value::Undefined | Value::Null) { self.scriptstate = Value::Object(OwnedVec::new(budget)?); }
-                if !matches!(self.scriptstate, Value::Object(_)) { return Err(unsupported("trigger-conversation-shape")); }
+                if !matches!(self.scriptstate, Value::Object(_)) { self.scriptstate = Value::Object(OwnedVec::new(budget)?); }
                 let mut key = Text::from_str("$", budget)?;
                 key.append(name)?;
                 self.scriptstate.define(key, copy_value(value, budget)?, budget)?;
@@ -119,7 +111,7 @@ impl TriggerInput {
                 }
             }
             Effect::Message(edit) => {
-                if !matches!(self.messages, Value::Array(_)) { return Err(unsupported("trigger-conversation-shape")); }
+                if !matches!(self.messages, Value::Array(_)) { self.messages = Value::Array(OwnedVec::new(budget)?); }
                 edit_messages(&mut self.messages, edit, budget)?;
             }
             Effect::CharacterField { field, value } => {

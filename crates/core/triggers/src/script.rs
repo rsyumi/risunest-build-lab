@@ -5,7 +5,6 @@ use crate::input::TriggerInput;
 use crate::js::{equals, unsupported};
 use risunest_ir::budget::Budget;
 use risunest_ir::chat::MessageRole;
-use risunest_ir::num::to_number;
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
@@ -104,10 +103,9 @@ pub(crate) enum Op {
     LoopTimes { value: Src },
     BreakLoop,
     /// `entry` is the `mode` a Lua effect of the called run passes to `runScripted` ([`target`]).
-    RunTrigger { target: Selector, entry: Option<Text> },
-    /// `triggerlua`: `runScripted(effect.code, ...)` (`src/ts/process/triggers.ts:1729-1747`). `code` is `None` when
-    /// the stored code is not a string.
-    Lua { code: Option<Text> },
+    RunTrigger { target: Selector, entry: Text },
+    /// `triggerlua`: `runScripted(effect.code, ...)` (`src/ts/process/triggers.ts:1729-1747`), the code read as text.
+    Lua { code: Text },
     ConsoleLog { source: Src },
     Tokenize { value: Src, output: Text },
     /// `v2RunLLM` with low-level access: `model` is the `requestChatData` mode, `streaming` its `useStreaming`. `legacy`
@@ -189,19 +187,25 @@ const DECLINED: &[&str] = &[
 const DISPLAY_ONLY: &[&str] = &["v2GetDisplayState", "v2SetDisplayState", "v2GetRequestState", "v2SetRequestState",
     "v2GetRequestStateRole", "v2SetRequestStateRole", "v2GetRequestStateLength"];
 
-fn shape() -> StageError { unsupported("trigger-script-shape") }
-
+// A stored trigger record of another type than a field reads follows the stored-value rule: a list or an object
+// that is not one reads as empty, a text field gives a number or boolean in its string form and an array or object as
+// empty text, and a number field reads text and booleans through ToNumber and an array or object as absent.
 struct Fields<'a> { value: &'a Value, budget: &'a Budget }
 impl<'a> Fields<'a> {
     fn get(&self, key: &str) -> Result<Option<&'a Value>, StageError> {
         Ok(self.value.get(key.as_bytes(), self.budget)?.filter(|value| !matches!(value, Value::Undefined)))
     }
+    /// A text field; a nullish or missing one is empty.
     fn text(&self, key: &str) -> Result<Text, StageError> {
         match self.get(key)? {
-            Some(Value::Text(text)) => Ok(text.copy(self.budget)?),
-            _ => Err(unsupported("trigger-effect-field")),
+            Some(value) => match value.stored_text(self.budget)? {
+                Some(text) => Ok(text),
+                None => Ok(Text::from_str("", self.budget)?),
+            },
+            None => Ok(Text::from_str("", self.budget)?),
         }
     }
+    fn list(&self, key: &str) -> Result<&'a [Value], StageError> { Ok(self.get(key)?.map_or(&[][..], Value::stored_list)) }
     fn optional_text(&self, key: &str) -> Result<Option<Text>, StageError> {
         Ok(match self.get(key)? { Some(Value::Text(text)) => Some(text.copy(self.budget)?), _ => None })
     }
@@ -231,17 +235,15 @@ struct Raw<'a> { value: &'a Value, low_level: bool }
 pub(crate) fn admit(input: &TriggerInput, top: Selector, budget: &Budget) -> Result<Option<(Program, Selector)>, StageError> {
     let mut raws = Vec::new();
     for list in &input.lists {
-        let Value::Array(triggers) = &list.triggers else { return Err(shape()) };
-        for trigger in triggers.as_slice() { raws.push(Raw { value: trigger, low_level: list.low_level }); }
+        for trigger in list.triggers.stored_list() { raws.push(Raw { value: trigger, low_level: list.low_level }); }
     }
     if raws.is_empty() { return Ok(None); }
     let mut triggers = Vec::with_capacity(raws.len());
     for raw in &raws {
         budget.work(1)?;
+        // A trigger that is not an object reads as one without fields.
         let fields = Fields { value: raw.value, budget };
-        if !matches!(raw.value, Value::Object(_)) { return Err(shape()); }
-        let Some(Value::Array(effects)) = fields.get("effect")? else { return Err(shape()) };
-        let first = first_type(effects.as_slice(), budget)?;
+        let first = first_type(fields.list("effect")?, budget)?;
         let any_mode = matches!(first, Some(Value::Text(kind)) if equals(kind, "triggercode") || equals(kind, "triggerlua"));
         triggers.push(Trigger { comment: fields.optional_text("comment")?, kind: fields.optional_text("type")?, any_mode,
             low_level: raw.low_level, body: None });
@@ -275,16 +277,13 @@ fn copy_selector(selector: &Selector, budget: &Budget) -> Result<Selector, Stage
 
 fn compile(trigger: &Value, low_level: bool, budget: &Budget) -> Result<Body, StageError> {
     let fields = Fields { value: trigger, budget };
-    let Some(Value::Array(conditions)) = fields.get("conditions")? else { return Err(shape()) };
-    let Some(Value::Array(effects)) = fields.get("effect")? else { return Err(shape()) };
     let mut body = Body { conditions: Vec::new(), effects: Vec::new() };
-    for condition in conditions.as_slice() { body.conditions.push(compile_condition(condition, budget)?); }
-    for effect in effects.as_slice() { body.effects.push(compile_effect(effect, low_level, budget)?); }
+    for condition in fields.list("conditions")? { body.conditions.push(compile_condition(condition, budget)?); }
+    for effect in fields.list("effect")? { body.effects.push(compile_effect(effect, low_level, budget)?); }
     Ok(body)
 }
 
 fn compile_condition(condition: &Value, budget: &Budget) -> Result<Condition, StageError> {
-    if !matches!(condition, Value::Object(_)) { return Err(shape()); }
     let fields = Fields { value: condition, budget };
     let kind = fields.optional_text("type")?;
     let kind = kind.as_ref().map(|kind| ["var", "value", "chatindex", "exists"].into_iter().find(|name| equals(kind, name)));
@@ -293,14 +292,11 @@ fn compile_condition(condition: &Value, budget: &Budget) -> Result<Condition, St
         Some("value") => Condition::Compare { left: Left::Literal(fields.text("var")?), operator: fields.optional_text("operator")?, value: fields.text("value")? },
         Some("chatindex") => Condition::Compare { left: Left::ChatIndex, operator: fields.optional_text("operator")?, value: fields.text("value")? },
         Some(_) => {
-            // `0 - condition.depth` over a primitive depth.
+            // `0 - condition.depth`: null is 0, and a missing depth, an array or an object is absent, NaN.
             let depth = match fields.get("depth")? {
-                None => f64::NAN,
                 Some(Value::Null) => 0.0,
-                Some(Value::Bool(value)) => f64::from(u8::from(*value)),
-                Some(Value::Number(value)) => *value,
-                Some(Value::Text(text)) => to_number(text, budget)?,
-                Some(_) => return Err(unsupported("trigger-condition-depth")),
+                Some(value) => value.stored_number(budget)?.unwrap_or(f64::NAN),
+                None => f64::NAN,
             };
             Condition::Exists { value: fields.text("value")?, kind: fields.optional_text("type2")?, start: 0.0 - depth }
         }
@@ -308,16 +304,18 @@ fn compile_condition(condition: &Value, budget: &Budget) -> Result<Condition, St
     })
 }
 
+// Text and booleans read through ToNumber and an array or object as absent; a number other than a whole one in range,
+// and null, are values the run does not reproduce.
 fn indent(fields: &Fields<'_>) -> Result<Option<u32>, StageError> {
-    match fields.value.get(b"indent", fields.budget)? {
-        None => Ok(None),
-        Some(Value::Number(value)) if value.fract() == 0.0 && *value >= 0.0 && *value <= f64::from(u32::MAX) => Ok(Some(*value as u32)),
-        Some(_) => Err(unsupported("trigger-indent")),
-    }
+    let value = match fields.value.get(b"indent", fields.budget)? {
+        None | Some(Value::Array(_) | Value::Object(_)) => return Ok(None),
+        Some(Value::Null) => return Err(unsupported("trigger-indent")),
+        Some(value) => value.stored_number(fields.budget)?.unwrap_or(f64::NAN),
+    };
+    if value.fract() == 0.0 && value >= 0.0 && value <= f64::from(u32::MAX) { Ok(Some(value as u32)) } else { Err(unsupported("trigger-indent")) }
 }
 
 fn compile_effect(effect: &Value, low_level: bool, budget: &Budget) -> Result<Effect, StageError> {
-    if !matches!(effect, Value::Object(_)) { return Err(shape()); }
     let fields = Fields { value: effect, budget };
     let indent = indent(&fields)?;
     let required = || indent.ok_or_else(|| unsupported("trigger-indent"));
@@ -367,7 +365,7 @@ fn compile_effect(effect: &Value, low_level: bool, budget: &Budget) -> Result<Ef
             let (target, entry) = target(&fields, "value")?;
             Op::RunTrigger { target, entry }
         }
-        "triggerlua" => Op::Lua { code: fields.optional_text("code")? },
+        "triggerlua" => Op::Lua { code: fields.text("code")? },
         "cutchat" => Op::CutChat { start: Src::Value(fields.text("start")?), end: Src::Value(fields.text("end")?), defaults: false },
         "modifychat" => Op::ModifyChat { index: Src::Value(fields.text("index")?), value: Src::Value(fields.text("value")?) },
         "sendAIprompt" => if low_level { Op::SendAiPrompt } else { Op::Noop },
@@ -467,15 +465,14 @@ fn compile_effect(effect: &Value, low_level: bool, budget: &Budget) -> Result<Ef
 }
 
 /// The `manualName` a nested `runTrigger` gets from `field`, and the `mode` its Lua effects pass to `runScripted`
-/// (`arg.mode ?? 'manual'`, `src/ts/process/scriptings.ts:236`): the string as written, empty included, `manual` for a
-/// nullish value, and `None` for any other value, which reaches `runScripted` as a mode that is not a string.
-fn target(fields: &Fields<'_>, field: &str) -> Result<(Selector, Option<Text>), StageError> {
+/// (`arg.mode ?? 'manual'`, `src/ts/process/scriptings.ts:236`): the value read as text, empty included, and `manual`
+/// for a nullish value. The selection compares the value as stored, so a value that is not a string selects nothing.
+fn target(fields: &Fields<'_>, field: &str) -> Result<(Selector, Text), StageError> {
     let budget = fields.budget;
     let value = fields.get(field)?.filter(|value| !matches!(value, Value::Null | Value::Undefined));
     let entry = match value {
-        None => Some(Text::from_str("manual", budget)?),
-        Some(Value::Text(name)) => Some(name.copy(budget)?),
-        Some(_) => None,
+        None => Text::from_str("manual", budget)?,
+        Some(_) => fields.text(field)?,
     };
     let selector = match value {
         Some(Value::Text(name)) if name.len_units() != 0 => Selector::Name(name.copy(budget)?),

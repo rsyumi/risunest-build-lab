@@ -8,6 +8,8 @@
 //!
 //! Null and absent values read as `None` everywhere; the caller keeps the default TypeScript applies at that read.
 
+use crate::catalog::Source;
+use crate::common::settings::{ParameterValues, SamplingSettings};
 use risunest_ir::{num, Budget, Error, OwnedVec, Text, Value};
 
 pub(crate) fn text(value: Option<&Value>, budget: &Budget) -> Result<Option<Text>, Error> {
@@ -74,6 +76,131 @@ pub(crate) fn copy(value: &Value, depth: usize, budget: &Budget) -> Result<Value
             Value::Object(output)
         }
     })
+}
+
+pub(crate) struct Reader<'a> {
+    pub(crate) source: &'a dyn Source,
+    pub(crate) budget: &'a Budget,
+}
+
+impl Reader<'_> {
+    pub(crate) fn get(&self, name: &str) -> Option<&Value> { self.source.get(name) }
+
+    pub(crate) fn text(&self, name: &str) -> Result<Text, Error> {
+        match text(self.get(name), self.budget)? { Some(text) => Ok(text), None => Text::from_str("", self.budget) }
+    }
+
+    pub(crate) fn optional_text(&self, name: &str) -> Result<Option<Text>, Error> { text(self.get(name), self.budget) }
+
+    pub(crate) fn flag(&self, name: &str) -> bool { truthy(self.get(name)) }
+
+    /// A number field. An array or an object takes the field default; `fallback` is what TS reads for a field that is
+    /// absent and has no default.
+    pub(crate) fn number(&self, name: &str, fallback: f64) -> Result<f64, Error> {
+        if let Some(number) = number(self.get(name), self.budget)? { return Ok(number); }
+        if !matches!(self.get(name), Some(Value::Array(_) | Value::Object(_))) { return Ok(fallback); }
+        Ok(number(self.source.default(name), self.budget)?.unwrap_or(fallback))
+    }
+
+    /// The entries of a stored object, each value read as text.
+    pub(crate) fn text_entries(&self, name: &str) -> Result<Vec<(Text, Text)>, Error> {
+        entries(self.get(name)).iter().map(|(key, value)| Ok((key.copy(self.budget)?, self.text_of(Some(value))?))).collect()
+    }
+
+    /// `db.additionalParams`: the `[key, value]` entries, each read as text; an entry that is not an array is skipped.
+    pub(crate) fn pair_list(&self, name: &str) -> Result<Vec<(Text, Text)>, Error> {
+        let mut output = Vec::new();
+        for item in items(self.get(name)) {
+            let Some(pair) = item.array() else { continue };
+            output.push((self.text_of(pair.first())?, self.text_of(pair.get(1))?));
+        }
+        Ok(output)
+    }
+
+    fn text_of(&self, value: Option<&Value>) -> Result<Text, Error> {
+        match text(value, self.budget)? { Some(text) => Ok(text), None => Text::from_str("", self.budget) }
+    }
+
+    pub(crate) fn text_list(&self, value: Option<&Value>) -> Result<Vec<Text>, Error> {
+        items(value).iter().filter_map(|item| text(Some(item), self.budget).transpose()).collect()
+    }
+
+    pub(crate) fn role(&self, name: &str) -> Result<Option<risunest_ir::chat::Role>, Error> {
+        use risunest_ir::chat::Role;
+        let Some(text) = self.optional_text(name)? else { return Ok(None) };
+        Ok([("system", Role::System), ("user", Role::User), ("assistant", Role::Assistant), ("function", Role::Function)]
+            .into_iter().find(|(name, _)| text.equals_ascii(name.as_bytes())).map(|(_, role)| role))
+    }
+
+    pub(crate) fn sampling_settings(&self) -> Result<SamplingSettings, Error> {
+        let budget = self.budget;
+        let base = parameter_values(&|index| {
+            let (name, _, scaled, word) = SAMPLING[index];
+            Ok(encode(sample(self.get(name), self.source.default(name), budget)?, scaled, word, false))
+        })?;
+        let table = self.get("seperateParameters");
+        let defaults = self.source.default("seperateParameters");
+        Ok(SamplingSettings {
+            base,
+            separate_enabled: self.flag("seperateParametersEnabled"),
+            separate_by_model: self.flag("seperateParametersByModel"),
+            by_mode: separate_sets(table, defaults, false, budget)?,
+            overrides: separate_sets(named(table, "overrides"), named(defaults, "overrides"), true, budget)?,
+        })
+    }
+}
+
+/// `(database name, separate-set name, divided by 100, a word)` for each `ParameterValues` field, in field order.
+const SAMPLING: [(&str, &str, bool, bool); 11] = [
+    ("temperature", "temperature", true, false), ("top_k", "top_k", false, false),
+    ("repetition_penalty", "repetition_penalty", false, false), ("min_p", "min_p", false, false), ("top_a", "top_a", false, false),
+    ("top_p", "top_p", false, false), ("frequencyPenalty", "frequency_penalty", true, false),
+    ("PresensePenalty", "presence_penalty", true, false), ("thinkingTokens", "thinking_tokens", false, false),
+    ("reasoningEffort", "reasoning_effort", false, true), ("verbosity", "verbosity", false, true),
+];
+
+/// The value [`crate::common::params::apply_parameters`] reads for a sample. On the database path an absent value is left out of the
+/// body (`-1000`), and an absent scaled one is `undefined / 100`, sent as `null` (`NaN`); a separate set skips both.
+/// `null / 100` is `0`; an unscaled `null` is sent as `null` (`NaN`), and a separate set skips it.
+fn encode(sample: Sample, scaled: bool, word: bool, separate: bool) -> f64 {
+    match sample {
+        Sample::Number(number) => number,
+        _ if word => f64::NAN,
+        Sample::Absent => if separate || scaled { f64::NAN } else { -1000.0 },
+        Sample::Null => if scaled { 0.0 } else { f64::NAN },
+    }
+}
+
+fn parameter_values(read: &dyn Fn(usize) -> Result<f64, Error>) -> Result<ParameterValues, Error> {
+    Ok(ParameterValues {
+        temperature: read(0)?, top_k: read(1)?, repetition_penalty: read(2)?, min_p: read(3)?, top_a: read(4)?, top_p: read(5)?,
+        frequency_penalty: read(6)?, presence_penalty: read(7)?, thinking_tokens: read(8)?, reasoning_effort: read(9)?, verbosity: read(10)?,
+    })
+}
+
+fn field<'a>(value: Option<&'a Value>, key: &Text) -> Option<&'a Value> {
+    entries(value).iter().find(|(name, _)| name.equals(key)).map(|(_, value)| value)
+}
+
+pub(crate) fn named<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
+    entries(value).iter().find(|(name, _)| name.equals_ascii(key.as_bytes())).map(|(_, value)| value)
+}
+
+/// The separate-parameter sets of a stored table. A set that is `null` is left out, so choosing it throws as
+/// `sepParams.temperature` does; `skip_falsy` leaves out every falsy set, as the `!sepParams` check of the overrides
+/// does. A set that is not an object reads every field as absent.
+fn separate_sets(table: Option<&Value>, defaults: Option<&Value>, skip_falsy: bool, budget: &Budget) -> Result<Vec<(Text, ParameterValues)>, Error> {
+    let mut output = Vec::new();
+    for (key, set) in entries(table) {
+        if matches!(set, Value::Undefined | Value::Null) || (skip_falsy && !set.truthy()) { continue; }
+        let default_set = field(defaults, key);
+        let values = parameter_values(&|index| {
+            let (_, name, scaled, word) = SAMPLING[index];
+            Ok(encode(sample(named(Some(set), name), named(default_set, name), budget)?, scaled, word, true))
+        })?;
+        output.push((key.copy(budget)?, values));
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

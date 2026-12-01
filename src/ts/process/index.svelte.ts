@@ -114,7 +114,7 @@ import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
 import { runNativeOllamaRoute } from './nativeOllamaRoute'
-import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
+import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import {
     attachHistoryWindow,
     getHistoryWindowStart,
@@ -882,13 +882,15 @@ export async function sendChat(arg:{
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     signal: generationSignal.signal, isPreparationTargetCurrent: isTargetCurrent,
                     residentNullishIndices: () => {
+                        const needsHistoryId = (message: unknown) => isStoredMessageRow(message) && message.chatId == null
                         if (isMetadataOnlySelectedConversation(initialConversation)) {
                             return (runtime.getActiveConversationViewportSource()?.captureResidentRows?.() ?? [])
-                                .filter(row => row.message.chatId == null).map(row => row.absoluteIndex).slice(0, 128)
+                                .filter(row => needsHistoryId(row.message)).map(row => row.absoluteIndex)
+                                .sort((left, right) => left - right).slice(0, 128)
                         }
                         const indices: number[] = []
                         for (let index = 0; index < initialConversation.message.length && indices.length < 128; index++) {
-                            if (initialConversation.message[index].chatId == null) indices.push(index)
+                            if (needsHistoryId(initialConversation.message[index])) indices.push(index)
                         }
                         return indices
                     },

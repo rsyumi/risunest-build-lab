@@ -127,7 +127,7 @@ const tsSources = [
     'src/ts/parser/chatML.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts',
     'src/ts/model/modellist.ts', 'src/ts/process/request/request.ts', 'src/ts/storage/database.svelte.ts', 'src/ts/characters.ts',
     'src/ts/storage/effectiveIdentityState.ts', 'src/ts/process/nativeHostCapture.ts', 'src/ts/process/regexExecutionPlan.ts',
-    'src/ts/process/lorebook.svelte.ts', 'src/ts/process/caseUnicode.ts',
+    'src/ts/process/lorebook.svelte.ts',
     'src/ts/storage/deviceSettings.ts', 'src/ts/storage/recoveryMode.svelte.ts',
 ]
 const settingsSources = [

@@ -114,4 +114,37 @@ impl Value {
             }
         }
     }
+
+    // Readers of stored records. A stored value of another type than the read expects is normalized the same way at
+    // every read and never reported; the stored value itself is left as it is.
+
+    /// A stored value read where a string is expected: text as stored, a number or boolean in its `String` form, an
+    /// array or object as empty text, an own `toString` included. Undefined and null are `None`, so the caller keeps
+    /// the default TypeScript applies at that read. Only the budget fails it.
+    pub fn stored_text(&self, budget: &Budget) -> Result<Option<Text>, Error> {
+        match self {
+            Self::Undefined | Self::Null => Ok(None),
+            Self::Bool(_) | Self::Number(_) | Self::Text(_) => Ok(Some(self.to_text(budget)?)),
+            Self::Array(_) | Self::Object(_) => {
+                budget.work(1)?;
+                Ok(Some(Text::from_str("", budget)?))
+            }
+        }
+    }
+    /// A stored value read where a number is expected: a number as stored, text and booleans through `ToNumber`, so
+    /// empty text is 0 and text that is no numeric literal is `Some(NaN)`. Undefined, null, an array or an object are
+    /// `None`, so the caller keeps the field's default; a caller that wants the default for NaN too filters it out.
+    pub fn stored_number(&self, budget: &Budget) -> Result<Option<f64>, Error> {
+        budget.work(1)?;
+        Ok(match self {
+            Self::Number(value) => Some(*value),
+            Self::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
+            Self::Text(value) => Some(crate::num::to_number(value, budget)?),
+            Self::Undefined | Self::Null | Self::Array(_) | Self::Object(_) => None,
+        })
+    }
+    /// The elements of a stored array; any other value reads as an empty list.
+    pub fn stored_list(&self) -> &[Self] { self.array().unwrap_or(&[]) }
+    /// The members of a stored object in stored order; any other value, an array included, reads as no members.
+    pub fn stored_fields(&self) -> &[(Text, Self)] { self.object().unwrap_or(&[]) }
 }

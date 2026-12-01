@@ -9,9 +9,17 @@ vi.mock('svelte/internal/client', async (original) => {
 })
 
 import { createPureCbsCallbacks, makeArray, parseArray } from '../../src/ts/cbsPure'
-import { caseUnicode, tailoredCase } from '../../src/ts/process/nativeHostCapture'
+import { caseUnicode } from '../../src/ts/process/caseUnicode'
 import { getModelInfo } from '../../src/ts/model/modellist'
 import { normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../../src/ts/storage/database.svelte'
+
+// Capture metadata for comparing engine tables in this benchmark.
+function tailoredCase() {
+    const locale = new Intl.DateTimeFormat().resolvedOptions().locale.split('-')[0].toLowerCase()
+    return ['az', 'el', 'lt', 'tr'].includes(locale) || 'I'.toLocaleLowerCase() !== 'i' || 'i'.toLocaleUpperCase() !== 'I'
+        || 'İ'.toLocaleLowerCase() !== 'i̇' || 'Ì'.toLocaleLowerCase() !== 'ì'
+        || 'ά'.toLocaleUpperCase() !== 'Ά' || 'և'.toLocaleUpperCase() !== 'ԵՒ'
+}
 
 // The case files come from cbs-host.cases.mjs.
 it('records the case mapping of every code point through the CBS case functions', () => {
@@ -38,7 +46,7 @@ it('records the case mapping of every code point through the CBS case functions'
     }
     const result = { caseUnicode: caseUnicode(), tailoredCase: tailoredCase(), ...tables, classes }
     expect(settleOracle(set, [result], { generator: import.meta.url,
-        tsSources: ['src/ts/cbsPure.ts', 'src/ts/process/nativeHostCapture.ts', 'src/ts/process/caseUnicode.ts'] })).toMatch(/written|matched/)
+        tsSources: ['src/ts/cbsPure.ts', 'src/ts/process/caseUnicode.ts'] })).toMatch(/written|matched/)
 })
 
 it('records the model record the CBS model readers see for Ollama', () => {

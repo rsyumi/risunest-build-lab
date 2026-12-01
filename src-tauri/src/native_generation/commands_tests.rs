@@ -263,8 +263,7 @@ async fn reservation_refusal_names_the_unsupported_setting() {
     assert_eq!(serde_json::to_value(&reservation).unwrap(), json!({ "unsupported": "useStreaming" }));
 }
 
-// The host capture the reservation carries reaches its admission and, through the journal, the preparation: a persona
-// prompt with local time and Unicode 17 case mapping reserves only with one, and the send then completes.
+// Local time reads the zone captured at reservation and carried through the journal. Case mapping uses Rust tables.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_reservation_host_capture_reaches_the_preparation() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
@@ -273,8 +272,7 @@ async fn the_reservation_host_capture_reaches_the_preparation() {
     let harness = setup(&server.origin, json!({ "personas": personas }), None);
     assert_eq!(serde_json::to_value(&harness.reservation().await).unwrap(), json!({ "unsupported": "cbs.local-time" }));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-    let host = json!({ "tailoredCase": false, "caseUnicode": "unicode17", "timeZone": { "transitions": [[now - 86_400_000, 0]], "end": now + 86_400_000 },
-        "regexUnicode": "before17", "regexExcluded": false });
+    let host = json!({ "timeZone": { "transitions": [[now - 86_400_000, 0]], "end": now + 86_400_000 }, "regexExcluded": false });
     let ticket = match harness.reservation_with_host(host).await { Reservation::Ticket { ticket } => ticket, other => panic!("not reserved: {other:?}") };
     harness.execute(&ticket).await;
     let status = harness.settled(&ticket).await;
@@ -618,7 +616,8 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
                     assert_eq!(store.revision()?, revision + i64::from(written));
                     store.generation_send_variables(&owner, &lifecycle, &plan)?;
                     assert_eq!(store.revision()?, revision + i64::from(written));
-                    store.generation_send_memory(&owner, &lifecycle, memory)?;
+                    let marker = memory.map(|text| json!(text));
+                    store.generation_send_memory(&owner, &lifecycle, marker.as_ref().map(Some))?;
                     assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle)?, DispatchClaim::Issued { .. }));
                     if disposition == "cancelled" {
                         store.generation_settle_owned(&owner, TerminalDecision::Cancelled { reason: CancelReason::User })?;

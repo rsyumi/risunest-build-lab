@@ -11,7 +11,7 @@ use risunest_ir::json::parse_json;
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
-use risunest_jinja::{CaseTables, RenderOptions};
+use risunest_jinja::RenderOptions;
 use risunest_prompt::templates::chat_template::{apply_chat_template, ChatTemplateSettings, CHAT_TEMPLATES};
 use risunest_prompt::templates::template_check::template_check;
 use serde::Deserialize;
@@ -141,7 +141,7 @@ fn replays_the_template_glue_oracle() {
                     char_name: char_name.as_ref(), user_name: &user_name,
                 };
                 // The recording's Node 24.12 maps case with Unicode 16 tables.
-                let options = RenderOptions { case_tables: CaseTables::Unicode16, ..RenderOptions::default() };
+                let options = RenderOptions::default();
                 let outcome = apply_chat_template(&prompt, &settings, &options, &budget);
                 compare(id, decline.as_ref(), outcome, &recorded_case.result, |text| serde_json::Value::String(string(text)))
             }

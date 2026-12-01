@@ -2,10 +2,9 @@
 
 mod support;
 
-use risunest_cbs_experimental::cbs::processor::CaseTables;
 use risunest_ir::budget::Budget;
 use risunest_ir::chat::MessageRole;
-use risunest_ir::json::parse_json;
+use risunest_ir::json::{parse_json, stringify};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, OutputShape, ProviderOutput, ResponseKind};
 use risunest_ir::rng::Tape;
 use risunest_ir::stage::{
@@ -25,7 +24,7 @@ use std::borrow::Cow;
 use support::*;
 
 /// Runs `effects` as one trigger of `kind` under `mode`, the character's `lowLevelAccess` and `scriptstate` as given.
-fn run_effects(effects: &str, scriptstate: &str, low_level: bool, tailored: bool, mode: TriggerMode, manual: Option<&str>) -> Driven {
+fn run_effects(effects: &str, scriptstate: &str, low_level: bool, mode: TriggerMode, manual: Option<&str>) -> Driven {
     let budget = budget();
     let kind = if manual.is_some() { "manual" } else { "start" };
     let comment = manual.unwrap_or("t");
@@ -33,14 +32,13 @@ fn run_effects(effects: &str, scriptstate: &str, low_level: bool, tailored: bool
         {{"comment":"{comment}","type":"{kind}","conditions":[],"effect":[{effects}]}}]}},
         "chat":{{"scriptstate":{scriptstate}}}}}"#), &budget);
     let character = character(&database, &budget);
-    let mut input = TriggerInput::from_records(&database, character, conversation(character, &budget), &budget).unwrap();
-    input.tailored_case = tailored;
+    let input = TriggerInput::from_records(&database, character, conversation(character, &budget), &budget).unwrap();
     let tape = SharedTape::new(Vec::new());
     let mut run = runner(&database, input, &tape, &budget);
     drive(&mut run, request(mode, manual, None, &budget), &budget)
 }
 
-fn start(effects: &str, scriptstate: &str) -> Driven { run_effects(effects, scriptstate, false, false, TriggerMode::Start, None) }
+fn start(effects: &str, scriptstate: &str) -> Driven { run_effects(effects, scriptstate, false, TriggerMode::Start, None) }
 
 fn kinds(driven: &Driven) -> Vec<&'static str> { driven.effects.iter().map(kind).collect() }
 
@@ -63,21 +61,161 @@ fn a_decline_the_run_itself_reaches_before_a_host_request_drops_its_effects() {
     assert!(after_effects.effects.is_empty() && after_effects.tokenizer.is_empty() && after_effects.console.is_empty());
 }
 
-#[test]
-fn a_message_list_that_is_not_an_array_declines_in_admission() {
-    // No oracle case records this: an active session refuses such a conversation before any trigger runs.
+/// Runs the case's triggers in `Start` mode to the end, after its admission passed.
+fn run_case(case: &str) -> Driven {
     let budget = budget();
-    let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{{"comment":"t","type":"start","conditions":[],"effect":[{SET_A}]}}]}},
-        "chat":{{"message":{{}}}}}}"#), &budget);
-    let character = character(&database, &budget);
-    let input = TriggerInput::from_records(&database, character, conversation(character, &budget), &budget).unwrap();
-    let declined = StageError::Unsupported(Cow::Borrowed("trigger-conversation-shape"));
-    assert_eq!(admit(&input, &request(TriggerMode::Start, None, None, &budget), Dependencies::default(), &budget).unwrap_err(), declined);
+    let database = case_database(case, &budget);
+    let record = character(&database, &budget);
+    let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
+    assert_eq!(admit(&input, &request(TriggerMode::Start, None, None, &budget), Dependencies::default(), &budget), Ok(()), "{case}");
     let tape = SharedTape::new(Vec::new());
     let mut run = runner(&database, input, &tape, &budget);
     let driven = drive(&mut run, request(TriggerMode::Start, None, None, &budget), &budget);
-    assert_eq!(driven.result.unwrap_err(), declined);
-    assert!(driven.effects.is_empty() && driven.tokenizer.is_empty());
+    assert!(driven.result.is_ok(), "{case}: {:?}", driven.result.as_ref().err());
+    driven
+}
+
+/// The last value the run wrote to the variable `name`, as JSON, or `unwritten`: a variable set to undefined that was
+/// never set before changes nothing.
+fn written(driven: &Driven, name: &str) -> String {
+    let budget = budget();
+    driven.effects.iter().rev().find_map(|effect| match effect {
+        Effect::ChatVariable { name: key, value } if string(key) == name => {
+            Some(stringify(value, &budget).unwrap().map_or_else(|| "undefined".to_string(), |json| string(&json)))
+        }
+        _ => None,
+    }).unwrap_or_else(|| "unwritten".to_string())
+}
+
+fn start_case(effects: &str, records: &str) -> Driven {
+    run_case(&format!(r#"{{"character":{{"triggerscript":[{}]{records}}}}}"#, trigger("start", "t", effects)))
+}
+
+#[test]
+fn a_message_list_that_is_not_a_list_reads_as_empty() {
+    let count = r#"{"type":"v2GetMessageCount","outputVar":"count","indent":0}"#;
+    for message in ["{}", r#""text""#, "5"] {
+        assert_eq!(written(&start_case(count, &format!(r#"}},"chat":{{"message":{message}"#)), "count"), r#""0""#, "{message}");
+    }
+}
+
+#[test]
+fn stored_message_rows_of_another_type_read_by_the_stored_value_rule() {
+    // Nothing declines: a row that is not an object reads as one without fields, a role reads as text, and data keeps
+    // its stored form, read as text where the run joins it.
+    let count = r#"{"type":"v2GetMessageCount","outputVar":"count","indent":0}"#;
+    let reads = [count,
+        r#"{"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"at0","indent":0}"#,
+        r#"{"type":"v2GetMessageAtIndex","index":"1","indexType":"value","outputVar":"at1","indent":0}"#,
+        r#"{"type":"v2GetLastUserMessage","outputVar":"user","indent":0}"#,
+        r#"{"type":"v2QuickSearchChat","value":"x    7","valueType":"value","condition":"loose","depth":"9","depthType":"value","outputVar":"joined","indent":0}"#,
+    ].join(",");
+    let rows = r#"[{"role":5,"data":"x"},"loose",{"role":"char","data":["y"]},{"role":"char","data":{"k":"v"}},{"role":"user","data":7}]"#;
+    let driven = start_case(&reads, &format!(r#"}},"chat":{{"message":{rows}"#));
+    // The search finds `x`, three empty texts and `7` joined with spaces.
+    for (name, value) in [("count", r#""5""#), ("at0", r#""x""#), ("at1", r#""null""#), ("user", "7"), ("joined", r#""1""#)] {
+        assert_eq!(written(&driven, name), value, "{name}");
+    }
+
+    let edits_and_reads = [
+        r#"{"type":"v2ModifyChat","index":"0","indexType":"value","value":"ignored","valueType":"value","indent":0}"#,
+        r#"{"type":"v2ModifyChat","index":"1","indexType":"value","value":"ignored","valueType":"value","indent":0}"#,
+        r#"{"type":"v2ModifyChat","index":"2","indexType":"value","value":"changed","valueType":"value","indent":0}"#,
+        r#"{"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"number","indent":0}"#,
+        r#"{"type":"v2GetMessageAtIndex","index":"1","indexType":"value","outputVar":"nullRow","indent":0}"#,
+        r#"{"type":"v2GetMessageAtIndex","index":"2","indexType":"value","outputVar":"object","indent":0}"#,
+    ].join(",");
+    let driven = start_case(&edits_and_reads, r#"},"chat":{"message":[7,null,{"role":"char","data":"old"}]"#);
+    for (name, value) in [("number", r#""null""#), ("nullRow", r#""null""#), ("object", r#""changed""#)] {
+        assert_eq!(written(&driven, name), value, "{name}");
+    }
+}
+
+/// `v2SetVar` of the variable `name` to itself.
+fn copy_var(name: &str) -> String {
+    format!(r#"{{"type":"v2SetVar","operator":"=","var":"{name}","valueType":"var","value":"{name}","indent":0}}"#)
+}
+
+#[test]
+fn a_scriptstate_that_is_not_an_object_reads_as_empty() {
+    for state in [r#""state""#, "5", "[1]", "true"] {
+        assert_eq!(written(&start_case(&copy_var("hp"), &format!(r#"}},"chat":{{"scriptstate":{state}"#)), "hp"), r#""null""#, "{state}");
+    }
+}
+
+#[test]
+fn a_stored_variable_of_another_type_reads_as_text() {
+    // An array or object reads as empty text and a primitive as its string form; null falls to the default.
+    let state = r#"{"$list":[1,2],"$object":{"k":"v"},"$number":5,"$flag":false,"$dflt":null,"$both":[1]}"#;
+    let names = ["list", "object", "number", "flag", "dflt", "both"];
+    let cbs = r#"{"type":"v2SetVar","operator":"=","var":"cbs","valueType":"value","value":"[{{getvar::object}}|{{getvar::number}}]","indent":0}"#;
+    let driven = start_case(&format!("{},{cbs}", names.map(copy_var).join(",")), &format!(r#"}},"chat":{{"scriptstate":{state}"#));
+    let read = names.map(|name| written(&driven, name));
+    assert_eq!(read, [r#""""#, r#""""#, r#""5""#, r#""false""#, r#""fromChar""#, r#""""#]);
+    assert_eq!(written(&driven, "cbs"), r#""[|5]""#);
+}
+
+#[test]
+fn a_write_into_a_container_that_is_not_one_stores_a_fresh_container() {
+    let budget = budget();
+    let text = |value: &str| Text::from_str(value, &budget).unwrap();
+    let database = case_database(r#"{"chat":{"message":{"k":"v"},"scriptstate":"state"}}"#, &budget);
+    let record = character(&database, &budget);
+    let mut input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
+    input.apply(&Effect::ChatVariable { name: text("a"), value: Value::Text(text("1")) }, &budget).unwrap();
+    let appended = MessageEdit::Append { role: MessageRole::User, data: Value::Text(text("m")), chat_id: text("id") };
+    input.apply(&Effect::Message(appended), &budget).unwrap();
+    let json = |value: &Value| string(&stringify(value, &budget).unwrap().unwrap());
+    assert_eq!(json(&input.scriptstate), r#"{"$a":"1"}"#);
+    assert_eq!(json(&input.messages), r#"[{"role":"user","data":"m","chatId":"id"}]"#);
+}
+
+#[test]
+fn stored_trigger_records_of_another_type_read_by_the_stored_value_rule() {
+    // Nothing declines: a list or an object that is something else reads as empty, a text field gives a number or
+    // boolean in its string form and an array or object as empty text, and a number field reads text through ToNumber.
+    for script in [r#""x""#, "5", "{}"] {
+        let driven = run_case(&format!(r#"{{"character":{{"triggerscript":{script}}}}}"#));
+        assert!(driven.effects.is_empty(), "{script}");
+    }
+    let set = |var: &str, value: &str| format!(r#"{{"type":"v2SetVar","operator":"=","var":{var},"valueType":"value","value":{value},"indent":0}}"#);
+    let triggers = [
+        "5".to_string(),
+        r#""t""#.to_string(),
+        format!(r#"{{"comment":"c","type":"start","conditions":"x","effect":[{}]}}"#, set(r#""conditions""#, r#""1""#)),
+        format!(r#"{{"comment":"e","type":"start","conditions":[],"effect":{{"0":{}}}}}"#, set(r#""effects""#, r#""1""#)),
+        format!(r#"{{"comment":"f","type":"start","conditions":[5],"effect":[7,null,{}]}}"#, set(r#""fields""#, r#""1""#)),
+        format!(r#"{{"comment":"g","type":"start","conditions":[],"effect":[{},{},{},{},{},{}]}}"#, set("5", r#""n""#), set(r#""number""#, "5"),
+            set(r#""flag""#, "false"), set(r#""list""#, "[1]"), set(r#""object""#, r#"{"k":"v"}"#),
+            r#"{"type":"v2DeclareLocalVar","var":"local","valueType":"value","value":"1","indent":"0"}"#),
+        // `0 - depth`: the last message alone, then the whole chat for an object.
+        format!(r#"{{"comment":"h","type":"start","conditions":[{{"type":"exists","value":"hello","type2":"strict","depth":"1"}}],"effect":[{}]}}"#,
+            set(r#""lastOnly""#, r#""1""#)),
+        format!(r#"{{"comment":"i","type":"start","conditions":[{{"type":"exists","value":"hello","type2":"strict","depth":{{}}}}],"effect":[{}]}}"#,
+            set(r#""wholeChat""#, r#""1""#)),
+    ];
+    let driven = run_case(&format!(r#"{{"character":{{"triggerscript":[{}]}}}}"#, triggers.join(",")));
+    assert_eq!(writes(&driven), pairs(&[("conditions", "1"), ("fields", "1"), ("5", "n"), ("number", "5"), ("flag", "false"), ("list", ""),
+        ("object", ""), ("wholeChat", "1")]));
+}
+
+#[test]
+fn the_greeting_reads_its_index_as_a_number_and_the_greetings_as_a_list() {
+    // An index or a list that names no greeting gives undefined, which leaves the unset variable unwritten.
+    let first = r#"{"type":"v2GetFirstMessage","outputVar":"first","indent":0}"#;
+    for (records, value) in [
+        (r#"},"chat":{"fmIndex":"1""#, r#""Alt one""#),
+        (r#"},"chat":{"fmIndex":"-1""#, r#""Hello there""#),
+        (r#"},"chat":{"fmIndex":true"#, r#""Alt one""#),
+        (r#"},"chat":{"fmIndex":{}"#, "unwritten"),
+        (r#"},"chat":{"fmIndex":[0]"#, "unwritten"),
+        (r#"},"chat":{"fmIndex":null"#, "unwritten"),
+        (r#","alternateGreetings":"Alt"},"chat":{"fmIndex":0"#, "unwritten"),
+        (r#","alternateGreetings":null},"chat":{"fmIndex":0"#, "unwritten"),
+        (r#","alternateGreetings":[5,{"k":"v"}]},"chat":{"fmIndex":1"#, r#"{"k":"v"}"#),
+    ] {
+        assert_eq!(written(&start_case(first, records), "first"), value, "{records}");
+    }
 }
 
 #[test]
@@ -302,17 +440,24 @@ fn changes_applied_before_the_run_are_the_conversation_it_reads() {
 }
 
 #[test]
-fn approximate_text_equality_declines_under_a_tailored_locale() {
-    let compare = |source: &str, target: &str, tailored: bool| run_effects(&format!(
+fn case_mapping_uses_rusts_root_tables() {
+    let compare = |source: &str, target: &str| run_effects(&format!(
         r#"{{"type":"v2IfAdvanced","condition":"≒","sourceType":"value","source":"{source}","targetType":"value","target":"{target}","indent":0}},
-        {SET_A},{{"type":"v2EndIndent","indent":1,"endOfLoop":false}}"#), "{}", false, tailored, TriggerMode::Start, None);
-    // `toLocaleLowerCase()` under `tr` maps `I` to dotless `ı`.
-    let declined = compare("I a", "ia", true);
-    assert_eq!(declined.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("case-locale")));
-    assert!(declined.effects.is_empty());
-    assert_eq!(kinds(&compare("I a", "ia", false)), ["variable"]);
-    // Numbers compare without case mapping.
-    assert_eq!(kinds(&compare("1", "1.00001", true)), ["variable"]);
+        {SET_A},{{"type":"v2EndIndent","indent":1,"endOfLoop":false}}"#), "{}", false, TriggerMode::Start, None);
+    for (source, target) in [("I a", "ia"), ("Àb", "à B"), ("1", "1.00001")] {
+        let driven = compare(source, target);
+        assert!(driven.result.is_ok(), "{source}: {:?}", driven.result.as_ref().err());
+        assert_eq!(kinds(&driven), ["variable"], "{source}");
+    }
+    let mapped = |kind: &str, source: &str, output: &str| {
+        format!(r#"{{"type":"{kind}","source":"{source}","sourceType":"value","outputVar":"{output}","indent":0}}"#)
+    };
+    let effects = [mapped("v2ToUpperCase", "àb", "upper"), mapped("v2ToLowerCase", "x\u{a7ce}", "lower"),
+        mapped("v2ToLowerCase", "ÀBÇ ΟΔΟΣ", "sigma"), mapped("v2ToUpperCase", "straße", "sharp")].join(",");
+    let driven = run_effects(&effects, "{}", false, TriggerMode::Start, None);
+    assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
+    // U+A7CE lowers in the Unicode 17 tables and not in the Unicode 16 ones, and a final sigma takes its final form.
+    assert_eq!(writes(&driven), pairs(&[("upper", "ÀB"), ("lower", "x\u{a7cf}"), ("sigma", "àbç οδο\u{3c2}"), ("sharp", "STRASSE")]));
 }
 
 #[test]
@@ -320,7 +465,7 @@ fn unbounded_low_level_recursion_stops_at_the_depth_limit() {
     // With `lowLevelAccess` TS has no recursion bound; the stage stops at `Limits::max_depth`.
     let again = r#"{"type":"v2SetVar","operator":"+=","var":"count","valueType":"value","value":"1","indent":0},
         {"type":"v2RunTrigger","target":"again","indent":0}"#;
-    let failed = run_effects(again, "{}", true, false, TriggerMode::Manual, Some("again"));
+    let failed = run_effects(again, "{}", true, TriggerMode::Manual, Some("again"));
     assert_eq!(failed.result.unwrap_err(), StageError::Limit(Cow::Borrowed("depth")));
     assert_eq!(failed.effects.len(), 65, "one write per invocation up to the limit");
 }
@@ -417,17 +562,11 @@ fn token_counts_are_reachable_through_the_program_admission_compiles() {
 }
 
 /// A run of a route contract case. With `off` the case's switches are off, as the route owner sets them; otherwise the
-/// owner answers model requests, acts on both outcomes and shares Rust's case tables.
+/// owner answers model requests and acts on both outcomes.
 fn route_run(database: &Value, switches: &Value, off: bool, budget: &Budget) -> Run {
     let disabled = |key: &str| off && matches!(field(switches, key, budget), Some(Value::Bool(false)));
     let record = character(database, budget);
-    let mut input = TriggerInput::from_records(database, record, conversation(record, budget), budget).unwrap();
-    input.case_tables = match (off, text_field(switches, "caseTables", budget).as_deref()) {
-        (true, Some("foreign")) => CaseTables::Foreign,
-        (true, Some("unicode16")) => CaseTables::Unicode16,
-        (_, None | Some("foreign" | "unicode16")) => CaseTables::Native,
-        (_, Some(other)) => panic!("case tables {other}"),
-    };
+    let input = TriggerInput::from_records(database, record, conversation(record, budget), budget).unwrap();
     let tape = SharedTape::new(Vec::new());
     let mut run = TriggerRun::new(input, processor(database, tape.clone(), budget), Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
         JsPatternEngine::default(), tape, CountingIds(0)).with_similarity(Box::new(ReversedSimilarity::default()));
@@ -440,10 +579,10 @@ fn route_run(database: &Value, switches: &Value, off: bool, budget: &Budget) -> 
 #[test]
 fn route_declines_come_before_any_host_request_or_effect() {
     // The route contract (`tests/fixtures/rust-core/triggers/route-declines.*.json`): TS runs every case, and an owner
-    // that answers no model request, does not act on `stopSending` or `sendAIprompt`, or knows the engine's case tables
-    // only as probed declines it before a token count, a model request or an effect reaches the owner. The native Send
-    // route now acts on `stopSending`, so those cases pin the decline the crate offers such an owner. Each case turns
-    // one switch off, and with the switch on it runs to the end.
+    // that answers no model request or does not act on `stopSending` or `sendAIprompt` declines it before a token count,
+    // a model request or an effect reaches the owner. The native Send route now acts on `stopSending`, so those cases
+    // pin the decline the crate offers such an owner. Each case turns one switch off, and with the switch on it runs to
+    // the end.
     let budget = budget();
     let file = parse_json(std::str::from_utf8(ROUTE_CASES).unwrap(), &budget).unwrap();
     let expected = parse_json(std::str::from_utf8(ROUTE_EXPECTED).unwrap(), &budget).unwrap();
@@ -493,7 +632,7 @@ fn route_declines_come_before_any_host_request_or_effect() {
         }
     }
     assert_eq!(declined.into_iter().collect::<Vec<_>>(),
-        ["trigger-case-table", "trigger-effect-runLLM", "trigger-effect-v2RunLLM", "trigger-send-ai-prompt", "trigger-stop-sending"]);
+        ["trigger-effect-runLLM", "trigger-effect-v2RunLLM", "trigger-send-ai-prompt", "trigger-stop-sending"]);
 }
 
 fn trigger(kind: &str, comment: &str, effects: &str) -> String {
@@ -640,24 +779,36 @@ fn every_manual_run_calls_lua_with_its_manual_name_and_the_user_started_deadline
 }
 
 #[test]
-fn lua_runs_the_owner_cannot_serve_decline_before_any_request_or_effect() {
+fn a_lua_run_without_stop_sending_declines_before_any_request_or_effect() {
     let budget = budget();
-    let declined = |name: &'static str| StageError::Unsupported(Cow::Borrowed(name));
+    let declined = StageError::Unsupported(Cow::Borrowed("trigger-stop-sending"));
+    let mut run = lua_run(&character_triggers(&[trigger("start", "t", &format!("{SET_A},{}", lua_effect("x", 0)))]), &budget).without_stop_sending();
+    let start = request(TriggerMode::Start, None, None, &budget);
+    assert_eq!(run.admit(&start, &budget).unwrap_err(), declined);
+    let driven = drive(&mut run, start, &budget);
+    assert_eq!(driven.result.unwrap_err(), declined);
+    assert!(driven.effects.is_empty() && driven.hosts.is_empty() && driven.tokenizer.is_empty());
+}
+
+#[test]
+fn a_lua_code_or_called_name_of_another_type_reads_as_text() {
+    // The code and the mode `runScripted` gets read by the stored-value rule, a missing code as empty.
+    let budget = budget();
     let lua = trigger("manual", "go", &lua_effect("x", 0));
     let numbered = trigger("start", "t", &format!(r#"{SET_A},{{"type":"v2RunTrigger","target":5,"indent":0}}"#));
-    for (triggers, stop_sending, name) in [
-        (vec![trigger("start", "t", &format!("{SET_A},{}", lua_effect("x", 0)))], false, "trigger-stop-sending"),
-        (vec![trigger("start", "t", &format!(r#"{SET_A},{{"type":"triggerlua","indent":0}}"#))], true, "trigger-effect-field"),
-        // `runScripted` would get the called run's manual name, here a number, as its mode.
-        (vec![numbered, lua], true, "trigger-lua-mode"),
+    for (triggers, code, entry) in [
+        (vec![trigger("start", "t", &format!(r#"{SET_A},{{"type":"triggerlua","indent":0}}"#))], "", "start"),
+        (vec![trigger("start", "t", &format!(r#"{SET_A},{{"type":"triggerlua","code":7,"indent":0}}"#))], "7", "start"),
+        (vec![trigger("start", "t", &format!(r#"{SET_A},{{"type":"triggerlua","code":["x"],"indent":0}}"#))], "", "start"),
+        // A called run whose manual name is a number selects no trigger by name, so only the Lua trigger, which runs in
+        // every mode, gets the number as text.
+        (vec![numbered, lua], "x", "5"),
     ] {
         let mut run = lua_run(&character_triggers(&triggers), &budget);
-        if !stop_sending { run = run.without_stop_sending(); }
         let start = request(TriggerMode::Start, None, None, &budget);
-        assert_eq!(run.admit(&start, &budget).unwrap_err(), declined(name));
-        let driven = drive(&mut run, start, &budget);
-        assert_eq!(driven.result.unwrap_err(), declined(name));
-        assert!(driven.effects.is_empty() && driven.hosts.is_empty() && driven.tokenizer.is_empty(), "{name}");
+        assert_eq!(run.admit(&start, &budget), Ok(()));
+        let call = lua_call(run.run(start, &budget));
+        assert_eq!((call.code.as_str(), call.entry.as_str()), (code, entry));
     }
 }
 

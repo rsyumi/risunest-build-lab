@@ -24,7 +24,6 @@ use crate::directives::{self, Directive, MoveMatch};
 use crate::engine::{regress_engine, CompileError, CompiledPattern, DEFAULT_MATCH_LIMITS};
 use crate::replacement::UnitMatch;
 use crate::script::{self, ascii, has_cbs_syntax, has_cbs_syntax_str, mode_name, CustomScript, Held, PlanEntry, Units16};
-use crate::unicode;
 use regex_compat_experimental::js::MatchLimits;
 use risunest_ir::budget::Budget;
 use risunest_ir::profile::EngineClass;
@@ -80,9 +79,6 @@ pub struct ScriptRunnerConfig {
     /// (`chat.message[chatID].data = data`, which throws for a message that does not exist). The run counts the Lua
     /// listeners' message edits into it; `None` declines a run that could inject into a message.
     pub message_count: Option<usize>,
-    /// The RegExp engine whose results the run reproduces takes its Unicode tables from a version other than
-    /// [`crate::unicode::TABLE_VERSION`], so a pattern [`crate::unicode::depends_on_version`] declines as `regex-unicode`.
-    pub foreign_unicode: bool,
 }
 
 impl ScriptRunnerConfig {
@@ -90,7 +86,7 @@ impl ScriptRunnerConfig {
         Self {
             scripts, capture_context: false, display_recovery: false, lua_listeners: false, plugin_hooks: PluginHooks::default(),
             emotions: None, dynamic_assets: false, dynamic_assets_edit_display: false, result_cache: true,
-            match_limits: DEFAULT_MATCH_LIMITS, pattern_limits: PatternLimits::default(), message_count: None, foreign_unicode: false,
+            match_limits: DEFAULT_MATCH_LIMITS, pattern_limits: PatternLimits::default(), message_count: None,
         }
     }
 }
@@ -347,7 +343,6 @@ impl<P: TextProcessor> Runner<P> {
             if unknown_message && directives::on_match(entry, chat_index) == Directive::Inject { return Err(unsupported("@@inject")); }
             // A `<cbs>` pattern exists only after CBS parses it.
             if entry.dynamic_pattern { continue; }
-            if config.foreign_unicode && unicode::depends_on_version(&entry.pattern, &entry.flags) { return Err(unsupported("regex-unicode")); }
             match patterns.get_or_compile(&entry.pattern, &entry.flags, budget)?.0 {
                 Err(CompileError::Unsupported(declined)) => return Err(unsupported(declined)),
                 _ => {}
@@ -702,7 +697,6 @@ impl<P: TextProcessor> Run<'_, P> {
         let pattern = if entry.dynamic_pattern {
             let mut pattern = self.parse(Data::from_units(entry.pattern.clone(), budget)?)?;
             let pattern = pattern.units(budget)?.to_vec();
-            if self.config.foreign_unicode && unicode::depends_on_version(&pattern, &entry.flags) { return Err(unsupported("regex-unicode")); }
             Cow::Owned(pattern)
         } else { Cow::Borrowed(&entry.pattern[..]) };
         let (compiled, _) = self.patterns.get_or_compile(&pattern, &entry.flags, budget)?;
@@ -1551,41 +1545,50 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_unicode_engine_declines_the_patterns_that_follow_its_version() {
+    fn patterns_run_on_the_regress_tables() {
         let budget = budget();
-        let run = |pattern: &str, flag: &str, foreign: bool| {
+        // Property classes and non-ASCII ignore case use the engine tables even for patterns built by CBS.
+        let run = |pattern: &str, flag: &str| -> Result<String, StageError> {
             let mut config = ScriptRunnerConfig::new(vec![plain(pattern, "X", ScriptMode::EditOutput, flag, &budget)]);
-            config.foreign_unicode = foreign;
-            config.lua_listeners = foreign;
-            let mut runner = Runner::new(config, Prints("é"), ResultLimits::NORMAL);
-            let step = runner.run(request(ScriptMode::EditOutput, "aé", &budget), &budget);
-            let result = match step {
-                Ok(Step::NeedsHost(_)) => finish(runner.resume(HostReply::Value(Value::Undefined), &budget)),
-                other => finish(other),
-            };
-            lossy(&result.text)
-        };
-        let declined = |pattern: &str, flag: &str| {
-            let mut config = ScriptRunnerConfig::new(vec![plain(pattern, "X", ScriptMode::EditOutput, flag, &budget)]);
-            config.foreign_unicode = true;
             config.lua_listeners = true;
             let mut runner = Runner::new(config, Prints("é"), ResultLimits::NORMAL);
-            let error = runner.run(request(ScriptMode::EditOutput, "aé", &budget), &budget).unwrap_err();
-            (error, runner.report().engines.len())
+            let step = match runner.run(request(ScriptMode::EditOutput, "aé", &budget), &budget)? {
+                Step::NeedsHost(_) => runner.resume(HostReply::Value(Value::Undefined), &budget)?,
+                done => done,
+            };
+            Ok(lossy(&finish(Ok(step)).text))
         };
-        // A stored pattern declines before the Lua listeners; a `<cbs>` pattern once CBS has printed it.
-        assert_eq!(declined("\\p{L}", "gu"), (unsupported("regex-unicode"), 0));
-        assert_eq!(declined("É", "gi"), (unsupported("regex-unicode"), 0));
-        let mut config = ScriptRunnerConfig::new(vec![plain("{{x}}", "X", ScriptMode::EditOutput, "gi<cbs>", &budget)]);
-        config.foreign_unicode = true;
-        let mut runner = Runner::new(config, Prints("é"), ResultLimits::NORMAL);
-        assert_eq!(runner.run(request(ScriptMode::EditOutput, "aé", &budget), &budget).unwrap_err(), unsupported("regex-unicode"));
-        // The same patterns run on an engine at the tables' version, and ASCII ignore case runs on any engine.
-        assert_eq!(run("\\p{L}", "gu", false), "XX");
-        assert_eq!(run("É", "gi", false), "aX");
-        assert_eq!(run("{{x}}", "gi<cbs>", false), "aX");
-        assert_eq!(run("A", "gi", true), "Xé");
-        assert_eq!(run("{{x}}", "g<cbs>", true), "aX");
+        let ok = |value: &str| Ok(value.to_string());
+        assert_eq!(run("\\p{L}", "gu"), ok("XX"));
+        assert_eq!(run("É", "gi"), ok("aX"));
+        assert_eq!(run("{{x}}", "gi<cbs>"), ok("aX"));
+        assert_eq!(run("A", "gi"), ok("Xé"));
+    }
+
+    #[test]
+    fn stored_scripts_of_another_type_read_by_the_stored_value_rule() {
+        let budget = budget();
+        let run = |scripts: &str, input: &str| -> Result<String, StageError> {
+            let scripts = risunest_ir::parse_json(scripts, &budget).unwrap();
+            let scripts = scripts.stored_list().iter().map(|script| CustomScript::from_value(script, &budget)).collect::<Result<Vec<_>, _>>()?;
+            let mut runner = Runner::new(ScriptRunnerConfig::new(scripts), NoCbs, ResultLimits::NORMAL);
+            Ok(lossy(&finish(runner.run(request(ScriptMode::EditOutput, input, &budget), &budget)).text))
+        };
+        let ok = |value: &str| Ok(value.to_string());
+        // An entry that is not an object never runs; a number or boolean field reads in its string form.
+        assert_eq!(run(r#"[null, 7, "s", [], {"in": 7, "out": 8, "type": "editoutput"}]"#, "a7b7"), ok("a8b8"));
+        assert_eq!(run(r#"[{"in": true, "out": false, "type": "editoutput"}]"#, "true!"), ok("false!"));
+        // An array or object reads as empty text: an empty pattern never runs, and an empty replacement removes.
+        assert_eq!(run(r#"[{"in": {"a": 1}, "out": "X", "type": "editoutput"}, {"in": [1, 2], "out": "Y", "type": "editoutput"}]"#, "a1,2"),
+            ok("a1,2"));
+        assert_eq!(run(r#"[{"in": "b", "out": [1, 2], "type": "editoutput"}, {"in": "c", "out": {}, "type": "editoutput"}]"#, "abcd"), ok("ad"));
+        // A missing or null pattern or replacement reads as empty text, not as `undefined` or `null`.
+        assert_eq!(run(r#"[{"out": "X", "type": "editoutput"}, {"in": null, "out": "Y", "type": "editoutput"}]"#, "null"), ok("null"));
+        assert_eq!(run(r#"[{"in": "b", "type": "editoutput"}, {"in": "c", "out": null, "type": "editoutput"}]"#, "abcd"), ok("ad"));
+        // A flag reads the same way: under `ableFlag`, `7` normalizes to `u` (first match only), an object or null to `g`.
+        assert_eq!(run(r#"[{"in": "a", "out": "X", "type": "editoutput", "flag": 7, "ableFlag": true}]"#, "aa"), ok("Xa"));
+        assert_eq!(run(r#"[{"in": "a", "out": "X", "type": "editoutput", "flag": {"g": 1}, "ableFlag": true}]"#, "aa"), ok("XX"));
+        assert_eq!(run(r#"[{"in": "a", "out": "X", "type": "editoutput", "flag": null, "ableFlag": true}]"#, "aa"), ok("XX"));
     }
 
     #[test]

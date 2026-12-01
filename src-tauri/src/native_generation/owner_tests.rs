@@ -1463,10 +1463,10 @@ fn output_rule(pattern: &str, replacement: &str) -> Value {
 }
 
 fn output_host(excluded: bool) -> super::cbs::HostCapture {
-    use super::cbs::{CaseUnicode, HostCapture, RegexUnicode};
+    use super::cbs::HostCapture;
     let now = now_millis() as i64;
-    HostCapture::new(false, CaseUnicode::Unicode16, vec![(now - 86_400_000, 0)], now + 86_400_000)
-        .with_regex(RegexUnicode::Unicode17, excluded)
+    HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000)
+        .with_regex_excluded(excluded)
 }
 
 fn output_harness(origin: &str, case: &Value) -> Harness {

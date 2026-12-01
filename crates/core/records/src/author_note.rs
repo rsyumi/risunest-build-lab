@@ -1,20 +1,18 @@
 //! Author-note preset reads, preserving the stored note and link for later edits.
 
-use crate::root::copy;
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Text, Value};
 
 /// The link and the selected preset text. A note assignment can detach or reattach this link.
 #[derive(Debug)]
-pub struct Binding { fingerprint: Text, text: Option<Value> }
+pub struct Binding { fingerprint: Text, text: Value }
 
 impl Binding {
     pub fn from_records(root: &Value, conversation: &Value, budget: &Budget) -> Result<Option<Self>, StageError> {
         let Some((id, fingerprint)) = link_fields(conversation, budget)? else { return Ok(None) };
         let mut text = Text::from_str("", budget)?;
-        let presets = root.get(b"authorNotePresets", budget)?;
-        if let Some(Value::Array(presets)) = presets {
-            for preset in presets.as_slice() {
+        if let Some(presets) = root.get(b"authorNotePresets", budget)? {
+            for preset in presets.stored_list() {
                 budget.work(1)?;
                 let (Some(Value::Text(preset_id)), Some(Value::Text(_)), Some(Value::Text(preset_text))) =
                     (preset.get(b"id", budget)?, preset.get(b"name", budget)?, preset.get(b"text", budget)?) else { continue };
@@ -22,15 +20,11 @@ impl Binding {
                 if id.units().eq(preset_id.units()) { text = preset_text.copy(budget)?; break; }
             }
         }
-        let text = match presets {
-            None | Some(Value::Undefined | Value::Null | Value::Array(_)) => Some(Value::Text(text)),
-            _ => None,
-        };
-        Ok(Some(Self { fingerprint: fingerprint.copy(budget)?, text }))
+        Ok(Some(Self { fingerprint: fingerprint.copy(budget)?, text: Value::Text(text) }))
     }
 
     pub fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
-        Ok(Self { fingerprint: self.fingerprint.copy(budget)?, text: self.text.as_ref().map(|text| copy(text, budget)).transpose()? })
+        Ok(Self { fingerprint: self.fingerprint.copy(budget)?, text: crate::root::copy(&self.text, budget)? })
     }
 }
 
@@ -66,13 +60,13 @@ pub fn fingerprint(note: Option<&Value>, budget: &Budget) -> Result<String, Stag
 }
 
 /// The latest valid preset text when the current note matches its link, empty for a deleted preset.
-/// Otherwise returns the raw note, including non-string values for the caller's existing shape checks.
+/// Otherwise returns the raw note, so a caller can apply its own text default.
 pub fn resolve<'a>(binding: Option<&'a Binding>, note: Option<&'a Value>, budget: &Budget)
     -> Result<Option<&'a Value>, StageError>
 {
     let Some(binding) = binding else { return Ok(note) };
     if !matches_fingerprint(&binding.fingerprint, note, budget)? { return Ok(note); }
-    binding.text.as_ref().map(Some).ok_or_else(|| StageError::Unsupported("author-note-presets".into()))
+    Ok(Some(&binding.text))
 }
 
 
@@ -100,6 +94,10 @@ mod tests {
         }
         let detached = parse_json(r#"{"note":"manual","authorNotePreset":{"id":"p","fingerprint":"1:0481d51f"}}"#, &budget).unwrap();
         assert!(matching_id(&detached, &budget).unwrap().is_none());
+        let malformed = parse_json(r#"{"authorNotePresets":{"id":"p","text":"wrong"}}"#, &budget).unwrap();
+        let binding = Binding::from_records(&malformed, &conversation, &budget).unwrap();
+        let resolved = resolve(binding.as_ref(), conversation.get(b"note", &budget).unwrap(), &budget).unwrap();
+        assert!(matches!(resolved, Some(Value::Text(text)) if text.len_units() == 0));
         // Capturing a detached link still allows a later assignment to reattach it.
         let binding = Binding::from_records(&root, &detached, &budget).unwrap();
         let resolved = resolve(binding.as_ref(), conversation.get(b"note", &budget).unwrap(), &budget).unwrap();

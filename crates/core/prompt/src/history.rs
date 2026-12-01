@@ -1,11 +1,11 @@
 //! Chat history formatting and selection.
 
 use crate::items::{closing, Template};
-use crate::machine::{invalid, js, message, unsupported, Ctx, Prompt};
+use crate::machine::{js, message, unsupported, Ctx, Prompt};
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::chat_ml::take_thoughts;
 use risunest_ir::stage::{CbsConditions, ScriptMode, ScriptRequest, StageError, TextContext};
-use risunest_ir::{Budget, Text, Value};
+use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::character::Character;
 use risunest_records::conversation::Conversation;
 use risunest_records::message::{Disabled, Message};
@@ -18,7 +18,7 @@ use risunest_records::settings::Settings;
 pub(crate) fn parse_current_chat(ctx: &mut Ctx, rows: &[Message<'_>]) -> Result<(), StageError> {
     let budget = ctx.budget();
     for row in rows {
-        let data = js::units(row.data(&budget)?, &budget)?;
+        let data = js::stored_units(row.data(&budget)?, &budget)?;
         let written = ctx.effects.len();
         let parsed = ctx.parse(&data, TextContext { run_var: true, ..TextContext::default() })?;
         if parsed != data || ctx.effects.len() != written { return Err(unsupported("historyRewrite")); }
@@ -45,33 +45,22 @@ pub(crate) fn select(rows: &[Message<'_>], budget: &Budget) -> Result<Selection,
             Disabled::No => selection.message_count += 1,
         }
     }
-    // TS gives a nullish `chatId` a fresh ID before preparation, and a falsy one when the message is read for the
-    // prompt (`message.chatId || createId()`); both are stored changes. It keeps a truthy non-string one as the memo.
+    // Missing IDs on stored objects need a store write, as do falsy IDs when a row enters the prompt.
     for (index, row) in rows.iter().enumerate() {
-        let read = index >= selection.start && row.disabled(budget)? == Disabled::No;
-        match row.fields().get("chatId", budget)? {
-            None | Some(Value::Null) => return Err(unsupported("messageIdNormalization")),
-            Some(id) if read && !id.truthy() => return Err(unsupported("messageIdNormalization")),
-            Some(Value::Text(_)) => {}
-            Some(_) if read => return Err(unsupported("message.chatId")),
-            Some(_) => {}
+        if row.fields().value().object().is_none() { continue; }
+        let id = row.id(budget)?;
+        if id.is_none() || (index >= selection.start && row.disabled(budget)? == Disabled::No && id.is_some_and(|id| !id.truthy())) {
+            return Err(unsupported("messageIdNormalization"));
         }
     }
     Ok(selection)
 }
 
-/// `fmIndex === -1 ? firstMessage : alternateGreetings[fmIndex]`. TS parses whatever this finds, so an index that
-/// names no string, or one into a stored list that is not an array, is declined.
-pub(crate) fn greeting_source<'a>(character: Character<'a>, conversation: Conversation<'_>, budget: &Budget) -> Result<&'a Text, StageError> {
-    let greeting = match conversation.get("fmIndex", budget)? {
-        Some(Value::Number(index)) if *index == -1.0 => character.get("firstMessage", budget)?,
-        Some(Value::Number(index)) if *index >= 0.0 && index.fract() == 0.0 => match character.get("alternateGreetings", budget)? {
-            Some(Value::Array(greetings)) => greetings.as_slice().get(*index as usize),
-            _ => None,
-        },
-        _ => None,
-    };
-    match greeting { Some(Value::Text(greeting)) => Ok(greeting), _ => Err(unsupported("fmIndex")) }
+/// The selected stored greeting. A missing or out-of-range alternate supplies empty text.
+pub(crate) fn greeting_source(character: Character<'_>, conversation: Conversation<'_>, budget: &Budget) -> Result<Text, StageError> {
+    let index = conversation.greeting_index(budget)?;
+    character.greeting(index, budget)?.unwrap_or(&Value::Undefined).stored_text(budget)?
+        .map_or_else(|| Ok(Text::from_str("", budget)?), Ok)
 }
 
 /// The greeting from [`greeting_source`] through CBS and `editprocess`.
@@ -85,7 +74,7 @@ pub(crate) async fn greeting(ctx: &mut Ctx, greeting: &Text, character: Characte
     let budget = ctx.budget();
     let mut entry = message(Role::Assistant, &[], &budget)?;
     if template.using && prompt_settings.truthy("sendName", &budget)? {
-        content = js::concat(&[&js::units(character.name(&budget)?, &budget)?, &js::s(": "), &content]);
+        content = js::concat(&[&js::units(&character.name(&budget)?, &budget)?, &js::s(": "), &content]);
         entry.attr = Some(vec![Text::from_str("nameAdded", &budget)?]);
     }
     entry.content = js::text(&content, &budget)?;
@@ -143,8 +132,8 @@ fn asset_prompts(text: &[u16]) -> Vec<(usize, usize, js::S)> {
 }
 
 // An inlay needs its stored asset: the character's own `inlay` and `inlayed` markers are removed, any other is declined.
-fn check_inlays(found: &[(usize, usize, bool)], role: &Text) -> Result<(), StageError> {
-    let declined = if role.equals_ascii(b"char") { found.iter().any(|(_, _, data)| *data) } else { !found.is_empty() };
+fn check_inlays(found: &[(usize, usize, bool)], is_character: bool) -> Result<(), StageError> {
+    let declined = if is_character { found.iter().any(|(_, _, data)| *data) } else { !found.is_empty() };
     if declined { Err(unsupported("inlay")) } else { Ok(()) }
 }
 
@@ -164,10 +153,8 @@ pub(crate) fn admit(rows: &[Message<'_>], selection: &Selection, character: Char
     let assets = character.array("additionalAssets", budget)?.unwrap_or_default();
     for row in &rows[selection.start..] {
         if row.disabled(budget)? != Disabled::No { continue; }
-        let data = js::units(row.data(budget)?, budget)?;
-        // TS sends a role other than `user` as an assistant message, and CBS reads it as stored.
-        let Some(Value::Text(role)) = row.fields().get("role", budget)? else { return Err(unsupported("message.role")) };
-        check_inlays(&inlays(&data), role)?;
+        let data = js::stored_units(row.data(budget)?, budget)?;
+        check_inlays(&inlays(&data), is_text(row.fields().get("role", budget)?, "char"))?;
         check_asset_prompts(&asset_prompts(&data), assets)?;
     }
     Ok(())
@@ -176,10 +163,7 @@ pub(crate) fn admit(rows: &[Message<'_>], selection: &Selection, character: Char
 /// `promptSettings?.maxThoughtTagDepth ?? -1` as the depth check computes with it: `depth === -1 || depth - count <=
 /// index` reads any other value as `Number(depth)`, and one equal to -1 keeps every thought as well.
 pub(crate) fn max_thought_depth(prompt_settings: Fields<'_>, budget: &Budget) -> Result<f64, StageError> {
-    match prompt_settings.get("maxThoughtTagDepth", budget)? {
-        None | Some(Value::Null) => Ok(-1.0),
-        depth => js::number(depth, "promptSettings.maxThoughtTagDepth", budget),
-    }
+    Ok(prompt_settings.number("maxThoughtTagDepth", budget)?.unwrap_or(-1.0))
 }
 
 fn remove(text: &[u16], ranges: impl Iterator<Item = (usize, usize)>) -> js::S {
@@ -196,8 +180,9 @@ fn remove(text: &[u16], ranges: impl Iterator<Item = (usize, usize)>) -> js::S {
 /// The prompt history loop: each selected message through CBS, `editprocess`, the name template, thoughts and asset
 /// prompts, counted as it is added to `chats`. Returns the tokens it adds.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn messages(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut Vec<usize>, rows: &[Message<'_>], selection: &Selection,
-    character: Character<'_>, db: &Settings<'_>, template: &Template, prompt_settings: Fields<'_>, max_thought_depth: f64)
+pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut Vec<usize>, raw_memos: &mut OwnedVec<(usize, &'a Value)>,
+    rows: &[Message<'a>], selection: &Selection, character: Character<'_>, db: &Settings<'_>, template: &Template, prompt_settings: Fields<'_>,
+    max_thought_depth: f64)
     -> Result<f64, StageError> {
     let budget = ctx.budget();
     let send_name = template.using && prompt_settings.truthy("sendName", &budget)?;
@@ -210,23 +195,20 @@ pub(crate) async fn messages(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut Vec
         relative += 1;
         let budget = ctx.budget();
         let role = row.role(&budget)?;
-        let data = js::units(row.data(&budget)?, &budget)?;
+        let is_character = role.equals_ascii(b"char");
+        let mut entry_role = if role.equals_ascii(b"user") { Role::User } else { Role::Assistant };
+        let data = js::stored_units(row.data(&budget)?, &budget)?;
         let parsed = ctx.parse(&data, TextContext { role: Some(role.copy(&budget)?), ..TextContext::default() })?;
         let request = ScriptRequest { mode: ScriptMode::EditProcess, input: js::text(&parsed, &budget)?, chat_index: index as i64,
-            conditions: CbsConditions { first_message: None, chat_role: Some(role.copy(&budget)?) } };
+            conditions: CbsConditions { first_message: None, chat_role: Some(role) } };
         let mut content = ctx.script(request).await?;
         let budget = ctx.budget();
         let found = inlays(&content);
-        check_inlays(&found, role)?;
+        check_inlays(&found, is_character)?;
         content = remove(&content, found.iter().map(|(start, end, _)| (*start, *end)));
-        let mut entry_role = if role.equals_ascii(b"user") { Role::User } else { Role::Assistant };
         if send_name {
-            // `messageNameTemplate || default`; CBS throws on a truthy non-string.
-            let form = match db.get("messageNameTemplate", &budget)? {
-                Some(Value::Text(form)) if form.len_units() != 0 => js::units(form, &budget)?,
-                Some(form) if form.truthy() => return Err(invalid("settings.messageNameTemplate")),
-                _ => js::s("<{{char}}'s Message>\n{{slot}}\n</{{char}}'s Message>"),
-            };
+            let mut form = js::stored_units(db.get("messageNameTemplate", &budget)?, &budget)?;
+            if form.is_empty() { form = js::s("<{{char}}'s Message>\n{{slot}}\n</{{char}}'s Message>"); }
             let form = ctx.parse_plain(&form)?;
             content = js::replace(&form, &js::s("{{slot}}"), &content, false, &budget)?;
             let named = db.get("namedMessageRole", &budget)?;
@@ -241,11 +223,17 @@ pub(crate) async fn messages(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut Vec
         check_asset_prompts(&prompts, assets)?;
         content = remove(&content, prompts.iter().map(|(start, end, _)| (*start, *end)));
         let mut entry = message(entry_role, &content, &budget)?;
-        entry.memo = Some(row.id(&budget)?.ok_or_else(|| invalid("message.chatId"))?.copy(&budget)?);
+        let memo = row.id(&budget)?;
+        entry.memo = memo.unwrap_or(&Value::Undefined).stored_text(&budget)?;
         entry.attr = Some(Vec::new());
         entry.thoughts = Some(thoughts);
         tokens += ctx.count(&entry).await?;
-        chats.push(prompt.add(entry));
+        let index = prompt.add(entry);
+        if let Some(raw) = memo.filter(|value| !matches!(value, Value::Text(_))) {
+            budget.work(1)?;
+            raw_memos.push((index, raw))?;
+        }
+        chats.push(index);
     }
     Ok(tokens)
 }

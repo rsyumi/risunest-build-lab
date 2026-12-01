@@ -419,7 +419,8 @@ fn owned_oracle_case(case:&Json,expected:&Json)->Result<(),String> {
 // The gate of each host name follows the check its `scriptings.ts` declaration starts with.
 #[test]
 fn the_host_table_follows_every_lua_declaration() {
-    let source = include_str!("../../../src/ts/process/scriptings.ts").replace("\r\n", "\n");
+    let source = include_str!("../../../src/ts/process/scriptings.ts").replace("\r\n", "\n")
+        .replace("declareChatAPI('", "declareAPI('");
     let mut declared: Vec<(&str, bool, &str)> = Vec::new();
     for piece in source.split("declareAPI('").skip(1) {
         let name = &piece[..piece.find('\'').unwrap()];

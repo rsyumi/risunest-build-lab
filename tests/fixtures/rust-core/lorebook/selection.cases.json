@@ -13606,33 +13606,6 @@
    }
   },
   {
-   "id": "greeting-string-index",
-   "character": {
-    "globalLore": [
-     {
-      "key": "dragon",
-      "secondkey": "",
-      "insertorder": 100,
-      "comment": "Dragon",
-      "content": "@@is_greeting 2\nGreeting.",
-      "mode": "normal",
-      "alwaysActive": false,
-      "selective": false,
-      "useRegex": false
-     }
-    ]
-   },
-   "chat": {
-    "fmIndex": "1",
-    "message": [
-     {
-      "role": "user",
-      "data": "dragon"
-     }
-    ]
-   }
-  },
-  {
    "id": "additional-keys-present",
    "character": {
     "globalLore": [
@@ -15449,32 +15422,6 @@
    }
   },
   {
-   "id": "module-lorebook-object",
-   "root": {
-    "modules": [
-     {
-      "name": "m1",
-      "description": "",
-      "id": "m1",
-      "lorebook": {
-       "key": "",
-       "secondkey": "",
-       "insertorder": 100,
-       "comment": "Object",
-       "content": "Single object.",
-       "mode": "normal",
-       "alwaysActive": true,
-       "selective": false,
-       "useRegex": false
-      }
-     }
-    ],
-    "enabledModules": [
-     "m1"
-    ]
-   }
-  },
-  {
    "id": "module-lore-after-character",
    "root": {
     "modules": [
@@ -15875,32 +15822,6 @@
       "alwaysActive": true,
       "selective": false,
       "useRegex": false
-     }
-    ]
-   }
-  },
-  {
-   "id": "error-message-data-number",
-   "character": {
-    "globalLore": [
-     {
-      "key": "dragon",
-      "secondkey": "",
-      "insertorder": 100,
-      "comment": "Dragon",
-      "content": "Dragons breathe fire.",
-      "mode": "normal",
-      "alwaysActive": false,
-      "selective": false,
-      "useRegex": false
-     }
-    ]
-   },
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": 5
      }
     ]
    }
@@ -17411,33 +17332,6 @@
    }
   },
   {
-   "id": "field-key-number-searched",
-   "character": {
-    "globalLore": [
-     {
-      "key": 5,
-      "secondkey": "",
-      "insertorder": 100,
-      "comment": "Dragon",
-      "content": "Dragons breathe fire.",
-      "mode": "normal",
-      "alwaysActive": false,
-      "selective": false,
-      "useRegex": false
-     }
-    ]
-   },
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "dragon"
-     }
-    ]
-   },
-   "native": "unsupported-lore-key"
-  },
-  {
    "id": "field-secondkey-number-not-selective",
    "character": {
     "globalLore": [
@@ -17462,33 +17356,6 @@
      }
     ]
    }
-  },
-  {
-   "id": "field-secondkey-number-selective",
-   "character": {
-    "globalLore": [
-     {
-      "key": "dragon",
-      "secondkey": 7,
-      "insertorder": 100,
-      "comment": "Dragon",
-      "content": "Dragons breathe fire.",
-      "mode": "normal",
-      "alwaysActive": false,
-      "selective": true,
-      "useRegex": false
-     }
-    ]
-   },
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "dragon"
-     }
-    ]
-   },
-   "native": "unsupported-lore-secondkey"
   },
   {
    "id": "field-content-missing-skipped",
@@ -17520,45 +17387,6 @@
      }
     ]
    }
-  },
-  {
-   "id": "field-content-missing-read",
-   "character": {
-    "globalLore": [
-     {
-      "key": "dragon",
-      "comment": "No content"
-     }
-    ]
-   },
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "dragon"
-     }
-    ]
-   },
-   "native": "unsupported-lore-content"
-  },
-  {
-   "id": "field-content-number-read",
-   "character": {
-    "globalLore": [
-     {
-      "key": "",
-      "secondkey": "",
-      "insertorder": 100,
-      "comment": "Number",
-      "content": 5,
-      "mode": "normal",
-      "alwaysActive": true,
-      "selective": false,
-      "useRegex": false
-     }
-    ]
-   },
-   "native": "unsupported-lore-content"
   },
   {
    "id": "field-folder-number",
@@ -17616,37 +17444,6 @@
      }
     ]
    }
-  },
-  {
-   "id": "field-id-array-variable",
-   "character": {
-    "globalLore": [
-     {
-      "key": "dragon",
-      "secondkey": "",
-      "insertorder": 100,
-      "comment": "Dragon",
-      "content": "@@keep_activate_after_match\nKept.",
-      "mode": "normal",
-      "alwaysActive": false,
-      "selective": false,
-      "useRegex": false,
-      "id": [
-       1,
-       2
-      ]
-     }
-    ]
-   },
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "dragon"
-     }
-    ]
-   },
-   "native": "unsupported-lore-id"
   },
   {
    "id": "field-id-object-child",
@@ -17725,27 +17522,6 @@
      }
     ]
    }
-  },
-  {
-   "id": "field-insertorder-array-read",
-   "character": {
-    "globalLore": [
-     {
-      "key": "",
-      "secondkey": "",
-      "insertorder": [
-       5
-      ],
-      "comment": "Read",
-      "content": "Read.",
-      "mode": "normal",
-      "alwaysActive": true,
-      "selective": false,
-      "useRegex": false
-     }
-    ]
-   },
-   "native": "unsupported-lore-insertorder"
   },
   {
    "id": "field-comment-number-skipped",

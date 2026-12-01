@@ -4,7 +4,6 @@
   "fixtureSha256": "89169736f84461aee8a13a1092e13fa0702ba569d4b91dc32789d465a2ad9f18",
   "tsSourceSha256": {
     "src/ts/cbsPure.ts": "a2a213b60778d80c997124d5b68df8d516e6521b0c912c2ded8846421785569e",
-    "src/ts/process/nativeHostCapture.ts": "aa9613aeb607ecd0df2a83595eadc541eabeede216f66d82874ab5eb81103e8f",
     "src/ts/process/caseUnicode.ts": "510e4e2c3ec8603240cd3ae33569d572a276e840afbf67ccb48bec574e3b2ca7"
   },
   "node": "v24.12.0",

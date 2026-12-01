@@ -237,7 +237,6 @@ function writeSend() {
         { id: 'biases', preset: { bias: [['Line\\nbreak', 5], ['{{char}} name', -3]] }, character: { bias: [['Back\\\\slash\\r', 1.5]] } },
         // The depth check reads a stored value that is not a number as `Number(depth)`.
         { id: 'thoughts-depth-text', preset: { promptSettings: ps({ maxThoughtTagDepth: '2' }) }, messages: depthMessages },
-        { id: 'thoughts-depth-object', preset: { promptSettings: ps({ maxThoughtTagDepth: {} }) }, messages: depthMessages },
     ]
 
     const lore = (content, extra = {}) => ({ key: '', secondkey: '', insertorder: 100, comment: '', content,

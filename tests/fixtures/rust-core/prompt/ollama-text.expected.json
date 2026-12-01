@@ -3,7 +3,7 @@
   "generator": "benchmarks/rust-core-oracles/prompt.oracle.test.ts",
   "fixtureSha256": "c390f872dd6f774627a0571fe5fd62d1a2746c51f0bbc725e2cc3114590f09cc",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "2232498c44f6306639ec0411c4e40031a0933f9cc425deccd5ab7b6eef6d3200",
+    "src/ts/process/index.svelte.ts": "4266e824998bd77b64ab8e7265e273e147c0553ed9e8bf7314bc770258eadf1d",
     "src/ts/process/promptHistory.ts": "c750415b271386a17aeddf25542e92d45561b184c4bc55f38ba54d48071f8548",
     "src/ts/process/currentChatParserPass.ts": "8e463cdc7a708aeb8c342c869ec865c4b21b4940cc02a25c8b8661ca6cf5fca5",
     "src/ts/process/exampleMessages.ts": "90692b44906dff6b24f0b1cd23cc7f50fcc405754ed394802113f9f35e5cad9b",
@@ -20,10 +20,9 @@
     "src/ts/storage/database.svelte.ts": "35b23859685495d633cf41a8e27f4c2fbd8ea799bbc0027c33a188abebcf9223",
     "src/ts/characters.ts": "a805cf9045ac5a62f9d07c48695f2ea09e1ef5f0798db0e406bf2926007bed46",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
-    "src/ts/process/nativeHostCapture.ts": "aa9613aeb607ecd0df2a83595eadc541eabeede216f66d82874ab5eb81103e8f",
+    "src/ts/process/nativeHostCapture.ts": "3c5813abe5181890110971ad836a0b27a1b021ae9385e285150ac32339ba86f0",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/lorebook.svelte.ts": "d19feb8e978fba89a9fef3882c314369b67824de1511fa1ea476c8321e2881e9",
-    "src/ts/process/caseUnicode.ts": "510e4e2c3ec8603240cd3ae33569d572a276e840afbf67ccb48bec574e3b2ca7",
     "src/ts/storage/deviceSettings.ts": "5452abc0e514d6912ee3e3987569f89ddfba610105c9a7af9fbc362d42f3ec56",
     "src/ts/storage/recoveryMode.svelte.ts": "44119e48854ad12f3987c0810e163d299a6f3f76a3b00efed95cc1d752838e76"
   },
@@ -9819,8 +9818,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -9838,7 +9835,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -10115,8 +10111,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -10134,7 +10128,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -10411,8 +10404,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -10422,7 +10413,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -11019,8 +11009,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -11030,7 +11018,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -11309,8 +11296,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -11320,7 +11305,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -11638,8 +11622,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -11649,7 +11631,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -11954,8 +11935,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -11965,7 +11944,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -12253,8 +12231,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -12264,7 +12240,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -12561,8 +12536,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -12572,7 +12545,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": true
         }
       }
@@ -12898,8 +12870,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -12909,7 +12879,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -13206,8 +13175,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -13217,7 +13184,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": true
         }
       }
@@ -13491,8 +13457,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -13502,7 +13466,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -13785,8 +13748,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -13796,7 +13757,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -14079,8 +14039,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -14090,7 +14048,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -14378,8 +14335,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -14389,7 +14344,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -14677,8 +14631,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -14688,7 +14640,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -15025,8 +14976,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -15036,7 +14985,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -15445,8 +15393,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -15456,7 +15402,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -15767,8 +15712,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -15778,7 +15721,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -16089,8 +16031,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -16100,7 +16040,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -16415,8 +16354,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -16426,7 +16363,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -16714,8 +16650,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -16725,7 +16659,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -17049,8 +16982,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -17060,7 +16991,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -17326,8 +17256,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -17337,7 +17265,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -17869,8 +17796,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -17880,7 +17805,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -18419,8 +18343,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -18430,7 +18352,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": true
         }
       }
@@ -18745,8 +18666,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -18756,7 +18675,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }
@@ -22562,8 +22480,6 @@
           ]
         ],
         "host": {
-          "tailoredCase": false,
-          "caseUnicode": "unicode16",
           "timeZone": {
             "transitions": [
               [
@@ -22573,7 +22489,6 @@
             ],
             "end": 1769904245678
           },
-          "regexUnicode": "before17",
           "regexExcluded": false
         }
       }

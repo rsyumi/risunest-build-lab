@@ -1,11 +1,10 @@
 //! The JS built-ins the trigger effects call, over `Text` units and parsed JSON values.
 
-use risunest_cbs_experimental::cbs::processor::CaseTables;
 use risunest_cbs_experimental::cbs::ws;
 use risunest_ir::budget::{Budget, Error, OwnedVec};
 use risunest_ir::num::number_to_text;
 use risunest_ir::stage::StageError;
-use risunest_ir::text::{unicode16_case_differs, Text, TextBuilder};
+use risunest_ir::text::{Text, TextBuilder};
 use risunest_ir::value::Value;
 use std::borrow::Cow;
 
@@ -141,16 +140,10 @@ pub(crate) fn split(source: &[u16], delimiter: &[u16], budget: &Budget) -> Resul
     Ok(parts)
 }
 
-/// `toLowerCase()` / `toUpperCase()`: the default case mapping of each well-formed run, isolated surrogates kept.
-/// Rust's tables map it, so text the engine's `tables` could map otherwise declines as `trigger-case-table`.
-pub(crate) fn case(source: &[u16], upper: bool, tables: CaseTables, budget: &Budget) -> Result<Text, StageError> {
+/// `toLowerCase()` / `toUpperCase()`: the default case mapping of each well-formed run with Rust's root tables, isolated
+/// surrogates kept. The engine's own tables and a default locale's tailoring are not reproduced.
+pub(crate) fn case(source: &[u16], upper: bool, budget: &Budget) -> Result<Text, StageError> {
     budget.work(source.len())?;
-    let differs = match tables {
-        CaseTables::Foreign => source.iter().any(|unit| *unit >= 0x80),
-        CaseTables::Unicode16 => unicode16_case_differs(source),
-        CaseTables::Native => false,
-    };
-    if differs { return Err(unsupported("trigger-case-table")); }
     let mut output = TextBuilder::new(budget)?;
     let mut run = String::new();
     let flush = |run: &mut String, output: &mut TextBuilder| -> Result<(), Error> {

@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
-  "fixtureSha256": "cf4b51e1778dc57f2270c40cc2281bb814d32679fe6796815e7159d58a8fe246",
+  "fixtureSha256": "e70f891da82816688ab86ce31c7b929a6a240308ce9e8e9668b59221d2647440",
   "tsSourceSha256": {
-    "src/ts/process/triggers.ts": "caa16d43c21e9024a09140fb51a178ae01fb8355b80d86619dc5a8528377e4f8",
-    "src/ts/process/scriptConversationAccess.ts": "8c56b6dc848cd3c93aba7ca7fc84215c844527e4c4ee660991609e9c320ed0cd",
+    "src/ts/process/triggers.ts": "3ce41931171a4d95bf423135ec659c397ddb91a47c2757942260a7f9bb6cfb32",
+    "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
     "src/ts/process/regexOperations.ts": "16d53048a01af2ac16e85751781a12ef7e015fe781b327e44224f88dc76b3bbc",
-    "src/ts/process/modules.ts": "1159d4b7659e3ae4e83fd2c8997fb7021ea33d448b78793712027bed2db2671e",
-    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
-    "src/ts/tokenizer.ts": "1e201cc69fce5bb9991adc03cce15fed8ddac126e9bb10c32f2bb513c5f41c07",
-    "src/ts/storage/database.svelte.ts": "ae66cc5548da267390e4b2fcd78b510cc601e0ecfffd3c03f54176600ef44929",
+    "src/ts/process/modules.ts": "051cf9c1240709d03d5d47779be0fc11f745bca335a361cb38cd41a8682171b3",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
+    "src/ts/storage/database.svelte.ts": "35b23859685495d633cf41a8e27f4c2fbd8ea799bbc0027c33a188abebcf9223",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0"
   },
   "node": "v24.12.0",
@@ -7149,6 +7149,84 @@
       }
     },
     {
+      "id": "ifadv-approx-text-beyond-ascii",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "pass",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$pass",
+            "1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
       "id": "ifadv-equiv-true",
       "result": {
         "returned": "result",
@@ -11457,84 +11535,6 @@
       }
     },
     {
-      "id": "first-message-length-key",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "out",
-            2
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$out",
-            2
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
       "id": "quick-search-strict",
       "result": {
         "returned": "result",
@@ -11783,6 +11783,69 @@
           [
             "$o2",
             "0"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "quick-search-loose-beyond-ascii",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "out",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "Café É",
+            "m0"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$out",
+            "1"
           ]
         ],
         "triggerId": null,
@@ -16700,202 +16763,6 @@
       }
     },
     {
-      "id": "raw-note-reads",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "zero",
-            0
-          ],
-          [
-            "obj",
-            {
-              "k": "v"
-            }
-          ],
-          [
-            "readZero",
-            ""
-          ],
-          [
-            "readObj",
-            "{{authornote}}"
-          ],
-          [
-            "readOne",
-            "{{authornote}}"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": 1,
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$mix",
-            "[1,0,true,[3,4],{\"k\":\"v\"},2,null,\"s\"]"
-          ],
-          [
-            "$zero",
-            0
-          ],
-          [
-            "$obj",
-            {
-              "k": "v"
-            }
-          ],
-          [
-            "$readZero",
-            ""
-          ],
-          [
-            "$readObj",
-            "{{authornote}}"
-          ],
-          [
-            "$readOne",
-            "{{authornote}}"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
-      "id": "raw-note-stored",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "read",
-            "{{authornote}}"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": 5,
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$read",
-            "{{authornote}}"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
       "id": "v1-setvar",
       "result": {
         "returned": "result",
@@ -18775,548 +18642,6 @@
       }
     },
     {
-      "id": "message-data-cbs-reads",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "last",
-            "{{lastmessage}}"
-          ],
-          [
-            "log0",
-            "{{previouschatlog::0}}"
-          ],
-          [
-            "log1",
-            "Out of range"
-          ],
-          [
-            "log6",
-            "[]"
-          ],
-          [
-            "char",
-            "{{previouscharchat}}"
-          ],
-          [
-            "roles",
-            "[\"user: 0\",\"char: null\",\"user: 1,,2.5,true\",\"char: -1.5e-7\",\"user: 1e+21\",\"char: true\",\"user: \",\"char: false\"]"
-          ],
-          [
-            "plain",
-            "[\"0\",\"null\",\"1,,2.5,true\",\"-1.5e-7\",\"1e+21\",\"true\",\"\",\"false\"]"
-          ],
-          [
-            "history",
-            "{{history}}"
-          ],
-          [
-            "users",
-            "{{userhistory}}"
-          ],
-          [
-            "chars",
-            "{{charhistory}}"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            0,
-            "m0"
-          ],
-          [
-            "char",
-            null,
-            "m1"
-          ],
-          [
-            "user",
-            [
-              1,
-              null,
-              [
-                2.5,
-                true
-              ]
-            ],
-            "m2"
-          ],
-          [
-            "char",
-            -1.5e-7,
-            "m3"
-          ],
-          [
-            "user",
-            1e+21,
-            "m4"
-          ],
-          [
-            "char",
-            true,
-            "m5"
-          ],
-          [
-            "user",
-            "",
-            "m6"
-          ],
-          [
-            "char",
-            false,
-            "m7"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$last",
-            "{{lastmessage}}"
-          ],
-          [
-            "$log0",
-            "{{previouschatlog::0}}"
-          ],
-          [
-            "$log1",
-            "Out of range"
-          ],
-          [
-            "$log6",
-            "[]"
-          ],
-          [
-            "$char",
-            "{{previouscharchat}}"
-          ],
-          [
-            "$roles",
-            "[\"user: 0\",\"char: null\",\"user: 1,,2.5,true\",\"char: -1.5e-7\",\"user: 1e+21\",\"char: true\",\"user: \",\"char: false\"]"
-          ],
-          [
-            "$plain",
-            "[\"0\",\"null\",\"1,,2.5,true\",\"-1.5e-7\",\"1e+21\",\"true\",\"\",\"false\"]"
-          ],
-          [
-            "$history",
-            "{{history}}"
-          ],
-          [
-            "$users",
-            "{{userhistory}}"
-          ],
-          [
-            "$chars",
-            "{{charhistory}}"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
-      "id": "message-data-lastmessage-throws",
-      "result": {
-        "returned": "undefined",
-        "writes": [
-          [
-            "a",
-            "1"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "u",
-            "m0"
-          ],
-          [
-            "char",
-            5,
-            "m1"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$a",
-            "1"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": [],
-        "error": {
-          "name": "TypeError",
-          "message": "Cannot read properties of undefined (reading '__force_return__')"
-        }
-      }
-    },
-    {
-      "id": "message-data-previouschatlog-throws",
-      "result": {
-        "returned": "undefined",
-        "writes": [
-          [
-            "a",
-            "1"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "u",
-            "m0"
-          ],
-          [
-            "char",
-            [],
-            "m1"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$a",
-            "1"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": [],
-        "error": {
-          "name": "TypeError",
-          "message": "Cannot read properties of undefined (reading '__force_return__')"
-        }
-      }
-    },
-    {
-      "id": "message-data-previouscharchat-throws",
-      "result": {
-        "returned": "undefined",
-        "writes": [
-          [
-            "a",
-            "1"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "u",
-            "m0"
-          ],
-          [
-            "char",
-            {
-              "k": "v"
-            },
-            "m1"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$a",
-            "1"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": [],
-        "error": {
-          "name": "TypeError",
-          "message": "Cannot read properties of undefined (reading '__force_return__')"
-        }
-      }
-    },
-    {
-      "id": "message-data-var-object",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "shown",
-            "[t]"
-          ],
-          [
-            "after",
-            "1"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "u",
-            "m0"
-          ],
-          [
-            "char",
-            {
-              "text": "t",
-              "var": {
-                "x": "1"
-              }
-            },
-            "m1"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$shown",
-            "[t]"
-          ],
-          [
-            "$after",
-            "1"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
-      "id": "message-data-history-object",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "roles",
-            "[\"user: u\",\"char: [object Object]\",\"user: 1,[object Object]\"]"
-          ],
-          [
-            "after",
-            "1"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "u",
-            "m0"
-          ],
-          [
-            "char",
-            {
-              "k": "v"
-            },
-            "m1"
-          ],
-          [
-            "user",
-            [
-              1,
-              [
-                {
-                  "k": "v"
-                }
-              ]
-            ],
-            "m2"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$roles",
-            "[\"user: u\",\"char: [object Object]\",\"user: 1,[object Object]\"]"
-          ],
-          [
-            "$after",
-            "1"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
       "id": "message-data-trigger-reads",
       "result": {
         "returned": "result",
@@ -19358,14 +18683,6 @@
           [
             "char",
             false
-          ],
-          [
-            "strictArray",
-            "1"
-          ],
-          [
-            "looseNull",
-            "1"
           ]
         ],
         "messages": [
@@ -19448,14 +18765,6 @@
           [
             "$char",
             false
-          ],
-          [
-            "$strictArray",
-            "1"
-          ],
-          [
-            "$looseNull",
-            "1"
           ]
         ],
         "triggerId": null,
@@ -19483,10 +18792,6 @@
             0
           ],
           [
-            "cbsLast",
-            "[{{lastmessage}}]"
-          ],
-          [
             "lastNull",
             "null"
           ],
@@ -19500,14 +18805,6 @@
               1,
               null
             ]
-          ],
-          [
-            "roles",
-            "[\"user: hello world\",\"char: Hi! How are you?\",\"user: I am Fine, thanks\",\"char: Great to hear\",\"user: 0\",\"char: 1,\"]"
-          ],
-          [
-            "history",
-            "{{history}}"
           ],
           [
             "found",
@@ -19526,10 +18823,6 @@
             {
               "k": "v"
             }
-          ],
-          [
-            "foundObject",
-            "1"
           ],
           [
             "strictNumber",
@@ -19622,10 +18915,6 @@
             0
           ],
           [
-            "$cbsLast",
-            "[{{lastmessage}}]"
-          ],
-          [
             "$lastNull",
             "null"
           ],
@@ -19639,14 +18928,6 @@
               1,
               null
             ]
-          ],
-          [
-            "$roles",
-            "[\"user: hello world\",\"char: Hi! How are you?\",\"user: I am Fine, thanks\",\"char: Great to hear\",\"user: 0\",\"char: 1,\"]"
-          ],
-          [
-            "$history",
-            "{{history}}"
           ],
           [
             "$found",
@@ -19665,10 +18946,6 @@
             {
               "k": "v"
             }
-          ],
-          [
-            "$foundObject",
-            "1"
           ],
           [
             "$strictNumber",
@@ -28031,7 +27308,7 @@
       }
     },
     {
-      "id": "admit-declines-a-message-without-a-text-role",
+      "id": "stored-message-with-a-numeric-role",
       "result": {
         "returned": "result",
         "systemPrompt": {
@@ -28046,6 +27323,10 @@
           [
             "a",
             "1"
+          ],
+          [
+            "out",
+            "a"
           ]
         ],
         "messages": [
@@ -28089,158 +27370,10 @@
           [
             "$a",
             "1"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
-      "id": "admit-declines-scriptstate-not-an-object",
-      "result": {
-        "returned": "undefined",
-        "writes": [
-          [
-            "a",
-            "1"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "0",
-            "s"
-          ],
-          [
-            "1",
-            "t"
-          ],
-          [
-            "2",
-            "a"
-          ],
-          [
-            "3",
-            "t"
-          ],
-          [
-            "4",
-            "e"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": [],
-        "error": {
-          "name": "TypeError",
-          "message": "Cannot create property '$a' on string 'state'"
-        }
-      }
-    },
-    {
-      "id": "admit-declines-greetings-not-an-array",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "a",
-            "1"
-          ],
-          [
-            "out",
-            "A"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$a",
-            "1"
           ],
           [
             "$out",
-            "A"
+            "a"
           ]
         ],
         "triggerId": null,
@@ -28251,7 +27384,7 @@
       }
     },
     {
-      "id": "admit-declines-an-object-greeting-index",
+      "id": "stored-object-greeting-index",
       "result": {
         "returned": "result",
         "systemPrompt": {
@@ -28705,90 +27838,6 @@
           [
             "$a",
             "1"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
-      "id": "stored-object-variable-reads-as-text",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "shown",
-            "[[object Object]]"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$x",
-            {
-              "a": 1
-            }
-          ],
-          [
-            "$shown",
-            "[[object Object]]"
           ]
         ],
         "triggerId": null,

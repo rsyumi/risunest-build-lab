@@ -139,8 +139,8 @@ export function compactRoots<T extends { database: { root?: RecordValue; rootCha
 }
 
 /** The loopback fixture with both origins allowed for this page's fetch, which sends CORS preflights. */
-export async function startFixture() {
-    const fixture = await startOpenAiFixture({ corsOrigin: globalThis.location.origin })
+export async function startFixture(start = startOpenAiFixture) {
+    const fixture = await start({ corsOrigin: globalThis.location.origin })
     const revokes = fixture.origins.map(origin => allowTestLoopbackOrigin(origin))
     return { fixture, async dispose() {
         try { await fixture.close() } finally { for (const revoke of revokes) revoke() }
@@ -153,19 +153,22 @@ export type FetchCall = { url: string; method: string | null; headers: [string, 
  * Records what TS hands the fetch boundary, then forwards it unchanged to the guarded fetch. It assigns the global
  * directly and restores it itself, because unstubbing every global would also remove the ones the setup file stubs.
  */
-export function observeFetch() {
+export function observeFetch(route?: (url: string) => string | null) {
     const calls: FetchCall[] = []
     const forward = globalThis.fetch
     globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        const destination = route ? route(url) : url
+        if (destination === null) return forward(input, init)
         const headers = init?.headers
         calls.push({
-            url: typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+            url,
             method: init?.method ?? null,
             headers: headers === undefined ? [] : headers instanceof Headers ? [...headers.entries()]
                 : Array.isArray(headers) ? headers.map(([name, value]) => [name, value]) : Object.entries(headers),
             body: typeof init?.body === 'string' ? init.body : init?.body == null ? null : '[non-string body]',
         })
-        return forward(input, init)
+        return forward(destination === url ? input : destination, init)
     }
     return { calls, restore() { globalThis.fetch = forward } }
 }

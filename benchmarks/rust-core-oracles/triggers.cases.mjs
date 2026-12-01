@@ -213,6 +213,7 @@ advCase('ifadv-not-contains-invalid', '[', '∌', 'a')
 advCase('ifadv-approx-number', '1.00001', '≒', '1')
 advCase('ifadv-approx-number-far', '1.001', '≒', '1')
 advCase('ifadv-approx-text', 'Hello World', '≒', 'helloworld')
+advCase('ifadv-approx-text-beyond-ascii', 'Àb', '≒', 'à B')
 advCase('ifadv-equiv-true', '1', '≡', 'true')
 advCase('ifadv-equiv-false', 'no', '≡', 'false')
 advCase('ifadv-equiv-text', 'x', '≡', 'x')
@@ -317,13 +318,13 @@ add('first-message-undefined-overwrites', {
     triggers: [S([out('v2GetFirstMessage'), set('read', 'out', '=', 'var'), out('v2GetFirstMessage')])],
 })
 add('first-message-missing-index', { chat: { fmIndex: null, scriptstate: { $out: 'x' } }, triggers: [S([out('v2GetFirstMessage')])] })
-// `alternateGreetings[fmIndex]` with the index as a property key: a string index, and `length`, which stores a number.
+// `alternateGreetings[fmIndex]` with a numeric text index.
 add('first-message-text-index', { chat: { fmIndex: '1' }, triggers: [S([out('v2GetFirstMessage')])] })
-add('first-message-length-key', { chat: { fmIndex: 'length' }, triggers: [S([out('v2GetFirstMessage')])] })
 const search = (value, condition, depth, valueType = 'value', depthType = 'value') => out('v2QuickSearchChat', { value, valueType, condition, depth, depthType })
 add('quick-search-strict', { triggers: [S([search('Great', 'strict', '1', 'value', 'value'), search('hear', 'strict', '1', 'value', 'value')].map((effect, index) => ({ ...effect, outputVar: `s${index}` })))] })
 add('quick-search-loose', { triggers: [S([search('FINE', 'loose', '2'), { ...search('fine', 'loose', '1'), outputVar: 'o2' }])] })
 add('quick-search-regex', { triggers: [S([search('How\\s+are', 'regex', '3'), { ...search('^zzz', 'regex', '4'), outputVar: 'o2' }])] })
+add('quick-search-loose-beyond-ascii', { chat: { message: [msg('user', 'Café É', 'm0')] }, triggers: [S([search('CAFÉ é', 'loose', '1')])] })
 add('quick-search-depth-nan', { triggers: [S([search('hello', 'loose', 'deep')])] })
 add('quick-search-unknown-condition', { triggers: [S([search('hello', 'fuzzy', '4')])] })
 add('note-get-set', { triggers: [S([out('v2GetAuthorNote', { outputVar: 'before' }), e('v2SetAuthorNote', { value: 'new note', valueType: 'value' }), out('v2GetAuthorNote', { outputVar: 'after' })])] })
@@ -534,15 +535,7 @@ add('raw-modify-chat-stores-value', {
     chat: { scriptstate: raw },
     triggers: [S([local('one', 'x'), pick(0, 'one'), modify('0', 'one', 'value', 'var')])],
 })
-// `authornote` reparses the note inside its callback: a falsy note falls through to the template default, and a
-// truthy non-string throws there, so the matcher keeps the tag.
 const note = (name) => e('v2SetAuthorNote', { value: name, valueType: 'var' })
-add('raw-note-reads', {
-    chat: { scriptstate: raw },
-    triggers: [S([local('one', 'x'), pick(0, 'one'), pick(1, 'zero'), pick(4, 'obj'),
-        note('zero'), set('readZero', '{{authornote}}'), note('obj'), set('readObj', '{{authornote}}'), note('one'), set('readOne', '{{authornote}}')])],
-})
-add('raw-note-stored', { chat: { note: 5 }, triggers: [S([set('read', '{{authornote}}')])] })
 
 // v1 effects: every value is parsed, none has a value type, and `extractRegex` and the host effects need low-level access.
 const v1 = (type, fields) => ({ type, ...fields })
@@ -631,59 +624,31 @@ add('raw-modify-chat-after-effects-stores-value', {
     chat: { scriptstate: nums },
     triggers: [S([set('a', '1'), get('1', 'n', 'nums'), modify('0', 'n', 'value', 'var'), set('after', '1')])],
 })
-// Message data need not be a string. CBS writes `'' + data` in `history` with arguments, keeps the tag of a reader
-// that reparses it, and returns it as the callback result elsewhere: a falsy value keeps the tag, and a truthy one
-// throws unless its `var` holds a value.
+// Message data need not be a string.
 const stored = (...data) => data.map((value, index) => msg(index % 2 ? 'char' : 'user', value, `m${index}`))
-add('message-data-cbs-reads', {
-    chat: { message: stored(0, null, [1, null, [2.5, true]], -1.5e-7, 1e21, true, '', false) },
-    triggers: [S([set('last', '{{lastmessage}}'), set('log0', '{{previouschatlog::0}}'), set('log1', '{{previouschatlog::1}}'),
-        set('log6', '[{{previouschatlog::6}}]'), set('char', '{{previouscharchat}}'), set('roles', '{{history::role}}'),
-        set('plain', '{{history::x}}'), set('history', '{{history}}'), set('users', '{{userhistory}}'), set('chars', '{{charhistory}}')])],
-})
-const readThrows = (id, data, reader) => add(id, {
-    chat: { message: stored('u', ...data) }, triggers: [S([set('a', '1'), set('shown', reader), set('after', '1')])],
-})
-readThrows('message-data-lastmessage-throws', [5], '{{lastmessage}}')
-readThrows('message-data-previouschatlog-throws', [[]], '{{previouschatlog::1}}')
-readThrows('message-data-previouscharchat-throws', [{ k: 'v' }], '{{previouscharchat}}')
-add('message-data-var-object', {
-    chat: { message: stored('u', { text: 't', var: { x: '1' } }) },
-    triggers: [S([set('shown', '[{{lastmessage}}]'), set('after', '1')])],
-    native: 'unsupported-matcher-result-var',
-    admitted: true,
-})
-add('message-data-history-object', {
-    chat: { message: stored('u', { k: 'v' }, [1, [{ k: 'v' }]]) },
-    triggers: [S([set('roles', '{{history::role}}'), set('after', '1')])],
-    native: 'unsupported-message-data-object',
-    admitted: true,
-})
-// The trigger readers return stored data as it is, `?? 'null'` reads only null and undefined, and the chat searches
-// join the data as `join(' ')` does.
+// The trigger readers return stored data as it is, and `?? 'null'` reads only null and undefined.
 add('message-data-trigger-reads', {
     chat: { message: stored(0, null, [1, null], false) },
     triggers: [S([out('v2GetMessageAtIndex', { index: '0', indexType: 'value', outputVar: 'at0' }),
         out('v2GetMessageAtIndex', { index: '1', indexType: 'value', outputVar: 'at1' }),
         out('v2GetMessageAtIndex', { index: '2', indexType: 'value', outputVar: 'at2' }),
         out('v2GetLastMessage', { outputVar: 'last' }), e('v2GetLastUserMessage', { outputVar: 'user' }),
-        e('v2GetLastCharMessage', { outputVar: 'char' }),
-        { ...search('1,', 'strict', '4'), outputVar: 'strictArray' }, { ...search('0  1,', 'loose', '4'), outputVar: 'looseNull' }])],
+        e('v2GetLastCharMessage', { outputVar: 'char' })])],
 })
-// `v2Impersonate` and `v2ModifyChat` store a variable as it is, and the CBS and trigger readers see it.
+// `v2Impersonate` and `v2ModifyChat` store a variable as it is, and the trigger readers see it.
 const kept = { $kept: '[0,5,null,{"k":"v"},[1,null],false]' }
 add('message-data-written-values', {
     chat: { scriptstate: kept },
     triggers: [S([local('v', 'x'),
-        get('0', 'v', 'kept'), impersonate('user', 'v', 'var'), out('v2GetLastMessage', { outputVar: 'last' }), set('cbsLast', '[{{lastmessage}}]'),
+        get('0', 'v', 'kept'), impersonate('user', 'v', 'var'), out('v2GetLastMessage', { outputVar: 'last' }),
         get('2', 'v', 'kept'), impersonate('char', 'v', 'var'), out('v2GetLastMessage', { outputVar: 'lastNull' }),
         set('logNull', '{{previouschatlog::5}}'),
         get('4', 'v', 'kept'), modify('5', 'v', 'value', 'var'), out('v2GetMessageAtIndex', { index: '5', indexType: 'value', outputVar: 'at' }),
-        set('roles', '{{history::role}}'), set('history', '{{history}}'), { ...search('great', 'loose', '3'), outputVar: 'found' },
+        { ...search('great', 'loose', '3'), outputVar: 'found' },
         get('5', 'v', 'kept'), modify('0', 'v', 'value', 'var'), e('v2GetLastUserMessage', { outputVar: 'user' }),
         get('1', 'v', 'kept'), impersonate('user', 'v', 'var'), e('v2GetLastUserMessage', { outputVar: 'user5' }),
         get('3', 'v', 'kept'), impersonate('char', 'v', 'var'), e('v2GetLastCharMessage', { outputVar: 'char' }),
-        { ...search('object', 'loose', '1'), outputVar: 'foundObject' }, { ...search('5', 'strict', '2'), outputVar: 'strictNumber' },
+        { ...search('5', 'strict', '2'), outputVar: 'strictNumber' },
         set('after', '1')])],
 })
 // `getVar` skips a local that holds undefined, as it does null, so the message stores the variable read after it.
@@ -932,21 +897,11 @@ add('admit-output-then-declines-while-running', {
     mode: 'output', triggers: [T('o', 'output', [set('a', '1'), calc('$$missing', 'out')])], native: 'unsupported-calc-variable', admitted: true,
 })
 
-// Conversation records admission declines whenever a trigger runs. A `message` that is not an array has no case: an
-// active session refuses that conversation before any trigger runs.
-add('admit-declines-a-message-without-a-text-role', {
-    chat: { message: [msg('user', 'a', 'm0'), msg(5, 'numeric role', 'm1')] }, triggers: [S([set('a', '1')])],
-    native: 'unsupported-trigger-conversation-shape',
+// Stored records of another type read by the stored-value rule, where TS gives the same result.
+add('stored-message-with-a-numeric-role', {
+    chat: { message: [msg('user', 'a', 'm0'), msg(5, 'numeric role', 'm1')] }, triggers: [S([set('a', '1'), out('v2GetLastUserMessage')])],
 })
-add('admit-declines-scriptstate-not-an-object', { chat: { scriptstate: 'state' }, triggers: [S([set('a', '1')])], native: 'unsupported-trigger-conversation-shape' })
-// The greeting records `v2GetFirstMessage` cannot read decline in admission when a reachable trigger has one.
-add('admit-declines-greetings-not-an-array', {
-    character: { alternateGreetings: 'Alt' }, chat: { fmIndex: 0 }, triggers: [S([set('a', '1'), out('v2GetFirstMessage')])],
-    native: 'unsupported-trigger-character-shape',
-})
-add('admit-declines-an-object-greeting-index', {
-    chat: { fmIndex: {} }, triggers: [S([set('a', '1'), out('v2GetFirstMessage')])], native: 'unsupported-trigger-conversation-shape',
-})
+add('stored-object-greeting-index', { chat: { fmIndex: {} }, triggers: [S([set('a', '1'), out('v2GetFirstMessage')])] })
 add('first-message-default-index-skips-the-greetings', { character: { alternateGreetings: 'Alt' }, triggers: [S([out('v2GetFirstMessage')])] })
 add('greetings-unread-without-first-message', { character: { alternateGreetings: 'Alt' }, chat: { fmIndex: {} }, triggers: [S([set('a', '1')])] })
 // Declines the run meets after admission passed, with the writes before them dropped.
@@ -959,8 +914,6 @@ add('running-declines-a-dict-write-on-an-array', {
     triggers: [S([set('a', '1'), dict('v2SetDictVar', { var: 'arr', key: 'k', keyType: 'value', value: 'v', valueType: 'value' })])],
     native: 'unsupported-trigger-json-shape', admitted: true,
 })
-// A stored object reads as its string, so CBS sees text.
-add('stored-object-variable-reads-as-text', { chat: { scriptstate: { $x: { a: 1 } } }, triggers: [S([set('shown', '[{{getvar::x}}]')])] })
 
 // Variable writes an earlier stage committed before the run (`earlier`, through the session as the current-chat pass
 // commits its writes): the run reads them as stored values, which the native runner takes through `TriggerRunner::apply`.
@@ -1074,11 +1027,11 @@ writeFileSync(casesPath, `${JSON.stringify(file, null, 1)}\n`)
 console.log(`${cases.length} cases`)
 
 // The route contract (route-declines.cases.json): triggers TS runs that an owner declines when it answers no model
-// request, does not act on `stopSending` or `sendAIprompt`, or reproduces only the case tables it has. The native Send
-// route now acts on `stopSending`, so those cases pin the decline the crate offers such an owner.
-// No TS runs for these. `route` turns the owner's switches off (`llm`, `stopSending`, `sendAiPrompt`) or names the
-// engine's probed case tables (`caseTables`: 'foreign' or 'unicode16'); with them on, every case runs to the end. A case
-// without `native` stays admitted with its switch off. `admitted` marks a decline the run meets while running.
+// request or does not act on `stopSending` or `sendAIprompt`. The native Send route now acts on `stopSending`, so those
+// cases pin the decline the crate offers such an owner.
+// No TS runs for these. `route` turns the owner's switches off (`llm`, `stopSending`, `sendAiPrompt`); with them on,
+// every case runs to the end. A case without `native` stays admitted with its switch off. `admitted` marks a decline the
+// run meets while running.
 const routeCases = []
 function route(id, spec) {
     const entry = { id, mode: spec.mode ?? 'start', route: spec.route }
@@ -1127,25 +1080,6 @@ route('route-send-ai-v1', {
 route('route-send-ai-without-low-level-is-a-no-op', {
     mode: 'output', triggers: [T('o', 'output', [e('v2SendAIprompt'), v1('sendAIprompt', {}), set('a', '1')])], route: noSend,
 })
-// Case mapping: text the probed tables could map other than Rust's declines where the run maps it.
-const foreign = { caseTables: 'foreign' }
-const unicode16 = { caseTables: 'unicode16' }
-route('route-case-foreign-upper', {
-    triggers: [S([set('a', '1'), src('v2ToUpperCase', 'àb')])], route: foreign, native: 'unsupported-trigger-case-table', admitted: true,
-})
-route('route-case-foreign-ascii', { triggers: [S([src('v2ToUpperCase', 'ab'), src('v2ToLowerCase', 'AB', { outputVar: 'o2' })])], route: foreign })
-route('route-case-foreign-approximate', {
-    triggers: [S([set('a', '1'), adv('value', 'Àb', '≒', 'value', 'à B'), set('pass', '1', '=', 'value', 1), end(1)])], route: foreign,
-    native: 'unsupported-trigger-case-table', admitted: true,
-})
-route('route-case-foreign-loose-search', {
-    triggers: [S([set('a', '1'), search('É', 'loose', '2')])], route: foreign, native: 'unsupported-trigger-case-table', admitted: true,
-})
-// U+A7CE maps in Unicode 17 and not in the Unicode 16 tables.
-route('route-case-unicode16-differs', {
-    triggers: [S([set('a', '1'), src('v2ToLowerCase', 'x꟎')])], route: unicode16, native: 'unsupported-trigger-case-table', admitted: true,
-})
-route('route-case-unicode16-alike', { triggers: [S([src('v2ToLowerCase', 'ÀBÇ ΟΔΟΣ'), src('v2ToUpperCase', 'straße', { outputVar: 'o2' })])], route: unicode16 })
 
 const routeFile = { schema: 1, base, cases: routeCases }
 const routePath = fileURLToPath(new URL('../../tests/fixtures/rust-core/triggers/route-declines.cases.json', import.meta.url))

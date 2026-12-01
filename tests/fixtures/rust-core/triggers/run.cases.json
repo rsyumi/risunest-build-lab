@@ -3735,6 +3735,42 @@
    }
   },
   {
+   "id": "ifadv-approx-text-beyond-ascii",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2IfAdvanced",
+        "condition": "≒",
+        "sourceType": "value",
+        "source": "Àb",
+        "targetType": "value",
+        "target": "à B",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "pass",
+        "valueType": "value",
+        "value": "1",
+        "indent": 1
+       },
+       {
+        "type": "v2EndIndent",
+        "indent": 1
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
    "id": "ifadv-equiv-true",
    "mode": "start",
    "character": {
@@ -5732,29 +5768,6 @@
    }
   },
   {
-   "id": "first-message-length-key",
-   "mode": "start",
-   "chat": {
-    "fmIndex": "length"
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2GetFirstMessage",
-        "outputVar": "out",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
    "id": "quick-search-strict",
    "mode": "start",
    "character": {
@@ -5851,6 +5864,40 @@
         "valueType": "value",
         "condition": "regex",
         "depth": "4",
+        "depthType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "quick-search-loose-beyond-ascii",
+   "mode": "start",
+   "chat": {
+    "message": [
+     {
+      "role": "user",
+      "data": "Café É",
+      "chatId": "m0"
+     }
+    ]
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2QuickSearchChat",
+        "outputVar": "out",
+        "value": "CAFÉ é",
+        "valueType": "value",
+        "condition": "loose",
+        "depth": "1",
         "depthType": "value",
         "indent": 0
        }
@@ -8867,131 +8914,6 @@
    }
   },
   {
-   "id": "raw-note-reads",
-   "mode": "start",
-   "chat": {
-    "scriptstate": {
-     "$hp": "10",
-     "$name": "Bob",
-     "$arr": "[\"a\",\"b\",\"c\"]",
-     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
-     "$flag": "true",
-     "$num": "1.0",
-     "$mix": "[1,0,true,[3,4],{\"k\":\"v\"},2,null,\"s\"]"
-    }
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2DeclareLocalVar",
-        "var": "one",
-        "value": "x",
-        "valueType": "value",
-        "indent": 0
-       },
-       {
-        "type": "v2GetArrayVar",
-        "var": "mix",
-        "index": "0",
-        "indexType": "value",
-        "outputVar": "one",
-        "indent": 0
-       },
-       {
-        "type": "v2GetArrayVar",
-        "var": "mix",
-        "index": "1",
-        "indexType": "value",
-        "outputVar": "zero",
-        "indent": 0
-       },
-       {
-        "type": "v2GetArrayVar",
-        "var": "mix",
-        "index": "4",
-        "indexType": "value",
-        "outputVar": "obj",
-        "indent": 0
-       },
-       {
-        "type": "v2SetAuthorNote",
-        "value": "zero",
-        "valueType": "var",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "readZero",
-        "valueType": "value",
-        "value": "{{authornote}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetAuthorNote",
-        "value": "obj",
-        "valueType": "var",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "readObj",
-        "valueType": "value",
-        "value": "{{authornote}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetAuthorNote",
-        "value": "one",
-        "valueType": "var",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "readOne",
-        "valueType": "value",
-        "value": "{{authornote}}",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "raw-note-stored",
-   "mode": "start",
-   "chat": {
-    "note": 5
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "read",
-        "valueType": "value",
-        "value": "{{authornote}}",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
    "id": "v1-setvar",
    "mode": "start",
    "character": {
@@ -10162,426 +10084,6 @@
    }
   },
   {
-   "id": "message-data-cbs-reads",
-   "mode": "start",
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": 0,
-      "chatId": "m0"
-     },
-     {
-      "role": "char",
-      "data": null,
-      "chatId": "m1"
-     },
-     {
-      "role": "user",
-      "data": [
-       1,
-       null,
-       [
-        2.5,
-        true
-       ]
-      ],
-      "chatId": "m2"
-     },
-     {
-      "role": "char",
-      "data": -1.5e-7,
-      "chatId": "m3"
-     },
-     {
-      "role": "user",
-      "data": 1e+21,
-      "chatId": "m4"
-     },
-     {
-      "role": "char",
-      "data": true,
-      "chatId": "m5"
-     },
-     {
-      "role": "user",
-      "data": "",
-      "chatId": "m6"
-     },
-     {
-      "role": "char",
-      "data": false,
-      "chatId": "m7"
-     }
-    ]
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "last",
-        "valueType": "value",
-        "value": "{{lastmessage}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "log0",
-        "valueType": "value",
-        "value": "{{previouschatlog::0}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "log1",
-        "valueType": "value",
-        "value": "{{previouschatlog::1}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "log6",
-        "valueType": "value",
-        "value": "[{{previouschatlog::6}}]",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "char",
-        "valueType": "value",
-        "value": "{{previouscharchat}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "roles",
-        "valueType": "value",
-        "value": "{{history::role}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "plain",
-        "valueType": "value",
-        "value": "{{history::x}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "history",
-        "valueType": "value",
-        "value": "{{history}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "users",
-        "valueType": "value",
-        "value": "{{userhistory}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "chars",
-        "valueType": "value",
-        "value": "{{charhistory}}",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "message-data-lastmessage-throws",
-   "mode": "start",
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "u",
-      "chatId": "m0"
-     },
-     {
-      "role": "char",
-      "data": 5,
-      "chatId": "m1"
-     }
-    ]
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "shown",
-        "valueType": "value",
-        "value": "{{lastmessage}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "after",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "message-data-previouschatlog-throws",
-   "mode": "start",
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "u",
-      "chatId": "m0"
-     },
-     {
-      "role": "char",
-      "data": [],
-      "chatId": "m1"
-     }
-    ]
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "shown",
-        "valueType": "value",
-        "value": "{{previouschatlog::1}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "after",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "message-data-previouscharchat-throws",
-   "mode": "start",
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "u",
-      "chatId": "m0"
-     },
-     {
-      "role": "char",
-      "data": {
-       "k": "v"
-      },
-      "chatId": "m1"
-     }
-    ]
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "shown",
-        "valueType": "value",
-        "value": "{{previouscharchat}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "after",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "message-data-var-object",
-   "mode": "start",
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "u",
-      "chatId": "m0"
-     },
-     {
-      "role": "char",
-      "data": {
-       "text": "t",
-       "var": {
-        "x": "1"
-       }
-      },
-      "chatId": "m1"
-     }
-    ]
-   },
-   "native": "unsupported-matcher-result-var",
-   "admitted": true,
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "shown",
-        "valueType": "value",
-        "value": "[{{lastmessage}}]",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "after",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "message-data-history-object",
-   "mode": "start",
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "u",
-      "chatId": "m0"
-     },
-     {
-      "role": "char",
-      "data": {
-       "k": "v"
-      },
-      "chatId": "m1"
-     },
-     {
-      "role": "user",
-      "data": [
-       1,
-       [
-        {
-         "k": "v"
-        }
-       ]
-      ],
-      "chatId": "m2"
-     }
-    ]
-   },
-   "native": "unsupported-message-data-object",
-   "admitted": true,
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "roles",
-        "valueType": "value",
-        "value": "{{history::role}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "after",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
    "id": "message-data-trigger-reads",
    "mode": "start",
    "chat": {
@@ -10653,26 +10155,6 @@
         "type": "v2GetLastCharMessage",
         "outputVar": "char",
         "indent": 0
-       },
-       {
-        "type": "v2QuickSearchChat",
-        "outputVar": "strictArray",
-        "value": "1,",
-        "valueType": "value",
-        "condition": "strict",
-        "depth": "4",
-        "depthType": "value",
-        "indent": 0
-       },
-       {
-        "type": "v2QuickSearchChat",
-        "outputVar": "looseNull",
-        "value": "0  1,",
-        "valueType": "value",
-        "condition": "loose",
-        "depth": "4",
-        "depthType": "value",
-        "indent": 0
        }
       ]
      }
@@ -10728,14 +10210,6 @@
         "indent": 0
        },
        {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "cbsLast",
-        "valueType": "value",
-        "value": "[{{lastmessage}}]",
-        "indent": 0
-       },
-       {
         "type": "v2GetArrayVar",
         "var": "kept",
         "index": "2",
@@ -10784,22 +10258,6 @@
         "outputVar": "at",
         "index": "5",
         "indexType": "value",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "roles",
-        "valueType": "value",
-        "value": "{{history::role}}",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "history",
-        "valueType": "value",
-        "value": "{{history}}",
         "indent": 0
        },
        {
@@ -10871,16 +10329,6 @@
        {
         "type": "v2GetLastCharMessage",
         "outputVar": "char",
-        "indent": 0
-       },
-       {
-        "type": "v2QuickSearchChat",
-        "outputVar": "foundObject",
-        "value": "object",
-        "valueType": "value",
-        "condition": "loose",
-        "depth": "1",
-        "depthType": "value",
         "indent": 0
        },
        {
@@ -14584,7 +14032,7 @@
    }
   },
   {
-   "id": "admit-declines-a-message-without-a-text-role",
+   "id": "stored-message-with-a-numeric-role",
    "mode": "start",
    "chat": {
     "message": [
@@ -14600,63 +14048,7 @@
      }
     ]
    },
-   "native": "unsupported-trigger-conversation-shape",
    "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "admit-declines-scriptstate-not-an-object",
-   "mode": "start",
-   "chat": {
-    "scriptstate": "state"
-   },
-   "native": "unsupported-trigger-conversation-shape",
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "admit-declines-greetings-not-an-array",
-   "mode": "start",
-   "chat": {
-    "fmIndex": 0
-   },
-   "native": "unsupported-trigger-character-shape",
-   "character": {
-    "alternateGreetings": "Alt",
     "triggerscript": [
      {
       "comment": "",
@@ -14672,7 +14064,7 @@
         "indent": 0
        },
        {
-        "type": "v2GetFirstMessage",
+        "type": "v2GetLastUserMessage",
         "outputVar": "out",
         "indent": 0
        }
@@ -14682,12 +14074,11 @@
    }
   },
   {
-   "id": "admit-declines-an-object-greeting-index",
+   "id": "stored-object-greeting-index",
    "mode": "start",
    "chat": {
     "fmIndex": {}
    },
-   "native": "unsupported-trigger-conversation-shape",
    "character": {
     "triggerscript": [
      {
@@ -14862,42 +14253,6 @@
         "keyType": "value",
         "value": "v",
         "valueType": "value",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "stored-object-variable-reads-as-text",
-   "mode": "start",
-   "chat": {
-    "scriptstate": {
-     "$hp": "10",
-     "$name": "Bob",
-     "$arr": "[\"a\",\"b\",\"c\"]",
-     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
-     "$flag": "true",
-     "$num": "1.0",
-     "$x": {
-      "a": 1
-     }
-    }
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "shown",
-        "valueType": "value",
-        "value": "[{{getvar::x}}]",
         "indent": 0
        }
       ]

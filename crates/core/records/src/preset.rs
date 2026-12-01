@@ -116,7 +116,7 @@ impl<'a> Preset<'a> {
     pub fn new(value: &'a Value) -> Result<Self, StageError> { Ok(Self(Fields::new(value, "preset")?)) }
     pub fn fields(&self) -> Fields<'a> { self.0 }
     pub fn value(&self) -> &'a Value { self.0.value() }
-    pub fn id(&self, budget: &Budget) -> Result<Option<&'a Text>, StageError> { self.0.text("id", budget) }
+    pub fn id(&self, budget: &Budget) -> Result<Option<&'a Text>, StageError> { self.0.identity("id", budget) }
 }
 
 /// The preset among `presets`, the stored presets in configured order, that a startup load selects. The load reads an

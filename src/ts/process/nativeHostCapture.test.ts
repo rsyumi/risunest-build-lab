@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { updateStartupExclusions } from '../storage/deviceSettings'
-import { captureNativeHost, caseProbesDiffer, caseUnicode, localTimeZone, regexUnicode, tailoredCase } from './nativeHostCapture'
+import { caseUnicode } from './caseUnicode'
+import { captureNativeHost, localTimeZone } from './nativeHostCapture'
 
 const hour = 3_600_000
 const zone = process.env.TZ
@@ -35,27 +36,6 @@ describe('native host capture', () => {
         }
     })
 
-    it('reports the Unicode version of the engine RegExp tables from the letter and case folding probes', () => {
-        const test = RegExp.prototype.test
-        const key = (pattern: RegExp, input: string) => `/${pattern.source}/${pattern.flags} ${input}`
-        // Unicode 17 adds the letter U+10940 and the capital U+A7D2 of U+A7D3, and Unicode 18 the letter U+A7DD, which folds to U+0277.
-        const letter17 = key(/^\p{L}$/u, '\u{10940}')
-        const fold17 = key(/\u{A7D3}/iu, '\u{A7D2}')
-        const letter18 = key(/^\p{L}$/u, '\u{A7DD}')
-        const fold18 = key(/\u{277}/iu, '\u{A7DD}')
-        const probes = [letter17, fold17, letter18, fold18]
-        const engines: [string, string[]][] = [['before17', []], ['before17', [letter17]], ['before17', [fold17]],
-            ['unicode17', [letter17, fold17]], ['from18', [letter17, fold17, letter18]], ['from18', [letter17, fold17, fold18]]]
-        for (const [row, [version, matches]] of engines.entries()) {
-            vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (this: RegExp, input: string) {
-                const probe = key(this, String(input))
-                return probes.includes(probe) ? matches.includes(probe) : test.call(this, input)
-            })
-            expect(regexUnicode(), `row ${row}`).toBe(version)
-            vi.restoreAllMocks()
-        }
-    })
-
     it('captures whether this start excludes regex', () => {
         try {
             updateStartupExclusions([])
@@ -64,17 +44,6 @@ describe('native host capture', () => {
             expect(captureNativeHost().regexExcluded).toBe(true)
         } finally {
             updateStartupExclusions([])
-        }
-    })
-
-    it('reports the locales whose case mapping differs from the root mapping', () => {
-        for (const locale of ['tr-TR', 'az', 'lt-LT', 'el']) {
-            expect(caseProbesDiffer(locale), locale).toBe(true)
-            expect(tailoredCase(locale), locale).toBe(true)
-        }
-        for (const locale of ['en-US', 'ko-KR', 'de']) {
-            expect(caseProbesDiffer(locale), locale).toBe(false)
-            expect(tailoredCase(locale), locale).toBe(false)
         }
     })
 

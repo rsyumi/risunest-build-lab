@@ -3,7 +3,7 @@
 // invocation Context; host entries read the captured database and are refused without one; every other
 // runtime key is refused so the caller falls back.
 use super::host;
-use super::parser::{ArgState, CaseTables, Options};
+use super::parser::{ArgState, Options};
 use super::{
     aggregates, array_ops, calc, deterministic_hash, json_depth_exceeds, json_parse, json_string, number_string,
     replace_all, replace_literal, scalar, split, split_slices, text, trim, units, ws, Budget, Context, Json, Units,
@@ -366,32 +366,7 @@ fn unary(c: &mut Call, f: fn(&[u16]) -> Units) -> Result<Out, String> {
     let Some(a) = c.arg(0) else { return Ok(Out::Preserve) };
     ok(f(a))
 }
-// toLocaleLowerCase and toLocaleUpperCase follow the language rules of a tailored default locale.
-fn locale_case(c: &mut Call, f: fn(&[u16]) -> Units) -> Result<Out, String> {
-    if c.env.options.tailored_case {
-        return Err("case-locale".into());
-    }
-    if c.arg(0).is_some_and(|a| maps_differently(c.env.options.case_tables, a)) {
-        return Err("case-table".into());
-    }
-    unary(c, f)
-}
-// Whether the engine's tables can map text beyond ASCII other than this crate does.
-fn maps_differently(tables: CaseTables, text: &[u16]) -> bool {
-    match tables {
-        CaseTables::Foreign => text.iter().any(|&u| u >= 128),
-        CaseTables::Unicode16 => text::case_differs(text),
-        CaseTables::Native => false,
-    }
-}
 // charAt(0).toUpperCase() + slice(1): one UTF-16 unit maps, and a surrogate maps to itself.
-fn capitalize_call(c: &mut Call) -> Result<Out, String> {
-    let first = c.arg(0).and_then(|a| a.first().copied());
-    if first.is_some_and(|u| !(0xd800..0xe000).contains(&u) && maps_differently(c.env.options.case_tables, &[u])) {
-        return Err("case-table".into());
-    }
-    unary(c, capitalize)
-}
 pub(super) fn capitalize(a: &[u16]) -> Units {
     let Some(&first) = a.first() else { return Vec::new() };
     let mut out = if (0xd800..0xe000).contains(&first) { vec![first] } else { text::upper(&[first]) };
@@ -791,8 +766,9 @@ pub(super) fn chat_var(context: &Context, key: Option<&[u16]>) -> Result<Units, 
         None if listed(OBJECT_PROTO, name) => return Err("variable-prototype-key".into()),
         None => {}
     }
+    // A stored value `toString()` throws on is an object, which reads as empty text.
     if context.unreadable.contains(name) {
-        return Err("unreadable-variable".into());
+        return Ok(Vec::new());
     }
     let value = context.variables.get(name).or_else(|| key.and_then(|k| context.defaults.get(k)));
     Ok(value.cloned().unwrap_or_else(|| units("null")))
@@ -1023,9 +999,10 @@ fn build() -> Vec<Entry> {
             let Some(a) = c.arg(0) else { return Ok(Out::Preserve) };
             s(&parse_array(a)?.len().to_string())
         }),
-        native!("lower", ["lower"], |c| locale_case(c, text::lower)),
-        native!("upper", ["upper"], |c| locale_case(c, text::upper)),
-        native!("capitalize", ["capitalize"], capitalize_call),
+        // toLocaleLowerCase, toLocaleUpperCase and toUpperCase map with Rust's root tables, without a locale's tailoring.
+        native!("lower", ["lower"], |c| unary(c, text::lower)),
+        native!("upper", ["upper"], |c| unary(c, text::upper)),
+        native!("capitalize", ["capitalize"], |c| unary(c, capitalize)),
         native!("round", ["round"], |c| scalar_op(c, "round", false)),
         native!("floor", ["floor"], |c| scalar_op(c, "floor", false)),
         native!("ceil", ["ceil"], |c| scalar_op(c, "ceil", false)),
@@ -1190,10 +1167,6 @@ pub(super) fn matcher(dat: &[u16], env: &mut Env, temp: &mut Temp, root: &mut Un
         });
     }
     let (name, args) = arguments(dat);
-    // Under the az and tr rules toLocaleLowerCase maps I to dotless i and U+0130 to i.
-    if env.options.tailored_case && name.iter().any(|&c| c == 0x49 || c == 0x130) {
-        return Err("case-locale".into());
-    }
     let Some(entry) = find_entry(name) else { return Ok(Out::Preserve) };
     if env.context.declined.contains(&entry.id) {
         return Err(format!("declined:{}", entry.id));

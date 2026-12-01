@@ -762,3 +762,42 @@ writeResponses()
 writeStreams()
 writeBedrock()
 writeBatching()
+
+function writeProjection() {
+    const fields = [
+        'aiModel', 'enableCustomFlags', 'customFlags', 'customAPIFormat', 'customProxyRequestModel', 'reverseProxyOobaMode',
+        'claudeAPIKey', 'proxyKey', 'forceReplaceUrl', 'maxResponse', 'temperature', 'top_k', 'top_p', 'frequencyPenalty',
+        'PresensePenalty', 'repetition_penalty', 'min_p', 'top_a', 'thinkingTokens', 'reasoningEffort', 'verbosity',
+        'seperateParametersEnabled', 'seperateParametersByModel', 'seperateParameters', 'autofillRequestUrl',
+        'claude1HourCaching', 'thinkingType', 'adaptiveThinkingEffort', 'usePlainFetch', 'claudeBatching',
+        'additionalParams', 'applyAdditionalParamsToAll', 'requestRetrys', 'antiServerOverloads',
+        'systemContentReplacement', 'systemRoleReplacement',
+    ]
+    const cases = [
+        { id: 'default-sonnet', captureKey: true },
+        { id: 'default-adaptive-opus', db: { aiModel: 'claude-opus-4-7' } },
+        { id: 'adaptive-xhigh', db: { aiModel: 'claude-opus-4-8', adaptiveThinkingEffort: 'xhigh' } },
+        { id: 'budget-thinking', db: { thinkingTokens: 2048, temperature: 65, maxResponse: 4096 } },
+        { id: 'reverse-proxy', key: 'proxy', db: { aiModel: 'reverse_proxy', customAPIFormat: 2, customProxyRequestModel: 'fixture-tuned-sonnet',
+            forceReplaceUrl: 'https://example.invalid/claude', autofillRequestUrl: false, additionalParams: [['top_k', '20']] } },
+        { id: 'absent-key-and-sampling', captureKey: true, omit: ['claudeAPIKey', 'temperature', 'top_k'] },
+        { id: 'null-settings', captureKey: true, db: { maxResponse: null, thinkingType: null, adaptiveThinkingEffort: null, claudeAPIKey: null } },
+        { id: 'empty-key', captureKey: true, db: { claudeAPIKey: '' } },
+        { id: 'absent-max-response', omit: ['maxResponse'] },
+        { id: 'malformed-number-container', db: { maxResponse: {} } },
+        { id: 'malformed-text-primitive', db: { claudeAPIKey: 42 } },
+        { id: 'malformed-text-container', db: { claudeAPIKey: {} } },
+        { id: 'custom-flags', db: { enableCustomFlags: true, customFlags: [7, 22], thinkingType: 'adaptive' } },
+        ...[
+            ['zero', 0, false], ['ordinary', 2, false], ['overload', 2, false, true],
+            ['half-overload', 2, true, true], ['fractional-half-overload', 2.5, true, true],
+            ['numeric-text', '2', false], ['malformed-bound', 'many', true, true],
+        ].map(([name, value, half, serverError]) => ({
+            id: 'retry-' + name, db: { requestRetrys: value, antiServerOverloads: half }, retry: serverError ? 'overload' : 'ordinary',
+        })),
+    ]
+    writeFileSync(out + '/project.cases.json', JSON.stringify({ schema: 1, fields, messages: chat, cases }, null, 2) + '\n')
+    writeFileSync(out + '/catalog.cases.json', JSON.stringify({ schema: 1, cases: [{ id: 'catalog' }] }, null, 2) + '\n')
+}
+
+writeProjection()

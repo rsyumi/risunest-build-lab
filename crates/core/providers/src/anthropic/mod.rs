@@ -10,10 +10,13 @@
 pub mod batch;
 pub(crate) mod bedrock;
 pub mod owner;
+pub mod project;
 pub mod request;
 pub mod response;
 pub mod settings;
 pub mod stream;
+#[cfg(test)]
+mod project_replay;
 #[cfg(test)]
 mod replay;
 

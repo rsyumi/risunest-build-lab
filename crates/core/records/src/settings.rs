@@ -11,7 +11,6 @@ use crate::preset::{self, Preset, MIRRORS, PROTECTED};
 use crate::root::{copy, is_text, nullish, Fields, Root};
 use risunest_ir::stage::StageError;
 use risunest_ir::{parse_json, Budget, OwnedVec, Text, Value};
-use std::borrow::Cow;
 
 /// The resolved mirrors, in `presetMirrorMap` order followed by `personaMirrorMap` order. A mirror TS leaves
 /// `undefined` holds `Value::Undefined`.
@@ -40,7 +39,7 @@ impl EffectiveSettings {
             }
             None => for (key, _) in MIRRORS { values.push((key, loaded_root(key)?)); },
         }
-        let stored = root_fields.object("protectedPresetValues", "root.protectedPresetValues", budget)?;
+        let stored = root_fields.object("protectedPresetValues", budget)?;
         for (key, flag) in PROTECTED {
             let Some(stored) = stored else { break };
             if !root_fields.truthy(flag, budget)? { continue; }
@@ -89,31 +88,17 @@ impl<'a> Settings<'a> {
         }
     }
     pub fn truthy(&self, key: &str, budget: &Budget) -> Result<bool, StageError> { Ok(self.get(key, budget)?.is_some_and(Value::truthy)) }
-    pub fn text(&self, key: &str, budget: &Budget) -> Result<Option<&Text>, StageError> {
-        match self.get(key, budget)? {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::Text(text)) => Ok(Some(text)),
-            Some(_) => Err(invalid(key)),
-        }
+    pub fn text(&self, key: &str, budget: &Budget) -> Result<Option<Text>, StageError> {
+        Ok(self.get(key, budget)?.unwrap_or(&Value::Undefined).stored_text(budget)?)
     }
     pub fn number(&self, key: &str, budget: &Budget) -> Result<Option<f64>, StageError> {
-        match self.get(key, budget)? {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::Number(value)) => Ok(Some(*value)),
-            Some(_) => Err(invalid(key)),
-        }
+        Ok(self.get(key, budget)?.unwrap_or(&Value::Undefined).stored_number(budget)?)
     }
     /// An object field, such as `promptSettings`, read through [`Fields`].
-    pub fn object(&self, key: &'static str, budget: &Budget) -> Result<Option<Fields<'_>>, StageError> {
-        match self.get(key, budget)? {
-            None | Some(Value::Null) => Ok(None),
-            Some(value @ Value::Object(_)) => Ok(Some(Fields::new(value, key)?)),
-            Some(_) => Err(invalid(key)),
-        }
+    pub fn object(&self, key: &str, budget: &Budget) -> Result<Option<Fields<'_>>, StageError> {
+        Ok(self.get(key, budget)?.filter(|value| value.object().is_some()).map(Fields::stored))
     }
 }
-
-fn invalid(key: &str) -> StageError { StageError::Invalid(Cow::Owned(format!("settings.{key}"))) }
 
 fn optional_copy(value: Option<&Value>, budget: &Budget) -> Result<Value, StageError> {
     value.map_or(Ok(Value::Undefined), |value| copy(value, budget))
@@ -185,30 +170,30 @@ fn loaded(key: &str, given: Option<&Value>, defaults: &[Value; 2], budget: &Budg
         },
         "promptSettings" => {
             let mut value = or_default(given)?;
-            default_property(&mut value, "maxThoughtTagDepth", Value::Number(-1.0), key, budget)?;
+            default_property(&mut value, "maxThoughtTagDepth", Value::Number(-1.0), budget)?;
             value
         }
         "seperateParameters" => {
             let mut value = or_default(given)?;
-            default_property(&mut value, "overrides", Value::Object(OwnedVec::new(budget)?), key, budget)?;
+            default_property(&mut value, "overrides", Value::Object(OwnedVec::new(budget)?), budget)?;
             value
         }
         "NAIsettings" => {
             let mut value = or_default(given)?;
-            default_property(&mut value, "starter", Value::Text(Text::from_str("", budget)?), key, budget)?;
-            default_property(&mut value, "cfg_scale", Value::Number(1.0), key, budget)?;
-            default_property(&mut value, "mirostat_tau", Value::Number(0.0), key, budget)?;
-            default_property(&mut value, "mirostat_lr", Value::Number(1.0), key, budget)?;
+            default_property(&mut value, "starter", Value::Text(Text::from_str("", budget)?), budget)?;
+            default_property(&mut value, "cfg_scale", Value::Number(1.0), budget)?;
+            default_property(&mut value, "mirostat_tau", Value::Number(0.0), budget)?;
+            default_property(&mut value, "mirostat_lr", Value::Number(1.0), budget)?;
             value
         }
-        // Rebuilt in this key order without empty model names; TS throws on a missing list.
+        // Rebuilt in this key order without empty model names.
         "fallbackModels" => {
             let value = or_default(given)?;
             let mut rebuilt = Value::Object(OwnedVec::new(budget)?);
             for name in ["model", "memory", "emotion", "translate", "otherAx"] {
-                let Some(Value::Array(models)) = value.get(name.as_bytes(), budget)? else { return Err(invalid(key)) };
+                let models = value.get(name.as_bytes(), budget)?.map(Value::stored_list).unwrap_or_default();
                 let mut kept = OwnedVec::new(budget)?;
-                for model in models.as_slice() {
+                for model in models {
                     if !is_text(Some(model), "") { kept.push(copy(model, budget)?)?; }
                 }
                 set_property(&mut rebuilt, name, Value::Array(kept), budget)?;
@@ -234,13 +219,9 @@ fn set_property(object: &mut Value, key: &str, value: Value, budget: &Budget) ->
     Ok(object.define(Text::from_str(key, budget)?, value, budget)?)
 }
 
-// `object[key] ??= value`: TS throws on a primitive, and on an array it sets a property JSON drops.
-fn default_property(object: &mut Value, key: &str, value: Value, field: &str, budget: &Budget) -> Result<(), StageError> {
-    match object {
-        Value::Object(_) => {}
-        Value::Array(_) => return Ok(()),
-        _ => return Err(invalid(field)),
-    }
+// Set a missing default on the effective settings object.
+fn default_property(object: &mut Value, key: &str, value: Value, budget: &Budget) -> Result<(), StageError> {
+    if object.object().is_none() { *object = Value::Object(OwnedVec::new(budget)?); }
     if nullish(object.get(key.as_bytes(), budget)?) { set_property(object, key, value, budget)?; }
     Ok(())
 }
@@ -252,14 +233,14 @@ fn set_preset(key: &str, given: Option<&Value>, current: Option<&Value>, protect
         | "dynamicOutput" => optional_copy(given, budget)?,
         "NAIsettings" => {
             let mut value = or_current(given, current, budget)?;
-            default_property(&mut value, "cfg_scale", Value::Number(1.0), key, budget)?;
-            default_property(&mut value, "mirostat_tau", Value::Number(0.0), key, budget)?;
-            default_property(&mut value, "mirostat_lr", Value::Number(1.0), key, budget)?;
+            default_property(&mut value, "cfg_scale", Value::Number(1.0), budget)?;
+            default_property(&mut value, "mirostat_tau", Value::Number(0.0), budget)?;
+            default_property(&mut value, "mirostat_lr", Value::Number(1.0), budget)?;
             value
         }
         "promptSettings" => {
             let mut value = or_literal(given, r#"{"assistantPrefill":"","postEndInnerFormat":"","sendChatAsSystem":false,"sendName":false,"utilOverride":false}"#, budget)?;
-            default_property(&mut value, "maxThoughtTagDepth", Value::Number(-1.0), key, budget)?;
+            default_property(&mut value, "maxThoughtTagDepth", Value::Number(-1.0), budget)?;
             value
         }
         "customProxyRequestModel" | "customPromptTemplateToggle" | "templateDefaultVariables" | "moduleIntergration" | "jsonSchema"
@@ -340,7 +321,7 @@ fn normalize_prompt_template(given: Option<&Value>, budget: &Budget) -> Result<V
 // The load normalization of the root order: `formatingOrder.splice(formatingOrder.indexOf('main'), 0, 'personaPrompt')`
 // when the order has no persona item, with JS `splice` reading a missing `main` (-1) as the last position.
 fn with_persona_item(mut order: Value, budget: &Budget) -> Result<Value, StageError> {
-    let Value::Array(items) = &mut order else { return Err(invalid("formatingOrder")) };
+    let Value::Array(items) = &mut order else { return Ok(Value::Array(OwnedVec::new(budget)?)) };
     budget.work(items.as_slice().len())?;
     if !items.as_slice().iter().any(|item| is_text(Some(item), "personaPrompt")) {
         let length = items.as_slice().len();

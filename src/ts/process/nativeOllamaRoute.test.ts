@@ -2,11 +2,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
+import type { Message } from '../storage/database.svelte'
 import type { NativeGenerationStatus, NativeGenerationTicket } from '../storage/nativeGeneration'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
-import { caseUnicode, localTimeZone, regexUnicode, tailoredCase } from './nativeHostCapture'
+import { localTimeZone } from './nativeHostCapture'
 import { nativeTokenizeAnswer } from '../tokenizer.testSupport'
 
 const boundary = vi.hoisted(() => ({ native: false, mobile: false, invoke: vi.fn() }))
@@ -727,6 +728,50 @@ describe('ordinary native Ollama Send', () => {
         }
     })
 
+    it.each(['windowed', 'complete'] as const)('collects native witness rows from malformed legacy history (%s)', async mode => {
+        const h = await fixture()
+        // IndexedDB cannot ingest a null row. Simulate the native store's raw JSON reads at their boundary.
+        const malformed: unknown[] = mode === 'complete'
+            ? Array.from({ length: 128 }, (_, index) => index % 2 === 0 ? [] : 'legacy scalar')
+            : [null, [], 'legacy scalar', 42, true]
+        const legacyRows = [...malformed, null, { role: 'user', data: 'Missing ID' },
+            { role: 'char', data: 'Null ID', chatId: null },
+            { role: 'user', data: 'Existing ID stays', chatId: 'legacy-keep' },
+            { role: 'char', data: 'Empty ID stays', chatId: '' }] as unknown as Message[]
+        const read = h.runtime.store.readConversationWindow.bind(h.runtime.store)
+        const overlayRows = (rows: Message[], start: number) => rows.map((row, index) =>
+            start + index < legacyRows.length ? legacyRows[start + index] : row)
+        vi.spyOn(h.runtime.store, 'readConversationWindow').mockImplementation(async query => {
+            const result = await read(query)
+            if (!result || result.value.conversationId !== conversationId) return result
+            return { ...result, value: { ...result.value, messages: overlayRows(result.value.messages, result.value.startIndex) } }
+        })
+        if (mode === 'complete') {
+            const readFull = h.current.raw.readConversation.bind(h.current.raw)
+            vi.spyOn(h.runtime.store, 'readConversation').mockImplementation(async (owner, conversation) => {
+                const result = await readFull(owner, conversation)
+                return result && conversation === conversationId
+                    ? { ...result, value: { ...result.value, message: overlayRows(result.value.message, 0) } } : result
+            })
+        }
+        const complete = mode === 'complete' ? await h.runtime.acquireCompleteConversation('native-witness') : undefined
+        try {
+            expect(h.runtime.getSelectedConversationMode()).toBe(mode)
+            const source = h.runtime.getActiveConversationViewportSource()!
+            if (mode === 'windowed') {
+                await source.ensureRange({ startIndex: malformed.length + 2, limit: 1, reason: 'viewport' })
+                await source.ensureRange({ startIndex: 0, limit: legacyRows.length, reason: 'viewport' })
+            }
+            h.options.triggerStop = true
+            await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(false)
+            const witness = boundary.invoke.mock.calls.find(([command]) => command === 'native_generation_capture_witness')
+            expect(witness?.[1].indices).toEqual([malformed.length + 1, malformed.length + 2])
+            expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
+            if (complete) expect(h.current.selected().chats[0].message.slice(0, legacyRows.length)).toEqual(legacyRows)
+            else expect(source.snapshot().rowAt(legacyRows.length - 2)?.message).toEqual(legacyRows.at(-2))
+        } finally { complete?.release() }
+    })
+
     it.each([false, true])('adopts effects before waiting and the committed reply without JS history loading (lost execute reply=%s)', async lost => {
         const h = await fixture()
         h.options.lostExecuteReply = lost
@@ -736,11 +781,9 @@ describe('ordinary native Ollama Send', () => {
         expect(h.current.completeLeases).not.toHaveBeenCalled()
         expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
         expect(h.commands.indexOf('native_generation_host_init')).toBeLessThan(h.commands.indexOf('native_generation_reserve_ollama'))
-        // The reservation carries this engine's case mapping and RegExp tables, the local offsets around the send, and
-        // whether this start excludes regex.
+        // The reservation carries the local offsets and whether this start excludes regex.
         const { host } = h.reserveRequests[0]
-        expect(host).toEqual({ tailoredCase: tailoredCase(), caseUnicode: caseUnicode(), timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
-            regexUnicode: regexUnicode(), regexExcluded: false })
+        expect(host).toEqual({ timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000), regexExcluded: false })
         expect(host.timeZone.end).toBeGreaterThan(Date.now())
         await h.finish()
         await expect(sending).resolves.toBe(true)

@@ -5,7 +5,7 @@
 use super::families::{self, Call, ChatVar, Out};
 use super::local_time::{self, time_clip};
 use super::parser;
-use super::processor::{text_units, CallArgs, Database, LocalTime, Platform};
+use super::processor::{CallArgs, Database, LocalTime, Platform};
 use super::{array_ops, json_string, make_array, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
 use risunest_ir::clock::Clock;
 use risunest_ir::chat::MessageRole;
@@ -15,16 +15,17 @@ use risunest_records::edits::{at_index, relative_index};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-// A message row with a string role, as JSON.stringify writes it. `data` is the stored value, which a trigger or
-// Lua edit need not make a string.
+// A message row as JSON.stringify writes it. `role` is the stored role read as text, None for a nullish one; `data`
+// is the stored value, which a trigger or Lua edit need not make a string, `Json::Null` for a nullish one.
 struct Row {
-    role: Units,
+    role: Option<Units>,
     data: Json,
-    // `${time ?? 0}`.
+    // `${time ?? 0}` of the time read as a number.
     time: Units,
     // `time`; None is undefined.
     time_value: Option<Json>,
     fields: Vec<(Units, Json)>,
+    writable: bool,
     _held: Option<Charge>,
 }
 
@@ -37,16 +38,15 @@ struct Character {
     example_message: Option<Units>,
     first_message: Option<Units>,
     alternate_greetings: Vec<Units>,
-    first_message_index: i64,
+    first_message_index: f64,
     // `chat.note` as `authornote` reads it; see `note_text`.
-    note: Option<Units>,
+    note: Units,
     author_note_binding: Option<risunest_records::author_note::Binding>,
     // chaId + (chat.id ?? ''), the pickHashRand word.
     hash_word: Units,
     // chat.message.length.
     count: usize,
-    // None when a row is not an object with a string role and a data value; the families that read rows decline it.
-    rows: Option<Vec<Arc<Row>>>,
+    rows: Vec<Arc<Row>>,
     window_start: Option<usize>,
     // globalLore then localLore; None entries are undefined.
     lore: Vec<Option<Json>>,
@@ -83,14 +83,13 @@ struct Data {
     local_time: Option<LocalTime>,
 }
 
-// createCbsHistoryAccess over rows converted like the loaded ones; a row that is not a regular message declines.
+// createCbsHistoryAccess over rows converted like the loaded ones.
 struct Access {
     length: usize,
     absolute: bool,
     rows: HashMap<usize, Arc<Row>>,
     complete: Option<Vec<Arc<Row>>>,
     searches: HashMap<(Units, i64, i64), Vec<Arc<Row>>>,
-    irregular: bool,
     _held: Option<Charge>,
 }
 
@@ -106,7 +105,7 @@ struct Invocation {
 }
 
 struct Note {
-    text: Option<Units>,
+    text: Units,
     _held: Charge,
 }
 
@@ -153,31 +152,54 @@ fn json(value: &Value) -> Json {
         Value::Undefined | Value::Null => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
         Value::Number(n) => Json::Num(*n),
-        Value::Text(t) => Json::Str(text_units(t)),
+        Value::Text(t) => Json::Str(t.units().collect()),
         Value::Array(values) => Json::Arr(values.as_slice().iter().map(json).collect()),
-        Value::Object(fields) => Json::Obj(
-            fields.as_slice().iter().filter(|(_, v)| !matches!(v, Value::Undefined)).map(|(k, v)| (text_units(k), json(v))).collect(),
-        ),
+        Value::Object(fields) => Json::Obj(json_fields(fields.as_slice())),
     }
+}
+fn json_fields(fields: &[(Text, Value)]) -> Vec<(Units, Json)> {
+    let mut output = Vec::with_capacity(fields.len());
+    output.extend(fields.iter().filter(|(_, v)| !matches!(v, Value::Undefined)).map(|(k, v)| (k.units().collect(), json(v))));
+    output
 }
 // `json`, with undefined kept apart from null.
 fn defined(value: &Value) -> Option<Json> {
     (!matches!(value, Value::Undefined)).then(|| json(value))
 }
-fn row(value: &Value) -> Option<Arc<Row>> {
-    let Json::Obj(fields) = json(value) else { return None };
+// A stored message: a row that is not an object reads as one without fields.
+fn row(value: &Value) -> Arc<Row> {
+    row_from_fields(json_fields(value.stored_fields()), value.object().is_some(), None, None)
+}
+fn row_from_fields(fields: Vec<(Units, Json)>, writable: bool, time: Option<Units>, held: Option<Charge>) -> Arc<Row> {
     let get = |name: &str| {
         let name = units(name);
         fields.iter().find(|(k, _)| *k == name).map(|(_, v)| v)
     };
-    let (Some(Json::Str(role)), Some(data)) = (get("role"), get("data")) else { return None };
+    let role = stored_text(get("role"));
+    let data = get("data").cloned().unwrap_or(Json::Null);
     let time_value = get("time").cloned();
-    let time = match &time_value {
-        None | Some(Json::Null) => units("0"),
-        Some(v) => to_string(v),
-    };
-    let (role, data) = (role.clone(), data.clone());
-    Some(Arc::new(Row { role, data, time, time_value, fields, _held: None }))
+    let time = time.unwrap_or_else(|| number_string(stored_number(time_value.as_ref()).unwrap_or(0.0)));
+    Arc::new(Row { role, data, time, time_value, fields, writable, _held: held })
+}
+
+// The stored-value readers over `Json`, as `risunest_ir::Value` has them; None is undefined. A text read gives a
+// number or boolean in its string form, an array or object as empty text, and None for a nullish value.
+fn stored_text(value: Option<&Json>) -> Option<Units> {
+    match value? {
+        Json::Null => None,
+        Json::Str(text) => Some(text.clone()),
+        Json::Arr(_) | Json::Obj(_) => Some(Vec::new()),
+        other => Some(to_string(other)),
+    }
+}
+// A number read: text through ToNumber, a boolean as 1 or 0, and None for a nullish value, an array or an object.
+fn stored_number(value: Option<&Json>) -> Option<f64> {
+    match value? {
+        Json::Num(n) => Some(*n),
+        Json::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        Json::Str(text) => Some(scalar::number(Some(text), None).unwrap_or(f64::NAN)),
+        _ => None,
+    }
 }
 
 // parseKeyValue: each line's text before the first '=' and up to the next one, kept when both are non-empty.
@@ -268,23 +290,11 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
 pub(super) fn set_call(host: &mut Host, call: CallArgs) {
     let CallArgs { projected_chat_id, history_offset, history_access, current_time, trigger_id } = call;
     let access = history_access.map(|h| {
-        let mut irregular = false;
-        let mut rows = |values: &[Value]| -> Vec<Arc<Row>> {
-            values.iter().filter_map(|v| row(v).or_else(|| (irregular = true, None).1)).collect()
-        };
-        let complete = h.complete.as_deref().map(&mut rows);
+        let rows = |values: &[Value]| -> Vec<Arc<Row>> { values.iter().map(row).collect() };
+        let complete = h.complete.as_deref().map(rows);
         let searches = h.searches.iter().map(|s| ((s.role.clone(), s.before, s.count), rows(&s.rows))).collect();
-        let indexed: Vec<(usize, &Value)> = h.rows.iter().map(|(i, v)| (*i, v)).collect();
-        let mut prepared = HashMap::new();
-        for (index, value) in indexed {
-            match row(value) {
-                Some(r) => {
-                    prepared.insert(index, r);
-                }
-                None => irregular = true,
-            }
-        }
-        Arc::new(Access { length: h.length, absolute: true, rows: prepared, complete, searches, irregular, _held: None })
+        let prepared = h.rows.iter().map(|(i, v)| (*i, row(v))).collect();
+        Arc::new(Access { length: h.length, absolute: true, rows: prepared, complete, searches, _held: None })
     });
     if access.is_some() { host.history = None; }
     let access = access.or_else(|| host.history.clone());
@@ -294,8 +304,11 @@ pub(super) fn set_call(host: &mut Host, call: CallArgs) {
 fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(name.into()) }
 
 fn units_bytes(value: &[u16], budget: &StageBudget) -> Result<usize, StageError> {
-    budget.work(value.len().saturating_add(1))?;
-    Ok(value.len().saturating_mul(size_of::<u16>()))
+    unit_count_bytes(value.len(), budget)
+}
+fn unit_count_bytes(len: usize, budget: &StageBudget) -> Result<usize, StageError> {
+    budget.work(len.saturating_add(1))?;
+    Ok(len.saturating_mul(size_of::<u16>()))
 }
 fn json_bytes(value: &Json, budget: &StageBudget) -> Result<usize, StageError> {
     budget.work(1)?;
@@ -317,94 +330,140 @@ fn json_bytes(value: &Json, budget: &StageBudget) -> Result<usize, StageError> {
     })
 }
 
-// `message.data = undefined` keeps the key with no value, which a JSON row cannot hold.
-fn message_data(data: &Value) -> Result<Json, StageError> {
-    if matches!(data, Value::Undefined) { return Err(unsupported("message-undefined")); }
-    Ok(json(data))
+// The UTF-16 JSON copies of a borrowed stage value, sized before conversion.
+fn value_json_bytes(value: &Value, budget: &StageBudget) -> Result<usize, StageError> {
+    budget.work(1)?;
+    Ok(match value {
+        Value::Text(text) => unit_count_bytes(text.len_units(), budget)?,
+        Value::Array(values) => {
+            let values = values.as_slice();
+            let mut bytes = values.len().saturating_mul(size_of::<Json>());
+            for value in values { bytes = bytes.saturating_add(value_json_bytes(value, budget)?); }
+            bytes
+        }
+        Value::Object(fields) => value_fields_bytes(fields.as_slice(), budget)?,
+        _ => 0,
+    })
+}
+fn value_fields_bytes(fields: &[(Text, Value)], budget: &StageBudget) -> Result<usize, StageError> {
+    budget.work(fields.len())?;
+    let mut bytes = fields.len().saturating_mul(size_of::<(Units, Json)>());
+    for (key, value) in fields {
+        if matches!(value, Value::Undefined) { continue; }
+        bytes = bytes.saturating_add(unit_count_bytes(key.len_units(), budget)?).saturating_add(value_json_bytes(value, budget)?);
+    }
+    Ok(bytes)
+}
+
+fn role_bytes(role: Option<&Units>, budget: &StageBudget) -> Result<usize, StageError> {
+    role.map_or(Ok(0), |role| units_bytes(role, budget))
+}
+
+// An assignment keeps an existing property's position and appends a missing one.
+fn reserve_row_edit(
+    fields: &[(Units, Json)], key: &[u16], mut bytes: usize, budget: &StageBudget,
+) -> Result<(usize, Charge), StageError> {
+    let mut index = fields.len();
+    for (i, (name, stored)) in fields.iter().enumerate() {
+        bytes = bytes.saturating_add(units_bytes(name, budget)?);
+        if name.as_slice() == key {
+            index = i;
+        } else {
+            bytes = bytes.saturating_add(json_bytes(stored, budget)?);
+        }
+    }
+    if index == fields.len() { bytes = bytes.saturating_add(units_bytes(key, budget)?); }
+    let count = fields.len().saturating_add(usize::from(index == fields.len()));
+    Ok((index, budget.reserve_owned(bytes.saturating_add(count.saturating_mul(size_of::<(Units, Json)>())))?))
+}
+fn edit_fields(fields: &[(Units, Json)], index: usize, key: &[u16], value: &Json) -> Result<Vec<(Units, Json)>, StageError> {
+    let missing = index == fields.len();
+    let mut updated = Vec::new();
+    updated.try_reserve_exact(fields.len().saturating_add(usize::from(missing)))
+        .map_err(|_| StageError::Limit("allocation".into()))?;
+    updated.extend(fields.iter().enumerate().map(|(i, (name, stored))| {
+        (name.clone(), if i == index { value.clone() } else { stored.clone() })
+    }));
+    if missing { updated.push((key.to_vec(), value.clone())); }
+    Ok(updated)
 }
 
 fn edited_row(row: &Row, data: &Value, budget: &StageBudget) -> Result<Arc<Row>, StageError> {
-    let data = message_data(data)?;
-    let mut bytes = size_of::<Row>().saturating_add(2 * size_of::<usize>()).saturating_add(json_bytes(&data, budget)?)
-        .saturating_add(units_bytes(&row.role, budget)?).saturating_add(units_bytes(&row.time, budget)?)
-        .saturating_add(row.fields.len().saturating_mul(size_of::<(Units, Json)>()));
+    let key = &[100, 97, 116, 97];
+    // `message.data = undefined` reads as a nullish data value.
+    let data_bytes = value_json_bytes(data, budget)?.saturating_mul(2);
+    let mut bytes = size_of::<Row>().saturating_add(2 * size_of::<usize>()).saturating_add(data_bytes)
+        .saturating_add(role_bytes(row.role.as_ref(), budget)?).saturating_add(units_bytes(&row.time, budget)?);
     if let Some(value) = &row.time_value { bytes = bytes.saturating_add(json_bytes(value, budget)?); }
-    for (key, value) in &row.fields {
-        bytes = bytes.saturating_add(units_bytes(key, budget)?).saturating_add(
-            json_bytes(if key == &[100, 97, 116, 97] { &data } else { value }, budget)?);
-    }
-    let held = budget.reserve_owned(bytes)?;
-    let fields = row.fields.iter().map(|(key, value)| (key.clone(),
-        if key == &[100, 97, 116, 97] { data.clone() } else { value.clone() })).collect();
+    let (index, held) = reserve_row_edit(&row.fields, key, bytes, budget)?;
+    let data = json(data);
+    let fields = edit_fields(&row.fields, index, key, &data)?;
     Ok(Arc::new(Row { role: row.role.clone(), data, time: row.time.clone(), time_value: row.time_value.clone(), fields,
-        _held: Some(held) }))
+        writable: true, _held: Some(held) }))
 }
 
 fn appended_row(role: MessageRole, data: &Value, chat_id: &Text, budget: &StageBudget) -> Result<Arc<Row>, StageError> {
-    let data = message_data(data)?;
     let role = if role == MessageRole::User { "user" } else { "char" };
     let units = role.len().saturating_mul(2).saturating_add(chat_id.len_units()).saturating_add(4 + 4 + 6 + 1);
     budget.work(units)?;
     // The row and its `data` field each hold a copy.
-    let data_bytes = json_bytes(&data, budget)?.saturating_mul(2);
+    let data_bytes = value_json_bytes(data, budget)?.saturating_mul(2);
     let held = budget.reserve_owned(size_of::<Row>().saturating_add(2 * size_of::<usize>())
         .saturating_add(3 * size_of::<(Units, Json)>()).saturating_add(units.saturating_mul(size_of::<u16>()))
         .saturating_add(data_bytes))?;
-    let (role, chat_id) = (super::units(role), text_units(chat_id));
+    let (role, chat_id, data) = (super::units(role), chat_id.units().collect(), json(data));
     let fields = vec![(super::units("role"), Json::Str(role.clone())), (super::units("data"), data.clone()),
         (super::units("chatId"), Json::Str(chat_id))];
-    Ok(Arc::new(Row { role, data, time: super::units("0"), time_value: None, fields, _held: Some(held) }))
+    Ok(Arc::new(Row { role: Some(role), data, time: super::units("0"), time_value: None, fields, writable: true, _held: Some(held) }))
 }
 
-// `message.role = role`: the `role` field keeps its place.
 fn role_row(row: &Row, role: MessageRole, budget: &StageBudget) -> Result<Arc<Row>, StageError> {
+    let key = &[114, 111, 108, 101];
     let role = super::units(if role == MessageRole::User { "user" } else { "char" });
     let mut bytes = size_of::<Row>().saturating_add(2 * size_of::<usize>()).saturating_add(json_bytes(&row.data, budget)?)
-        .saturating_add(units_bytes(&role, budget)?).saturating_add(units_bytes(&row.time, budget)?)
-        .saturating_add(row.fields.len().saturating_mul(size_of::<(Units, Json)>()));
+        .saturating_add(units_bytes(&role, budget)?.saturating_mul(2)).saturating_add(units_bytes(&row.time, budget)?);
     if let Some(value) = &row.time_value { bytes = bytes.saturating_add(json_bytes(value, budget)?); }
-    for (key, value) in &row.fields {
-        bytes = bytes.saturating_add(units_bytes(key, budget)?).saturating_add(
-            if key == &[114, 111, 108, 101] { units_bytes(&role, budget)? } else { json_bytes(value, budget)? });
-    }
-    let held = budget.reserve_owned(bytes)?;
-    let fields = row.fields.iter().map(|(key, value)| (key.clone(),
-        if key == &[114, 111, 108, 101] { Json::Str(role.clone()) } else { value.clone() })).collect();
-    Ok(Arc::new(Row { role, data: row.data.clone(), time: row.time.clone(), time_value: row.time_value.clone(), fields,
-        _held: Some(held) }))
+    let (index, held) = reserve_row_edit(&row.fields, key, bytes, budget)?;
+    let fields = edit_fields(&row.fields, index, key, &Json::Str(role.clone()))?;
+    Ok(Arc::new(Row { role: Some(role), data: row.data.clone(), time: row.time.clone(), time_value: row.time_value.clone(), fields,
+        writable: true, _held: Some(held) }))
 }
 
-// A message of an assigned array as `row` reads a loaded one, charged; None when it is not a regular message.
-fn assigned_row(value: &Value, budget: &StageBudget) -> Result<Option<Arc<Row>>, StageError> {
-    budget.work(1)?;
-    let Some(row) = row(value) else { return Ok(None) };
-    let mut row = Arc::into_inner(row).expect("a new row");
-    let mut bytes = size_of::<Row>().saturating_add(2 * size_of::<usize>()).saturating_add(json_bytes(&row.data, budget)?)
-        .saturating_add(units_bytes(&row.role, budget)?).saturating_add(units_bytes(&row.time, budget)?)
-        .saturating_add(row.fields.len().saturating_mul(size_of::<(Units, Json)>()));
-    if let Some(value) = &row.time_value { bytes = bytes.saturating_add(json_bytes(value, budget)?); }
-    for (key, value) in &row.fields { bytes = bytes.saturating_add(units_bytes(key, budget)?).saturating_add(json_bytes(value, budget)?); }
-    row._held = Some(budget.reserve_owned(bytes)?);
-    Ok(Some(Arc::new(row)))
+// A message of an assigned array as `row` reads a loaded one, charged.
+fn assigned_row(value: &Value, budget: &StageBudget) -> Result<Arc<Row>, StageError> {
+    let fields = value.stored_fields();
+    let data = value.get(b"data", budget)?.unwrap_or(&Value::Null);
+    let role = value.get(b"role", budget)?;
+    let role_len = match role {
+        Some(Value::Text(text)) => text.len_units(),
+        _ => note_text(role).len(),
+    };
+    let time = value.get(b"time", budget)?.filter(|value| !matches!(value, Value::Undefined));
+    let time_text = number_string(time.map(|time| time.stored_number(budget)).transpose()?.flatten().unwrap_or(0.0));
+    let mut bytes = size_of::<Row>().saturating_add(2 * size_of::<usize>())
+        .saturating_add(value_fields_bytes(fields, budget)?).saturating_add(value_json_bytes(data, budget)?)
+        .saturating_add(unit_count_bytes(role_len, budget)?).saturating_add(units_bytes(&time_text, budget)?);
+    if let Some(value) = time { bytes = bytes.saturating_add(value_json_bytes(value, budget)?); }
+    let held = budget.reserve_owned(bytes)?;
+    Ok(row_from_fields(json_fields(fields), value.object().is_some(), Some(time_text), Some(held)))
 }
 
 // Message rows are shared until one changes. Only the pointer array and changed or added rows are copied; captured
-// searches are dropped because the complete updated history can answer them without stale results. An assigned array
-// with a message that is not a regular one leaves a history whose rows decline as `history-row`, as a loaded one does.
+// searches are dropped because the complete updated history can answer them without stale results. An assigned value
+// that is not an array leaves an empty history.
 pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageBudget) -> Result<(), StageError> {
     budget.check()?;
     let character = host.data.character.as_ref().ok_or_else(|| unsupported("character"))?;
     let access = host.call.access.as_deref();
     let source = match access {
         Some(access) => {
-            if access.irregular { return Err(unsupported("history-row")); }
             let complete = access.complete.as_deref().ok_or_else(|| unsupported("history-unprepared"))?;
             if complete.len() != access.length { return Err(unsupported("history-unprepared")); }
             complete
         }
         None => {
             if character.window_start.unwrap_or(0) != 0 { return Err(unsupported("history-window")); }
-            character.rows.as_deref().ok_or_else(|| unsupported("history-row"))?
+            &character.rows[..]
         }
     };
     let length = source.len();
@@ -413,11 +472,11 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
     // its index (after the last at `end`); or the `assigned` array instead.
     let (start, end, replacement, removed, mut inserted, assigned) = match edit {
         MessageEdit::SetData { index, data } => {
-            let Some(index) = at_index(*index, length) else { return Ok(()) };
+            let Some(index) = at_index(*index, length).filter(|&index| get(index).writable) else { return Ok(()) };
             (0, length, Some((index, edited_row(get(index), data, budget)?)), None, None, None)
         }
         MessageEdit::SetRole { index, role } => {
-            let Some(index) = at_index(*index, length) else { return Ok(()) };
+            let Some(index) = at_index(*index, length).filter(|&index| get(index).writable) else { return Ok(()) };
             (0, length, Some((index, role_row(get(index), *role, budget)?)), None, None, None)
         }
         MessageEdit::Cut { start, end } => {
@@ -431,8 +490,10 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
             (0, length, None, None, Some((length, appended_row(*role, data, chat_id, budget)?)), None),
         MessageEdit::Insert { index, role, data, chat_id } =>
             (0, length, None, None, Some((relative_index(*index, length), appended_row(*role, data, chat_id, budget)?)), None),
-        MessageEdit::Replace { messages: Value::Array(values) } => (0, 0, None, None, None, Some(values.as_slice())),
-        MessageEdit::Replace { .. } => return Err(StageError::Invalid("message-replace".into())),
+        MessageEdit::Replace { messages } => (0, 0, None, None, None, Some(match messages {
+            Value::Array(values) => values.as_slice(),
+            _ => &[],
+        })),
         _ => return Err(unsupported("message-effect")),
     };
     let count = assigned.map_or(end - start + usize::from(inserted.is_some()) - usize::from(removed.is_some()), <[Value]>::len);
@@ -443,12 +504,8 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
     let call_held = budget.reserve_owned(size_of::<Invocation>().saturating_add(2 * size_of::<usize>()).saturating_add(id_bytes))?;
     let mut complete = Vec::new();
     complete.try_reserve_exact(count).map_err(|_| StageError::Limit("allocation".into()))?;
-    let mut irregular = false;
     for value in assigned.unwrap_or(&[]) {
-        match assigned_row(value, budget)? {
-            Some(row) => complete.push(row),
-            None => irregular = true,
-        }
+        complete.push(assigned_row(value, budget)?);
     }
     for i in start..end {
         if inserted.as_ref().is_some_and(|(at, _)| *at == i) { complete.push(inserted.take().expect("inserted").1); }
@@ -457,8 +514,7 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
     if let Some((index, row)) = replacement { complete[index] = row; }
     if let Some((_, row)) = inserted { complete.push(row); }
     let access = Arc::new(Access { length: count, absolute: access.is_some_and(|access| access.absolute),
-        rows: HashMap::new(), complete: (!irregular).then_some(complete), searches: HashMap::new(),
-        irregular, _held: Some(held) });
+        rows: HashMap::new(), complete: Some(complete), searches: HashMap::new(), _held: Some(held) });
     let call = Arc::new(Invocation { projected_chat_id: host.call.projected_chat_id, history_offset: host.call.history_offset,
         access: Some(access.clone()), current_time: host.call.current_time, trigger_id: host.call.trigger_id.clone(), _held: Some(call_held) });
     host.history = Some(access);
@@ -470,20 +526,32 @@ pub(super) fn apply_note(host: &mut Host, value: &Value, budget: &StageBudget) -
     let character = host.data.character.as_ref().ok_or_else(|| unsupported("character"))?;
     let value = risunest_records::author_note::resolve(character.author_note_binding.as_ref(), Some(value), budget)?
         .unwrap_or(&Value::Undefined);
-    let len = match value { Value::Text(text) => text.len_units(), _ => 0 };
-    budget.work(len)?;
-    let held = budget.reserve_owned(size_of::<Note>().saturating_add(2 * size_of::<usize>())
-        .saturating_add(len.saturating_mul(size_of::<u16>())))?;
-    host.note = Some(Arc::new(Note { text: note_text(Some(value)), _held: held }));
+    let reserve = |len: usize| budget.reserve_owned(size_of::<Note>().saturating_add(2 * size_of::<usize>())
+        .saturating_add(len.saturating_mul(size_of::<u16>())));
+    let (text, held) = match value {
+        Value::Text(text) => {
+            budget.work(text.len_units())?;
+            let held = reserve(text.len_units())?;
+            (text.units().collect(), held)
+        }
+        _ => {
+            budget.work(1)?;
+            let text = note_text(Some(value));
+            let held = reserve(text.len())?;
+            (text, held)
+        }
+    };
+    host.note = Some(Arc::new(Note { text, _held: held }));
     Ok(())
 }
 
-// A note as `authornote` reads it: a falsy value is an empty note, and None is a truthy non-string.
-fn note_text(value: Option<&Value>) -> Option<Units> {
+// A note as `authornote` reads it: the stored note read as text, and a nullish one as an empty note.
+fn note_text(value: Option<&Value>) -> Units {
     match value {
-        Some(Value::Text(text)) => Some(text_units(text)),
-        Some(value) if value.truthy() => None,
-        _ => Some(Vec::new()),
+        Some(Value::Text(text)) => text.units().collect(),
+        Some(Value::Bool(value)) => units(if *value { "true" } else { "false" }),
+        Some(Value::Number(value)) => number_string(*value),
+        _ => Vec::new(),
     }
 }
 
@@ -523,19 +591,16 @@ fn flags<'c>(c: &'c Call) -> Result<&'c Flags, String> {
 fn text(v: &[u16]) -> Result<Out, String> {
     Ok(Out::Text(v.to_vec()))
 }
-fn rows(c: &Character) -> Result<&[Arc<Row>], String> {
-    c.rows.as_deref().ok_or_else(|| "history-row".into())
-}
 // risuChatParser(text, matcherArg).
 fn reparse(c: &mut Call, text: Option<&[u16]>) -> Result<Out, String> {
     parser::reparse(c.env, c.matcher, text)
 }
 // chat.fmIndex === -1 ? firstMessage : alternateGreetings[fmIndex]; None is undefined.
 fn greeting(c: &Character) -> Option<&Units> {
-    match c.first_message_index {
-        -1 => c.first_message.as_ref(),
-        i => usize::try_from(i).ok().and_then(|i| c.alternate_greetings.get(i)),
-    }
+    let index = c.first_message_index;
+    if index == -1.0 { return c.first_message.as_ref(); }
+    if index >= 0.0 && index.fract() == 0.0 { return c.alternate_greetings.get(index as usize); }
+    None
 }
 // The greeting the previous-message families fall back to, which reads the chat and throws without one.
 fn greeting_or_preserve(character: Option<&Character>) -> Out {
@@ -547,19 +612,10 @@ fn greeting_or_preserve(character: Option<&Character>) -> Out {
 // With a history access the rows, counts and searches come from it and an unprepared read declines as
 // `history-unprepared`; otherwise they come from the loaded conversation, whose array starts at the window start.
 
-impl Access {
-    fn checked(&self) -> Result<&Self, String> {
-        if self.irregular {
-            return Err("history-row".into());
-        }
-        Ok(self)
-    }
-}
 // historyRow(chat, index): row(index) of the access, else chat?.message[index].
 fn history_row<'a>(access: Option<&'a Access>, character: Option<&'a Character>, index: f64) -> Result<Option<&'a Row>, String> {
     let integral = index.fract() == 0.0 && index >= 0.0;
     if let Some(access) = access {
-        let access = access.checked()?;
         if !integral || index >= access.length as f64 {
             return Ok(None);
         }
@@ -570,15 +626,15 @@ fn history_row<'a>(access: Option<&'a Access>, character: Option<&'a Character>,
         };
     }
     let Some(character) = character else { return Ok(None) };
-    let rows = rows(character)?;
+    let rows = &character.rows;
     // A property key of -0 is "0", and any other index outside the array reads undefined.
     Ok(if integral && index < rows.len() as f64 { Some(&rows[index as usize]) } else { None })
 }
 // historyRows(chat): all() of the access, else chat.message, which throws without a chat.
 fn history_rows<'a>(access: Option<&'a Access>, character: Option<&'a Character>) -> Result<Option<&'a [Arc<Row>]>, String> {
     match (access, character) {
-        (Some(access), _) => access.checked()?.complete.as_deref().map(Some).ok_or_else(|| "history-unprepared".into()),
-        (None, Some(character)) => rows(character).map(Some),
+        (Some(access), _) => access.complete.as_deref().map(Some).ok_or_else(|| "history-unprepared".into()),
+        (None, Some(character)) => Ok(Some(&character.rows)),
         (None, None) => Ok(None),
     }
 }
@@ -624,7 +680,6 @@ fn previous_rows<'a>(
     let mut found = Vec::new();
     let (rows, mut index) = match access {
         Some(access) => {
-            let access = access.checked()?;
             if before <= 0 {
                 return Ok(Some(found));
             }
@@ -634,12 +689,12 @@ fn previous_rows<'a>(
             let complete = access.complete.as_deref().ok_or("history-unprepared")?;
             (Some(complete), if access.absolute { before.min(access.length as i64) - 1 } else { before.saturating_sub(1) })
         }
-        None => (character.map(rows).transpose()?, before.saturating_sub(1)),
+        None => (character.map(|c| &c.rows[..]), before.saturating_sub(1)),
     };
     while index >= 0 && (found.len() as i64) < count {
         c.env.budget.tick()?;
         let Some(row) = rows.and_then(|rows| usize::try_from(index).ok().and_then(|i| rows.get(i))) else { return Ok(None) };
-        if row.role == role {
+        if row.role.as_ref() == Some(&role) {
             found.push(row.as_ref());
         }
         index -= 1;
@@ -647,36 +702,15 @@ fn previous_rows<'a>(
     Ok(Some(found))
 }
 
-// A message time: !message.time reads missing, and a time other than a number declines rather than coerce.
-enum MessageTime {
-    Missing,
-    At(f64),
-    Other,
-}
-fn message_time(row: &Row) -> MessageTime {
-    match &row.time_value {
-        None | Some(Json::Null) | Some(Json::Bool(false)) => MessageTime::Missing,
-        Some(Json::Num(n)) if *n == 0.0 || n.is_nan() => MessageTime::Missing,
-        Some(Json::Str(s)) if s.is_empty() => MessageTime::Missing,
-        Some(Json::Num(n)) => MessageTime::At(*n),
-        Some(_) => MessageTime::Other,
-    }
+// A message time read as a number; None where `!message.time` reads it missing.
+fn message_time(row: &Row) -> Option<f64> {
+    stored_number(row.time_value.as_ref()).filter(|n| *n != 0.0 && !n.is_nan())
 }
 const OLDER: &str = "[Cannot get time, message was sent in older version]";
 
-// `data` returned as the callback result (parser.svelte.ts:2022-2032): a string is written and another falsy value
-// keeps the tag. A truthy one is read as `{text, var}`: a missing `var` throws out of the parse, and one that holds
-// a value declines.
-fn stored_data(data: &Json) -> Result<Out, String> {
-    Ok(match data {
-        Json::Str(data) => Out::Text(data.clone()),
-        Json::Null | Json::Bool(false) => Out::Preserve,
-        Json::Num(n) if *n == 0.0 || n.is_nan() => Out::Preserve,
-        Json::Obj(fields) if fields.iter().any(|(k, v)| k == &[118, 97, 114] && !matches!(v, Json::Null)) => {
-            return Err("matcher-result-var".into());
-        }
-        _ => return Err("invalid:matcher-result".into()),
-    })
+// `data` returned as the callback result (parser.svelte.ts:2160-2172), read as text: a nullish value keeps the tag.
+fn stored_data(data: &Json) -> Out {
+    stored_text(Some(data)).map_or(Out::Preserve, Out::Text)
 }
 
 // A cloned row with `data` replaced, as JSON.
@@ -708,14 +742,10 @@ fn row_array(
     }
     Ok(Out::Text(make_array(items)))
 }
-// The row's data reparsed into the cloned row, as userhistory, charhistory and history write it. `risuChatParser`
-// counts data other than a string toward the call stack limit as it does undefined, then throws on it.
+// The row's data, read as text, reparsed into the cloned row, as userhistory, charhistory and history write it.
 fn parsed_row(c: &mut Call, row: &Row) -> Result<Option<Units>, String> {
-    let data = match &row.data {
-        Json::Str(data) => Some(data.as_slice()),
-        _ => None,
-    };
-    Ok(match reparse(c, data)? {
+    let data = data_text(&row.data);
+    Ok(match reparse(c, Some(&data))? {
         Out::Text(data) => Some(row_json(&row.fields, data)),
         _ => None,
     })
@@ -757,7 +787,7 @@ pub(super) fn previouscharchat(c: &mut Call) -> Result<Out, String> {
     Ok(match previous_rows(c, access, character, "char", before, 1)? {
         None => Out::Preserve,
         Some(found) => match found.first() {
-            Some(row) => stored_data(&row.data)?,
+            Some(row) => stored_data(&row.data),
             None => greeting_or_preserve(character),
         },
     })
@@ -772,7 +802,7 @@ pub(super) fn previoususerchat(c: &mut Call) -> Result<Out, String> {
     Ok(match previous_rows(c, access, character, "user", chat_id, 1)? {
         None => Out::Preserve,
         Some(found) => match found.first() {
-            Some(row) => stored_data(&row.data)?,
+            Some(row) => stored_data(&row.data),
             None => greeting_or_preserve(character),
         },
     })
@@ -814,14 +844,11 @@ pub(super) fn authornote(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
     let applied = host(c)?.note.clone();
     let note = match applied.as_deref() {
-        Some(note) => Some(note.text.as_ref()),
-        None => data.character.as_ref().map(|c| c.note.as_ref()),
+        Some(note) => Some(&note.text),
+        None => data.character.as_ref().map(|c| &c.note),
     };
-    match note {
-        // A truthy non-string: `risuChatParser` throws on it inside the callback, so the matcher keeps the tag.
-        Some(None) => return Ok(Out::Preserve),
-        Some(Some(note)) if !note.is_empty() => return reparse(c, Some(note)),
-        _ => {}
+    if let Some(note) = note.filter(|note| !note.is_empty()) {
+        return reparse(c, Some(note));
     }
     match data.author_notes.iter().find(|t| !t.is_empty()) {
         Some(note) => reparse(c, Some(note)),
@@ -832,7 +859,7 @@ fn history_by_role(c: &mut Call, role: &str) -> Result<Out, String> {
     let (data, call) = (data(c)?, invocation(c)?);
     let Some(all) = history_rows(call.access.as_deref(), data.character.as_ref())? else { return Ok(Out::Preserve) };
     let role = units(role);
-    let selected: Vec<&Row> = all.iter().filter(|r| r.role == role).map(AsRef::as_ref).collect();
+    let selected: Vec<&Row> = all.iter().filter(|r| r.role.as_ref() == Some(&role)).map(AsRef::as_ref).collect();
     row_array(c, Vec::new(), &selected, parsed_row)
 }
 pub(super) fn userhistory(c: &mut Call) -> Result<Out, String> {
@@ -843,7 +870,7 @@ pub(super) fn charhistory(c: &mut Call) -> Result<Out, String> {
 }
 pub(super) fn firstmsgindex(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
-    Ok(data.character.as_ref().map_or(Out::Preserve, |c| Out::Text(units(&c.first_message_index.to_string()))))
+    Ok(data.character.as_ref().map_or(Out::Preserve, |c| Out::Text(number_string(c.first_message_index))))
 }
 pub(super) fn messageunixtimearray(c: &mut Call) -> Result<Out, String> {
     let (data, call) = (data(c)?, invocation(c)?);
@@ -869,7 +896,8 @@ pub(super) fn role(c: &mut Call) -> Result<Out, String> {
         let (data, call) = (data(c)?, invocation(c)?);
         let character = data.character.as_ref();
         let index = history_chat_id(c, &call, character) as f64;
-        return Ok(history_row(call.access.as_deref(), character, index)?.map_or(Out::Preserve, |row| Out::Text(row.role.clone())));
+        // The role is the callback result, so a nullish one keeps the tag.
+        return Ok(history_row(call.access.as_deref(), character, index)?.and_then(|row| row.role.clone()).map_or(Out::Preserve, Out::Text));
     }
     Ok(Out::Text(flags.role.unwrap_or_else(|| units("null"))))
 }
@@ -888,7 +916,7 @@ pub(super) fn lastmessage(c: &mut Call) -> Result<Out, String> {
     let access = call.access.as_deref();
     let last = loaded_count(access, Some(character)).unwrap_or(0) as f64 - 1.0;
     match history_row(access, Some(character), last)? {
-        Some(row) => stored_data(&row.data),
+        Some(row) => Ok(stored_data(&row.data)),
         None => Ok(Out::Preserve),
     }
 }
@@ -977,7 +1005,7 @@ pub(super) fn previouschatlog(c: &mut Call) -> Result<Out, String> {
     let projected = if access.is_some_and(|access| access.absolute) { index }
         else { index - call.history_offset.unwrap_or(0) as f64 - window_start(character) as f64 };
     match history_row(access, character, projected)? {
-        Some(row) if !matches!(row.data, Json::Null) => stored_data(&row.data),
+        Some(row) if !matches!(row.data, Json::Null) => Ok(stored_data(&row.data)),
         _ => Ok(Out::Text(units("Out of range"))),
     }
 }
@@ -1000,24 +1028,14 @@ pub(super) fn history(c: &mut Call) -> Result<Out, String> {
     let all: Vec<&Row> = all.iter().map(AsRef::as_ref).collect();
     let with_role = c.args.iter().any(|a| *a == units("role"));
     row_array(c, Vec::new(), &all, |_, row| {
-        let data = data_text(&row.data)?;
-        Ok(Some(if with_role { [&row.role[..], &units(": "), &data].concat() } else { data }))
+        let data = data_text(&row.data);
+        let role = row.role.as_deref().unwrap_or_default();
+        Ok(Some(if with_role { [role, &units(": "), &data].concat() } else { data }))
     })
 }
-// `'' + data` for a string, number, boolean, null or an array of those. An object declines: whether its
-// conversion throws depends on its own keys.
-fn data_text(data: &Json) -> Result<Units, String> {
-    fn holds_object(value: &Json) -> bool {
-        match value {
-            Json::Obj(_) => true,
-            Json::Arr(values) => values.iter().any(holds_object),
-            _ => false,
-        }
-    }
-    if holds_object(data) {
-        return Err("message-data-object".into());
-    }
-    Ok(to_string(data))
+// A message's data read as text; a nullish value is empty.
+fn data_text(data: &Json) -> Units {
+    stored_text(Some(data)).unwrap_or_default()
 }
 
 // --- clock and message times -------------------------------------------------
@@ -1050,11 +1068,7 @@ fn message_text(c: &mut Call, date: bool) -> Result<Out, String> {
     let character = data.character.as_ref();
     let index = history_chat_id(c, &call, character) as f64;
     let Some(row) = history_row(call.access.as_deref(), character, index)? else { return Ok(Out::Preserve) };
-    let time = match message_time(row) {
-        MessageTime::Missing => return text(&units(OLDER)),
-        MessageTime::Other => return Err("time-value".into()),
-        MessageTime::At(time) => time,
-    };
+    let Some(time) = message_time(row) else { return text(&units(OLDER)) };
     let local = local(&data)?;
     let pattern = if date { local.date_format.as_ref() } else { local.time_format.as_ref() };
     local_time::locale_string(&local.zone, pattern, time).map(Out::Text)
@@ -1130,10 +1144,9 @@ pub(super) fn messageidleduration(c: &mut Call) -> Result<Out, String> {
     let Some(message) = found.first() else { return text(&units("[No user message found]")) };
     let Some(previous) = found.get(1) else { return text(&units("[No previous user message found]")) };
     match (message_time(message), message_time(previous)) {
-        (MessageTime::Missing, _) => text(&units(OLDER)),
-        (_, MessageTime::Missing) => text(&units("[Cannot get time, previous message was sent in older version]")),
-        (MessageTime::At(a), MessageTime::At(b)) => Ok(Out::Text(local_time::duration(a - b))),
-        _ => Err("time-value".into()),
+        (None, _) => text(&units(OLDER)),
+        (_, None) => text(&units("[Cannot get time, previous message was sent in older version]")),
+        (Some(a), Some(b)) => Ok(Out::Text(local_time::duration(a - b))),
     }
 }
 pub(super) fn idleduration(c: &mut Call) -> Result<Out, String> {
@@ -1148,9 +1161,8 @@ pub(super) fn idleduration(c: &mut Call) -> Result<Out, String> {
     }
     let Some(last) = history_row(access, character, length as f64 - 1.0)? else { return Ok(Out::Preserve) };
     match message_time(last) {
-        MessageTime::Missing => text(&units(OLDER)),
-        MessageTime::Other => Err("time-value".into()),
-        MessageTime::At(time) => Ok(Out::Text(local_time::duration(now(c, &call)? - time))),
+        None => text(&units(OLDER)),
+        Some(time) => Ok(Out::Text(local_time::duration(now(c, &call)? - time))),
     }
 }
 
@@ -1309,9 +1321,6 @@ pub(super) fn prefillsupported(c: &mut Call) -> Result<Out, String> {
 pub(super) fn metadata(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
     let Some(key) = c.args.first() else { return Ok(Out::Preserve) };
-    if c.env.options.tailored_case {
-        return Err("case-locale".into());
-    }
     let platform = &data.platform;
     let lowered = String::from_utf16_lossy(&super::text::lower(key));
     match lowered.as_str() {
@@ -1376,4 +1385,51 @@ pub(super) fn screenheight(c: &mut Call) -> Result<Out, String> {
 // matcherArg.var is null, so the write throws.
 pub(super) fn declare(_: &mut Call) -> Result<Out, String> {
     Ok(Out::Preserve)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{json_parse, units, Json, Units};
+    use super::{stored_number, stored_text};
+
+    // The stored-value reader table the `risunest-ir` readers run as well.
+    const STORED_CASES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rust-core/stored-values/cases.json"));
+
+    fn member<'a>(value: &'a Json, key: &str) -> &'a Json {
+        let Json::Obj(fields) = value else { panic!("{key} of a value that is not an object") };
+        fields.iter().find(|(name, _)| *name == units(key)).map(|(_, value)| value).unwrap_or_else(|| panic!("no {key}"))
+    }
+    fn table_text(value: &Json) -> Option<&Units> {
+        match value {
+            Json::Null => None,
+            Json::Str(text) => Some(text),
+            _ => panic!("a table text is a string or null"),
+        }
+    }
+
+    // `Json` has no undefined, so an absent input reads through `None`. This crate reads no stored list or object
+    // through `Json`, so the table's list and object counts have no reader here.
+    #[test]
+    fn stored_value_readers_follow_the_shared_case_table() {
+        let table = json_parse(&units(STORED_CASES)).unwrap();
+        let Json::Arr(rows) = member(&table, "cases") else { panic!("cases is a list") };
+        assert_eq!(rows.len(), 24);
+        for row in rows {
+            let input = table_text(member(row, "input"));
+            let value = input.map(|json| json_parse(json).unwrap());
+            let label = input.map_or("undefined".to_owned(), |json| String::from_utf16_lossy(json));
+            assert_eq!(stored_text(value.as_ref()).as_ref(), table_text(member(row, "text")), "stored_text of {label}");
+            let expected = match member(row, "number") {
+                Json::Null => None,
+                Json::Num(number) => Some(*number),
+                Json::Str(name) if *name == units("NaN") => Some(f64::NAN),
+                Json::Str(name) if *name == units("Infinity") => Some(f64::INFINITY),
+                Json::Str(name) if *name == units("-Infinity") => Some(f64::NEG_INFINITY),
+                _ => panic!("a table number is a number, a name or null"),
+            };
+            let number = stored_number(value.as_ref());
+            let same = match (number, expected) { (Some(found), Some(expected)) if expected.is_nan() => found.is_nan(), (found, expected) => found == expected };
+            assert!(same, "stored_number of {label}: {number:?}, expected {expected:?}");
+        }
+    }
 }

@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/lorebook.oracle.test.ts",
-  "fixtureSha256": "0e6833a2394726be9e9364406fdb3ea3cea56ddfcd5a761890f521556c1f9126",
+  "fixtureSha256": "e0b0b5582055d07cded2903a5350493c66aa7128db6492b52ff17229dda78b58",
   "tsSourceSha256": {
     "src/ts/process/lorebook.svelte.ts": "d19feb8e978fba89a9fef3882c314369b67824de1511fa1ea476c8321e2881e9",
-    "src/ts/process/modules.ts": "1159d4b7659e3ae4e83fd2c8997fb7021ea33d448b78793712027bed2db2671e",
+    "src/ts/process/modules.ts": "051cf9c1240709d03d5d47779be0fc11f745bca335a361cb38cd41a8682171b3",
     "src/ts/process/moduleSelection.ts": "08320960ce3c5ebc2c1d16da37d97c69553223030319dd2cccd51f27d162f622",
     "src/ts/process/selectedChatVariables.ts": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded",
     "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
-    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
-    "src/ts/tokenizer.ts": "1e201cc69fce5bb9991adc03cce15fed8ddac126e9bb10c32f2bb513c5f41c07"
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -45,8 +45,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -56,8 +55,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": true
+        "tokenizer": []
       }
     },
     {
@@ -90,8 +88,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -124,8 +121,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -158,8 +154,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -192,8 +187,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -203,8 +197,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -237,8 +230,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -248,8 +240,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -259,8 +250,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -293,8 +283,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -327,8 +316,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -361,8 +349,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -372,8 +359,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -406,8 +392,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -440,8 +425,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -468,8 +452,7 @@
             "text": "Always here.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -479,8 +462,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -513,8 +495,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -547,8 +528,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -581,8 +561,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -635,8 +614,7 @@
             "text": "Wyrms coil.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -689,8 +667,7 @@
             "text": "Local lore.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -717,8 +694,7 @@
             "text": "Always.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -756,8 +732,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -773,8 +748,7 @@
         ],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -807,8 +781,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -841,8 +814,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -880,8 +852,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -891,8 +862,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -925,8 +895,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -964,8 +933,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -975,8 +943,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1009,8 +976,7 @@
             "text": "Cats purr.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -1020,8 +986,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1054,8 +1019,7 @@
             "text": "Cats purr.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -1065,8 +1029,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1076,8 +1039,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1110,8 +1072,7 @@
             "text": "Cats purr.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -1144,8 +1105,7 @@
             "text": "Cats purr.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -1178,8 +1138,7 @@
             "text": "Cats purr.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -1213,7 +1172,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "A DRAGON",
@@ -1240,7 +1198,6 @@
         "writes": [],
         "random": 0,
         "tokenizer": [],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "a dragon",
@@ -1265,7 +1222,6 @@
         "writes": [],
         "random": 0,
         "tokenizer": [],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "([/",
@@ -1289,8 +1245,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1301,7 +1256,6 @@
         "writes": [],
         "random": 0,
         "tokenizer": [],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "dragon",
@@ -1357,7 +1311,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "dragon",
@@ -1409,7 +1362,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "x {{//secret}} y",
@@ -1436,7 +1388,6 @@
         "writes": [],
         "random": 0,
         "tokenizer": [],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "dragon",
@@ -1489,7 +1440,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "dragon fire",
@@ -1552,7 +1502,6 @@
             "tokens": 2
           }
         ],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "dragon wing",
@@ -1586,8 +1535,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1621,7 +1569,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "hello\ndragon",
@@ -1686,7 +1633,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "hi",
@@ -1713,8 +1659,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1725,7 +1670,6 @@
         "writes": [],
         "random": 0,
         "tokenizer": [],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "a",
@@ -1756,7 +1700,6 @@
         "writes": [],
         "random": 0,
         "tokenizer": [],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "dragon fire",
@@ -1815,7 +1758,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "dragon first",
@@ -1866,7 +1808,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": false,
         "regex": {
           "texts": [
             "anything",
@@ -1893,8 +1834,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1927,8 +1867,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -1938,8 +1877,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1949,8 +1887,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -1983,8 +1920,7 @@
             "text": "Dragons.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -1994,8 +1930,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -2028,8 +1963,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -2039,8 +1973,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -2073,8 +2006,7 @@
             "text": "Far.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -2107,8 +2039,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -2141,8 +2072,7 @@
             "text": "Dragons.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -2152,8 +2082,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -2206,8 +2135,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2260,8 +2188,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2294,8 +2221,7 @@
             "text": "It guards the treasure.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2328,8 +2254,7 @@
             "text": "It guards the treasure.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2382,8 +2307,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2416,8 +2340,7 @@
             "text": "It guards the treasure.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2490,8 +2413,7 @@
             "text": "Shiny gems.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2544,8 +2466,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2578,8 +2499,7 @@
             "text": "Treasures and more.",
             "tokens": 5
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -2632,8 +2552,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2686,8 +2605,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2720,8 +2638,7 @@
             "text": "It guards the treasure.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2789,8 +2706,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -2823,8 +2739,7 @@
             "text": "Maybe.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -2834,8 +2749,7 @@
         "matchLog": [],
         "writes": [],
         "random": 1,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -2868,8 +2782,7 @@
             "text": "Maybe.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -2902,8 +2815,7 @@
             "text": "Maybe.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -2936,8 +2848,7 @@
             "text": "Maybe.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -2948,7 +2859,6 @@
         "writes": [],
         "random": 0,
         "tokenizer": [],
-        "tailoredCase": false,
         "error": {
           "name": "Error",
           "message": "rng-tape exhausted"
@@ -2962,8 +2872,7 @@
         "matchLog": [],
         "writes": [],
         "random": 1,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -2973,8 +2882,7 @@
         "matchLog": [],
         "writes": [],
         "random": 2,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -3007,8 +2915,7 @@
             "text": "Maybe.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3041,8 +2948,7 @@
             "text": "Maybe.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3052,8 +2958,7 @@
         "matchLog": [],
         "writes": [],
         "random": 1,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -3106,8 +3011,7 @@
             "text": "Maybe.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3164,8 +3068,7 @@
             "text": "Twenty.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3196,8 +3099,7 @@
             "text": "BBBBBBBB",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3269,8 +3171,7 @@
             "text": "DDDD",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3327,8 +3228,7 @@
             "text": "NaN two.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3359,8 +3259,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -3417,8 +3316,7 @@
             "text": "C.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3460,8 +3358,7 @@
             "text": "B.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3518,8 +3415,7 @@
             "text": "C.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -3711,8 +3607,7 @@
             "text": "entry 11 text......",
             "tokens": 5
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -4324,8 +4219,7 @@
             "text": "entry 39 text...",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -5387,8 +5281,7 @@
             "text": "entry 69 text",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -7650,8 +7543,7 @@
             "text": "entry 149 text...",
             "tokens": 5
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -10663,8 +10555,7 @@
             "text": "entry 199 text",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -11384,8 +11275,7 @@
             "text": "entry 99 text",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -12747,8 +12637,7 @@
             "text": "entry 89 text",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -14710,8 +14599,7 @@
             "text": "entry 129 text",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -14757,8 +14645,7 @@
             "text": "cccccccccccccccccccc",
             "tokens": 5
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -14804,8 +14691,7 @@
             "text": "cccccccc",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -14836,8 +14722,7 @@
             "text": "x",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -14868,8 +14753,7 @@
             "text": "1234",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -14888,8 +14772,7 @@
             "text": "x",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -14920,8 +14803,7 @@
             "text": "12345",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -14963,8 +14845,7 @@
             "text": "1234",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -14991,8 +14872,7 @@
             "text": "Deep.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15019,8 +14899,7 @@
             "text": "Reverse.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15047,8 +14926,7 @@
             "text": "End.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15075,8 +14953,7 @@
             "text": "Fallback.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15103,8 +14980,7 @@
             "text": "No fallback.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15131,8 +15007,7 @@
             "text": "User.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15159,8 +15034,7 @@
             "text": "Assistant.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15187,8 +15061,7 @@
             "text": "Fallback role.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15215,8 +15088,7 @@
             "text": "After.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15243,8 +15115,7 @@
             "text": "Custom.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15271,8 +15142,7 @@
             "text": "Nowhere.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15299,8 +15169,7 @@
             "text": "Ignored.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -15327,8 +15196,7 @@
             "text": "Disabled.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15355,8 +15223,7 @@
             "text": "Unknown.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15428,8 +15295,7 @@
             "text": "D.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15456,8 +15322,7 @@
             "text": "",
             "tokens": 0
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15484,8 +15349,7 @@
             "text": "Text with spaces.  \n  more",
             "tokens": 7
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15512,8 +15376,7 @@
             "text": "Text first.\n@@depth 3",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15540,8 +15403,7 @@
             "text": "Triple end.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15568,8 +15430,7 @@
             "text": "No argument.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15607,8 +15468,7 @@
             "text": "Args.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15635,8 +15495,7 @@
             "text": "Empty name.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15663,8 +15522,7 @@
             "text": "Carriage.\r\nReturn.",
             "tokens": 5
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15695,8 +15553,7 @@
             "text": "Appended.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15727,8 +15584,7 @@
             "text": "Prepended.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15759,8 +15615,7 @@
             "text": "SWAP",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15791,8 +15646,7 @@
             "text": "[$&]",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15823,8 +15677,7 @@
             "text": "<$$|$`|$'|$1|$<n>|$>",
             "tokens": 5
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15855,8 +15708,7 @@
             "text": "Lost.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15888,8 +15740,7 @@
             "text": "At.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15920,8 +15771,7 @@
             "text": "Joined.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15952,8 +15802,7 @@
             "text": "Default.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -15984,8 +15833,7 @@
             "text": "Too long to fit here.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16020,8 +15868,7 @@
             "text": "Second.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16052,8 +15899,7 @@
             "text": "X",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16072,8 +15918,7 @@
             "text": "Short",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16104,8 +15949,7 @@
             "text": "THERE",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16136,8 +15980,7 @@
             "text": "Start:",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16183,8 +16026,7 @@
             "text": "Which.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16211,8 +16053,7 @@
             "text": "Forced.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16222,8 +16063,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16233,8 +16073,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16267,8 +16106,7 @@
             "text": "Later.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16301,8 +16139,7 @@
             "text": "Even.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16312,8 +16149,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16323,8 +16159,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16351,8 +16186,7 @@
             "text": "Fallback.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16385,8 +16219,7 @@
             "text": "Greeting.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16396,8 +16229,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16430,19 +16262,7 @@
             "text": "Greeting.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
-      }
-    },
-    {
-      "id": "greeting-string-index",
-      "result": {
-        "actives": [],
-        "matchLog": [],
-        "writes": [],
-        "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16480,8 +16300,7 @@
             "text": "Both.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16491,8 +16310,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16508,8 +16326,7 @@
         ],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16542,8 +16359,7 @@
             "text": "Not ice.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16564,8 +16380,7 @@
         ],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16613,8 +16428,7 @@
             "text": "All.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16641,8 +16455,7 @@
             "text": "All.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16652,8 +16465,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16663,8 +16475,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16674,8 +16485,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16708,8 +16518,7 @@
             "text": "Fraction.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16719,8 +16528,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16736,8 +16544,7 @@
         ],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16775,8 +16582,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16803,8 +16609,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16842,8 +16647,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16881,8 +16685,7 @@
             "text": "Once.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16892,8 +16695,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -16920,8 +16722,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16948,8 +16749,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -16976,8 +16776,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17015,8 +16814,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17054,8 +16852,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17093,8 +16890,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17120,8 +16916,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17131,8 +16926,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -17218,8 +17012,7 @@
             "text": "Once.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17266,8 +17059,7 @@
             "text": "Parent text.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17294,8 +17086,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17333,8 +17124,7 @@
             "text": "Once.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17372,8 +17162,7 @@
             "text": "The treasure.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17411,8 +17200,7 @@
             "text": "Kept.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17454,8 +17242,7 @@
             "text": "Both.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17482,8 +17269,7 @@
             "text": "Parent content.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17516,8 +17302,7 @@
             "text": "Parent content.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17527,8 +17312,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -17555,8 +17339,7 @@
             "text": "First.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17566,8 +17349,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -17594,8 +17376,7 @@
             "text": "Parent.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17605,8 +17386,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -17654,8 +17434,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17688,8 +17467,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17716,8 +17494,7 @@
             "text": "",
             "tokens": 0
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17750,8 +17527,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17784,8 +17560,7 @@
             "text": "Folder text.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17823,8 +17598,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17851,8 +17625,7 @@
             "text": "M1",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17862,8 +17635,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -17890,8 +17662,7 @@
             "text": "M2",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17918,8 +17689,7 @@
             "text": "M1",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17961,8 +17731,7 @@
             "text": "M3",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -17989,8 +17758,7 @@
             "text": "M1",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18017,8 +17785,7 @@
             "text": "First",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18045,8 +17812,7 @@
             "text": "Persona module",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18073,36 +17839,7 @@
             "text": "Stored module",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
-      }
-    },
-    {
-      "id": "module-lorebook-object",
-      "result": {
-        "actives": [
-          {
-            "depth": "0",
-            "pos": "",
-            "prompt": "Single object.",
-            "role": "system",
-            "order": "100",
-            "tokens": 4,
-            "priority": "100",
-            "source": "Object",
-            "inject": null
-          }
-        ],
-        "matchLog": [],
-        "writes": [],
-        "random": 0,
-        "tokenizer": [
-          {
-            "text": "Single object.",
-            "tokens": 4
-          }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18175,8 +17912,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18233,8 +17969,7 @@
             "text": "C",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18261,8 +17996,7 @@
             "text": "M2",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18289,8 +18023,7 @@
             "text": "Empty id",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18300,8 +18033,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -18334,8 +18066,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18368,8 +18099,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18402,8 +18132,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18436,8 +18165,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18470,8 +18198,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18482,25 +18209,9 @@
         "writes": [],
         "random": 0,
         "tokenizer": [],
-        "tailoredCase": false,
         "error": {
           "name": "TypeError",
           "message": "Cannot read properties of undefined (reading 'startsWith')"
-        }
-      }
-    },
-    {
-      "id": "error-message-data-number",
-      "result": {
-        "actives": null,
-        "matchLog": null,
-        "writes": [],
-        "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false,
-        "error": {
-          "name": "TypeError",
-          "message": "data.toLocaleLowerCase is not a function"
         }
       }
     },
@@ -18517,7 +18228,6 @@
             "tokens": 2
           }
         ],
-        "tailoredCase": false,
         "error": {
           "name": "Error",
           "message": "rng-tape exhausted"
@@ -18548,8 +18258,7 @@
             "text": "Tester is here.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18576,8 +18285,7 @@
             "text": "Aria waits.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18604,8 +18312,7 @@
             "text": "shown",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18638,8 +18345,7 @@
             "text": "{{pure}text{/pure}",
             "tokens": 5
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18711,8 +18417,7 @@
             "text": "D.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18784,8 +18489,7 @@
             "text": "D.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18872,8 +18576,7 @@
             "text": "E.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18915,8 +18618,7 @@
             "text": "BBBB",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18958,8 +18660,7 @@
             "text": "B.",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -18969,8 +18670,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -18980,8 +18680,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -19014,8 +18713,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -19048,8 +18746,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -19091,8 +18788,7 @@
             "text": "1234",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -19123,8 +18819,7 @@
             "text": "1234",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -19139,8 +18834,7 @@
             "text": "",
             "tokens": 0
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -19171,8 +18865,7 @@
             "text": "x",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -19199,8 +18892,7 @@
             "text": "1234",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -19233,8 +18925,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -19267,8 +18958,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -19301,8 +18991,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -19335,8 +19024,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -19369,8 +19057,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -19403,8 +19090,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -19437,8 +19123,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -19486,8 +19171,7 @@
             "text": "Gold and gems.",
             "tokens": 4
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -19521,7 +19205,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": true,
         "regex": {
           "texts": [
             "Ivy",
@@ -19601,8 +19284,7 @@
             "text": "Other.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -19645,8 +19327,7 @@
             "text": "Parent text.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -19715,8 +19396,7 @@
             "text": "Gold.",
             "tokens": 2
           }
-        ],
-        "tailoredCase": true
+        ]
       }
     },
     {
@@ -19758,8 +19438,7 @@
             "text": "1234",
             "tokens": 1
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -20121,8 +19800,7 @@
             "text": "shared 4",
             "tokens": 2
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -20143,7 +19821,6 @@
             "tokens": 2
           }
         ],
-        "tailoredCase": false,
         "error": {
           "name": "TypeError",
           "message": "Cannot read properties of undefined (reading 'startsWith')"
@@ -20174,23 +19851,7 @@
             "text": "Number key.",
             "tokens": 3
           }
-        ],
-        "tailoredCase": false
-      }
-    },
-    {
-      "id": "field-key-number-searched",
-      "result": {
-        "actives": null,
-        "matchLog": null,
-        "writes": [],
-        "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false,
-        "error": {
-          "name": "TypeError",
-          "message": "fullLore[index].key.split is not a function"
-        }
+        ]
       }
     },
     {
@@ -20223,23 +19884,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
-      }
-    },
-    {
-      "id": "field-secondkey-number-selective",
-      "result": {
-        "actives": null,
-        "matchLog": null,
-        "writes": [],
-        "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false,
-        "error": {
-          "name": "TypeError",
-          "message": "fullLore[index].secondkey.split is not a function"
-        }
+        ]
       }
     },
     {
@@ -20272,38 +19917,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
-      }
-    },
-    {
-      "id": "field-content-missing-read",
-      "result": {
-        "actives": null,
-        "matchLog": null,
-        "writes": [],
-        "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false,
-        "error": {
-          "name": "TypeError",
-          "message": "Cannot read properties of undefined (reading 'trim')"
-        }
-      }
-    },
-    {
-      "id": "field-content-number-read",
-      "result": {
-        "actives": null,
-        "matchLog": null,
-        "writes": [],
-        "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false,
-        "error": {
-          "name": "TypeError",
-          "message": "t.trim is not a function"
-        }
+        ]
       }
     },
     {
@@ -20336,8 +19950,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -20370,47 +19983,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
-      }
-    },
-    {
-      "id": "field-id-array-variable",
-      "result": {
-        "actives": [
-          {
-            "depth": "0",
-            "pos": "",
-            "prompt": "Kept.",
-            "role": "system",
-            "order": "100",
-            "tokens": 2,
-            "priority": "100",
-            "source": "Dragon",
-            "inject": null
-          }
-        ],
-        "matchLog": [
-          {
-            "prompt": "\u0001{{tester}}:dragon\u0001",
-            "source": "message 0 by user",
-            "activated": "dragon"
-          }
-        ],
-        "writes": [
-          [
-            "__internal_ka_1,2",
-            "true"
-          ]
-        ],
-        "random": 0,
-        "tokenizer": [
-          {
-            "text": "Kept.",
-            "tokens": 2
-          }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -20420,8 +19993,7 @@
         "matchLog": [],
         "writes": [],
         "random": 0,
-        "tokenizer": [],
-        "tailoredCase": false
+        "tokenizer": []
       }
     },
     {
@@ -20454,36 +20026,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
-      }
-    },
-    {
-      "id": "field-insertorder-array-read",
-      "result": {
-        "actives": [
-          {
-            "depth": "0",
-            "pos": "",
-            "prompt": "Read.",
-            "role": "system",
-            "order": "5",
-            "tokens": 2,
-            "priority": "5",
-            "source": "Read",
-            "inject": null
-          }
-        ],
-        "matchLog": [],
-        "writes": [],
-        "random": 0,
-        "tokenizer": [
-          {
-            "text": "Read.",
-            "tokens": 2
-          }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -20516,8 +20059,7 @@
             "text": "Dragons breathe fire.",
             "tokens": 6
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -24429,8 +23971,7 @@
             "text": "entry 259 text",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -33442,8 +32983,7 @@
             "text": "entry 599 text....",
             "tokens": 5
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -48455,8 +47995,7 @@
             "text": "entry 999 text",
             "tokens": 4
           }
-        ],
-        "tailoredCase": false
+        ]
       }
     },
     {
@@ -48531,7 +48070,6 @@
             "tokens": 4
           }
         ],
-        "tailoredCase": true,
         "orderedObservation": {
           "events": [
             {
@@ -48661,7 +48199,6 @@
             "tokens": 3
           }
         ],
-        "tailoredCase": true,
         "error": {
           "name": "Error",
           "message": "ordered-current-tokenizer-failure"
@@ -48814,7 +48351,6 @@
             "tokens": 4
           }
         ],
-        "tailoredCase": true,
         "orderedObservation": {
           "events": [
             {

@@ -43,29 +43,6 @@ pub struct MonthNames {
     pub short: [Text; 12],
 }
 
-/// The tables of the JS engine's `toUpperCase` and `toLowerCase`, from the host's probes of its Unicode version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CaseTables {
-    /// Rust's own tables: an engine whose case mapping is the Unicode version of Rust's.
-    Native,
-    /// Unicode 16: Rust's tables except where `risunest_ir::text::unicode16_case_differs` finds a difference.
-    Unicode16,
-    /// Tables the port does not reproduce, or an engine that was not probed: only ASCII maps alike.
-    #[default]
-    Foreign,
-}
-
-impl CaseTables {
-    /// Whether the engine's tables can map `units`, or the case context around them, differently from Rust's.
-    pub fn differs(self, units: &[u16]) -> bool {
-        match self {
-            CaseTables::Native => false,
-            CaseTables::Unicode16 => risunest_ir::text::unicode16_case_differs(units),
-            CaseTables::Foreign => units.iter().any(|unit| *unit >= 0x80),
-        }
-    }
-}
-
 /// Host values the JS engine reads from its environment.
 #[derive(Debug, Default)]
 pub struct RenderOptions {
@@ -73,9 +50,6 @@ pub struct RenderOptions {
     pub now: Option<LocalTime>,
     /// `%b` and `%B` decline without it.
     pub month_names: Option<MonthNames>,
-    /// `upper`, `lower` and `capitalize`, the `upper` and `lower` tests and case-insensitive sorting decline a text these
-    /// tables could map differently, as `jinja-case-table`.
-    pub case_tables: CaseTables,
 }
 
 /// A parsed template: `new Template(source)`, which tokenizes with `lstrip_blocks` and `trim_blocks`.

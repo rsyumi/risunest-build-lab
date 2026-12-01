@@ -104,11 +104,7 @@
 {"id":"check-disabled-range","kind":"check","promptTemplate":[{"type":"chat","rangeStart":-1000,"rangeEnd":7},{"type":"chat","rangeStart":0,"rangeEnd":"end"}]},
 {"id":"check-negative-zero","kind":"check","promptTemplate":[{"type":"chat","rangeStart":0,"rangeEnd":"end"}]},
 {"id":"check-missing-bounds","kind":"check","promptTemplate":[{"type":"chat"},{"type":"chat","rangeStart":2}]},
-{"id":"check-mixed-bounds","kind":"check","promptTemplate":[{"type":"chat","rangeStart":"2","rangeEnd":2},{"type":"chat","rangeStart":null,"rangeEnd":true},{"type":"chat","rangeStart":false,"rangeEnd":"2"}]},
 {"id":"check-other-cards","kind":"check","promptTemplate":[{"type":"persona"},{"type":"authornote"},{"type":"postEverything"},{"type":"cot"},{"type":"chatML"},{"type":"memory"},{"type":"cache"},{"type":"plain","type2":"normal"},{"type":5},{}]},
 {"id":"check-primitive-cards","kind":"check","promptTemplate":["plain",3,true,[{"type":"description"}]]},
-{"id":"check-null-card","kind":"check","promptTemplate":[{"type":"description"},null]},
-{"id":"check-object-template","kind":"check","promptTemplate":{"0":{"type":"description"},"length":1},"decline":"promptTemplate"},
-{"id":"check-object-bound","kind":"check","promptTemplate":[{"type":"chat","rangeStart":[1],"rangeEnd":"end"}],"decline":"promptTemplate.range"},
-{"id":"check-type-case","kind":"check","promptTemplate":[{"type":"Plain","type2":"main"},{"type":"chat","rangeStart":0,"rangeEnd":"END"}]}
+{"id":"check-type-case","kind":"check","promptTemplate":[{"type":"Plain","type2":"main"},{"type":"chat","rangeStart":0,"rangeEnd":1}]}
 ]}

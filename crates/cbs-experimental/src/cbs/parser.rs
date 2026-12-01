@@ -16,29 +16,13 @@ const CALL_STACK_ERROR: &str = "ERROR: Call stack limit reached";
 pub struct Options {
     // matcherArg.displaying (risuChatParser's visualize argument).
     pub displaying: bool,
-    // The default locale's language is az, el, lt or tr, whose toLocaleLowerCase and
-    // toLocaleUpperCase rules differ from the root mapping the engine implements.
-    pub tailored_case: bool,
-    // The Unicode tables of the JS engine's toLowerCase and toUpperCase.
-    pub case_tables: CaseTables,
     // matcherArg.tokenizeAccurate: random takes its first choice.
     pub tokenize_accurate: bool,
 }
 
-/// The Unicode tables of the JS engine's `toLowerCase` and `toUpperCase`, as the host probes them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CaseTables {
-    /// Not probed, or a version this crate does not reproduce: `lower`, `upper` and `capitalize` decline as
-    /// `case-table` for text they would map beyond ASCII.
-    #[default]
-    Foreign,
-    /// Unicode 16, as in Node 24.12 (ICU 77.1): Rust's tables, except the code points where they differ, which
-    /// decline as `case-table`.
-    Unicode16,
-    /// Rust's own tables (Unicode 17.0 with the current toolchain), for an engine known to share them: the Chromium the
-    /// `benchmarks/rust-cbs` fixtures record, and a Unicode 17 engine such as the WebView2 one the `case-table-webview`
-    /// fixture records.
-    Native,
+/// The canonical registration ID used by the parser for a function name or alias.
+pub fn registered_function_id(name: &[u16]) -> Option<&'static str> {
+    families::find_entry(name).map(|entry| entry.id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
