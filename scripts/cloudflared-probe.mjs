@@ -38,7 +38,7 @@ const publicResolver = new dns.promises.Resolver({ timeout: 2000, tries: 1 });
 publicResolver.setServers(["1.1.1.1"]);
 const query = (resolver, host) => resolver.resolve4(host).then(() => "ok", (error) => error.code ?? error.name);
 
-async function probe(index, mode) {
+async function probe(index) {
   const token = `probe-${process.pid}-${index}`;
   const server = createServer((_request, response) => response.end(token));
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -74,7 +74,7 @@ async function probe(index, mode) {
   };
   child.stdout.on("data", consume);
   child.stderr.on("data", consume);
-  const result = { run: index, mode };
+  const result = { run: index };
   while (Date.now() - started < 90000 && !(host && registered) && !exit) {
     await sleep(100);
     if (host && result.urlMs === undefined) result.urlMs = Date.now() - started;
@@ -88,40 +88,41 @@ async function probe(index, mode) {
   } else {
     const ready = Date.now();
     const at = () => Date.now() - ready;
-    const first = {};
-    let osAttempts = 0;
-    let osMisses = 0;
-    let lastFetch;
-    while (at() < windowMs && !exit) {
-      const auth = await query(authoritative, host);
-      if (auth === "ok") first.authoritative ??= at();
-      const cloudflare = await query(publicResolver, host);
-      if (cloudflare === "ok") first.publicResolver ??= at();
-      if (mode === "immediate" || first.authoritative !== undefined) {
-        osAttempts += 1;
-        const os = await dns.promises.lookup(host).then(() => "ok", (error) => error.code ?? error.name);
-        if (os === "ok") first.os ??= at();
-        else {
-          osMisses += 1;
-          first.osMiss ??= at();
-          first.osMissCode ??= os;
-        }
-        if (os === "ok") {
-          lastFetch = await fetch(`https://${host}/`, { signal: AbortSignal.timeout(5000) }).then(
-            async (response) => (response.ok && (await response.text()) === token ? "ok" : `http-${response.status}`),
-            (error) => error.cause?.code ?? error.name,
-          );
-          if (lastFetch === "ok") {
-            first.proxied = at();
-            break;
-          }
-        }
+    const tally = () => ({ first: undefined, misses: 0, firstMissCode: undefined, lastCode: undefined });
+    const seen = { authoritative: tally(), publicResolver: tally(), fetch: tally() };
+    const note = (entry, code) => {
+      entry.lastCode = code;
+      if (code === "ok") entry.first ??= at();
+      else {
+        entry.misses += 1;
+        entry.firstMissCode ??= code;
       }
+    };
+    let done = false;
+    const resolvers = (async () => {
+      while (!done && at() < windowMs && !exit) {
+        const [auth, pub] = await Promise.all([query(authoritative, host), query(publicResolver, host)]);
+        note(seen.authoritative, auth);
+        note(seen.publicResolver, pub);
+        await sleep(1000);
+      }
+    })();
+    while (at() < windowMs && !exit) {
+      const code = await fetch(`https://${host}/`, { signal: AbortSignal.timeout(5000) }).then(
+        async (response) => (response.ok && (await response.text()) === token ? "ok" : `http-${response.status}`),
+        (error) => error.cause?.code ?? error.code ?? error.name,
+      );
+      note(seen.fetch, code);
+      if (code === "ok") break;
       await sleep(500);
     }
-    result.outcome = first.proxied !== undefined ? "proxied" : exit ? "exited-during-poll" : "not-proxied";
-    Object.assign(result, { first, osAttempts, osMisses, lastFetch });
-    if (result.outcome !== "proxied") {
+    done = true;
+    await resolvers;
+    result.outcome = seen.fetch.first !== undefined
+      ? seen.fetch.first <= 60000 ? "proxied" : "proxied-after-60s"
+      : exit ? "exited-during-poll" : "not-proxied";
+    Object.assign(result, seen);
+    if (seen.fetch.first === undefined) {
       result.exit = exit;
       result.logs = logs.slice(-40);
     }
@@ -132,13 +133,14 @@ async function probe(index, mode) {
   return result;
 }
 
+const soa = await authoritative.resolveSoa("trycloudflare.com").then(({ minttl }) => ({ minttl }), (error) => ({ error: error.code ?? error.name }));
+console.log(JSON.stringify({ soa }));
 const results = [];
 for (let index = 1; index <= runs; index += 1) {
-  const mode = index % 2 === 1 ? "immediate" : "after-authoritative";
-  const result = await probe(index, mode);
+  const result = await probe(index);
   results.push(result);
   console.log(JSON.stringify(result));
   if (index < runs) await sleep(spacingMs);
 }
-const summary = results.map(({ run, mode, outcome, urlMs, registeredMs, first, osMisses }) => ({ run, mode, outcome, urlMs, registeredMs, first, osMisses }));
+const summary = results.map(({ run, outcome, urlMs, registeredMs, authoritative: a, fetch: f }) => ({ run, outcome, urlMs, registeredMs, authoritativeMs: a?.first, fetchMs: f?.first, fetchMisses: f?.misses }));
 console.log(JSON.stringify({ summary }, null, 1));
