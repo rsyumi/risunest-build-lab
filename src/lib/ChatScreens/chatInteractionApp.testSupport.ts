@@ -9,6 +9,7 @@ export async function bootChatInteractionApp(options: {
     realChat?: boolean
     messageCount?: number
     hypaV3?: boolean
+    escapeOutput?: boolean
     extraCharacters?: readonly { characterId: string; conversationId: string }[]
 } = {}) {
     vi.resetModules()
@@ -44,6 +45,7 @@ export async function bootChatInteractionApp(options: {
         firstMessage: '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
         emotionImages: [], additionalAssets: [], globalLore: [], customscript: [], triggerscript: [],
         ...(options.hypaV3 ? { supaMemory: true } : {}),
+        ...(options.escapeOutput ? { escapeOutput: true } : {}),
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],
         chats: [{ id: interactionConversationId, name: 'Synthetic selected chat', folderId: 'folder-a',
             note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages }],

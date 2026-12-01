@@ -1787,6 +1787,36 @@ async fn editoutput_reads_response_time_variables_and_rechecks_new_unsafe_values
 }
 
 #[tokio::test]
+async fn plugin_records_changed_after_reservation_do_not_reject_the_captured_send() {
+    use super::cbs::PluginCapture;
+    let release = Arc::new(Notify::new());
+    let server = serve(vec![gated(&release, reply(r#""Synthetic response.""#, None))]).await;
+    let mut harness = setup(&server.origin, json!({}), None);
+    let mut host = output_host(false);
+    host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
+    harness.intent.host = Some(host);
+    let ticket = harness.reserve();
+    let set_plugin = |harness: &mut Harness, name: &str| {
+        harness.commit(WorkingSetCommit { unit_mutations: Some(vec![lww::UnitMutation::Set {
+            key: UnitKey::new(&["record", "plugins", name]).unwrap(),
+            value: json!({"name":name, "enabled":true, "version":"3.0", "script":""}),
+        }]), ..Default::default() });
+        let root = harness.store.read_root(None).unwrap().value;
+        assert!(root["plugins"].as_array().unwrap().iter().any(|plugin| plugin["name"] == name && plugin["enabled"] == true));
+    };
+    set_plugin(&mut harness, "synthetic-before-preparation");
+    let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+    let task = harness.execute(ready);
+    server.seen().await;
+    set_plugin(&mut harness, "synthetic-during-http");
+    release.notify_one();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+    assert_output_row(&harness, &ticket, &execution, "Synthetic response.");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn editoutput_revalidates_new_unsafe_unmatched_rules_before_append() {
     let release = Arc::new(Notify::new());
     let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;

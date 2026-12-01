@@ -403,6 +403,39 @@ fn effective_unsupported_options_are_rejected_before_any_reservation() {
 }
 
 #[test]
+fn response_features_decline_before_the_prompt_probe_and_reservation() {
+    use crate::native_generation::service::{self, GenerationError};
+    for (patch, name) in [
+        (json!({"character":{"escapeOutput":true}}), "escapeOutput"),
+        (json!({"root":{"autoContinueChat":false,"autoContinueMinTokens":1}}), "autoContinueMinTokens"),
+        (json!({"root":{"igpPrompt":"Synthetic auxiliary prompt"}}), "igpPrompt"),
+        (json!({"character":{"viewScreen":"emotion","inlayViewScreen":false}}), "viewScreen"),
+        (json!({"character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
+        (json!({"character":{"viewScreen":"imggen","inlayViewScreen":true}}), "inlayViewScreen"),
+    ] {
+        let mut patch = patch;
+        patch["preset"] = json!({"mainPrompt":"{{screenheight}}"});
+        let (_directory, mut store, intent) = stored(&database(&patch));
+        assert!(matches!(service::reserve_ollama(&mut store, &intent),
+            Err(GenerationError::Preparation(PreparationError::Unsupported(refused))) if refused == name), "{patch}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{patch}");
+    }
+
+    let (_directory, mut store, intent) = stored(&database(&json!({"preset":{"mainPrompt":"{{screenheight}}"}})));
+    assert!(matches!(service::reserve_ollama(&mut store, &intent),
+        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "cbs.screenheight"));
+
+    for patch in [
+        json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
+        json!({"root":{"autoContinueMinTokens":-1,"igpPrompt":["ignored"]},"conversation":{"escapeOutput":true}}),
+    ] {
+        let (_directory, mut store, intent) = stored(&database(&patch));
+        assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
+    }
+}
+
+#[test]
 fn next_statics_counts_one_send_exactly_and_keeps_unknown_fields() {
     use crate::native_generation::prepare::next_statics;
     for empty in [json!({}), json!({"statics":null}), json!({"statics":["unusable"]})] {
@@ -651,6 +684,62 @@ fn machine_refusals_come_before_host_requests_and_reservation() {
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert!(service::active_generations(&store).unwrap().is_empty(), "{patch}");
     }
+}
+
+#[test]
+fn plugin_participation_uses_the_reservation_capture_before_the_prompt_probe() {
+    use crate::native_generation::{cbs::PluginCapture, prepare::{admission_host_requests, admit_ollama}, service::{self, GenerationError}};
+    let empty = PluginCapture { settled: true, ..Default::default() };
+    let cases = [
+        ("no host", true, None, false),
+        ("no plugin report", true, Some(None), false),
+        ("empty report", true, Some(Some(empty.clone())), true),
+        ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), false),
+        ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), false),
+        ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), false),
+        ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), false),
+        ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), false),
+        ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), false),
+        ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), true),
+        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), false),
+    ];
+    for (name, enabled, plugins, admitted) in cases {
+        let card = database(&json!({"root":{"plugins":[{"name":"synthetic", "enabled":enabled, "version":"3.0"}]}}));
+        let (_directory, mut store, mut intent) = stored(&card);
+        intent.host = plugins.map(|plugins| {
+            let mut host = lore_host();
+            host.plugins = plugins;
+            host
+        });
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported("plugins".into());
+        let expected = if admitted { Ok(()) } else { Err(refusal.clone()) };
+        assert_eq!(admit_ollama(&snapshot).map(|_| ()), expected, "{name}");
+        let reservation = service::reserve_ollama(&mut store, &intent);
+        if admitted {
+            assert_eq!(admission_host_requests(&snapshot), (Ok(()), 0), "{name}");
+            assert!(reservation.is_ok(), "{name}: {reservation:?}");
+        } else {
+            assert!(matches!(reservation, Err(GenerationError::Preparation(error)) if error == refusal), "{name}");
+            assert!(service::active_generations(&store).unwrap().is_empty(), "{name}");
+        }
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{name}");
+    }
+
+    // The probe would refuse this prompt when it evaluates CBS. A participating plugin wins before the probe runs.
+    let card = database(&json!({"preset":{"mainPrompt":"{{screenheight}}"}}));
+    let (_directory, mut store, mut intent) = stored(&card);
+    let mut host = lore_host();
+    host.plugins = Some(PluginCapture { edit_output: 1, ..empty });
+    intent.host = Some(host);
+    let reserve = |store: &mut PersistentStore, intent: &OllamaIntent, name: &str| {
+        let reservation = service::reserve_ollama(store, intent);
+        assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(ref field))) if field == name));
+        assert!(service::active_generations(store).unwrap().is_empty());
+    };
+    reserve(&mut store, &intent, "plugins");
+    intent.host.as_mut().unwrap().plugins.as_mut().unwrap().edit_output = 0;
+    reserve(&mut store, &intent, "cbs.screenheight");
 }
 
 // Local time requires a fitting captured zone. Root Rust case mapping runs without a host capture.

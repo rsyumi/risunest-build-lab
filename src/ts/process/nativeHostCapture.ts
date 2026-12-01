@@ -1,3 +1,4 @@
+import { capturePluginParticipation } from '../plugins/plugins.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
@@ -39,10 +40,11 @@ export function localTimeZone(now = Date.now()): NativeGenerationHost['timeZone'
     return { transitions, end }
 }
 
-/** The host state the native CBS and regex stages read at reservation. */
+/** The WebView state the native route reads at reservation. */
 export function captureNativeHost(now = Date.now()): NativeGenerationHost {
     return {
         timeZone: localTimeZone(now),
         regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
+        plugins: capturePluginParticipation(),
     }
 }

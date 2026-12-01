@@ -10,6 +10,7 @@ export default defineConfig(async environment => {
     const base = await (typeof executionConfig === 'function' ? executionConfig(environment) : executionConfig)
     const files = [
         'src/main.ts', 'src/App.svelte', 'src/ts/process/nativeOllamaRoute.ts',
+        'src/ts/process/index.svelte.ts', 'src/ts/process/generationEnd.ts', 'src/ts/plugins/plugins.svelte.ts',
         'src/lib/ChatScreens/DefaultChatScreen.svelte', 'src/ts/storage/sqlitePersistentDataStore.ts',
         'tests/native/ollama-route/bootstrap.mjs', 'tests/native/ollama-route/commandWitness.mjs',
         'tests/native/ollama-route/vite.config.ts', 'node_modules/@tauri-apps/api/core.js',

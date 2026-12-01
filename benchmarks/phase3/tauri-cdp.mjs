@@ -347,7 +347,7 @@ async function waitForInteractive(page, timeoutMs) {
     throw new Error('Tauri page did not reach boot:interactive')
 }
 
-async function queryWindowsProcessMemory(processIds) {
+export async function queryWindowsProcessMemory(processIds) {
     const ids = [...new Set(processIds.filter(Number.isSafeInteger))]
     if (ids.length === 0) return []
     const command = [

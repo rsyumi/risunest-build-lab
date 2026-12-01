@@ -385,14 +385,15 @@ describe('sandbox script completion', () => {
         })
         host.onScriptSettled(settled)
 
-        await runGuest(host, `window.answer = await risuai.slowCall()`)
-        await new Promise((resolve) => setTimeout(resolve, 0))
+        const child = await runGuest(host, `void risuai.slowCall()`)
+        await vi.waitFor(() => expect(child.parent.postMessage).toHaveBeenCalledWith({ type: 'SCRIPT_SETTLED' }, '*'))
         expect(slowCall).toHaveBeenCalledTimes(1)
         expect(settled).not.toHaveBeenCalled()
+        expect(host.hasScriptSettled()).toBe(false)
 
         release?.()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(settled).toHaveBeenCalledTimes(1)
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1))
+        expect(host.hasScriptSettled()).toBe(true)
     })
 
     it('reports completion once even when the script throws', async () => {

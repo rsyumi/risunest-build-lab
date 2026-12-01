@@ -5,7 +5,7 @@ mod response_support;
 
 use response_support::*;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, MessageEdit, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TriggerOutput,
+    Effect, HostReply, HostRequest, LuaReply, MessageEdit, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TriggerOutput,
     TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, Value};
@@ -72,14 +72,6 @@ fn declines_come_before_any_host_request_or_effect() {
         ("multilineEmpty", stage(&entry(CHARACTER, r#"{"type":"multiline","result":[]}"#, PLAIN, 1, &budget), |_| {}, None, &budget)),
         ("triggerEffect", stage(&entry(OUTPUT_TRIGGER, ONE, PLAIN, 1, &budget), |_| {},
             Some(Box::new(Triggers { decline: Some("triggerEffect"), ..Triggers::default() })), &budget)),
-        // TS continues with `data + reply`, and the current-chat pass parses every stored message.
-        ("messageData", stage(&entry(CHARACTER, ONE, PLAIN, 1, &budget), |input| {
-            input.continue_generation = true;
-            input.conversation = parse(&CONVERSATION.replace(r#""data":"Question?""#, r#""data":["Question?"]"#), &budget);
-        }, None, &budget)),
-        ("messageData", stage(&entry(CHARACTER, ONE, PLAIN, 1, &budget), |input| {
-            input.conversation = parse(&CONVERSATION.replace(r#""message":["#, r#""message":[{"role":"char","data":7,"chatId":"message-0"},"#), &budget);
-        }, None, &budget)),
     ];
     for (name, mut stage) in cases {
         let result = stage.start(&budget);
@@ -165,6 +157,75 @@ fn effects_are_delivered_once_whether_drained_or_not() {
 }
 
 fn stage_conversation(entry: &Value, budget: &Budget) -> Value { copy(field(entry, "conversation", budget).unwrap(), budget) }
+
+#[test]
+fn malformed_stored_values_are_read_without_rewriting_untouched_data() {
+    let budget = budget();
+    let entry = entry(CHARACTER, ONE, PLAIN, 0, &budget);
+    let conversation = r#"{"rerollRecovery":{"phase":"generating","startIndex":2,"outputs":["stale"]},"message":[
+        {"role":"user","data":["{{char}}"],"chatId":"array"},
+        {"role":"user","data":"{{setvar::mood::happy}}Wait.","chatId":"setter"},
+        {"role":"user","data":"{{getvar::mood}}","chatId":"reader"},
+        {"role":"char","data":27,"chatId":"last"}]}"#;
+    let mut stage = stage(&entry, |input| {
+        input.continue_generation = true;
+        input.conversation = parse(conversation, &budget);
+    }, None, &budget);
+    let (owner, outcome) = drive(&mut stage, parse(conversation, &budget), true, &budget,
+        |_, request, _| panic!("unexpected request {request:?}"));
+    let Ok(ResponseOutcome::Applied(applied)) = outcome else { panic!("{outcome:?}") };
+    assert_eq!(applied.output, 3);
+    assert_eq!(string(&applied.result), "27Answer.");
+
+    let stored = &owner.conversation;
+    let rows = values(field(stored, "message", &budget).unwrap());
+    let data = |index: usize| json(field(&rows[index], "data", &budget).unwrap(), &budget);
+    assert_eq!([data(0), data(1), data(2), data(3)], [r#"["{{char}}"]"#, r#""Wait.""#, r#""happy""#, r#""27Answer.""#]);
+    assert_eq!(json(field(stored, "scriptstate", &budget).unwrap(), &budget), r#"{"$mood":"happy"}"#);
+
+    let recovery = field(stored, "rerollRecovery", &budget).unwrap();
+    assert_eq!(json(field(recovery, "firstOutput", &budget).unwrap(), &budget), r#"{"id":"generation","offset":1}"#);
+    let outputs = field(recovery, "outputs", &budget).unwrap();
+    assert_eq!(json(outputs, &budget), format!(r#"{{"generation":{}}}"#, json(&rows[3], &budget)));
+    assert_eq!(json(stored, &budget), json(stage.conversation(), &budget));
+}
+
+#[test]
+fn a_continue_with_no_writable_tail_stops_before_running_scripts() {
+    let budget = budget();
+    let entry = entry(CHARACTER, ONE, PLAIN, 1, &budget);
+    let conversation = r#"{"message":[{"role":"user","data":"Question?"},null]}"#;
+    let mut stage = stage(&entry, |input| {
+        input.continue_generation = true;
+        input.conversation = parse(conversation, &budget);
+    }, None, &budget);
+    let result = stage.start(&budget);
+    assert!(matches!(&result, Ok(Step::Done(ResponseOutcome::Stale { effects })) if effects.is_empty()), "{result:?}");
+    assert_eq!(json(stage.conversation(), &budget), conversation);
+}
+
+#[test]
+fn a_continue_stops_if_the_first_script_removes_its_writable_tail() {
+    let budget = budget();
+    let entry = entry(CHARACTER, ONE, PLAIN, 0, &budget);
+    let mut inputs = inputs(&entry, &budget);
+    inputs.lua_listeners = true;
+    inputs.input.continue_generation = true;
+    inputs.input.conversation = parse(r#"{"message":[{"role":"char","data":"Prefix."}]}"#, &budget);
+    let conversation = copy(&inputs.input.conversation, &budget);
+    let stages = stages(&mut inputs, None, &budget);
+    let mut stage = ResponseStage::new(inputs.input, stages);
+    let (owner, outcome) = drive(&mut stage, conversation, true, &budget, |index, request, _| {
+        assert!(index == 0 && matches!(request, HostRequest::Lua { .. }), "unexpected request {request:?}");
+        HostReply::Lua(LuaReply {
+            value: Value::Undefined,
+            effects: vec![Effect::Message(MessageEdit::Replace { messages: parse("[null]", &budget) })],
+            stop_sending: false,
+        })
+    });
+    assert!(matches!(&outcome, Ok(ResponseOutcome::Stale { .. })), "{outcome:?}");
+    assert_eq!(json(&owner.conversation, &budget), r#"{"message":[null]}"#);
+}
 
 #[test]
 fn cancellation_keeps_the_committed_prefix_without_a_fallback() {

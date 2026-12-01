@@ -1832,6 +1832,8 @@ const makeRisuaiAPIV3 = (
     }
 }
 
+export type RisuaiAPIV3 = ReturnType<typeof makeRisuaiAPIV3>;
+
 type V3PluginInstance = {
     name: string;
     host: SandboxHost;
@@ -1861,6 +1863,11 @@ export function canInterruptV3Plugins(): boolean {
 export function areV3PluginsIdle(): boolean {
     return canInterruptV3Plugins()
         && v3PluginInstances.every(({ host }) => host.isIdle?.() ?? true);
+}
+
+export function areV3PluginScriptsSettled(): boolean {
+    return !authorityReplacementFenced && !pluginLoadMutex.isLocked
+        && v3PluginInstances.every(({ host }) => host.hasScriptSettled());
 }
 
 export function prepareV3PluginsForReload(interrupt = false): boolean {

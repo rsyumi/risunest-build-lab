@@ -68,7 +68,7 @@ export interface NativeOllamaRouteOptions {
  * the send can take the JS route; any other failure never enters JS generation. `stopped` marks a send its start
  * trigger stopped.
  */
-export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<{ completed: boolean; message: string; stopped?: boolean } | { refused: string }> {
+export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<{ completed: true; message: string; messageId?: string } | { completed: false; stopped?: boolean } | { refused: string }> {
     const { runtime, target, signal } = options
     const store = runtime.store
     let refused: string | undefined
@@ -156,7 +156,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             options.onProgress?.(1)
         })
         if (refused !== undefined) return { refused }
-        if (!ticket) return { completed: false, message: '' }
+        if (!ticket) return { completed: false }
         if (!status) status = await readStatus()
         prepared = options.onPrepared?.(ticket, status)
         while (!terminal(status)) {
@@ -171,10 +171,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
         options.onProgress?.(2)
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
-        if (status.phase !== 'completed' || signal?.aborted) return { completed: false, message: '', stopped: status.stopped === true }
+        if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
         if (status.output !== 'committed') throw new Error('Native generation completed without an attached output')
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
-        return { completed: true, message: output?.value.messages.find(row => row.chatId === status!.messageId)?.data ?? '' }
+        const row = output?.value.messages.find(row => row.chatId === status!.messageId)
+        return { completed: true, message: row?.data ?? '', messageId: row?.chatId }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {

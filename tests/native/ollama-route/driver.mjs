@@ -33,10 +33,21 @@ const triggerScenarios = {
     'TRIGGER-DECLINE': { caseId: 'trigger-decline-command', native: false },
     'TRIGGER-STOP': { caseId: 'trigger-stop', native: true, units: ['scriptstate'] },
 }
+const pluginOracleScenarios = ['PLUGIN-JS', 'PLUGIN-NATIVE', 'PLUGIN-EDITOUTPUT']
+const pluginSuffix = ' [synthetic editoutput]'
+const pluginFixture = editOutput => ({
+    name: 'ollama-route-plugin-fixture', version: '3.0', enabled: true,
+    arguments: {}, realArg: {}, customLink: [], argMeta: {},
+    script: [
+        "await Risuai.registerButton({ name: 'Synthetic plugin button', icon: '', iconType: 'none', id: 'ollama-route-test-button' }, () => {});",
+        "await Risuai.registerSetting('Synthetic plugin setting', () => {}, '', 'none', 'ollama-route-test-setting');",
+        ...(editOutput ? ["await Risuai.addRisuScriptHandler('editoutput', text => text + " + q(pluginSuffix) + ");"] : []),
+    ].join('\n'),
+})
 const viewportBudget = 64
 const noPromotionHistoryRows = 96
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'LORE', 'MODULE', 'LORE-MODULE',
-    ...Object.keys(triggerScenarios), 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...pluginOracleScenarios, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON and numeric content',
@@ -266,7 +277,7 @@ export class UiDriver {
     invoke(command, args = {}) {
         return this.evaluate(`globalThis.__risunestOllamaUi.witness.inspect(${q(command)}, ${q(args)})`)
     }
-    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2) {
+    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0) {
         this.diagnostic({ event: 'seed-started' })
         await this.invoke('native_startup_status')
         this.diagnostic({ event: 'native-startup-ready' })
@@ -296,10 +307,19 @@ export class UiDriver {
             language: 'en', theme: '', didFirstSetup: true, ollamaURL: origin,
             risunestChatEditPopup: false, showMenuChatList: true, requestRetrys: 0,
         }
+        if (plugin) root.plugins = [plugin]
         delete root.id
         delete root.name
         const character = { ...base.character, chats: [
-            { ...base.conversation, message: lore ? base.conversation.message.slice(0, -1) : [
+            { ...base.conversation, message: lore ? base.conversation.message.slice(0, -1)
+                : historyCharacters ? Array.from({ length: historyRows }, (_, index) => {
+                    const text = `Synthetic history turn ${index}: Plain text for the same local comparison. `
+                    return {
+                        role: index % 2 ? 'char' : 'user',
+                        data: text.repeat(Math.ceil(historyCharacters / text.length)).slice(0, historyCharacters),
+                        chatId: 'history-' + index,
+                    }
+                }) : [
                 ...Array.from({ length: historyRows - 2 }, (_, index) => ({
                     role: index % 2 ? 'char' : 'user', data: 'Synthetic history row ' + index, chatId: 'history-' + index,
                 })),
@@ -309,7 +329,12 @@ export class UiDriver {
             { ...base.conversation, id: 'conversation-other', name: 'Synthetic other',
                 message: [{ role: 'user', data: otherText, chatId: 'message-other' }] },
         ] }
+        const seededHistoryBytes = historyCharacters ? Buffer.byteLength(q(character.chats[0].message)) : null
         const { stagingId } = await this.invoke('pds_replace_begin')
+        if (seededHistoryBytes !== null) {
+            assert.ok(Buffer.byteLength(q({ stagingId, characters: [character] })) < 4 * 1024 * 1024,
+                'Measurement fixture fits one staged request')
+        }
         await this.invoke('pds_replace_put_root', { stagingId, root })
         await this.invoke('pds_replace_put_presets', { stagingId, presets: [base.preset] })
         await this.invoke('pds_replace_add_characters', { stagingId, characters: [character] })
@@ -326,6 +351,7 @@ export class UiDriver {
             }) })
         }
         await this.invoke('pds_set_device_setting', { key: 'risuNestDefaultPluginsAttempted', value: JSON.stringify(['provider-manager', 'yumi-translator']) })
+        return seededHistoryBytes
     }
     async captureStartupTimeout() {
         try {
@@ -673,6 +699,65 @@ const isJsControl = name => name === 'JS' || name === 'JS-HISTORY'
 const takesJsRoute = name => isJsControl(name) || name === 'NATIVE-HISTORY'
 const hasHistoryLimit = name => name === 'JS-HISTORY' || name === 'NATIVE-HISTORY'
 
+export const historyComparisonProfile = Object.freeze({
+    rows: 1000, charactersPerRow: 4000, maxContext: fixtureData.preset.maxContext, historyLimit: false, model: 'ollama-hosted',
+})
+
+export function seedHistoryComparison(driver, native, origin) {
+    return driver.seed(origin, native, false, false, null, null,
+        historyComparisonProfile.rows, null, historyComparisonProfile.charactersPerRow)
+}
+
+export async function openHistoryComparison(driver) {
+    await driver.evaluate('globalThis.__risunestOllamaUi.witness.begin()')
+    await driver.startApp()
+    await until(() => driver.witness(), value => value.conversationReads.windowed > 0, 'opened windowed history')
+    const { conversationReads } = await driver.evaluate('globalThis.__risunestOllamaUi.witness.end()')
+    assert.equal(conversationReads.complete, 0, 'Conversation opens without a full WebView read')
+    assert.ok(conversationReads.maxWindowRows <= viewportBudget, 'Opening history reads fit within a viewport page')
+    return conversationReads
+}
+
+export async function runHistoryComparison({ name, driver, fixture, manifest, native, measure }) {
+    fixture.setReply({ content: reply })
+    await driver.begin()
+    await driver.fill('textarea.text-input-area', input)
+    const { outputId, ...measurement } = await measure(reply)
+    // Reading the full stored conversation here is deliberately outside memory and latency observation.
+    await driver.idle()
+    await fixture.waitForRequests(1)
+    assert.equal(fixture.requestCount, 1)
+    const [request] = fixture.requests
+    assert.equal(request.url, '/api/chat')
+    assert.ok(request.json.messages.some(message => message.role === 'user' && message.content === input),
+        'The real provider request carries the composer input')
+    const rows = await until(() => driver.messages(), stored => stored.at(-1)?.chatId === outputId
+        && stored.at(-1)?.data === reply, 'measured reply persisted')
+    assert.equal(rows.length, historyComparisonProfile.rows + 2)
+    assert.equal(rows.at(-2).data, input)
+    assert.deepEqual({ id: rows.at(-1).chatId, text: rows.at(-1).data }, { id: outputId, text: reply })
+
+    const witness = await driver.witness()
+    const snapshot = await driver.profile(true)
+    if (native) {
+        verifyNativeEvents(witness)
+        const reservation = witness.events.find(event => event.command === 'native_generation_reserve_ollama')
+        assert.ok(reservation.result?.ticket, 'The measured native Send was admitted')
+        verifyTerminalWitness(witness, reservation.result.ticket, 'completed')
+        assertNoJsProcessing(snapshot, manifest)
+        assert.equal(witness.conversationReads.complete, 0, 'The native WebView does not promote the conversation')
+        assert.ok(witness.conversationReads.maxWindowRows <= viewportBudget, 'Native reads fit within a viewport page')
+    } else {
+        assert.equal(witness.events.length, 0, 'The measured TypeScript control runs no native generation command')
+        verifyJsControl(snapshot, manifest)
+    }
+    return {
+        name, passed: true, route: native ? 'native' : 'typescript', requests: fixture.requestCount,
+        storedRows: rows.length, requestBytes: Buffer.byteLength(request.text),
+        conversationReads: witness.conversationReads, ...measurement,
+    }
+}
+
 export async function startScenario(driver, name, origin) {
     assert.ok(scenarios.includes(name))
     if (Object.hasOwn(triggerScenarios, name)) {
@@ -689,6 +774,8 @@ export async function startScenario(driver, name, origin) {
             driver.lore.module = { ...structuredClone(module), customModuleToggle: 'synthetic=Synthetic module caption=caption' }
         }
         await driver.seed(origin, true, false, false, driver.lore)
+    } else if (pluginOracleScenarios.includes(name)) {
+        await driver.seed(origin, name !== 'PLUGIN-JS', false, false, null, null, 2, pluginFixture(name === 'PLUGIN-EDITOUTPUT'))
     } else if (name === 'NATIVE-NO-PROMOTION') {
         await driver.seed(origin, true, false, false, null, null, noPromotionHistoryRows)
     } else await driver.seed(origin, !isJsControl(name), name === 'UNSUPPORTED', hasHistoryLimit(name))
@@ -989,12 +1076,76 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
         request: fixture.requests[0].json }
 }
 
-export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null }) {
+async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle }) {
+    const native = name === 'PLUGIN-NATIVE'
+    const editOutput = name === 'PLUGIN-EDITOUTPUT'
+    const plugin = await until(() => driver.evaluate('globalThis.__risunestOllamaPluginWitness?.()'),
+        value => value?.settled && value.button && value.setting && value.editOutput === Number(editOutput), 'synthetic plugin registrations')
+    assert.deepEqual(plugin, { settled: true, button: true, setting: true, editProcess: 0, editOutput: Number(editOutput),
+        replacerBeforeRequest: 0, replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0 })
+    const before = await driver.messages()
+    const outputText = editOutput ? reply + pluginSuffix : reply
+    fixture.setReply({ content: reply })
+    if (native) fixture.hold()
+    await driver.begin()
+    await driver.send()
+    await fixture.waitForRequests(1)
+    if (native) {
+        await until(() => driver.witness(), hasStatusAfterIssuedProof, 'plugin run Issued adoption')
+        await fixture.release()
+    }
+    await driver.idle()
+    const stored = await until(() => driver.messages(), rows => rows.at(-1)?.data === outputText, 'plugin run persisted output')
+    const output = stored.at(-1)
+    const composer = stored.at(-2)
+    assert.deepEqual(stored.slice(0, -2), before, 'Stored history is preserved')
+    assert.equal(composer.role, 'user')
+    assert.equal(composer.data, input)
+    assert.equal(output.role, 'char')
+    assert.ok(composer.chatId && output.chatId && composer.chatId !== output.chatId, 'New rows have distinct IDs')
+    assert.equal(output.generationInfo.generationId, output.chatId)
+    await driver.shown(output.chatId, outputText)
+    const witness = await driver.witness()
+    const snapshot = await driver.profile(true)
+    assert.deepEqual(witness.generationEnds, [{
+        characterId, conversationId, reroll: false, status: 'completed', messageIds: [output.chatId],
+    }])
+    assert.equal(fixture.requestCount, 1)
+    if (native) {
+        const ticket = await driver.ticket()
+        verifyNativeEvents(witness)
+        verifyTerminalWitness(witness, ticket, 'completed')
+        assertNoJsProcessing(snapshot, manifest)
+    } else {
+        verifyJsControl(snapshot, manifest)
+        if (editOutput) {
+            verifyUnsupportedReservation(witness, 'plugins', name)
+            verifyNativeEvents(witness, { execute: false })
+            assert.ok(!witness.events.some(event => ['native_generation_capture_witness', 'native_generation_proof'].includes(event.command)))
+        } else assert.deepEqual(witness.events, [], 'Opt-out uses no native generation commands')
+    }
+    // Match generated IDs to their actual rows above, then compare the two independent sends with route timings normalized.
+    const normalizedRows = structuredClone(stored)
+    normalizedRows.at(-2).chatId = 'composer'
+    normalizedRows.at(-2).time = typeof composer.time
+    normalizedRows.at(-1).chatId = 'output'
+    normalizedRows.at(-1).time = typeof output.time
+    normalizedRows.at(-1).generationInfo.generationId = 'output'
+    const timing = normalizedRows.at(-1).generationInfo.stageTiming
+    normalizedRows.at(-1).generationInfo.stageTiming = Object.fromEntries(Object.entries(timing).map(([stage, value]) =>
+        [stage, stage === 'stage2' ? value : typeof value]))
+    const observation = { rows: normalizedRows, generationEnds: witness.generationEnds.map(event => ({ ...event, messageIds: ['output'] })) }
+    if (native) assert.deepEqual(observation, pluginOracle, 'Real TypeScript and native plugin sends persist the same rows and event')
+    return { name, passed: true, witness, snapshot, plugin, observation, requests: fixture.requestCount }
+}
+
+export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle }) {
     assert.ok(scenarios.includes(name))
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
     else assert.ok(!Object.hasOwn(nativeGateCases, name), 'Native gates require the explicit test executable')
     if (name === 'LORE' || name === 'MODULE' || name === 'LORE-MODULE') return runLoreScenario({ name, driver, fixture, manifest, restart })
     if (Object.hasOwn(triggerScenarios, name)) return runTriggerScenario({ name, driver, fixture, manifest, restart })
+    if (pluginOracleScenarios.includes(name)) return runPluginScenario({ name, driver, fixture, manifest, pluginOracle })
     const nativeGate = nativeControl ? nativeGateCases[name] ?? 'none' : null
     fixture.setReply({ content: reply })
     const arrayCase = outputData.cases.find(value => value.id === 'array-coercion')

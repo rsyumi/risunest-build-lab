@@ -1,4 +1,5 @@
 use super::{
+    memory_http::poll_response_finish,
     ollama_decode::{self as decode, Cancellation, Chunk, ChunkSource, DecodeError, DecodeLimits, Pipeline},
     prepare::PreparedOllamaTurn,
 };
@@ -6,7 +7,7 @@ use risunest_ir::{self as ir, chat::PromptMessage, Budget, Charge, Error as Comp
 use async_trait::async_trait;
 use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
 use serde::{Serialize, ser::{SerializeSeq, Serializer}};
-use std::{io, mem::size_of, sync::Arc};
+use std::{io, mem::size_of, sync::Arc, task::{Context, Poll}};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(untagged)]
@@ -330,6 +331,17 @@ pub(super) fn http_source(response: Response, maximum: u64, budget: &Budget) -> 
     #[async_trait]
     impl ChunkSource for ChargedSource {
         async fn pull(&mut self, maximum: usize, cancel: &Cancellation, budget: &Budget) -> Result<Option<Chunk>, DecodeError> { self.source.pull(maximum, cancel, budget).await }
+
+        fn poll_native_finish(&mut self, cx: &mut Context<'_>, cancel: &Cancellation, budget: &Budget)
+            -> Poll<Result<(), DecodeError>>
+        {
+            budget.check()?;
+            if cancel.is_cancelled() { return Poll::Ready(Err(DecodeError::Cancelled)); }
+            let source = &mut self.source;
+            // Drop the remainder of the already-accounted HTTP frame.
+            source.pending = None;
+            poll_response_finish(&mut source.response, cx, budget, &mut source.received, source.maximum)
+        }
     }
     Ok(Box::new(ChargedSource { source: HttpSource { response, pending: None, received: 0, maximum }, _charge: source_charge }))
 }

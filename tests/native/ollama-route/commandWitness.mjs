@@ -3,6 +3,7 @@ export function installCommandWitness(internals) {
     if (!internals || typeof internals.invoke !== 'function') throw new Error('ollama-ui:native-invoke-missing')
     const original = internals.invoke.bind(internals)
     const events = []
+    const generationEnds = []
     const conversationReads = { complete: 0, windowed: 0, maxWindowRows: 0 }
     let barrier = null
     let release = null
@@ -67,6 +68,7 @@ export function installCommandWitness(internals) {
         begin() {
             if (active || blocked) throw new Error('ollama-ui:witness-active')
             events.length = 0
+            generationEnds.length = 0
             conversationReads.complete = 0
             conversationReads.windowed = 0
             conversationReads.maxWindowRows = 0
@@ -82,11 +84,14 @@ export function installCommandWitness(internals) {
             if (!release) throw new Error('ollama-ui:barrier-not-held')
             release()
         },
-        snapshot() { return clone({ events, blocked, active, conversationReads }) },
+        recordGenerationEnd(record) {
+            if (active) generationEnds.push(clone(record))
+        },
+        snapshot() { return clone({ events, generationEnds, blocked, active, conversationReads }) },
         end() {
             if (blocked || barrier) throw new Error('ollama-ui:unresolved-barrier')
             active = false
-            return clone({ events, blocked, active, conversationReads })
+            return clone({ events, generationEnds, blocked, active, conversationReads })
         },
     })
 }

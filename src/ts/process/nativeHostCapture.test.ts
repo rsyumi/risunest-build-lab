@@ -1,7 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import 'fake-indexeddb/auto'
+import '../stores.svelte'
+import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
+import {
+    cancelPluginReloadAfterSync, loadPlugins, requestPluginReloadAfterSync, type RisuPlugin,
+} from '../plugins/plugins.svelte'
+import { localforageInstance } from '../plugins/localforage.testSupport'
+import { pluginStartupGate } from '../plugins/pluginStartupGate'
+import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
+import type { NativePluginParticipation } from '../storage/nativeGeneration'
+import { doingChat } from './generationState'
 import { updateStartupExclusions } from '../storage/deviceSettings'
 import { caseUnicode } from './caseUnicode'
 import { captureNativeHost, localTimeZone } from './nativeHostCapture'
+
+// Wait until Vite has initialized the cyclic Svelte store and plugin graph.
+vi.hoisted(() => vi.useFakeTimers({ toFake: ['queueMicrotask'] }))
+vi.runAllTicks()
+vi.useRealTimers()
 
 const hour = 3_600_000
 const zone = process.env.TZ
@@ -58,5 +74,143 @@ describe('native host capture', () => {
             [Date.UTC(2025, 9, 4, 15, 30), 11 * hour]], end })
         process.env.TZ = 'Asia/Kathmandu'
         expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), 5.75 * hour]], end })
+    })
+})
+
+
+const emptyParticipation: NativePluginParticipation = {
+    settled: true,
+    editProcess: 0,
+    editOutput: 0,
+    replacerBeforeRequest: 0,
+    replacerAfterRequest: 0,
+    chatOutput: 0,
+    bodyIntercepters: 0,
+}
+
+const syntheticPlugin: RisuPlugin = {
+    name: 'native-participation', version: '3.0', enabled: true, script: '', realArg: {},
+    arguments: {}, customLink: [], argMeta: {},
+}
+
+async function startSyntheticPlugin() {
+    await executePluginV3(syntheticPlugin)
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!
+    const { host } = getV3PluginInstance(syntheticPlugin.name)!
+    const api = Reflect.get(host, 'apiFactory') as RisuaiAPIV3
+    return { frame, api }
+}
+
+function reportGuestSettled(source: Window | null) {
+    window.dispatchEvent(new MessageEvent('message', { source, data: { type: 'SCRIPT_SETTLED' } }))
+}
+
+describe('native plugin participation capture', () => {
+    afterEach(async () => {
+        cancelPluginReloadAfterSync()
+        doingChat.set(false)
+        await loadV3Plugins([])
+        installPluginPermissionStore(null)
+    })
+
+    it('classifies every registration method on the host API', async () => {
+        const { api } = await startSyntheticPlugin()
+        const registrationMethods = {
+            addPluginChannelListener: 'outside-route',
+            addProvider: 'outside-route',
+            addRisuChatListener: 'reported',
+            addRisuReplacer: 'reported',
+            addRisuScriptHandler: 'reported',
+            addTTSPostprocessor: 'outside-route',
+            addTTSPreprocessor: 'outside-route',
+            onUnload: 'outside-route',
+            registerBodyIntercepter: 'reported',
+            registerButton: 'outside-route',
+            registerMCP: 'outside-route',
+            registerSetting: 'outside-route',
+            risunestOnChatView: 'outside-route',
+            risunestOnGenerationEnd: 'outside-route',
+        } satisfies Partial<Record<keyof typeof api, 'reported' | 'outside-route'>>
+
+        const realRegistrations = Object.entries(api)
+            .filter(([key, value]) => /^(add|register|on|risunestOn)/.test(key) && typeof value === 'function')
+            .map(([key]) => key).sort()
+
+        expect(realRegistrations).toEqual(Object.keys(registrationMethods).sort())
+    })
+
+    it('captures each registration from the real send registries and leaves composer and display hooks outside the report', async () => {
+        const values = new Map<string, unknown>()
+        const instance = localforageInstance(values) as unknown as LocalForage
+        const permissions = createLocalPluginPermissionStore(() => instance)
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(syntheticPlugin.script))
+        const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+        await permissions.grant(hash, 'replacer')
+        await permissions.recordGrant(syntheticPlugin.name, 'replacer', Date.now())
+        installPluginPermissionStore(permissions)
+
+        const { frame, api } = await startSyntheticPlugin()
+        reportGuestSettled(frame.contentWindow)
+        const hook = (text: string) => text
+        const replacer = (value: unknown) => value
+        const listener = () => {}
+        const report = () => captureNativeHost().plugins
+
+        api.addRisuScriptHandler('display', hook)
+        api.addRisuScriptHandler('input', hook)
+        expect(report()).toEqual(emptyParticipation)
+
+        api.addRisuScriptHandler('process', hook)
+        expect(report()).toEqual({ ...emptyParticipation, editProcess: 1 })
+        api.addRisuScriptHandler('output', hook)
+        expect(report()).toEqual({ ...emptyParticipation, editProcess: 1, editOutput: 1 })
+        api.removeRisuScriptHandler('process', hook)
+        api.removeRisuScriptHandler('output', hook)
+        api.removeRisuScriptHandler('display', hook)
+        api.removeRisuScriptHandler('input', hook)
+
+        await api.addRisuReplacer('beforeRequest', replacer)
+        expect(report()).toEqual({ ...emptyParticipation, replacerBeforeRequest: 1 })
+        await api.addRisuReplacer('afterRequest', replacer)
+        expect(report()).toEqual({ ...emptyParticipation, replacerBeforeRequest: 1, replacerAfterRequest: 1 })
+
+        await api.addRisuChatListener('output', listener)
+        expect(report()).toEqual({ ...emptyParticipation, replacerBeforeRequest: 1, replacerAfterRequest: 1, chatOutput: 1 })
+        await api.registerBodyIntercepter(replacer)
+        expect(report()).toEqual({ ...emptyParticipation, replacerBeforeRequest: 1, replacerAfterRequest: 1, chatOutput: 1, bodyIntercepters: 1 })
+        await loadV3Plugins([])
+        expect(report()).toEqual(emptyParticipation)
+    })
+
+    it('reports a live script as unsettled until the matching frame reports completion', async () => {
+        const { frame } = await startSyntheticPlugin()
+        doingChat.set(true)
+        expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, settled: false })
+
+        reportGuestSettled(window)
+        expect(captureNativeHost().plugins?.settled).toBe(false)
+        reportGuestSettled(frame.contentWindow)
+        expect(captureNativeHost().plugins).toEqual(emptyParticipation)
+    })
+
+    it('reports a startup wait, an in-flight load and a deferred sync reload as unsettled', async () => {
+        pluginStartupGate.state.set({ phase: 'waiting', since: Date.now() })
+        try {
+            expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, settled: false })
+        } finally {
+            pluginStartupGate.state.set({ phase: 'released', since: 0 })
+        }
+
+        const loading = loadPlugins(false, () => false)
+        expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, settled: false })
+        await loading
+        expect(captureNativeHost().plugins).toEqual(emptyParticipation)
+
+        doingChat.set(true)
+        requestPluginReloadAfterSync()
+        await Promise.resolve()
+        expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, settled: false })
+        cancelPluginReloadAfterSync()
+        expect(captureNativeHost().plugins).toEqual(emptyParticipation)
     })
 })

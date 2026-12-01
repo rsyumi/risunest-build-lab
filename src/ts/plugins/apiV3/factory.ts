@@ -752,6 +752,10 @@ export class SandboxHost {
         this.activityListener = listener;
     }
 
+    public hasScriptSettled(): boolean {
+        return this.scriptSettledReported;
+    }
+
     public isIdle(): boolean {
         return this.terminated || (this.guestReportedSettled && this.pendingHostCalls === 0
             && this.pendingCallbacks.size === 0 && this.activeStreamCleanups.size === this.unreadStreamCleanups.size);

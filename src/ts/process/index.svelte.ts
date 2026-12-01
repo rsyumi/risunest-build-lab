@@ -929,9 +929,10 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     await drainDeferredLwwReceives(authorityEpoch)
                     lifecycle.responseCompleted = result.completed
                     // A start trigger's stop ends the send as the TS route's own stop does, which records `failed`.
-                    lifecycle.diagnosticOutcome = result.completed ? 'ok' : result.stopped ? 'failed' : 'aborted'
+                    lifecycle.diagnosticOutcome = result.completed === true ? 'ok' : result.stopped ? 'failed' : 'aborted'
                     if (result.completed) {
                         runtime.assertPersistentMutationAllowed(authorityEpoch)
+                        noteGenerationMessage(lifecycle.generationTarget, result.messageId)
                         lifecycle.onProgress?.(3)
                         await notifyGenerationCompletion(result.message)
                     }

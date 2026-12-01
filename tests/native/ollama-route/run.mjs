@@ -8,7 +8,9 @@ import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
-import { UiDriver, runScenario, startScenario, scenarios, uncovered } from './driver.mjs'
+import { UiDriver, runScenario, startScenario, scenarios, uncovered,
+    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison } from './driver.mjs'
+import { measureHistorySend } from './historyMeasurement.mjs'
 import { launchSpecification, ownedCommandLinePattern, ownedProcessScript } from './launch.mjs'
 import { nativeEntryScenarios, nativeGateCases, createNativeControlState, cleanupNativeControls } from './nativeControls.mjs'
 
@@ -34,17 +36,38 @@ const manifest = JSON.parse(readFileSync(required('execution-manifest'), 'utf8')
 assert.equal(build.schema, 'risunest.ollama-ui/v1')
 assert.equal(build.mode, 'agent')
 assert.equal(build.entry, 'src/main.ts')
-for (const [file, hash] of Object.entries({ ...build.sourceHashes, ...manifest.sources, ...manifest.instrumentation })) {
-    assert.equal(sha256(resolve(root, file)), hash, `Build source mismatch: ${file}`)
-}
 const diagnostic = argument('diagnostic')
 assert.ok(diagnostic === undefined || diagnostic === 'startup-only', 'Known diagnostic mode')
 const diagnosticOnly = diagnostic === 'startup-only'
-const selected = (argument('scenarios') ?? 'SUCC,JS,UNSUPPORTED').split(',')
+const measurementPairs = argument('history-measurement')
+const measuring = measurementPairs !== undefined
+const productRevision = argument('history-product-revision')
+const productSource = measuring ? resolve(required('history-product-source')) : root
+let harnessBaseRevision
+if (measuring) {
+    assert.match(measurementPairs, /^[1-3]$/, 'One to three pairs of fresh Windows runs')
+    assert.match(productRevision ?? '', /^[0-9a-f]{40}$/, 'Measured executable source revision')
+    assert.ok(launchMode === 'binary' && !diagnosticOnly && argument('scenarios') === undefined,
+        'History measurement uses the qualified agent executable and its own scenarios')
+    const revisionAt = async cwd => (await exec('git', ['rev-parse', 'HEAD'], { cwd, windowsHide: true })).stdout.trim()
+    const [verifiedRevision, harnessRevision] = await Promise.all([revisionAt(productSource), revisionAt(root)])
+    assert.equal(verifiedRevision, productRevision, 'Measured product source checkout')
+    harnessBaseRevision = harnessRevision
+}
+for (const [file, hash] of Object.entries({ ...build.sourceHashes, ...manifest.sources, ...manifest.instrumentation })) {
+    assert.equal(sha256(resolve(productSource, file)), hash, `Build source mismatch: ${file}`)
+}
+const selected = measuring
+    ? Array.from({ length: Number(measurementPairs) }, (_, index) => [`H8-JS-${index + 1}`, `H8-NATIVE-${index + 1}`]).flat()
+    : (argument('scenarios') ?? 'SUCC,JS,UNSUPPORTED').split(',')
 if (launchMode === 'test-executable') assert.ok(selected.every(name => nativeEntryScenarios.includes(name)), 'Explicit native entry scenario allowlist')
 else assert.ok(selected.every(name => !Object.hasOwn(nativeGateCases, name)), 'Native gates require test-executable mode')
 if (diagnosticOnly) assert.deepEqual(selected, ['SUCC'], 'Startup diagnostic performs only SUCC setup')
-assert.ok(selected.length > 0 && new Set(selected).size === selected.length && selected.every(name => scenarios.includes(name)))
+assert.ok(selected.length > 0 && new Set(selected).size === selected.length && selected.every(name => measuring || scenarios.includes(name)))
+if (selected.includes('PLUGIN-NATIVE')) {
+    assert.ok(selected.includes('PLUGIN-JS') && selected.indexOf('PLUGIN-JS') < selected.indexOf('PLUGIN-NATIVE'),
+        'Run PLUGIN-JS before PLUGIN-NATIVE to capture the real TypeScript oracle')
+}
 const runId = randomUUID().replaceAll('-', '')
 const output = resolve(root, '.tmp/test-results/ollama-route', runId)
 mkdirSync(join(output, 'binary'), { recursive: true })
@@ -55,6 +78,14 @@ const run = { schema: 'risunest.ollama-ui-report/v1', runId, binaryHash: sha256(
     build, executionManifest: manifest, launchMode, selected, results, diagnosticOnly, acceptedControls: [], startupDiagnostics: [], fullV1: false,
     uncovered: [...uncovered, ...scenarios.filter(name => !selected.includes(name)).map(name => `Not selected: ${name}`)],
     platform: 'windows', otherPlatforms: 'intentionally not executed' }
+if (measuring) run.historyMeasurement = {
+    productRevision, harnessBaseRevision, profile: historyComparisonProfile,
+    note: 'Sampled peaks may miss allocations between samples. Null denotes no attributable sample.',
+    harnessSourceHashes: Object.fromEntries([
+        'tests/native/ollama-route/run.mjs', 'tests/native/ollama-route/driver.mjs',
+        'tests/native/ollama-route/historyMeasurement.mjs', 'tests/native/ollamaFixture.mjs', 'benchmarks/phase3/tauri-cdp.mjs',
+    ].map(file => [file, sha256(join(root, file))])),
+}
 const report = () => writeFileSync(join(output, 'report.json'), JSON.stringify(run, null, 2))
 
 async function freePort() {
@@ -151,6 +182,7 @@ for (const name of selected) {
     let launchError = null
     let creationIdentity
     let page
+    let browser
     let fixture
     let verified = false
     const nativeControl = launchMode === 'test-executable' ? createNativeControlState() : null
@@ -215,11 +247,11 @@ for (const name of selected) {
         }
         throw launchError ?? new Error('ollama-ui:owned-app-unavailable')
     }
-    async function restart() {
+    async function restart(previousToken) {
         await gracefulClose(child, profile, () => exited, creationIdentity)
         page?.close()
         await launch()
-        return (await attach()).driver
+        return (await attach(typeof previousToken === 'string' ? previousToken : undefined)).driver
     }
     async function crashProcess() {
         await ownedProcess(child, profile, 'crash', creationIdentity)
@@ -240,14 +272,38 @@ for (const name of selected) {
     try {
         await launch()
         const attached = await attach()
-        fixture = await startOllamaFixture({ corsOrigin: attached.origin })
+        let requestAt = null
+        fixture = await startOllamaFixture({ corsOrigin: attached.origin,
+            onChatRequest: measuring ? at => { requestAt ??= at } : undefined })
+        if (measuring) {
+            const native = name.startsWith('H8-NATIVE')
+            const seededHistoryBytes = await seedHistoryComparison(attached.driver, native, fixture.origin)
+            await attached.driver.startApp()
+            const driver = await restart(attached.token)
+            const openingReads = await openHistoryComparison(driver)
+            try {
+                const version = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) })
+                    .then(response => response.json())
+                browser = await connect(version.webSocketDebuggerUrl)
+            } catch { /* Page and owned app observations remain available. */ }
+            results.push({ seededHistoryBytes, openingReads, ...await runHistoryComparison({
+                name, driver, fixture, manifest, native,
+                measure: reply => measureHistorySend({ page, browser, appPid: child.pid, reply, firstRequestAt: () => requestAt }),
+            }) })
+            run.acceptedControls.push(name)
+            report()
+            console.log(`Real UI ${name}: passed`)
+            continue
+        }
         await startScenario(attached.driver, name, fixture.origin)
         if (diagnosticOnly) {
             run.startupReady = true
             recordStartup({ event: 'startup-only-stopped-before-send' })
             console.log('Real UI startup diagnostic: ready, no control accepted')
         } else {
-            results.push(await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess, nativeControl }))
+            const pluginOracle = results.find(result => result.name === 'PLUGIN-JS')?.observation
+            results.push(await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
+                nativeControl, pluginOracle }))
             run.acceptedControls.push(name)
             report()
             console.log(`Real UI ${name}: passed`)
@@ -282,6 +338,7 @@ for (const name of selected) {
             throw error
         } finally {
             page?.close()
+            browser?.close()
             await fixture?.close()
         }
     }
