@@ -2041,15 +2041,18 @@ fn receipt_count(store: &PersistentStore) -> i64 {
     store.connection.query_row("SELECT count(*) FROM lww_requests", [], |row| row.get(0)).unwrap()
 }
 
-// A reservation keeps its admission's draws and the WebView's host capture until the preparation settles; a record
-// without them prepares with fresh draws and no capture.
+// A reservation keeps its admission's draws and the WebView's host capture until the preparation settles. An earlier
+// capture can still supply local time, and a record without draws or a host capture prepares when it needs neither.
 #[test]
 fn a_reservation_keeps_its_draws_until_preparation_and_a_record_without_them_prepares() {
-    use crate::native_generation::cbs::HostCapture;
+    use crate::native_generation::cbs::{HostCapture, PluginCapture};
     let now = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();
-    for kept in [true, false] {
-        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({})));
-        intent.host = Some(HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000));
+    for removed in ["none", "plugins", "capture"] {
+        let patch = if removed == "plugins" { json!({"preset":{"mainPrompt":"Today is {{date}}."}}) } else { json!({}) };
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
+        let mut host = HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000);
+        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
+        intent.host = Some(host);
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         let key = ticket.sequence.0.to_string();
         let mut body: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
@@ -2057,12 +2060,17 @@ fn a_reservation_keeps_its_draws_until_preparation_and_a_record_without_them_pre
         assert!(preparation["entropy"]["draws"].is_array(), "{preparation:?}");
         assert_eq!(preparation["host"]["timeZone"]["transitions"], json!([[now - 86_400_000, 0]]), "{preparation:?}");
         assert_eq!(preparation["host"]["regexExcluded"], false);
-        if !kept {
-            preparation.remove("entropy");
-            preparation.remove("host");
+        assert_eq!(preparation["host"]["plugins"]["settled"], true);
+        if removed != "none" {
+            if removed == "plugins" {
+                preparation.get_mut("host").unwrap().as_object_mut().unwrap().remove("plugins");
+            } else {
+                preparation.remove("entropy");
+                preparation.remove("host");
+            }
             write_body(&store, &serde_json::to_string(&body).unwrap());
         }
-        assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }));
+        assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }), "{removed}");
         let settled: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
         assert_eq!(settled["journal"]["records"][&key]["preparation"]["ready"], true);
         assert!(settled["journal"]["records"][&key]["preparation"].get("entropy").is_none(), "{settled}");

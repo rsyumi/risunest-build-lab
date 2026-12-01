@@ -50,13 +50,29 @@ pub(crate) const OLLAMA_HOSTED: &str = r#"{"id":"ollama-hosted","name":"Local","
 /// The most local offset changes a capture holds; a zone with more declines what reads it.
 const MAX_TRANSITIONS: usize = 1024;
 
-/// The WebView's local time zone and startup regex exclusion at reservation.
+/// The WebView state sampled at reservation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostCapture {
     time_zone: Zone,
     /// A recovery start keeps regex off, so a script run takes only the character's scripts.
     regex_excluded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plugins: Option<PluginCapture>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Default))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PluginCapture {
+    /// All plugins have finished starting.
+    pub(crate) settled: bool,
+    pub(crate) edit_process: u32,
+    pub(crate) edit_output: u32,
+    pub(crate) replacer_before_request: u32,
+    pub(crate) replacer_after_request: u32,
+    pub(crate) chat_output: u32,
+    pub(crate) body_intercepters: u32,
 }
 
 /// The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next one, in
@@ -68,7 +84,7 @@ pub(crate) struct Zone { transitions: Vec<(i64, i64)>, end: i64 }
 impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
-        Self { time_zone: Zone { transitions, end }, regex_excluded: false }
+        Self { time_zone: Zone { transitions, end }, regex_excluded: false, plugins: None }
     }
 
     #[cfg(test)]

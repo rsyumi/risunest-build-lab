@@ -42,7 +42,7 @@
     "native-http-embedding-header": { "lane": "L13", "reason": "An embeddings host request with a header outside the native Content-Type and Authorization profile." },
     "native-http-embedding-request": { "lane": "L13", "reason": "An embeddings host request outside the native POST and buffered-response profile." },
     "native-http-scheme": { "lane": "route", "reason": "An embeddings URL whose parsed scheme is neither HTTP nor HTTPS." },
-    "plugins": { "lane": "L25", "reason": "An enabled v3 plugin, or a plugin hook or tokenizer host request." },
+    "plugins": { "lane": "L25", "reason": "A plugin script hook, replacer or chat output listener is registered, a plugin is still starting, or a plugin hook or tokenizer host request." },
     "postHistoryInstructions": { "lane": "L02", "reason": "characterFormatUpdate moves these into the author note before a send." },
     "prebuiltAssetCommand": { "lane": "L07", "reason": "The prebuilt asset command appended to the global note." },
     "presetChain": { "lane": "L29", "reason": "A preset chain picks a preset at random before preparation." },

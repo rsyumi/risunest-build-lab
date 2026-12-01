@@ -22,7 +22,7 @@ export interface NativeGenerationReserveRequest {
     libraryIdentity: string
     bindingAuthority: NativeGenerationDecimal
     effectivePresetId: string
-    /** The WebView's local time zone and startup regex exclusion at reservation. */
+    /** WebView state sampled at reservation. */
     host?: NativeGenerationHost
 }
 
@@ -31,6 +31,17 @@ export interface NativeGenerationHost {
     timeZone: { transitions: [number, number][]; end: number }
     /** Whether this start excludes regex, so a script run takes only the character's scripts. */
     regexExcluded: boolean
+    plugins?: NativePluginParticipation
+}
+
+export interface NativePluginParticipation {
+    settled: boolean
+    editProcess: number
+    editOutput: number
+    replacerBeforeRequest: number
+    replacerAfterRequest: number
+    chatOutput: number
+    bodyIntercepters: number
 }
 
 export type NativeGenerationReservation =

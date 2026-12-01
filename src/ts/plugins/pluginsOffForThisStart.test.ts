@@ -23,7 +23,10 @@ import '../stores.svelte'
 import * as alertModule from '../alert'
 import { loadV3Plugins } from './apiV3/v3.svelte'
 import { setDatabaseLite, type Database } from '../storage/database.svelte'
-import { keepPluginsOffForThisStart, loadPlugins, loadPluginsAfterAuthoritativeRestore, requestPluginReloadAfterSync, type RisuPlugin } from './plugins.svelte'
+import {
+    capturePluginParticipation, getV2PluginAPIs, keepPluginsOffForThisStart, loadPlugins,
+    loadPluginsAfterAuthoritativeRestore, requestPluginReloadAfterSync, type RisuPlugin,
+} from './plugins.svelte'
 
 function makePlugin(name: string, version: RisuPlugin['version']): RisuPlugin {
     return { name, version, enabled: true, script: '', realArg: {}, arguments: {}, customLink: [], argMeta: {} }
@@ -58,6 +61,18 @@ describe('plugins left off for this start', () => {
     it('keeps plugins off when a received plugin change asks for a reload', async () => {
         keepPluginsOffForThisStart()
         requestPluginReloadAfterSync()
+
+        const api = getV2PluginAPIs()
+        const hook = (text: string) => text
+        api.addRisuScriptHandler('process', hook)
+        try {
+            expect(capturePluginParticipation()).toEqual({
+                settled: true, editProcess: 0, editOutput: 0, replacerBeforeRequest: 0,
+                replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
+            })
+        } finally {
+            api.removeRisuScriptHandler('process', hook)
+        }
         for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0))
 
         expect(loadV3Plugins).not.toHaveBeenCalled()

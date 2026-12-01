@@ -1,4 +1,4 @@
-use super::cbs::{Draws, Entropy, Recorder};
+use super::cbs::{Draws, Entropy, HostCapture, Recorder};
 use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, PreparationError, PreparationSnapshot};
 use super::preparation_effects::{lua_preparation_variables, preparation_plan, preparation_variables, saved_text, PreparedVariablePlan};
 use super::modules::Evaluation;
@@ -97,6 +97,17 @@ fn active_triggers(value: &Value) -> bool {
     })
 }
 
+fn plugin_participation(db: &Value, host: Option<&HostCapture>) -> Result<(), PreparationError> {
+    let participates = match host.and_then(|host| host.plugins.as_ref()) {
+        // The hosted Ollama request path does not call the body interceptors.
+        Some(report) => !report.settled || report.edit_process != 0 || report.edit_output != 0
+            || report.replacer_before_request != 0 || report.replacer_after_request != 0 || report.chat_output != 0,
+        None => array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0"),
+    };
+    if participates { return Err(unsupported("plugins")); }
+    Ok(())
+}
+
 // The route refusals: options the prompt machine prepares but this route cannot send, and stages without a native
 // runner yet. The machine refuses the inputs it does not prepare. Returns the `editprocess` scripts the send runs.
 fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids: bool) -> Result<Vec<&'a Value>, PreparationError> {
@@ -107,9 +118,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if active_triggers(&chara["triggerscript"]) { return Err(unsupported("triggers")); }
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") {
-        return Err(unsupported("plugins"));
-    }
+    plugin_participation(db, snapshot.host.as_ref())?;
     // The load sets a nullish `supaModelType` to `none`, and any other value is a memory model.
     if truth(&chara["supaMemory"]) && ((!db["supaModelType"].is_null() && db["supaModelType"] != "none")
         || truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) || truth(&db["hypaV3"])) { return Err(unsupported("memory")); }
@@ -341,9 +350,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot) -> Result<Evaluatio
         if active_triggers(&chara["triggerscript"]) { return Err(unsupported("triggers")); }
         // The start trigger's Lua that passed the screen defines no output handler or listener, so this side runs none.
         super::lua_admission::screen_output(chara)?;
-        if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") {
-            return Err(unsupported("plugins"));
-        }
+        plugin_participation(&db, snapshot.host.as_ref())?;
         if truth(&chara["inlayViewScreen"]) && matches!(chara["viewScreen"].as_str(), Some("emotion" | "imggen")) {
             return Err(unsupported("inlayViewScreen"));
         }

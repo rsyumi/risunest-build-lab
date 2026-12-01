@@ -11,5 +11,16 @@ Object.defineProperty(globalThis, '__risunestOllamaUi', { value: Object.freeze({
     release,
 }) })
 await ready
-await import('../../../src/main.ts')
+const { subscribeGenerationEnd } = await import('../../../src/ts/process/generationEnd')
+subscribeGenerationEnd(witness.recordGenerationEnd)
+const { default: starting } = await import('../../../src/main.ts')
+await starting
+
+const { capturePluginParticipation } = await import('../../../src/ts/plugins/plugins.svelte')
+const { additionalFloatingActionButtons, additionalSettingsMenu } = await import('../../../src/ts/stores.svelte')
+Object.defineProperty(globalThis, '__risunestOllamaPluginWitness', { value: () => ({
+    ...capturePluginParticipation(),
+    button: additionalFloatingActionButtons.some(item => item.id === 'ollama-route-test-button'),
+    setting: additionalSettingsMenu.some(item => item.id === 'ollama-route-test-setting'),
+}) })
 

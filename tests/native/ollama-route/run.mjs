@@ -45,6 +45,10 @@ if (launchMode === 'test-executable') assert.ok(selected.every(name => nativeEnt
 else assert.ok(selected.every(name => !Object.hasOwn(nativeGateCases, name)), 'Native gates require test-executable mode')
 if (diagnosticOnly) assert.deepEqual(selected, ['SUCC'], 'Startup diagnostic performs only SUCC setup')
 assert.ok(selected.length > 0 && new Set(selected).size === selected.length && selected.every(name => scenarios.includes(name)))
+if (selected.includes('PLUGIN-NATIVE')) {
+    assert.ok(selected.includes('PLUGIN-JS') && selected.indexOf('PLUGIN-JS') < selected.indexOf('PLUGIN-NATIVE'),
+        'Run PLUGIN-JS before PLUGIN-NATIVE to capture the real TypeScript oracle')
+}
 const runId = randomUUID().replaceAll('-', '')
 const output = resolve(root, '.tmp/test-results/ollama-route', runId)
 mkdirSync(join(output, 'binary'), { recursive: true })
@@ -247,7 +251,9 @@ for (const name of selected) {
             recordStartup({ event: 'startup-only-stopped-before-send' })
             console.log('Real UI startup diagnostic: ready, no control accepted')
         } else {
-            results.push(await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess, nativeControl }))
+            const pluginOracle = results.find(result => result.name === 'PLUGIN-JS')?.observation
+            results.push(await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
+                nativeControl, pluginOracle }))
             run.acceptedControls.push(name)
             report()
             console.log(`Real UI ${name}: passed`)

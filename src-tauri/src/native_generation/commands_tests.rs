@@ -292,6 +292,22 @@ async fn the_reservation_host_capture_reaches_the_preparation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reservation_host_carries_the_plugin_report() {
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let harness = setup(&server.origin, json!({ "plugins": [{ "name": "synthetic", "enabled": true, "version": "3.0" }] }), None);
+    let mut host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
+    let refusal = json!({ "unsupported": "plugins" });
+    assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), refusal);
+    host["plugins"] = json!({ "settled": true, "editProcess": 0, "editOutput": 1, "replacerBeforeRequest": 0,
+        "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 });
+    assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), refusal);
+    assert!(harness.active().await.is_empty());
+    host["plugins"]["editOutput"] = json!(0);
+    assert!(matches!(harness.reservation_with_host(host).await, Reservation::Ticket { .. }));
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ticket_native_no_longer_knows_is_reported_by_its_own_error_code() {
     let harness = setup("http://127.0.0.1:9", json!({}), None);
     let ticket = harness.reserve().await;
