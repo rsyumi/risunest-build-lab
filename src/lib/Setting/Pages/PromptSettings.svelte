@@ -4,6 +4,7 @@
     import PromptDataItem from "src/lib/UI/PromptDataItem.svelte";
     import { tokenizePreset, type PromptItem, type PromptType } from "src/ts/process/prompt";
     import { newPromptBlock, promptBlockTypeName, promptBlockTypes } from "src/ts/process/promptBlockTypes";
+    import { countTogether } from "src/ts/tokenizer";
     import { templateCheck } from "src/ts/process/templates/templateCheck";
     
     import { presetEditorDBState as DBState } from 'src/ts/storage/presetEditor.svelte';
@@ -55,8 +56,11 @@
             while (tokenizeQueued) {
                 const template = tokenizeQueued
                 tokenizeQueued = null
-                const fixed = await tokenizePreset(template, true, DBState.db)
-                const exact = await tokenizePreset(template, false, DBState.db)
+                const db = DBState.db
+                const [fixed, exact] = await countTogether(db,
+                    () => tokenizePreset(template, true, db),
+                    () => tokenizePreset(template, false, db),
+                )
                 if (!tokenizeQueued) {
                     tokens = fixed
                     extokens = exact

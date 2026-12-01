@@ -21,6 +21,7 @@ vi.mock('src/ts/stores.svelte', async () => {
     const DBState = $state({ db: {} })
     return { DBState, alertStore: writable({ type: 'none', msg: '' }) }
 })
+vi.mock('src/ts/tokenizer', async () => (await import('src/ts/tokenizer.testSupport')).tokenizerStubModule())
 // Counts the characters of the fields tokenizePreset counts, reading each block after an await as it does.
 vi.mock('src/ts/process/prompt', () => ({
     tokenizePreset: vi.fn(async (prompts: { type: string, text?: string, innerFormat?: string }[]) => {
@@ -79,6 +80,26 @@ beforeEach(async () => {
 afterEach(async () => {
     await unmount(instance)
     document.body.replaceChildren()
+})
+
+describe('prompt token counts', () => {
+    afterEach(() => {
+        vi.mocked(tokenizePreset).mockReset()
+    })
+
+    it('counts the fixed and exact preset tokens together', async () => {
+        const pending: { consti: boolean, resolve: (count: number) => void }[] = []
+        vi.mocked(tokenizePreset).mockImplementation((_prompts, consti = false) =>
+            new Promise<number>((resolve) => pending.push({ consti, resolve })))
+        DBState.db.promptTemplate = [{ type: 'plain', name: 'Changed', text: 'text', role: 'system', type2: 'normal' }]
+        await tick()
+        await vi.waitFor(() => expect(pending.map((entry) => entry.consti)).toEqual([true, false]))
+
+        pending[1].resolve(7)
+        pending[0].resolve(5)
+        await vi.waitFor(() => expect(document.body.textContent).toContain(`5 ${language.fixedTokens}`))
+        expect(document.body.textContent).toContain(`7 ${language.exactTokens}`)
+    })
 })
 
 describe('prompt drag ordering', () => {
@@ -411,18 +432,19 @@ describe('prompt search', () => {
 
         // One count runs at a time: changes made while it runs lead to one more count, and the outdated count is not shown.
         const release: (() => void)[] = []
-        mocks.tokenHolds = [0, 1, 2].map(() => new Promise<void>(resolve => { release.push(resolve) }))
+        mocks.tokenHolds = [0, 1, 2, 3].map(() => new Promise<void>(resolve => { release.push(resolve) }))
         const runs = vi.mocked(tokenizePreset).mock.calls.length
         for (const value of ['x', 'xy', 'xyz']) {
             (DBState.db.promptTemplate[0] as { text: string }).text = value
             await tick()
         }
-        expect(vi.mocked(tokenizePreset).mock.calls.length).toBe(runs + 1)
+        expect(vi.mocked(tokenizePreset).mock.calls.length).toBe(runs + 2)
         release[0]()
         release[1]()
-        await vi.waitFor(() => expect(vi.mocked(tokenizePreset).mock.calls.length).toBe(runs + 3))
+        await vi.waitFor(() => expect(vi.mocked(tokenizePreset).mock.calls.length).toBe(runs + 4))
         expect(tokenCounts()).toEqual([counted, counted])
         release[2]()
+        release[3]()
         const latest = counted - 'Talk to {{user}} kindly.\nNever speak for {{user}}.'.length + 3
         await vi.waitFor(() => expect(tokenCounts()).toEqual([latest, latest]))
         expect(vi.mocked(tokenizePreset).mock.calls.length).toBe(runs + 4)
