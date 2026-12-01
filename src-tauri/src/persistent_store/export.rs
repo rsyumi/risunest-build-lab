@@ -226,16 +226,16 @@ pub(crate) fn derive_identity_root(
             .map(|record| serde_json::from_str(&record).map_err(Into::into))
             .collect::<StoreResult<_>>()?
     };
+    // A selection that names no preset is RisuAI's no-preset selection: the root keeps its own values.
     let selected = match root.get("botPresetsId") {
         Some(Value::String(id)) => presets
             .iter()
-            .position(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str()))
-            .unwrap_or(0),
-        Some(value) => value.as_u64().unwrap_or(0) as usize,
-        None => 0,
+            .position(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str())),
+        Some(value) => value.as_u64().map(|index| index as usize),
+        None => Some(0),
     };
-    if root.contains_key("botPresetsId"){root.insert("botPresetsId".into(), Value::from(selected));}
-    if let Some(preset) = presets.get(selected) {
+    if root.contains_key("botPresetsId"){root.insert("botPresetsId".into(), selected.map_or(Value::from(-1), Value::from));}
+    if let Some(preset) = selected.and_then(|index| presets.get(index)) {
         for &(key, field) in PRESET_MIRRORS {
             let flag = match key {
                 "seperateModelsForAxModels" | "seperateModels" => Some("doNotChangeSeperateModels"),
@@ -1214,6 +1214,15 @@ pub(crate) fn character_ids(connection: &Connection, generation: &str) -> StoreR
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)?;
     Ok(ids)
+}
+
+pub(crate) fn pinned_preset_text(connection: &Connection, target: &ReadTarget, index: u64, id: &str, max_bytes: usize) -> StoreResult<Option<String>> {
+    let index = i64::try_from(index).map_err(|_| StoreError::Validation { message: "preset index is invalid".into() })?;
+    let row: Option<Option<String>> = connection.query_row(
+        "SELECT CASE WHEN length(CAST(value AS BLOB)) <= ?4 THEN value ELSE NULL END FROM bot_presets WHERE generation=?1 AND configured_index=?2 AND preset_id=?3",
+        params![target.generation, index, id, max_bytes as i64], |row| row.get(0),
+    ).optional()?;
+    row.ok_or_else(|| StoreError::Validation { message: "pinned preset identity changed".into() })
 }
 
 fn write_preset_array(

@@ -19,7 +19,7 @@ import { updateInlayScreen } from "./process/inlayScreen";
 import { parseMarkdownSafe } from "./parser/parser.svelte";
 import { translateHTML } from "./translator/translator";
 import { beginMobileBackgroundTask, type MobileBackgroundTask } from "./mobileBackgroundTask";
-import { doingChat } from "./process/index.svelte";
+import { doingChat, isNativeGenerationNavigationAllowed } from "./process/generationState";
 import { importCharacter } from "./characterCards";
 import { PngChunk } from "./pngChunk";
 import {
@@ -741,7 +741,16 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
     cha.backgroundHTML ??= ''
     cha.backgroundCSS ??= ''
     cha.creation_date ??= Date.now()
-    cha.globalLore = updateLorebooks(cha.globalLore)
+    // A character restored from another app's backup can lack the fields below, and an imported
+    // card can hold something other than a list where a list belongs.
+    cha.firstMessage ??= ''
+    cha.viewScreen ??= 'none'
+    cha.emotionImages ??= []
+    cha.bias ??= []
+    cha.desc ??= ''
+    if(!Array.isArray(cha.triggerscript)) cha.triggerscript = []
+    if(!Array.isArray(cha.customscript)) cha.customscript = []
+    cha.globalLore = updateLorebooks(Array.isArray(cha.globalLore) ? cha.globalLore : [])
     if(!cha.newGenData){
         cha = updateInlayScreen(cha)
     }
@@ -878,12 +887,25 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
             requireChecked: true,
         })).confirmed) return
     }
+    await removeConfirmedCharacter(targetId, type)
+}
+
+/**
+ * Removes a character without asking, closing the open character first. Resolves
+ * 'blocked' when the open character cannot be closed and 'missing' when no such
+ * character is stored; nothing is removed in either case.
+ */
+export async function removeConfirmedCharacter(
+    targetId: string,
+    type: 'normal'|'permanent'|'permanentForce',
+): Promise<'removed' | 'missing' | 'blocked'> {
+    const liveDatabase = getDatabase()
     const selected = liveDatabase.characters[get(selectedCharID)]
     const targetTrashTime = liveDatabase.characters.find(
         (character) => character.chaId === targetId,
     )?.trashTime
     const selectedCharacterId = selected?.chaId ?? null
-    if (!await deactivateActiveWorkingSet()) return
+    if (!await deactivateActiveWorkingSet()) return 'blocked'
     const deactivatedGeneration = getPersistentNavigationGeneration()
     // Releasing the selected character clears the selection, so an empty
     // selection still belongs to this removal unless navigation moved on.
@@ -973,7 +995,7 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
     }
     if (!changed) {
         await restoreSelectionAfterFailedMutation()
-        return
+        return 'missing'
     }
     if (type !== 'normal') {
         void forgetDisplayRecovery((target) => target.characterId === targetId)
@@ -981,6 +1003,7 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
     } else {
         clearSelectionAfterCommittedDetail()
     }
+    return 'removed'
 }
 
 export async function addCharacter(arg:{
@@ -1048,7 +1071,7 @@ export async function changeChar(index: number, arg:{
         reseter()
         return true
     }
-    if(get(doingChat)){
+    if(get(doingChat) && !isNativeGenerationNavigationAllowed()){
       alertToast(language.navigationBlockedWhileGenerating)
       return false
     }

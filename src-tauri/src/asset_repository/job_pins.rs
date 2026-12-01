@@ -404,7 +404,101 @@ impl DurableCasJob {
     pub(crate) fn publish_import_batch(
         &mut self,
         cas: &PayloadCas,
+        staged: Vec<super::StagedPayload>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<PreparedPayload>> {
+        self.publish_pinned_batch(cas, staged, &|_| CasObjectRole::DirectObject, None, cancelled)
+    }
+
+    pub(crate) fn publish_restore_batch(
+        &mut self,
+        cas: &PayloadCas,
+        staged: Vec<(super::StagedPayload, CasObjectRole)>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<(PreparedPayload, super::ExactFileIdentity)>> {
+        if self.state.kind != CasJobKind::LocalBackupRestore {
+            return invalid_data("CAS job is not a backup restore");
+        }
+        let mut owners = std::collections::BTreeSet::new();
+        let staged = staged.into_iter().map(|(payload, role)| {
+            if role == CasObjectRole::OwnerManifest {
+                owners.insert(payload.content_hash.clone());
+            }
+            payload
+        }).collect();
+        let mut identities = Vec::new();
+        let published = self.publish_pinned_batch(cas, staged, &|hash| {
+            if owners.contains(hash) { CasObjectRole::OwnerManifest } else { CasObjectRole::DirectObject }
+        }, Some(&mut identities), cancelled)?;
+        Ok(published.into_iter().zip(identities).collect())
+    }
+
+    /// Recover a short journal append, or a completed frame whose flush failed, before retrying.
+    pub(crate) fn resume_restore(&mut self) -> io::Result<()> {
+        if self.kind() != CasJobKind::LocalBackupRestore { return invalid_data("not a restore job"); }
+        let recovered = Self::open(&self.repository_root, &self.state.job_id)?;
+        if recovered.kind() != self.kind() || recovered.owner() != self.owner() ||
+            recovered.state.created_at_ms != self.state.created_at_ms || recovered.state.released {
+            return invalid_data("restore pin journal ownership changed");
+        }
+        OpenOptions::new().append(true).open(&recovered.journal_path)?.sync_data()?;
+        *self = recovered;
+        Ok(())
+    }
+
+    /// A failed batch may have linked a prefix before flushing its directories. Verify those
+    /// files and finish their durability boundary before a retry's presence scan can skip them.
+    pub(crate) fn reconcile_restore_batch(
+        &mut self,
+        cas: &PayloadCas,
+        attempted: &[(String, u64, CasObjectRole)],
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<Option<super::ExactFileIdentity>>> {
+        if attempted.is_empty() { return Ok(Vec::new()); }
+        self.ensure_preparable()?;
+        self.ensure_cas(cas)?;
+        if self.kind() != CasJobKind::LocalBackupRestore { return invalid_data("not a restore job"); }
+        loop {
+            let verified = attempted.iter().map(|(hash, size, _)| {
+                cas.verify_import_destination(hash, *size, cancelled)
+            }).collect::<io::Result<Vec<_>>>()?;
+            let _guard = super::coordinator::lock_repository_mutation()?;
+            let mut directories = std::collections::BTreeSet::new();
+            let mut pins = Vec::new();
+            let mut present = Vec::with_capacity(attempted.len());
+            let mut changed = false;
+            for (pin, verified) in attempted.iter().zip(verified) {
+                if cancelled() { return Err(io::Error::other("restore cancelled")); }
+                match (cas.object_path(&pin.0)?, verified) {
+                    (None, None) => present.push(None),
+                    (Some(path), Some(verified)) if cas.existing_verification_matches(&path, &verified)? => {
+                        present.push(Some(verified.identity));
+                        directories.insert(path.parent().expect("CAS shard").to_owned());
+                        pins.push(pin.clone());
+                    }
+                    _ => { changed = true; break; }
+                }
+            }
+            if changed { continue; }
+            if !pins.is_empty() {
+                for directory in directories { sync_directory(&directory)?; }
+                let assets = self.repository_root.join("assets");
+                sync_directory(&assets.join("objects"))?;
+                sync_directory(&assets)?;
+                sync_directory(&self.repository_root)?;
+                self.pin_existing_batch(cas, &pins)?;
+                OpenOptions::new().append(true).open(&self.journal_path)?.sync_data()?;
+            }
+            return Ok(present);
+        }
+    }
+
+    fn publish_pinned_batch(
+        &mut self,
+        cas: &PayloadCas,
         mut staged: Vec<super::StagedPayload>,
+        role: &dyn Fn(&str) -> CasObjectRole,
+        identities: Option<&mut Vec<super::ExactFileIdentity>>,
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<Vec<PreparedPayload>> {
         self.ensure_preparable()?;
@@ -421,10 +515,10 @@ impl DurableCasJob {
         // Record the whole batch before publication, including a possible partial failure.
         for (payload, existing_size) in staged.iter().zip(existing) {
             self.record_pin_in(&mut journal, &payload.content_hash, payload.byte_size,
-                CasObjectRole::DirectObject, existing_size.is_none())?;
+                role(&payload.content_hash), existing_size.is_none())?;
         }
         journal.sync_data()?;
-        cas.publish_verified_import_batch(staged)
+        cas.publish_verified_batch_with_identities(staged, identities)
     }
 
     pub(crate) fn publish_unmapped_content_batch(
@@ -593,6 +687,23 @@ impl DurableCasJob {
         if self.state.owner.kind != CasJobOwnerKind::ExternalHydration {
             return invalid_data("CAS publication journal has a different owner kind");
         }
+        self.record_publication(staged)
+    }
+
+    pub(crate) fn record_page_publication(
+        &mut self,
+        staged: &[super::StagedPayload],
+        _guard: &std::sync::MutexGuard<'_, ()>,
+    ) -> io::Result<()> {
+        self.ensure_preparable()?;
+        if self.state.owner.kind != CasJobOwnerKind::PageWrite
+            || self.state.kind != CasJobKind::DirectAssetOrInlayWrite {
+            return invalid_data("CAS page publication journal has a different owner kind");
+        }
+        self.record_publication(staged)
+    }
+
+    fn record_publication(&mut self, staged: &[super::StagedPayload]) -> io::Result<()> {
         for payload in staged {
             if payload.repository_root != self.repository_root {
                 return invalid_data("staged CAS object belongs to another repository");
@@ -610,6 +721,19 @@ impl DurableCasJob {
         self.ensure_preparable()?;
         if self.state.owner.kind != CasJobOwnerKind::ExternalHydration {
             return invalid_data("CAS publication journal has a different owner kind");
+        }
+        self.record_seal()?;
+        self.release_already_guarded(CasReleaseOutcome::Committed)
+    }
+
+    pub(crate) fn finish_page_catalog_registration(
+        &mut self,
+        _guard: &std::sync::MutexGuard<'_, ()>,
+    ) -> io::Result<()> {
+        self.ensure_preparable()?;
+        if self.state.owner.kind != CasJobOwnerKind::PageWrite
+            || self.state.kind != CasJobKind::DirectAssetOrInlayWrite {
+            return invalid_data("CAS page publication journal has a different owner kind");
         }
         self.record_seal()?;
         self.release_already_guarded(CasReleaseOutcome::Committed)
@@ -710,6 +834,11 @@ impl DurableCasJob {
 
     pub(crate) fn pin_count(&self) -> usize {
         self.state.pins.len()
+    }
+
+    pub(crate) fn has_restore_pin(&self, hash: &str, size: u64, role: CasObjectRole) -> bool {
+        !self.state.released && self.state.kind == CasJobKind::LocalBackupRestore &&
+            self.state.pins.get(hash).is_some_and(|pin| pin.byte_size == size && pin.role == role)
     }
 
     pub(crate) fn has_exact_pins(&self, pins: &[(String, u64, CasObjectRole)]) -> bool {
@@ -1387,35 +1516,95 @@ mod tests {
     #[test]
     fn interrupted_staged_publication_recovers_only_its_present_files() {
         use sha2::Digest;
-        for published_count in 0..=3 {
+        for owner_kind in [CasJobOwnerKind::ExternalHydration, CasJobOwnerKind::PageWrite] {
+            for duplicate in [false, true] {
+                for published_count in 0..=3 {
+                    let directory = tempfile::tempdir().unwrap();
+                    let root = directory.path();
+                    let store = PersistentStore::open(root).unwrap();
+                    let cas = PayloadCas::new(root).unwrap();
+                    let unrelated = cas.prepare_bytes(b"synthetic unrelated uncataloged file").unwrap();
+                    let first: &[u8] = b"synthetic first";
+                    let bodies: [&[u8]; 3] = [first, if duplicate { first } else { b"synthetic second" }, b"synthetic third"];
+                    let hashes = bodies.iter().map(|body| hex::encode(sha2::Sha256::digest(body))).collect::<Vec<_>>();
+                    let mut other_job = DurableCasJob::begin(root, "other-publication", CasJobKind::DirectAssetOrInlayWrite,
+                        CasJobOwner::page_write("other-publication"), 1).unwrap();
+                    if duplicate {
+                        other_job.prepare_bytes(&cas, first, CasObjectRole::DirectObject).unwrap();
+                    }
+                    let mut staged = bodies.iter().zip(&hashes).map(|(body, hash)|
+                        cas.stage_reader_expected(&mut std::io::Cursor::new(body), hash, body.len() as u64).unwrap()).collect::<Vec<_>>();
+                    let mut job = DurableCasJob::begin(root, "interrupted-publication", CasJobKind::DirectAssetOrInlayWrite,
+                        CasJobOwner::from_another_process(owner_kind, "interrupted-publication"), 1).unwrap();
+                    {
+                        let guard = crate::asset_repository::coordinator::lock_repository_mutation().unwrap();
+                        match owner_kind {
+                            CasJobOwnerKind::ExternalHydration => job.record_staged_publication(&staged, &guard).unwrap(),
+                            CasJobOwnerKind::PageWrite => job.record_page_publication(&staged, &guard).unwrap(),
+                            _ => unreachable!(),
+                        }
+                        let recorded = DurableCasJob::open(root, "interrupted-publication").unwrap();
+                        assert_eq!(recorded.pin_count(), if duplicate { 2 } else { 3 });
+                        drop(recorded);
+                        cas.publish_staged_batch(staged.drain(..published_count).collect()).unwrap();
+                    }
+                    drop(staged);
+                    drop(job);
+                    drop(store);
+                    let mut recovered = DurableCasJob::open(root, "interrupted-publication").unwrap();
+                    recovered.release(CasReleaseOutcome::Aborted).unwrap();
+                    let _store = PersistentStore::open(root).unwrap();
+                    let db = rusqlite::Connection::open(root.join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
+                    let mut query = db.prepare("SELECT object_hash FROM asset_objects").unwrap();
+                    let registered = query.query_map([], |row| row.get::<_, String>(0)).unwrap()
+                        .collect::<Result<std::collections::BTreeSet<_>, _>>().unwrap();
+                    let mut expected = hashes[..published_count].iter().cloned().collect::<std::collections::BTreeSet<_>>();
+                    if duplicate { expected.insert(hashes[0].clone()); }
+                    assert_eq!(registered, expected);
+                    assert!(cas.stat_object(&unrelated.content_hash).unwrap().is_some());
+                    if duplicate {
+                        assert!(collect_durable_cas_job_roots(root).object_hashes.contains(&hashes[0]));
+                        assert!(cas.stat_object(&hashes[0]).unwrap().is_some());
+                    }
+                    assert_eq!(super::durable_cas_job_ids(root).unwrap(), vec!["other-publication"]);
+                    other_job.release(CasReleaseOutcome::Aborted).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn page_publication_recovers_after_catalog_commit_before_seal() {
+        use sha2::Digest;
+        for interrupted in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path();
-            let store = PersistentStore::open(root).unwrap();
+            let _store = PersistentStore::open(root).unwrap();
             let cas = PayloadCas::new(root).unwrap();
-            cas.prepare_bytes(b"synthetic unrelated uncataloged file").unwrap();
-            let bodies: [&[u8]; 3] = [b"synthetic first", b"synthetic second", b"synthetic third"];
-            let hashes = bodies.iter().map(|body| hex::encode(sha2::Sha256::digest(body))).collect::<Vec<_>>();
-            let mut staged = bodies.iter().zip(&hashes).map(|(body, hash)|
-                cas.stage_reader_expected(&mut std::io::Cursor::new(body), hash, body.len() as u64).unwrap()).collect::<Vec<_>>();
-            let mut job = DurableCasJob::begin(root, "interrupted-publication", CasJobKind::DirectAssetOrInlayWrite,
-                CasJobOwner::from_another_process(CasJobOwnerKind::ExternalHydration, "interrupted-publication"), 1).unwrap();
+            let body = b"synthetic committed archive payload";
+            let hash = hex::encode(sha2::Sha256::digest(body));
+            let staged = cas.stage_reader_expected(&mut std::io::Cursor::new(body), &hash, body.len() as u64).unwrap();
+            let mut job = DurableCasJob::begin(root, "committed-page-publication", CasJobKind::DirectAssetOrInlayWrite,
+                CasJobOwner::page_write("committed-page-publication"), 1).unwrap();
             {
                 let guard = crate::asset_repository::coordinator::lock_repository_mutation().unwrap();
-                job.record_staged_publication(&staged, &guard).unwrap();
-                cas.publish_staged_batch(staged.drain(..published_count).collect()).unwrap();
+                job.record_page_publication(std::slice::from_ref(&staged), &guard).unwrap();
+                let published = cas.publish_staged(staged).unwrap();
+                crate::persistent_store::register_asset_objects_at_root(root, &[
+                    crate::persistent_store::asset_object_catalog::AssetObjectRegistration {
+                        object_hash: published.content_hash, byte_size: published.byte_size,
+                    }
+                ], 2).unwrap();
+                if !interrupted { job.finish_page_catalog_registration(&guard).unwrap(); }
             }
-            drop(staged);
             drop(job);
-            drop(store);
-            let mut recovered = DurableCasJob::open(root, "interrupted-publication").unwrap();
-            assert_eq!(recovered.pin_count(), 3);
-            recovered.release(CasReleaseOutcome::Aborted).unwrap();
-            let _store = PersistentStore::open(root).unwrap();
+            if interrupted {
+                let mut recovered = DurableCasJob::open(root, "committed-page-publication").unwrap();
+                recovered.release(CasReleaseOutcome::Aborted).unwrap();
+            }
             let db = rusqlite::Connection::open(root.join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
-            let mut query = db.prepare("SELECT object_hash FROM asset_objects").unwrap();
-            let registered = query.query_map([], |row| row.get::<_, String>(0)).unwrap()
-                .collect::<Result<std::collections::BTreeSet<_>, _>>().unwrap();
-            assert_eq!(registered, hashes[..published_count].iter().cloned().collect());
+            assert_eq!(db.query_row("SELECT count(*) FROM asset_objects WHERE object_hash=?1", [&hash], |row| row.get::<_, i64>(0)).unwrap(), 1);
+            assert!(cas.stat_object(&hash).unwrap().is_some());
             assert!(super::durable_cas_job_ids(root).unwrap().is_empty());
         }
     }
@@ -1709,6 +1898,52 @@ mod tests {
         assert!(journal_directory
             .join(format!("job-limit-{MAX_DURABLE_CAS_JOB_JOURNALS}.journal"))
             .is_file());
+    }
+
+    #[test]
+    fn interrupted_restore_batch_rechecks_a_published_prefix_before_reuse() {
+        let root = tempfile::tempdir().unwrap();
+        let cas = PayloadCas::new(root.path()).unwrap();
+        let data = b"published restore prefix";
+        let object = cas.prepare_bytes(data).unwrap();
+        let path = cas.object_path(&object.content_hash).unwrap().unwrap();
+        let absent = risunest_sync_wire::hash(b"restore suffix");
+        let attempted = vec![
+            (object.content_hash.clone(), object.byte_size, CasObjectRole::DirectObject),
+            (absent, 14, CasObjectRole::DirectObject),
+        ];
+        let mut job = DurableCasJob::begin(root.path(), "retry-partial", CasJobKind::LocalBackupRestore, CasJobOwner::for_test(), 1).unwrap();
+        OpenOptions::new().append(true).open(job.journal_path()).unwrap().write_all(&[3, 0]).unwrap();
+        job.resume_restore().unwrap();
+        std::fs::write(&path, vec![0; data.len()]).unwrap();
+        assert!(job.reconcile_restore_batch(&cas, &attempted, &|| false).is_err());
+        std::fs::write(path, data).unwrap();
+        job.reconcile_restore_batch(&cas, &attempted, &|| false).unwrap();
+        assert!(DurableCasJob::open(root.path(), "retry-partial").unwrap().has_exact_pins(&attempted[..1]));
+    }
+
+    #[test]
+    fn restored_manifest_also_referenced_directly_protects_its_children_after_reopening() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = PersistentStore::open(root.path()).unwrap();
+        let cas = PayloadCas::new(root.path()).unwrap();
+        let child = cas.prepare_bytes(b"child reachable only through a restored manifest").unwrap();
+        let bytes = encode_owner_manifest(&[OwnerManifestEntry {
+            tuple: ["Child".to_owned(), "assets/child.bin".to_owned(), "bin".to_owned()],
+            payload_hash: Some(hex::decode(&child.content_hash).unwrap().try_into().unwrap()),
+        }]).unwrap();
+        let hash = risunest_sync_wire::hash(&bytes);
+        let inputs = [(hash.as_str(), bytes.len() as u64); 2];
+        let staged = super::super::parallel_stage::stage_restore_batch(&cas, &inputs, 2, |_, writer| writer.write_all(&bytes)).unwrap();
+        let mut job = DurableCasJob::begin(root.path(), "restore-role", CasJobKind::LocalBackupRestore, CasJobOwner::for_test(), 1).unwrap();
+        let roles = [CasObjectRole::DirectObject, CasObjectRole::OwnerManifest];
+        job.publish_restore_batch(&cas, staged.into_iter().zip(roles).collect(), &|| false).unwrap();
+        drop(job);
+        let mut job = DurableCasJob::open(root.path(), "restore-role").unwrap();
+        job.seal(&mut store, 2).unwrap();
+        assert!(collect_durable_cas_job_roots(root.path()).manifest_hashes.contains(&hash));
+        let page = store.asset_gc_dry_run(16, None, 100, 10).unwrap();
+        assert!(page.report.marked_hashes.contains(&child.content_hash));
     }
 
     #[test]

@@ -7,6 +7,11 @@ use std::{path::Path, time::Duration};
 
 pub(crate) const ASSET_OBJECT_CATALOG_MAX_PAGE: i64 = 4_096;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static REGISTRATION_TRANSACTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AssetObjectRegistration {
     pub(crate) object_hash: String,
@@ -109,18 +114,38 @@ impl AssetObjectRegistrar {
     }
 }
 
-fn begin_registration<'a>(
-    connection: &'a mut Connection,
+pub(super) fn register_in_transaction(
+    transaction: &Transaction<'_>,
     objects: &[AssetObjectRegistration],
     created_at_ms: i64,
-) -> StoreResult<Transaction<'a>> {
+) -> StoreResult<()> {
+    validate_registration(objects, created_at_ms)?;
+    for object in objects {
+        register_object(transaction, object, created_at_ms)?;
+    }
+    Ok(())
+}
+
+fn validate_registration(objects: &[AssetObjectRegistration], created_at_ms: i64) -> StoreResult<()> {
     if created_at_ms < 0 {
         return validation("asset object creation time must be nonnegative");
     }
     if objects.len() > ASSET_OBJECT_CATALOG_MAX_PAGE as usize {
         return validation("asset object registration batch exceeds the bounded limit");
     }
-    Ok(connection.transaction_with_behavior(TransactionBehavior::Immediate)?)
+    Ok(())
+}
+
+fn begin_registration<'a>(
+    connection: &'a mut Connection,
+    objects: &[AssetObjectRegistration],
+    created_at_ms: i64,
+) -> StoreResult<Transaction<'a>> {
+    validate_registration(objects, created_at_ms)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    #[cfg(test)]
+    REGISTRATION_TRANSACTIONS.with(|count| count.set(count.get() + 1));
+    Ok(transaction)
 }
 
 fn register_object(

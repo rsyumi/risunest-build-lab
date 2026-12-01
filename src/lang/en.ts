@@ -1873,6 +1873,7 @@ export const languageEnglish = {
     inlayPermissionConsent: "Plugin {} is requesting permission to access the inlay, which may allow it to read, write or edit the inlay content. Do you want to allow this?",
     sendChatConsent: "Plugin {} is requesting permission to send chat messages on your behalf, which will trigger AI responses. Do you want to allow this?",
     hostToolPermissionConsent: "Plugin {} is requesting permission to call tools, including MCPs, which may allow it to read or change your data. Do you want to allow this?",
+    screenCaptureConsent: "Plugin {} is requesting to capture the app screen, including other plugins' windows and typed text, which may expose sensitive information. Do you want to allow this?",
     resetAllPluginPermissions: "Reset plugin permissions",
     resetAllPluginPermissionsConfirm: "Reset all saved plugin permissions?\n\nPlugins will ask again the next time they require permission.",
     resetAllPluginPermissionsDone: "Plugin permissions have been reset",
@@ -2074,6 +2075,19 @@ export const languageEnglish = {
         promptList: {
             count: '{0} prompts',
         },
+        promptSearch: {
+            matchCase: 'Match case',
+            replaceWith: 'Replace with',
+            replace: 'Replace',
+            replaceAll: 'Replace all',
+            matchCount: '{0} matches',
+            blockCount: '{0}',
+            replaced: 'Replaced {0}.',
+            undo: 'Undo',
+            invalidRegex: 'The regular expression is not valid.',
+            noMatch: 'No results.',
+            showMore: 'Show more ({0})',
+        },
         toggleEditor: {
             view: 'Custom toggle view',
             raw: 'Raw',
@@ -2087,6 +2101,12 @@ export const languageEnglish = {
             missingKey: 'Not shown in the sidebar because the key is empty.',
             missingName: 'Not shown in the sidebar because the name is empty.',
             missingKeyAndName: 'Not shown in the sidebar because the key and name are empty.',
+        },
+        promptOptions: {
+            messages: 'Messages',
+            output: 'Output',
+            assistive: 'Assistive features',
+            count: '{0}',
         },
         presetBinding: {
             label: 'Preset binding',
@@ -2282,6 +2302,16 @@ export const languageEnglish = {
             notice: 'Opened this chat with Modify Display turned off.',
             turnBackOn: 'Turn back on',
         },
+        receiveConflict: {
+            title: 'Unsaved chat changes',
+            unsaved: 'Changes to this chat have not been saved. Choose how to handle them before closing the app.',
+            archived: 'This character is archived. Changes to the open chat have not been saved. Choose how to handle them before closing the app.',
+            copyHelp: 'Save the unsaved chat as a new character and chat.',
+            saveCopy: 'Save as new character',
+            discard: 'Discard unsaved changes',
+            discardConfirm: 'Discard these unsaved chat changes and load the current data?',
+            failed: 'The action could not finish. Choose an action to try again.',
+        },
         localSaveFailure: {
             failed: 'Changes could not be saved. Retry saving before closing the app.',
             invalid: '{0} could not be saved. Check this data, then retry saving.',
@@ -2319,8 +2349,8 @@ export const languageEnglish = {
             confirmApplicationHelp: 'The operation may still be running or may have applied only part of the data, so editing is paused. Checking again checks or resumes the same operation.',
             confirmApplication: 'Check the same operation again',
             confirmApplicationFailed: 'The result is still unconfirmed. Check your connection and available storage, then retry.',
-            refreshTitle: 'Saved changes need a screen refresh',
-            refreshHelp: 'Your changes are saved. Editing is paused until the saved data can be read back into the screen.',
+            refreshTitle: 'Editing is paused',
+            refreshHelp: 'Editing is paused. Reload the stored data to continue.',
             refresh: 'Refresh screen',
             refreshFailed: 'The saved data could not be displayed. You can retry refreshing or restart the app.',
         },
@@ -2791,6 +2821,9 @@ export const languageEnglish = {
             pluginOutputCurrentChatOnly: 'Send only the current chat to plugins',
             pluginOutputCurrentChatOnlyHelp:
                 "When a response is generated, plugins receive only the current chat without this character's other chats, which reduces memory use. Plugins that read other chats may not work correctly.",
+            nativeOllamaGeneration: 'Generate Ollama replies in the app',
+            nativeOllamaGenerationHelp:
+                'Ollama replies are generated in the app. When a setting is not supported, sending a message fails.',
         },
         ui: {
             title: 'UI',
@@ -3076,6 +3109,8 @@ export const languageEnglish = {
             codeAliasObjectAbsent: 'Files that are gone',
             codeAliasObjectMismatch: 'Files whose contents changed',
             codeRecordInvalid: 'Records in the wrong shape',
+            codeOwnerManifestTooLarge: 'Asset lists over 64 MiB',
+            codeOwnerManifestTooLargeHelp: 'These character or module asset lists exceed the 64 MiB limit for a RisuNest backup.',
             codeRecordOrphan: 'Records with no owner',
             codeObjectUnreferenced: 'Files nothing uses',
             codeUnclassified: 'Problems that could not be sorted',
@@ -3153,8 +3188,10 @@ export const languageEnglish = {
             localBackupRestored: 'Local backup restored.',
             sourcePreserved:
                 'The original database and files were saved. This source archive requires data repair before it can replace a library.',
+            sourceRequiresRepair: 'This data requires repair.',
+            ownerManifestTooLarge: 'A character or module asset list exceeds the 64 MiB limit for a RisuNest backup.',
             sourcePreservationConfirm:
-                'This data requires repair. A recovery backup may include account information. Save a recovery backup?',
+                'A recovery backup may include account information. Save a recovery backup?',
             originalDataAccountConfirm:
                 'The original database and files will be exported without changes and may include account information. Export original data?',
         

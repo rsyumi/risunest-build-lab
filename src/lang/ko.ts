@@ -881,6 +881,7 @@ export const languageKorean = {
     "inlayPermissionConsent": "'{}' 플러그인이 인레이 접근 권한을 요청합니다. 플러그인이 인레이를 읽고 쓰고 수정할 수 있습니다. 허용하시겠습니까?",
     "sendChatConsent": "'{}' 플러그인이 사용자 대신 채팅 메시지를 보내는 권한을 요청합니다. 보낸 메시지에 AI가 응답합니다. 허용하시겠습니까?",
     "hostToolPermissionConsent": "'{}' 플러그인이 MCP를 포함한 도구 호출 권한을 요청합니다. 플러그인이 데이터를 읽거나 바꿀 수 있습니다. 허용하시겠습니까?",
+    "screenCaptureConsent": "'{}' 플러그인이 앱 화면을 캡처하려고 합니다. 다른 플러그인 화면과 입력한 글을 포함해 화면에 보이는 내용이 전달되며, 민감한 정보가 노출될 수 있습니다. 허용하시겠습니까?",
     "resetAllPluginPermissions": "플러그인 권한 초기화",
     "resetAllPluginPermissionsConfirm": "모든 플러그인의 저장된 권한을 초기화하시겠습니까?\n\n다음에 플러그인이 권한을 요청할 때 다시 묻게 됩니다.",
     "resetAllPluginPermissionsDone": "플러그인 권한을 초기화했습니다",
@@ -1895,6 +1896,19 @@ export const languageKorean = {
         promptList: {
             count: '프롬프트 {0}개',
         },
+        promptSearch: {
+            matchCase: '대소문자 구분',
+            replaceWith: '바꿀 내용',
+            replace: '바꾸기',
+            replaceAll: '모두 바꾸기',
+            matchCount: '일치 {0}개',
+            blockCount: '{0}개',
+            replaced: '{0}개를 바꿨습니다.',
+            undo: '되돌리기',
+            invalidRegex: '정규식이 올바르지 않습니다.',
+            noMatch: '검색 결과가 없습니다.',
+            showMore: '더 보기 ({0}개)',
+        },
         toggleEditor: {
             view: '커스텀 토글 보기',
             raw: '원문',
@@ -1908,6 +1922,12 @@ export const languageKorean = {
             missingKey: '키가 비어 있어 사이드바에 표시되지 않습니다.',
             missingName: '이름이 비어 있어 사이드바에 표시되지 않습니다.',
             missingKeyAndName: '키와 이름이 비어 있어 사이드바에 표시되지 않습니다.',
+        },
+        promptOptions: {
+            messages: '메시지 구성',
+            output: '출력',
+            assistive: '보조 기능',
+            count: '{0}개',
         },
         presetBinding: {
             label: '프리셋 바인딩',
@@ -2103,6 +2123,16 @@ export const languageKorean = {
             notice: '디스플레이 수정을 끄고 채팅을 열었습니다.',
             turnBackOn: '다시 켜기',
         },
+        receiveConflict: {
+            title: '저장하지 못한 대화 변경 사항',
+            unsaved: '현재 대화의 변경 사항이 저장되지 않았습니다. 앱을 종료하기 전에 처리 방법을 선택해주세요.',
+            archived: '보관된 캐릭터입니다. 열려 있는 대화의 변경 사항이 저장되지 않았습니다. 앱을 종료하기 전에 처리 방법을 선택해주세요.',
+            copyHelp: '저장하지 못한 대화를 새 캐릭터와 대화로 저장합니다.',
+            saveCopy: '새 캐릭터로 저장',
+            discard: '변경 사항 버리기',
+            discardConfirm: '저장하지 못한 대화 변경 사항을 버리고 현재 데이터를 불러오시겠습니까?',
+            failed: '작업을 완료하지 못했습니다. 다시 시도할 작업을 선택해주세요.',
+        },
         localSaveFailure: {
             failed: '변경 사항을 저장하지 못했습니다. 앱을 종료하기 전에 저장을 다시 시도해주세요.',
             invalid: '{0} 데이터를 저장하지 못했습니다. 해당 데이터를 확인한 후 저장을 다시 시도해주세요.',
@@ -2140,8 +2170,8 @@ export const languageKorean = {
             confirmApplicationHelp: '작업이 진행 중이거나 일부 데이터만 적용되었을 수 있어 편집을 잠시 멈췄습니다. 다시 확인하면 같은 작업을 확인하거나 이어서 처리합니다.',
             confirmApplication: '같은 작업 다시 확인',
             confirmApplicationFailed: '아직 결과를 확인하지 못했습니다. 연결과 저장 공간을 확인한 뒤 다시 시도해주세요.',
-            refreshTitle: '저장은 완료되었지만 화면을 새로 고쳐야 합니다',
-            refreshHelp: '변경 사항은 저장되어 있습니다. 저장된 데이터를 화면에 다시 불러올 때까지 편집이 잠시 중단됩니다.',
+            refreshTitle: '편집이 일시 중단되었습니다',
+            refreshHelp: '편집이 일시 중단되었습니다. 계속하려면 저장된 데이터를 다시 불러오세요.',
             refresh: '화면 새로 고침',
             refreshFailed: '저장된 데이터를 화면에 표시하지 못했습니다. 새로 고침을 다시 시도하거나 앱을 재시작해주세요.',
         },
@@ -2611,6 +2641,9 @@ export const languageKorean = {
             pluginOutputCurrentChatOnly: '플러그인에 현재 채팅 기록만 전달',
             pluginOutputCurrentChatOnlyHelp:
                 '응답이 생성될 때 플러그인에 이 캐릭터의 다른 채팅 기록을 빼고 현재 채팅만 전달해 메모리 사용량을 줄이며, 다른 채팅 기록을 읽는 플러그인이 제대로 동작하지 않을 수 있습니다.',
+            nativeOllamaGeneration: 'Ollama 응답을 앱에서 생성',
+            nativeOllamaGenerationHelp:
+                'Ollama 응답을 앱에서 생성하며, 지원하지 않는 설정이 있는 경우 메시지 전송이 실패합니다.',
         },
         ui: {
             title: 'UI',
@@ -2895,6 +2928,8 @@ export const languageKorean = {
             codeAliasObjectAbsent: '사라진 파일',
             codeAliasObjectMismatch: '내용이 달라진 파일',
             codeRecordInvalid: '형식이 어긋난 기록',
+            codeOwnerManifestTooLarge: '64 MiB를 넘는 에셋 목록',
+            codeOwnerManifestTooLargeHelp: '캐릭터 또는 모듈의 에셋 목록이 RisuNest 백업의 64 MiB 제한을 초과했습니다.',
             codeRecordOrphan: '주인이 없는 기록',
             codeObjectUnreferenced: '아무 데서도 쓰지 않는 파일',
             codeUnclassified: '분류하지 못한 문제',
@@ -2972,8 +3007,10 @@ export const languageKorean = {
             localBackupRestored: '로컬 백업을 복원했습니다.',
             sourcePreserved:
                 '원본 DB와 파일을 보존했습니다. 이 보존용 백업으로 라이브러리를 교체하려면 데이터 점검에서 문제를 수정해야 합니다.',
+            sourceRequiresRepair: '데이터를 복구해야 합니다.',
+            ownerManifestTooLarge: '캐릭터 또는 모듈의 에셋 목록 하나가 RisuNest 백업의 64 MiB 제한을 초과했습니다.',
             sourcePreservationConfirm:
-                '데이터를 복구해야 합니다. 보존용 백업에 계정 정보가 포함될 수 있습니다. 보존용 백업을 저장하시겠습니까?',
+                '보존용 백업에 계정 정보가 포함될 수 있습니다. 보존용 백업을 저장하시겠습니까?',
             originalDataAccountConfirm:
                 '원본 DB와 파일을 변경 없이 내보내며, 계정 정보가 포함될 수 있습니다. 원본 데이터를 내보내시겠습니까?',
         

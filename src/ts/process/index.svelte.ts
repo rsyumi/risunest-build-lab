@@ -7,9 +7,10 @@ import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
 import { get, writable } from "svelte/store";
 import { type character, type MessageGenerationInfo, type Chat, type MessagePresetInfo, activatePresetOverride, activateRequestPresetBinding, getEffectivePresetId, setCurrentChat, type Message } from "../storage/database.svelte";
+import { getEffectivePresetOverride } from '../storage/effectiveIdentityState'
 import { DBState } from '../stores.svelte';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
-import { ChatTokenizer, encodeWithTokenizer, tokenize, tokenizeNum } from "../tokenizer";
+import { ChatTokenizer, prefetchTokenIds, tokenCounter, tokenize, tokenizeNum } from "../tokenizer";
 import { language } from "../../lang";
 import { alertError, alertToast, alertNormal } from "../alert";
 import { parseChatML } from "../parser/chatML";
@@ -18,7 +19,7 @@ import { effectiveAuthorNote } from "../authorNotePresets";
 import { findCharacterbyId, getAuthorNoteDefaultText, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand } from "../util";
 import { requestChatData } from "./request/request";
 import { stableDiff } from "./stableDiff";
-import { createPromptScriptOperationScope, processScript, processScriptFull, risuChatParser, type PromptScriptOperationScope } from "./scripts";
+import { createPromptScriptOperationScope, editProcessHasEffects, processScript, processScriptFull, risuChatParser, type PromptScriptOperationScope } from "./scripts";
 import { exampleMessage } from "./exampleMessages";
 import { sayTTS } from "./tts";
 import { supaMemory } from "./memory/supaMemory";
@@ -46,11 +47,14 @@ import { createProductionPluginChatOutputProjector } from '../plugins/pluginData
 import { activatePresetChainForRequest } from "./presetChain";
 import {
     joinGenerationSignal,
+    allowNativeGenerationNavigation,
+    allowNativeGenerationMessageEdit,
     bindGenerationRegexOwner,
     reserveGeneration,
     type GenerationReservation,
 } from './generationState'
 import {
+    getPersistentDataRuntime,
     acknowledgeGenerationCompletion,
     drainDeferredLwwReceives,
     assertPersistentMutationAllowed,
@@ -60,16 +64,19 @@ import {
     captureSelectedConversationAuthority,
     recordSelectedCharacterLastInteraction,
     captureWindowedConversationMutationController,
+    adoptObservedRevision,
     captureSelectedConversationTarget,
     flushPendingData,
     flushPendingDataLocallyForCheckpoint,
     capturesImmutableCharacters,
     pendingConversationMutationDiagnostics,
     getActiveConversationSession,
+    getActiveConversationViewportSource,
     invalidateActiveConversationSession,
 } from '../storage/persistentDataRuntime.svelte'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
 import { ensureCurrentConversationMessageIds, writeConversationMetadata } from '../conversationMutations'
+import { RevisionConflictError } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { requireCurrentConversationSession } from '../storage/activeConversationSession'
 import {
@@ -93,6 +100,7 @@ import {
 } from './summaryAwarePromptHistory'
 import { applyGenerationErrorResponse } from './generationErrorResponse'
 import { applyGenerationResponse } from './generationResponseApplication'
+import { getGenerationOutputPhase } from './generationOutputPhase'
 import { prepareSummaryAwareGeneration, type SummaryAwareGenerationPreparation } from './summaryAwareGenerationPreparation'
 import { bindWindowedGenerationController } from './generationConversationOperation'
 import {
@@ -101,10 +109,11 @@ import {
     type WindowedConversationMutationController,
 } from '../storage/activeWorkingSet.svelte'
 import { notifyIOSGenerationComplete } from "../iosNative";
-import { isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform";
+import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform";
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
-import { getDeviceSettings } from '../storage/deviceSettings'
+import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
+import { runNativeOllamaRoute } from './nativeOllamaRoute'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import {
     attachHistoryWindow,
@@ -131,7 +140,7 @@ import {
     type HistoryWindowPreparationInput,
 } from './historyWindowGeneration'
 import { readHistoryWindowTail, type HistoryWindowHypaPlan, type HistoryWindowReader } from './historyWindowSelection'
-import { writeHistoryWindowChat } from './historyWindowWrite'
+import { captureHistoryWindowSource, writeHistoryWindowChat } from './historyWindowWrite'
 
 export { doingChat } from './generationState'
 
@@ -149,6 +158,16 @@ export interface OpenAIChat{
 
 const projectPluginChatOutput = createProductionPluginChatOutputProjector(
     <T>(value: T) => $state.snapshot(value) as T,
+    input => {
+        const phase = getGenerationOutputPhase(input)
+        const owner = DBState.db.characters[get(selectedCharID)]
+        const chat = owner?.chats[owner.chatPage]
+        if (!phase || owner?.chaId !== input.characterId || chat?.id !== input.conversationId) return null
+        return {
+            chat, messageIndex: phase.messageIndex, adoptRevision: adoptObservedRevision,
+            source: isMetadataOnlySelectedConversation(chat) ? getActiveConversationViewportSource() : undefined,
+        }
+    },
 )
 
 export async function runChatOutputListeners(char: any, chat: any, messageIndex: number, signal?: AbortSignal, diagnostics?: GenerationDiagnosticTrace){
@@ -414,7 +433,10 @@ function createGenerationHistoryController(
             return current ? conversationFieldsOf(current.conversation) : null
         },
         onLost: () => {
-            if (isTargetCurrent() && !signal.aborted) alertError(language.generationConversationChanged)
+            if (!isTargetCurrent() || signal.aborted) return
+            const output = getGenerationOutputPhase(target)
+            if (output) output.loseOutput()
+            else alertError(language.generationConversationChanged)
         },
     }
     return createHistoryWindowController(environment, chat, start, initial)
@@ -427,6 +449,7 @@ async function prepareGenerationHistoryWindow(
     signal: AbortSignal,
     tailStart?: (totalMessages: number) => number,
     retry = true,
+    continuing = false,
 ): Promise<GenerationHistoryWindow | null> {
     let target = initialTarget
     let authority = captureSelectedConversationAuthority()
@@ -442,16 +465,16 @@ async function prepareGenerationHistoryWindow(
     const conversation = owner?.chats[owner.chatPage]
     if (!owner || owner.chaId !== target.characterId || conversation?.id !== target.conversationId) return null
     const hypaSettings = memory === 'hypaV3' ? getCurrentHypaV3Preset().settings : null
+    // A remote or plugin tokenizer would see every older message, so the window walk counts locally.
+    const windowTokens = hasObservableHistoryTokenizer() ? tokenCounter('o200k_base') : tokenCounter()
     const preparation = {
         memory,
         conversation: cloneConversationMetadata(conversation),
         preserveOrphanedMemory: hypaSettings?.preserveOrphanedMemory ?? false,
         queryChatCount: hypaSettings?.queryChatCount ?? 0,
         tokenBudget: DBState.db.maxContext * getDeviceSettings().generationHistoryLimitMultiplier,
-        // A remote or plugin tokenizer would see every older message, so the window walk counts locally.
-        countTokens: hasObservableHistoryTokenizer()
-            ? async (text: string) => (await encodeWithTokenizer(text, 'o200k_base')).length
-            : tokenize,
+        countTokens: (text: string) => windowTokens.count(text),
+        prefetchTokens: (texts: string[]) => windowTokens.prefetch(texts),
     }
     const select = async (
         reader: HistoryWindowReader,
@@ -494,9 +517,12 @@ async function prepareGenerationHistoryWindow(
             }
             assertCurrent()
         } catch (error) {
-            if (retry && error instanceof PersistentMutationFencedError && !signal.aborted
-                && isTargetCurrent() && sameConversationTarget(captureSelectedConversationTarget(), initialTarget)) {
-                return prepareGenerationHistoryWindow(initialTarget, memory, isTargetCurrent, signal, tailStart, false)
+            if (retry && (error instanceof RevisionConflictError || error instanceof PersistentMutationFencedError) && !signal.aborted) {
+                if (error instanceof RevisionConflictError) await adoptObservedRevision(error.actualRevision)
+                const current = captureSelectedConversationTarget()
+                if (current && isTargetCurrent() && sameConversationTarget(current, initialTarget)) {
+                    return prepareGenerationHistoryWindow(current, memory, isTargetCurrent, signal, tailStart, false, continuing)
+                }
             }
             throw error
         }
@@ -537,6 +563,7 @@ async function prepareGenerationHistoryWindow(
     const controller = createGenerationHistoryController(target, chat, start, initial, isTargetCurrent, signal)
     // Prompt history and scripts find messages by id, so missing ids are stored
     // first, one write per run of messages without one.
+    let assignedIds = false
     for (let index = 0; index < chat.message.length;) {
         if (chat.message[index].chatId) {
             index += 1
@@ -549,7 +576,24 @@ async function prepareGenerationHistoryWindow(
             controller.release()
             return null
         }
+        assignedIds = true
         index = end
+    }
+    if (authority && continuing && chat.message.length) {
+        try {
+            if (assignedIds) await flushPendingData('generation-message-identity')
+            if (!controller.isCurrent() || !await controller.prepareTarget!(chat.message.length - 1)) {
+                throw new PersistentMutationFencedError()
+            }
+        } catch (error) {
+            controller.release()
+            const current = captureSelectedConversationTarget()
+            if (retry && current && isTargetCurrent() && sameConversationTarget(current, initialTarget)
+                && (error instanceof PersistentMutationFencedError || error instanceof RevisionConflictError)) {
+                return prepareGenerationHistoryWindow(current, memory, isTargetCurrent, signal, tailStart, false, true)
+            }
+            throw error
+        }
     }
     attachHistoryWindow(chat, start)
     return {
@@ -691,6 +735,20 @@ export function getSelectedBoundedGenerationFallbackReason(): string | null {
     })
 }
 
+/**
+ * The preset the native route sends with, which the TS route would apply for `target`: the conversation's binding,
+ * applied as a request applies it, replaces the chain and the selection. Without one the TS route runs the chain, which
+ * the native route declines, or clears the chain's preset, so the selection is what it sends with.
+ */
+export async function activateNativeRoutePreset(target: { characterId: string; conversationId: string } | undefined): Promise<string | undefined> {
+    if (await activateRequestPresetBinding(target)) return getEffectivePresetId(DBState.db)
+    if (!DBState.db.presetChain && getEffectivePresetOverride(DBState.db) !== null) {
+        await activatePresetOverride(null)
+    }
+    const id = DBState.db.botPresets[DBState.db.botPresetsId]?.id
+    return typeof id === 'string' ? id : undefined
+}
+
 export async function sendChat(arg:{
     chatAdditonalTokens?:number,
     signal?:AbortSignal,
@@ -698,6 +756,7 @@ export async function sendChat(arg:{
     usedContinueTokens?:number,
     preview?:boolean
     previewPrompt?:boolean
+    nativeIntent?: 'ordinary'
     /** A chat-screen send, which may load only recent messages when the device option is on. */
     historyLimit?:boolean
 } = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
@@ -788,15 +847,90 @@ export async function sendChat(arg:{
             return 'unknown'
         },
     }
+    // The native route reads the whole stored conversation, so a send whose history window applies stays on this route.
+    const nativeRouteAvailable = isTauri && DBState.db.aiModel === 'ollama-hosted' && getNativeOllamaGeneration()
+        && getHistoryWindowMemoryMode(arg.historyLimit) === null
+    const nativeSendModeFallback = nativeRouteAvailable
+        && (arg.nativeIntent !== 'ordinary' || arg.continue || arg.preview || arg.previewPrompt || lifecycle.reroll)
+    let nativeRouteSelected = nativeRouteAvailable && !nativeSendModeFallback
     diagnostics.phase('send-admitted', 'enter')
-    diagnostics.admission(lifecycle.admission)
+    diagnostics.admission(nativeSendModeFallback
+        ? { ...lifecycle.admission, fallback: 'native-send-mode' }
+        : lifecycle.admission)
     diagnostics.phase('send-admitted', 'exit', { outcome: 'ok' })
     let releaseGeneration: (() => void) | null = null
     let enteredGeneration = false
     let generationReturned = false
     const background = reservation.background
     let generationSignal: ReturnType<typeof joinGenerationSignal> | undefined
+    const isCompletionCurrent = () => nativeRouteSelected ? isAuthorityCurrent() : lifecycle.isTargetCurrent()
     try {
+        if (nativeRouteSelected) {
+            if (!lifecycle.generationTarget || !initialConversation) throw new Error('No conversation selected for native generation')
+            const presetId = await activateNativeRoutePreset(lifecycle.generationTarget)
+            if (typeof presetId !== 'string') {
+                nativeRouteSelected = false
+                diagnostics.admission({ ...lifecycle.admission, fallback: 'native-preset-unavailable' })
+            } else {
+                const runtime = getPersistentDataRuntime()
+                enteredGeneration = true
+                const restoreStarted = noteGenerationStarted(lifecycle.generationTarget)
+                lifecycle.releaseGeneration = releaseGeneration = registerGeneratingConversation(lifecycle.generationTarget)
+                generationSignal = joinGenerationSignal(arg.signal, background?.signal)
+                if (background) lifecycle.onProgress = completed => background.progress(completed)
+                const result = await runNativeOllamaRoute({
+                    runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
+                    signal: generationSignal.signal, isPreparationTargetCurrent: isTargetCurrent,
+                    residentNullishIndices: () => {
+                        if (isMetadataOnlySelectedConversation(initialConversation)) {
+                            return (runtime.getActiveConversationViewportSource()?.captureResidentRows?.() ?? [])
+                                .filter(row => row.message.chatId == null).map(row => row.absoluteIndex).slice(0, 128)
+                        }
+                        const indices: number[] = []
+                        for (let index = 0; index < initialConversation.message.length && indices.length < 128; index++) {
+                            if (initialConversation.message[index].chatId == null) indices.push(index)
+                        }
+                        return indices
+                    },
+                    onProgress: lifecycle.onProgress,
+                    onPrepared: (ticket, status) => {
+                        const releaseNavigation = allowNativeGenerationNavigation(reservation)
+                        const releaseMessageEdit = allowNativeGenerationMessageEdit(reservation, {
+                            runtime, ticket, status, target: lifecycle.generationTarget!, authorityEpoch,
+                            signal: generationSignal?.signal,
+                        })
+                        return { releaseMessageEdit, releaseNavigation }
+                    },
+                })
+                if ('refused' in result) {
+                    // The refusal came before any native effect, so this send takes the TS route as if it never tried.
+                    restoreStarted()
+                    releaseGeneration?.()
+                    releaseGeneration = null
+                    lifecycle.releaseGeneration = undefined
+                    generationSignal.release()
+                    generationSignal = undefined
+                    lifecycle.onProgress = undefined
+                    enteredGeneration = false
+                    nativeRouteSelected = false
+                } else {
+                    generationReturned = true
+                    releaseGeneration?.()
+                    releaseGeneration = null
+                    lifecycle.acknowledgementAttempted = true
+                    await drainDeferredLwwReceives(authorityEpoch)
+                    lifecycle.responseCompleted = result.completed
+                    // A start trigger's stop ends the send as the TS route's own stop does, which records `failed`.
+                    lifecycle.diagnosticOutcome = result.completed ? 'ok' : result.stopped ? 'failed' : 'aborted'
+                    if (result.completed) {
+                        runtime.assertPersistentMutationAllowed(authorityEpoch)
+                        lifecycle.onProgress?.(3)
+                        await notifyGenerationCompletion(result.message)
+                    }
+                    return result.completed
+                }
+            }
+        }
         lifecycle.enterDiagnosticPhase('history-materialization')
         const initialTarget = captureSelectedConversationTarget()
         const mayUseBoundedHistory = (DBState.db.hypaV3 || getHistoryWindowMemoryMode(arg.historyLimit) !== null)
@@ -831,11 +965,12 @@ export async function sendChat(arg:{
         return lifecycle.isTargetCurrent() && result
     } catch (error) {
         lifecycle.diagnosticReason ??= error instanceof PersistentMutationFencedError ? 'fenced' : 'error'
+        if (nativeRouteSelected) generationReturned = true
         if (generationSignal?.signal?.aborted || arg.signal?.aborted) {
             generationReturned = true
             return false
         }
-        if (!arg.preview && (error instanceof PersistentMutationFencedError || !lifecycle.isTargetCurrent())) {
+        if (!nativeRouteSelected && !arg.preview && (error instanceof PersistentMutationFencedError || !lifecycle.isTargetCurrent())) {
             generationReturned = true
             return false
         }
@@ -849,7 +984,7 @@ export async function sendChat(arg:{
         try {
             settledSavePath = lifecycle.savePath()
             lifecycle.finishDiagnosticPhase(generationSignal?.signal?.aborted || arg.signal?.aborted ? 'aborted'
-                : !lifecycle.isTargetCurrent() ? 'stale' : lifecycle.diagnosticOutcome ?? 'failed')
+                : !isCompletionCurrent() ? 'stale' : lifecycle.diagnosticOutcome ?? 'failed')
         } catch {}
         try {
             releaseGeneration?.()
@@ -884,7 +1019,7 @@ export async function sendChat(arg:{
         } finally {
             try {
                 const outcome = generationSignal?.signal?.aborted || arg.signal?.aborted ? 'aborted'
-                    : !lifecycle.isTargetCurrent() ? 'stale' : lifecycle.diagnosticOutcome ?? 'failed'
+                    : !isCompletionCurrent() ? 'stale' : lifecycle.diagnosticOutcome ?? 'failed'
                 lifecycle.finishDiagnosticPhase(outcome)
                 diagnostics.phase('settled', 'enter')
                 diagnostics.phase('settled', 'exit', { outcome, savePath: settledSavePath })
@@ -1089,7 +1224,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     target,
                     historyWindowMemory,
                     lifecycle.isTargetCurrent,
-                    abortSignal,
+                    abortSignal, undefined, true, arg.continue,
                 )
             } catch (error) {
                 if (!(error instanceof PersistentMutationFencedError)) throw error
@@ -1165,6 +1300,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     target, decision.preparation.chat, decision.preparation.plan.bodyStartIndex,
                     initial, lifecycle.isTargetCurrent, abortSignal, true,
                 )
+                if (arg.continue && !await controller.prepareTarget!(decision.preparation.chat.message.length - 1)) {
+                    controller.release()
+                    await decision.preparation.release()
+                    return false
+                }
                 conversationResources.preparation = decision.preparation
                 conversationResources.windowedController = controller
                 conversationResources.unbindWindowedController =
@@ -1622,11 +1762,14 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         return pmt
     }
 
+    const templateTokens = tokenizer.countBatch()
     if(promptTemplate){
         const template = promptTemplate
 
         async function tokenizeChatArray(chats:OpenAIChat[]){
-            currentTokens += await tokenizer.tokenizeChats(chats)
+            for(const chat of chats){
+                currentTokens += await templateTokens.add(chat)
+            }
         }
 
         for(const card of template){
@@ -1768,9 +1911,12 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     else{
         for(const key in unformated){
             const chats = unformated[key] as OpenAIChat[]
-            currentTokens += await tokenizer.tokenizeChats(chats)
+            for(const chat of chats){
+                currentTokens += await templateTokens.add(chat)
+            }
         }
     }
+    for(const rest of await templateTokens.settle()) currentTokens += rest
     
     const examples = exampleMessage(currentChar, getUserName())
 
@@ -1830,10 +1976,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         throw new PersistentMutationFencedError()
     }
     bindGenerationRegexOwner(reservation, nowChatroom.chaId, currentChat.id)
+    const triggerWindowCurrent = historyWindow && captureHistoryWindowSource(historyWindow.controller)
     const triggerResult = await runTrigger(currentChar, 'start', {chat: currentChat, regexScope: reservation.regexScope, regexGeneration: abortSignal})
     if(triggerResult){
         if (historyWindow) {
-            if (!writeHistoryWindowChat(historyWindow.controller, triggerResult.chat)) {
+            if (!triggerWindowCurrent?.() || !writeHistoryWindowChat(historyWindow.controller, triggerResult.chat)) {
                 throw new PersistentMutationFencedError()
             }
         } else if (triggerSessionSnapshot && triggerResult.chat !== currentChat) {
@@ -1908,6 +2055,9 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 : promptHistorySelection,
         )).entries
         : iteratePromptHistoryTargets(promptHistory, promptHistorySelection)
+    // A plugin or a script that injects into the conversation or sets an emotion keeps what it did when a count fails,
+    // so each message is counted before the next one runs.
+    const historyTokens = tokenizer.countBatch({ inline: editProcessHasEffects(nowChatroom) })
     for(const entry of promptHistoryEntries){
         promptScriptOperationScope.assertOwnerCurrent()
         const { relativeIndex: index } = entry
@@ -2096,8 +2246,9 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             delete chat.multimodals
         }
         chats.push(chat)
-        currentTokens += await tokenizer.tokenizeChat(chat)
+        currentTokens += await historyTokens.add(chat)
     }
+    for(const rest of await historyTokens.settle()) currentTokens += rest
     promptScriptOperationScope?.finish()
     promptScriptOperationScope = null
     } catch (error) {
@@ -2123,13 +2274,15 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         return (v.pos === 'depth' && v.depth > 0) || v.pos === 'reverse_depth'
     })
 
+    const depthTokens = tokenizer.countBatch()
     for(const depthPrompt of depthPrompts){
         const chat:OpenAIChat = {
             role: depthPrompt.role,
             content: risuChatParser(resolvePosition(depthPrompt.prompt), {chara: currentChar})
         }
-        currentTokens += await tokenizer.tokenizeChat(chat)
+        currentTokens += await depthTokens.add(chat)
     }
+    for(const rest of await depthTokens.settle()) currentTokens += rest
     
     // A session-owned chat records memory state through its session, so the save covers it.
     const writeChatMetadata = (chat: Chat, values: Partial<Omit<Chat, 'message'>>) =>
@@ -2600,9 +2753,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     //token rechecking
     let inputTokens = 0
 
+    const formatedTokens = tokenizer.countBatch()
     for(const chat of formated){
-        inputTokens += await tokenizer.tokenizeChat(chat)
+        inputTokens += await formatedTokens.add(chat)
     }
+    for(const rest of await formatedTokens.settle()) inputTokens += rest
 
     if(inputTokens > maxContextTokens){
         let pointer = 0
@@ -2673,7 +2828,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         DBState.db.characters[requestSourceCharacterIndex]?.chaId === requestSourceCharacterId &&
         DBState.db.characters[requestSourceCharacterIndex]?.chatPage === requestSourceChatPage &&
         (boundedChat && conversationResources.windowedController
-            // The window controller follows a promotion and checks the window's message ids.
+            // A pending request may adopt an admitted metadata patch before output starts.
             ? conversationResources.windowedController.isCurrent()
             : DBState.db.characters[requestSourceCharacterIndex]?.chats[requestSourceChatPage] ===
                 requestSourceShell &&
@@ -2689,6 +2844,19 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         characterId: requestSourceCharacterId,
         conversationId: requestSourceConversation.id ?? '',
     }, {
+        prepareMetadataPatch(expectedRevision) {
+            const controller = conversationResources.windowedController
+            const before = captureSelectedConversationAuthority()
+            if (!controller?.refreshWindow || !before || before.storeRevision !== expectedRevision ||
+                !isRequestSourceCurrent()) return null
+            return async durable => {
+                const after = captureSelectedConversationAuthority()
+                if (!after || after.sessionToken !== before.sessionToken ||
+                    after.sessionVersion !== before.sessionVersion || after.storeRevision !== durable ||
+                    durable !== expectedRevision + 1 || !lifecycle.isTargetCurrent()) return
+                if (!await controller.refreshWindow!()) requestSourceLost = true
+            }
+        },
         prepare() {
             if (!isRequestSourceCurrent()) return null
             const session = getActiveConversationSession()
@@ -2848,6 +3016,8 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         ttsAutoSpeech: () => DBState.db.ttsAutoSpeech,
         operation: {
             getCurrentSession: getActiveConversationSession,
+            prepareOutputPosition: historyWindow?.controller.refreshWindow,
+            onLostOutput: () => alertError(language.generationConversationChanged),
             getTargetChat: () => boundedChat
                 ?? DBState.db.characters[selectedChar]?.chats[selectedChat],
             isOwnerCurrent: () =>
@@ -2894,13 +3064,13 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                       ),
             runCurrentChatParser: runCurrentChatFunction,
             runInlay: (data) => runInlayScreen(currentChar, data),
-            runOutputTrigger: (chat, onConversationCommit) =>
-                runTrigger(currentChar, 'output', {
-                    chat,
-                    onConversationCommit,
-                    regexGeneration: abortSignal,
-                    regexScope: reservation.regexScope,
-                }),
+            runOutputTrigger: (chat, onConversationCommit) => runTrigger(currentChar, 'output', {
+                chat,
+                onConversationCommit,
+                historyWindow: historyWindow?.controller,
+                regexGeneration: abortSignal,
+                regexScope: reservation.regexScope,
+            }),
             runOutputListeners: (chat, messageIndex) =>
                 runChatOutputListeners(
                     currentChar,
@@ -2963,7 +3133,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
 
     if(needsAutoContinue){
         await acknowledgeCompletedGeneration()
-        responseApplication.release()
+        await responseApplication.release()
         return await sendChat({
             chatAdditonalTokens: arg.chatAdditonalTokens,
             continue: true,
@@ -2999,6 +3169,21 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     chatProcessStage.set(4)
     stageTimings.stage4Start = Date.now()
 
+    const recordOutputTimings = () => {
+        if (!responseApplication.readOutput()?.generationInfo?.stageTiming) return true
+        return responseApplication.updateOutput((message) => ({
+            ...message,
+            generationInfo: {
+                ...message.generationInfo,
+                stageTiming: {
+                    ...message.generationInfo?.stageTiming,
+                    stage3: stageTimings.stage3Duration,
+                    stage4: stageTimings.stage4Duration,
+                },
+            },
+        }))
+    }
+
     if(resendChat){
         if(!responseApplication.hasOutputOwnership()){
             lifecycle.diagnosticOutcome = 'stale'
@@ -3006,24 +3191,13 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         }
         stageTimings.stage4Duration = Date.now() - stageTimings.stage4Start
         
-        if(generationInfo.stageTiming) {
-            generationInfo.stageTiming.stage1 = stageTimings.stage1Duration
-            generationInfo.stageTiming.stage2 = stageTimings.stage2Duration
-            generationInfo.stageTiming.stage3 = stageTimings.stage3Duration
-            generationInfo.stageTiming.stage4 = stageTimings.stage4Duration
-        }
-        
-        const currentOutput = responseApplication.readOutput()
-        if(currentOutput?.generationInfo && !responseApplication.updateOutput((message) => ({
-            ...message,
-            generationInfo,
-        }))) {
+        if(!recordOutputTimings()) {
             lifecycle.diagnosticOutcome = 'stale'
             return false
         }
 
         await acknowledgeCompletedGeneration()
-        responseApplication.release()
+        await responseApplication.release()
         return await sendChat({
             signal: abortSignal,
             historyLimit: arg.historyLimit,
@@ -3127,9 +3301,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             }
 
             let emobias:{[key:number]:number} = {}
+            const emotionIds = await prefetchTokenIds([...emotionList, ...tempEmotion.map((emo) => emo[0])])
 
             for(const emo of emotionList){
-                const tokens = await tokenizeNum(emo)
+                const tokens = emotionIds.get(emo) ?? await tokenizeNum(emo)
                 for(const token of tokens){
                     emobias[token] = 10
                 }
@@ -3138,7 +3313,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             for(let i =0;i<tempEmotion.length;i++){
                 const emo = tempEmotion[i]
 
-                const tokens = await tokenizeNum(emo[0])
+                const tokens = emotionIds.get(emo[0]) ?? await tokenizeNum(emo[0])
                 const modifier = 20 - ((tempEmotion.length - (i + 1)) * (20/4))
 
                 for(const token of tokens){
@@ -3257,22 +3432,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
 
     stageTimings.stage4Duration = Date.now() - stageTimings.stage4Start
     
-    if(generationInfo.stageTiming) {
-        generationInfo.stageTiming.stage1 = stageTimings.stage1Duration
-        generationInfo.stageTiming.stage2 = stageTimings.stage2Duration
-        generationInfo.stageTiming.stage3 = stageTimings.stage3Duration
-        generationInfo.stageTiming.stage4 = stageTimings.stage4Duration
-    }
-    
     if(!responseApplication.hasOutputOwnership()){
         lifecycle.diagnosticOutcome = 'stale'
         return false
     }
-    const currentOutput = responseApplication.readOutput()
-    if(currentOutput?.generationInfo && !responseApplication.updateOutput((message) => ({
-        ...message,
-        generationInfo,
-    }))) {
+    if(!recordOutputTimings()) {
         lifecycle.diagnosticOutcome = 'stale'
         return false
     }
@@ -3280,7 +3444,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     return await completeGeneration()
     }
     finally {
-        responseApplication.release()
+        await responseApplication.release()
     }
 }
 

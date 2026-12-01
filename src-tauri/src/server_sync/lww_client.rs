@@ -1,3 +1,4 @@
+mod publication;
 use super::{
     cache::Cache,
     client::{response_code, response_error, RequestAttempt, ServerClient, ServerConfig},
@@ -6,7 +7,6 @@ use super::{
     transfer::Transfer,
     Result, SyncError,
 };
-#[cfg(test)]
 use crate::persistent_store::lww::ApplyReceive;
 use crate::persistent_store::{
     lww::{
@@ -52,6 +52,53 @@ pub(crate) struct ReceivePage {
     pub(crate) more: bool,
 }
 fn receive_page_more() -> bool { true }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReceiveDescriptor {
+    #[serde(flatten)]
+    pub(crate) header: Header,
+    pub(crate) incoming_keys: Vec<risunest_sync_wire::unit::UnitKey>,
+    pub(crate) progress: Progress,
+    pub(crate) received_units: usize,
+    pub(crate) receive_frontier: Option<DecimalU64>,
+    pub(crate) more: bool,
+    pub(crate) has_body_references: bool,
+    pub(crate) has_representative_references: bool,
+}
+impl ReceivePage {
+    fn descriptor(&self) -> ReceiveDescriptor {
+        let has_body_references = self.page.changes.iter().any(|change| {
+            let key = change.key.components();
+            match &change.value {
+                UnitValue::Inline { .. } => matches!(key[0].as_str(), "asset" | "inlay"),
+                UnitValue::Object { descriptor, .. } if key[0] != "messages" =>
+                    !descriptor.dependencies.is_empty() || descriptor.dependency_root.is_some() || descriptor.relation_root.is_some(),
+                _ => false,
+            }
+        });
+        let has_representative_references = self.page.changes.iter().any(|change| {
+            let key = change.key.components();
+            match key[0].as_str() {
+                "character" => matches!(key[2].as_str(), "image" | "trashTime"),
+                "exists" => key[1] == "character",
+                "archive" | "asset" => true,
+                "order" => key[1] == "characters",
+                _ => false,
+            }
+        });
+        ReceiveDescriptor {
+            header: self.page.header.clone(),
+            incoming_keys: self.page.changes.iter().map(|change| change.key.clone()).collect(),
+            progress: self.page.progress.clone(),
+            received_units: self.page.changes.len(),
+            receive_frontier: self.receive_frontier,
+            more: self.more,
+            has_body_references,
+            has_representative_references,
+        }
+    }
+}
 
 pub(crate) struct OperationLog(pub(crate) Connection);
 impl OperationLog {
@@ -685,120 +732,12 @@ impl LwwClient {
         fit_push_page(&mut request, &mut entries)?;
         lane.plan_items(entries.len());
         let cache = Cache::open(cache_root)?.with_library(store.repository_root())?;
-        let prepared = cache.begin_batch()?;
-        let mut objects = BTreeSet::new();
-        for entry in &entries {
-            self.check()?;
-            if let UnitValue::Object {
-                descriptor_hash,
-                descriptor,
-            } = &entry.value
-            {
-                #[cfg(test)]
-                observe_descriptor_purposes(&entry.key, descriptor_hash, descriptor);
-                let bytes = canonical::encode(descriptor)?;
-                if cache.put(&bytes)? != *descriptor_hash {
-                    return Err(SyncError::new("descriptor-integrity", 409));
-                }
-                objects.insert(descriptor_hash.clone());
-                objects.insert(descriptor.object_hash.clone());
-                objects.extend(descriptor.dependencies.iter().cloned());
-                for root in [&descriptor.dependency_root, &descriptor.relation_root]
-                    .into_iter()
-                    .flatten()
-                {
-                    let mut pending = vec![root.clone()];
-                    while let Some(hash) = pending.pop() {
-                        #[cfg(test)]
-                        crate::asset_repository::body_io::register_object_purpose(
-                            &hash,
-                            crate::asset_repository::body_io::BodyPurpose::Control,
-                        );
-                        if !objects.insert(hash.clone()) {
-                            continue;
-                        }
-                        if let Some(body) = store.lww_object_body(&hash)? {
-                            cache.put(&body)?;
-                        }
-                        let page: risunest_sync_wire::descriptor::ReferencePage =
-                            canonical::decode(
-                                &cache.read(&hash, MAX_METADATA_BYTES)?,
-                                MAX_METADATA_BYTES,
-                            )?;
-                        page.validate()?;
-                        match page {
-                            risunest_sync_wire::descriptor::ReferencePage::Branches {
-                                children,
-                            } => pending.extend(children),
-                            risunest_sync_wire::descriptor::ReferencePage::Objects { hashes } => {
-                                #[cfg(test)]
-                                observe_dependency_purposes(&entry.key, &hashes);
-                                objects.extend(hashes)
-                            }
-                            risunest_sync_wire::descriptor::ReferencePage::Relations { .. } => (),
-                        }
-                    }
-                }
-            } else if matches!(entry.key.components()[0].as_str(), "asset" | "inlay") {
-                if let UnitValue::Inline { bytes } = &entry.value {
-                    use base64::Engine;
-                    let value: serde_json::Value = serde_json::from_slice(
-                        &base64::engine::general_purpose::URL_SAFE_NO_PAD
-                            .decode(bytes)
-                            .map_err(|_| SyncError::new("invalid-alias", 409))?,
-                    )
-                    .map_err(|_| SyncError::new("invalid-alias", 409))?;
-                    if let Some(hash) = value.get("objectHash").and_then(|v| v.as_str()) {
-                        risunest_sync_wire::validate_hash(hash)?;
-                        #[cfg(test)]
-                        crate::asset_repository::body_io::register_object_purpose(
-                            hash,
-                            crate::asset_repository::body_io::BodyPurpose::Asset,
-                        );
-                        objects.insert(hash.into());
-                    }
-                }
-            }
-        }
-        let check = || self.check();
-        let mut previous = super::previous_storage::PreviousStorage::new(
-            store.repository_root(),
-            &check,
-            self.cancelled.clone(),
-        );
-        for hash in &objects {
-            if cache.stat_object(hash)?.is_none()
-                && !store.lww_copy_large_object_to_cas(hash, &cache.cas, super::cache::SMALL_OBJECT_BYTES)?
-            {
-                if let Some(body) = store.lww_object_body(hash)? {
-                    cache.put(&body)?;
-                } else {
-                    previous.observe(store, hash)?;
-                }
-            }
-        }
-        prepared.commit()?;
-        let mut hints = BTreeMap::new();
-        for entry in &entries {
-            if let UnitValue::Object { descriptor, .. } = &entry.value {
-                if large_unit(&entry.key) {
-                    let target = &descriptor.object_hash;
-                    let bases = delta_bases(store, &cache, &entry.key, target, header.binding_authority)?;
-                    if !bases.is_empty() {
-                        hints.insert(target.clone(), bases);
-                    }
-                }
-            }
-        }
-        Transfer::new(&self.client, &cache)?
-            .with_held(&previous)
-            .upload_with_hints(&objects.into_iter().collect::<Vec<_>>(), &[], false, &hints)?;
         let config = self
             .access
             .clone()
             .or(store.server_stored_config()?)
             .ok_or_else(|| SyncError::new("server-unconfigured", 409))?;
-        previous.retain(&self.client, &config)?;
+        self.upload_page_objects(store, header, &entries, &cache, &config, risunest_sync_wire::descriptor::PAGE_FANOUT)?;
         let publication = Publication {
             authority: header.binding_authority,
             request,
@@ -1064,6 +1003,10 @@ impl LwwClient {
         self.receive_page_with_frontier(store, header).map(|page| page.page)
     }
 
+    pub(crate) fn receive_descriptor(&self, store: &mut PersistentStore, header: &Header) -> Result<ReceiveDescriptor> {
+        Ok(self.receive_page_with_frontier(store, header)?.descriptor())
+    }
+
     pub(crate) fn receive_page_with_frontier(
         &self,
         store: &mut PersistentStore,
@@ -1086,9 +1029,17 @@ impl LwwClient {
         if let Some(pending) = pending {
             let page: ReceivePage = serde_json::from_str(&pending)
                 .map_err(|_| SyncError::new("receive-page-integrity", 409))?;
-            // What its archives read is this device's state, which may have changed since the
-            // page was stored.
-            self.prepare_archive_bodies(store, &page.page.changes)?;
+            use crate::persistent_store::server_sync_journal::ServerReceiveState;
+            match store.server_receive_state(&page.page)? {
+                ServerReceiveState::Unapplied | ServerReceiveState::Applying => {
+                    // The previous receive's grants cannot establish that remote bodies still exist.
+                    self.prepare_bodies(store, &page.page.changes, page.page.admitted_time_upper_ms)?;
+                }
+                ServerReceiveState::LibraryApplied => {}
+                ServerReceiveState::Applied => self.prepare_archive_bodies(store, &page.page.changes)?,
+                ServerReceiveState::Finished => {}
+            }
+            self.check()?;
             return Ok(page);
         }
         self.require_library_format(store, false)?;
@@ -1359,6 +1310,52 @@ impl LwwClient {
             received_units,
         })
     }
+    pub(crate) fn apply_stored_receive(&self, store: &mut PersistentStore, request: &ApplyReceive) -> Result<ApplyResult> {
+        self.apply_stored_receive_with_baseline(store, request, None)
+    }
+    pub(crate) fn apply_stored_receive_with_baseline(&self, store: &mut PersistentStore, request: &ApplyReceive,
+        baseline: Option<&crate::persistent_store::receive_evidence::NativeReceiveEvidence>) -> Result<ApplyResult> {
+        use crate::persistent_store::server_sync_journal::ServerReceiveState;
+        let not_applied = |mut failure: SyncError| {
+            failure.receive_not_applied = Some(true);
+            failure
+        };
+        let page = (|| {
+            self.check()?;
+            if store.lww_binding_authority()? != request.header.binding_authority {
+                return Err(SyncError::new("binding-authority-changed", 409));
+            }
+            let body: Option<String> = self.log.0.query_row(
+                "SELECT body FROM receive_pages WHERE authority=?1",
+                [request.header.binding_authority.0.to_string()], |row| row.get(0),
+            ).optional()?;
+            let body = body.ok_or_else(|| SyncError::new("receive-page-missing", 409))?;
+            let page: ReceivePage = serde_json::from_str(&body)
+                .map_err(|_| SyncError::new("receive-page-integrity", 409))?;
+            if page.page.header != request.header {
+                return Err(SyncError::new("receive-page-changed", 409));
+            }
+            Ok(page.page)
+        })().map_err(not_applied)?;
+        let state = store.server_receive_state(&page)?;
+        (|| {
+            if matches!(state, ServerReceiveState::Unapplied | ServerReceiveState::Applying) {
+                // A stored apply can retry without pulling the page again.
+                if store.server_receive_media_is_local(&page)? {
+                    self.prepare_archive_bodies(store, &page.changes)?;
+                } else {
+                    self.prepare_bodies(store, &page.changes, page.admitted_time_upper_ms)?;
+                }
+                self.check()?;
+            }
+            store.lww_stage_receive(&page)?;
+            Ok(())
+        })().map_err(|failure| {
+            if matches!(state, ServerReceiveState::Unapplied) { not_applied(failure) } else { failure }
+        })?;
+        Ok(store.lww_apply_receive_recorded_with_baseline(request, baseline)?)
+    }
+
     pub(crate) fn finish_receive(&self, store: &PersistentStore, header: &Header) -> Result<()> {
         self.check()?;
         self.client.lane().step(Step::Confirming);
@@ -1391,6 +1388,8 @@ impl LwwClient {
         }
         store.server_assert_receive_finished(&page)?;
         self.acknowledge_cursor(page.progress.cursor)?;
+        // Native history settles before its stored page goes, so a failed settle is retried with the page.
+        store.settle_native_receive_transport(&self.log.0, header)?;
         if boot && done {
             let pin: String = self.log.0.query_row(
                 "SELECT pin FROM bootstrap WHERE authority=?1",
@@ -1436,6 +1435,7 @@ impl LwwClient {
         }
         tx.execute("DELETE FROM receive_pages WHERE authority=?1", [&authority])?;
         tx.commit()?;
+        store.clear_native_receive_receipt(header)?;
         Ok(())
     }
     pub(crate) fn acknowledge_cursor(&self, cursor: DecimalU64) -> Result<()> {
@@ -1476,7 +1476,7 @@ impl LwwClient {
         let transfer = Transfer::new(&self.client, &cache)?;
         let mut controls = BTreeSet::new();
         let mut large = BTreeMap::new();
-        let mut remote = BTreeSet::new();
+        let mut remote = super::receive_hashes::ReceiveHashes::new(cache_root);
         let lane = self.client.lane();
         lane.step(Step::Downloading);
         lane.plan_items(changes.len());
@@ -1511,25 +1511,32 @@ impl LwwClient {
                 } else if large_unit(&change.key) {
                     large.insert(descriptor.object_hash.clone(), change.key.clone());
                 } else {
-                    remote.insert(descriptor.object_hash.clone());
+                    remote.add([descriptor.object_hash.clone()])?;
                 }
                 if stored_dependencies {
                     controls.extend(descriptor.dependencies.iter().cloned());
                 } else {
-                    remote.extend(descriptor.dependencies.iter().cloned());
+                    remote.add(descriptor.dependencies.iter().cloned())?;
                 }
                 for root in [&descriptor.dependency_root, &descriptor.relation_root]
                     .into_iter()
                     .flatten()
                 {
-                    let dependencies =
-                        transfer.download_reference_tree(vec![(root.clone(), vec![])])?;
-                    #[cfg(test)]
-                    observe_dependency_purposes(&change.key, &dependencies);
                     if stored_dependencies {
+                        let dependencies = transfer.download_reference_tree(vec![(root.clone(), vec![])])?;
+                        #[cfg(test)]
+                        observe_dependency_purposes(&change.key, &dependencies);
                         controls.extend(dependencies);
                     } else {
-                        remote.extend(dependencies);
+                        let mut tree = super::receive_hashes::ReceiveHashes::new(cache_root);
+                        transfer.visit_reference_dependencies(vec![(root.clone(), vec![])], |hashes| {
+                            self.check()?;
+                            #[cfg(test)]
+                            observe_dependency_purposes(&change.key, &hashes);
+                            tree.add(hashes)?;
+                            Ok(tree.len())
+                        })?;
+                        tree.for_each_page(|page| remote.add(page.into_iter().map(|(hash, _)| hash)))?;
                     }
                     let mut pending = vec![root.clone()];
                     let mut seen = BTreeSet::new();
@@ -1568,7 +1575,7 @@ impl LwwClient {
                             hash,
                             crate::asset_repository::body_io::BodyPurpose::Asset,
                         );
-                        remote.insert(hash.into());
+                        remote.add([hash.into()])?;
                     }
                 }
             }
@@ -1602,15 +1609,16 @@ impl LwwClient {
             let length = body.len()?;
             store.lww_put_object_reader(&hash, &mut body, length)?;
         }
-        if !remote.is_empty() {
+        if remote.len() != 0 {
             let cas = crate::asset_repository::PayloadCas::new(store.repository_root())?;
-            let local_sizes = cas.stat_objects(remote.iter().map(String::as_str))?;
-            let missing = remote
-                .into_iter()
-                .zip(local_sizes)
-                .filter_map(|(hash, size)| size.is_none().then_some((hash, None)))
-                .collect::<Vec<_>>();
-            if !missing.is_empty() {
+            let mut missing = super::receive_hashes::ReceiveHashes::new(cache_root);
+            remote.for_each_page(|page| {
+                self.check()?;
+                let local = cas.stat_objects(page.iter().map(|(hash, _)| hash.as_str()))?;
+                missing.add(page.into_iter().zip(local).filter_map(|((hash, _), size)| size.is_none().then_some(hash)))
+            })?;
+            drop(remote);
+            if missing.len() != 0 {
                 let config = self
                     .access
                     .clone()
@@ -1618,18 +1626,13 @@ impl LwwClient {
                     .filter(|config| config.library_id == self.client.config().library_id)
                     .ok_or_else(|| SyncError::new("server-unconfigured", 409))?;
                 let mut residency = super::residency::Residency::open(store.repository_root())?;
-                residency.retain_current(&self.client, &config, &missing)?;
-                let hashes = missing.into_iter().map(|(hash, _)| hash).collect::<Vec<_>>();
-                let sizes = residency.active_sizes(&hashes)?;
-                let objects = hashes.into_iter().zip(sizes).map(|(object_hash, size)| {
-                    let byte_size = size.ok_or_else(|| SyncError::new("remote-object-unavailable", 409))?;
-                    Ok(crate::persistent_store::asset_object_catalog::AssetObjectRegistration { object_hash, byte_size })
-                }).collect::<Result<Vec<_>>>()?;
-                for page in objects.chunks(crate::persistent_store::asset_object_catalog::ASSET_OBJECT_CATALOG_MAX_PAGE as usize) {
-                    store
-                        .asset_object_catalog()
-                        .register(page, now_ms()? as i64)?;
-                }
+                residency.receive_sizes(&self.client, &config, &mut missing, || self.check(), |page| {
+                    let objects = page.into_iter().map(|(object_hash, byte_size)| {
+                        crate::persistent_store::asset_object_catalog::AssetObjectRegistration { object_hash, byte_size }
+                    }).collect::<Vec<_>>();
+                    store.asset_object_catalog().register(&objects, now_ms()? as i64)?;
+                    Ok(())
+                })?;
             }
         }
         self.prepare_archive_bodies(store, changes)?;
@@ -1803,4 +1806,65 @@ fn wire_compare(
         super::hash_metrics::incomplete();
     }
     result
+}
+
+#[cfg(test)]
+mod receive_descriptor_tests {
+    use super::*;
+    use risunest_sync_wire::{descriptor::RecordDescriptor, stamp::Stamp};
+
+    fn descriptor(key: &[&str], value: UnitValue) -> ReceiveDescriptor {
+        ReceivePage {
+            page: StageReceive {
+                header: Header { binding_authority: 7.into(), request_id: "receive-descriptor".into() },
+                changes: vec![Change {
+                    key: risunest_sync_wire::unit::UnitKey::new(key).unwrap(),
+                    stamp: Stamp { physical_ms: 1.into(), logical: 0, writer_id: "writer".into() },
+                    value,
+                }],
+                progress: Progress { kind: "server".into(), cursor: 9.into(), writer_id: None },
+                admitted_time_upper_ms: 2.into(),
+            },
+            receive_frontier: Some(12.into()),
+            more: true,
+        }.descriptor()
+    }
+
+    #[test]
+    fn descriptor_returns_only_identity_projection_keys_and_receive_progress() {
+        let value = UnitValue::inline(&serde_json::to_vec(&"synthetic-content".repeat(1000)).unwrap()).unwrap();
+        let result = descriptor(&["root", "username"], value);
+        assert_eq!(serde_json::to_value(result).unwrap(), serde_json::json!({
+            "bindingAuthority": "7", "requestId": "receive-descriptor",
+            "incomingKeys": ["[\"root\",\"username\"]"],
+            "progress": { "kind": "server", "cursor": "9", "writerId": null },
+            "receivedUnits": 1, "receiveFrontier": "12", "more": true,
+            "hasBodyReferences": false, "hasRepresentativeReferences": false,
+        }));
+    }
+
+    #[test]
+    fn descriptor_preserves_body_and_representative_hydration_decisions() {
+        for (key, body, representative) in [
+            (vec!["asset", "assets/synthetic.png"], true, true),
+            (vec!["inlay", "synthetic"], true, false),
+            (vec!["character", "character", "image"], false, true),
+            (vec!["character", "character", "trashTime"], false, true),
+            (vec!["exists", "character", "character"], false, true),
+            (vec!["archive", "character"], false, true),
+            (vec!["order", "characters"], false, true),
+            (vec!["character", "character", "name"], false, false),
+        ] {
+            let received = descriptor(&key, UnitValue::inline(b"null").unwrap());
+            assert_eq!((received.has_body_references, received.has_representative_references), (body, representative), "{key:?}");
+        }
+        for root in [false, true] {
+            let mut record = RecordDescriptor::content("a".repeat(64));
+            if root { record.relation_root = Some("b".repeat(64)); }
+            else { record.dependencies.push("b".repeat(64)); }
+            let object = UnitValue::Object { descriptor_hash: "c".repeat(64), descriptor: record };
+            assert!(descriptor(&["character", "character", "description"], object.clone()).has_body_references);
+            assert!(!descriptor(&["messages", "character", "conversation"], object).has_body_references);
+        }
+    }
 }

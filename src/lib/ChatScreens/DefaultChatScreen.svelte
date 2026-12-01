@@ -29,7 +29,6 @@
     import { alertError, alertNormal, showHypaV2Alert } from "../../ts/alert";
     import sendSound from '../../etc/send.mp3'
     import { createPromptScriptOperationScope, processScript, type ProcessScriptCaptureContext } from "src/ts/process/scripts";
-    import { writeHistoryWindowChat } from 'src/ts/process/historyWindowWrite';
     import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator';
     import { stopTTS } from "src/ts/process/tts";
     import MainMenu from '../UI/MainMenu.svelte';
@@ -390,7 +389,7 @@
     function reserveChatGeneration(): ChatGeneration | null {
         const controller = new AbortController()
         const reservation = reserveGeneration(() => controller.abort())
-        return reservation ? { ...reservation, signal: controller.signal } : null
+        return reservation ? Object.assign(reservation, { signal: controller.signal }) : null
     }
 
     async function send(){
@@ -518,12 +517,13 @@
                     if (!window.controller.applyRange(window.chat.message.length, 0, [message], 'append')) return
                 }
             } else {
-                const triggerResult = await runTrigger(character, 'input', {
+                // The trigger writes its edits into the window itself.
+                await runTrigger(character, 'input', {
                     chat: window.chat,
+                    historyWindow: window.controller,
                     generation: { signal: generation.signal, reservation: generation },
                 })
                 if (generation.signal.aborted) return
-                if (triggerResult && !writeHistoryWindowChat(window.controller, triggerResult.chat)) return
                 const scope = createPromptScriptOperationScope(character, {
                     historyWindow: { chat: window.chat, conversationId: target.conversationId },
                 })
@@ -885,6 +885,7 @@
             completed = await captureGeneration(endRun, () => sendChat({
                 signal,
                 continue: continued,
+                nativeIntent: continued ? undefined : 'ordinary',
                 historyLimit,
             }, generation))()
         } catch (error) {

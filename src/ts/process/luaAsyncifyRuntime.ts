@@ -2,7 +2,7 @@ import { LUA_REGISTRYINDEX, LuaReturn, LuaType, type LuaEngine, type LuaThread }
 import { getLuaExecutionBudget } from './luaExecutionBudget'
 import { decodeLuaFailure, encodeLuaFailure, type LuaWorkerFailure } from './luaWorkerProtocol'
 
-type Reply = { value?: unknown; error?: string; failure?: LuaWorkerFailure; promise?: number; elapsed?: number }
+type Reply = { value?: unknown; error?: string; failure?: LuaWorkerFailure; promise?: number; elapsed?: number; waited?: number }
 type AsyncifyExports = {
     asyncify_get_state(): number
     asyncify_start_unwind(data: number): void
@@ -11,6 +11,24 @@ type AsyncifyExports = {
     asyncify_stop_rewind(): void
 }
 const formatInLua = Symbol('formatInLua')
+
+/**
+ * LuaThread.assertOk without the traceback it appends. The entry wrappers rethrow a script's
+ * error from their own frame after xpcall unwound the script, so that traceback lists only wrapper code.
+ */
+function threadFailure(thread: LuaThread, status: LuaReturn): Error {
+    const error = new Error(`Lua Error(${LuaReturn[status]}/${status})`)
+    if (thread.getTop() > 0) {
+        if (status === LuaReturn.ErrorMem) {
+            error.message = thread.lua.lua_tolstring(thread.address, -1, null)
+        } else {
+            const value = thread.getValue(-1)
+            if (value instanceof Error) error.stack = value.stack
+            error.message = thread.indexToString(-1)
+        }
+    }
+    return error
+}
 
 export class LuaAsyncifyRuntime {
     private readonly lua
@@ -243,12 +261,13 @@ export class LuaAsyncifyRuntime {
                     this.reply = await this.pending!
                     this.pending = undefined
                     if (this.closed) throw new Error('Lua executor closed')
+                    if (this.reply.waited) this.budget.excludeHostWait(this.engine, this.reply.waited)
                     this.exports.asyncify_start_rewind(this.data)
                     status = this.execution.run(() => this.lua.lua_resume(thread.address, null, count, pointer))
                 }
                 returned = true
                 this.controlGC(false)
-                thread.assertOk(status)
+                if (status !== LuaReturn.Ok && status !== LuaReturn.Yield) throw threadFailure(thread, status)
                 if (this.budget.expired(this.engine)) throw new Error('thread timeout exceeded')
                 if (status === LuaReturn.Yield) {
                     const count = this.module.getValue(pointer, 'i32') as number

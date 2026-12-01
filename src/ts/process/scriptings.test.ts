@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import nativeValuesCases from '../../../tests/fixtures/lua/native-values-cases.json'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -25,6 +26,7 @@ import { createConversationOperationContext } from './conversationOperationConte
 import type { Chat, character, loreBook } from '../storage/database.svelte'
 import { DBState, ScriptDisplayRefreshPointer } from '../stores.svelte'
 import { risuChatParser } from '../parser/parser.svelte'
+import { tokenCounter } from '../tokenizer'
 import type { LuaEngine } from 'wasmoon'
 import { appendDefaultChatInput } from '../../lib/ChatScreens/defaultChatInput'
 import {
@@ -34,6 +36,9 @@ import {
 import { captureGenerationConversationOperation } from './generationConversationOperation'
 import { createChatParserDependencyStamp } from '../chatRenderIdentity'
 import { alertConfirm, alertNormal, alertToast } from '../alert'
+import { alertStore } from '../alertQueue'
+import { LuaWorkerExecutor } from './luaWorkerExecutor'
+import outputLuaWasmUrl from './lua/worker.wasm?url'
 import { language } from '../../lang'
 import { DisplayReadRecord, recordAmbientChatVariableReads, registerDisplayRow } from './scriptVariableReads'
 import { pluginV2 } from '../plugins/plugins.svelte'
@@ -82,8 +87,8 @@ vi.mock('./luaRuntime', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./luaRuntime')>()
   return {
     ...actual,
-    async createLuaFactory() {
-      const factory = await actual.createLuaFactory()
+    async createLuaFactory(...args: Parameters<typeof actual.createLuaFactory>) {
+      const factory = await actual.createLuaFactory(...args)
       const createEngine = factory.createEngine.bind(factory)
       factory.createEngine = async (options) => {
         createdLuaEngineOptions.push(options)
@@ -158,7 +163,10 @@ function installOperationCharacterFixture(
 
 beforeAll(async () => {
   jsonLuaSource = await readFile(resolve(process.cwd(), 'public/lua/json.lua'), 'utf8')
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(jsonLuaSource, { status: 200 })))
+  const outputLuaWasm = await readFile(resolve(process.cwd(), 'src/ts/process/lua/worker.wasm'))
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => String(url) === outputLuaWasmUrl
+    ? new Response(new Uint8Array(outputLuaWasm), { headers: { 'Content-Type': 'application/wasm' } })
+    : new Response(jsonLuaSource, { status: 200 })))
   const scriptings = await import('./scriptings')
   runScripted = scriptings.runScripted
 })
@@ -757,6 +765,65 @@ test('records nil, null, false, arrays, and JSON round trips', async () => {
     data: { nullValue: null } as never,
     mode: 'editInput',
   })).resolves.toMatchObject({ res: {}, stopSending: false })
+})
+
+/** The error dialogs opened until `restore`. */
+function watchErrorDialogs() {
+  const set = vi.spyOn(alertStore, 'set')
+  return {
+    messages: () => set.mock.calls.flatMap(([value]) => value.type === 'error' ? [value.msg] : []),
+    restore: () => set.mockRestore(),
+  }
+}
+
+test.each([
+  { mode: 'editInput', code: `listenEdit('editInput', function(id, value) local missing = nil; return missing.value end)` },
+  { mode: 'onButtonClick', code: `function onButtonClick(id, data) local missing = nil; return missing.value end` },
+  { mode: 'editDisplay', code: `listenEdit('editDisplay', function(id, value) local missing = nil; return missing.value end)` },
+  { mode: 'display', code: `function display(id) local missing = nil; return missing.value end` },
+])('reports a failing $mode handler in an error dialog only outside display', async ({ mode, code }) => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const dialogs = watchErrorDialogs()
+  try {
+    await runScripted(code, {
+      char: { chaId: `handler-error-dialog-${mode}` } as never,
+      chat: { message: [] } as never,
+      data: 'text',
+      mode,
+    })
+    expect(dialogs.messages()).toEqual(mode === 'editInput' || mode === 'onButtonClick'
+      ? [`Lua (${mode})\n[string "..."]:1: attempt to index a nil value (local 'missing')`]
+      : [])
+  } finally {
+    dialogs.restore()
+    errors.mockRestore()
+  }
+})
+
+test.each([
+  { code: 'local ok = 1\nlocal broken = = 1', message: `[string "..."]:2: unexpected symbol near '='` },
+  // A line the compiler names inside its message counts from the script too.
+  { code: 'local ok = 1\nfunction broken()', message: `[string "..."]:3: 'end' expected (to close 'function' at line 2) near <eof>` },
+])('numbers a load error from the first line of the script: $message', async ({ code, message }) => {
+  await expect(runScripted(code, {
+    char: { chaId: 'load-error-line' } as never,
+    chat: { message: [] } as never,
+    mode: 'start',
+  })).rejects.toHaveProperty('message', message)
+})
+
+test.runIf(inject('luaWorker') === true)('rejects with the abort reason when a script stops while loading', async () => {
+  const reason = new DOMException('stopped', 'AbortError')
+  const initialize = vi.spyOn(LuaWorkerExecutor.prototype, 'initialize').mockRejectedValueOnce(reason)
+  try {
+    await expect(runScripted('local ok = 1', {
+      char: { chaId: 'load-abort' } as never,
+      chat: { message: [] } as never,
+      mode: 'start',
+    })).rejects.toBe(reason)
+  } finally {
+    initialize.mockRestore()
+  }
 })
 
 test('records sparse arrays as a current-runtime handler error', async () => {
@@ -2333,7 +2400,7 @@ test('runs variable-only Lua handlers and display listeners without visiting mes
   }
 })
 
-test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change => ({ edit, change }))))('rejects a Lua message edit made $edit the message $change changed and keeps its variables', async ({ edit, change }) => {
+test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change => ({ edit, change }))))('stores a Lua message edit made $edit another writer changed the message $change', async ({ edit, change }) => {
   const fixture = operationCharacterFixture(`stale-message-edit-${edit}-${change}`)
   if (change === 'metadata') fixture.chat.scriptstate = { $asked: 'yes' }
   const setChat = `setChat(id, 0, 'edited from ' .. before)`
@@ -2358,6 +2425,7 @@ test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change
     return new Promise<boolean>((resolve) => { confirm = resolve })
   })
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const dialogs = watchErrorDialogs()
   const { runLuaInteractionTrigger } = await import('./scriptings')
   try {
     const click = runLuaInteractionTrigger('button', fixture.char, 'click')
@@ -2376,11 +2444,61 @@ test.each(['after', 'before'].flatMap(edit => ['content', 'metadata'].map(change
     }
     confirm(true)
 
-    await expect(click).rejects.toThrow(ConversationSessionStaleError)
+    await click
+    // The script's field replaces the other writer's value; a field it did not touch keeps that writer's value.
+    const edited = expect.stringContaining('edited from {"role":"user","data":"message"')
     expect(fixture.chat.message[0]).toMatchObject(change === 'metadata'
-      ? { data: 'message', pluginMetadata: 'external' }
-      : { data: 'external' })
+      ? { data: edited, pluginMetadata: 'external' }
+      : { data: edited })
     expect(fixture.chat.scriptstate).toEqual({ $asked: 'yes', $answered: 'yes' })
+    expect(fixture.session.activePinReasons).toEqual([])
+    expect(dialogs.messages()).toEqual([])
+  } finally {
+    confirm?.(true)
+    dialogs.restore()
+    errors.mockRestore()
+    continuationRuntime.session = null
+    vi.mocked(alertConfirm).mockReset()
+  }
+})
+
+test.each([
+  { edit: `removeChat(id, 1)`, follows: false },
+  { edit: `cutChat(id, 0, 1)`, follows: false },
+  { edit: `insertChat(id, 0, 'char', 'inserted')`, follows: false },
+  { edit: `setFullChat(id, {{ role = 'user', data = 'replaced' }})`, follows: false },
+  // A whole-list write that keeps every message and its ID only changes fields.
+  { edit: `local all = getFullChat(id); all[2].data = 'rewritten'; setFullChat(id, all)`, follows: true },
+])('commits a Lua $edit after another writer changed a message only when it keeps the message list ($follows)', async ({ edit, follows }) => {
+  const fixture = operationCharacterFixture(`raced-list-edit-${follows}`, undefined, [
+    { role: 'user', data: 'first', chatId: 'message-first' },
+    { role: 'char', data: 'second', chatId: 'message-second' },
+  ])
+  fixture.char.triggerscript = luaTriggerScript(`
+    onButtonClick = async(function(id, data)
+      setChatVar(id, 'asked', 'yes')
+      ${edit}
+      alertConfirm(id, 'synthetic confirmation'):await()
+    end)
+  `)
+  installOperationCharacterFixture(fixture)
+  vi.mocked(getCurrentChat).mockReturnValue(fixture.chat)
+  vi.mocked(getCurrentCharacter).mockReturnValue(fixture.char)
+  continuationRuntime.session = fixture.session
+  let confirm!: (value: boolean) => void
+  vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise<boolean>((resolve) => { confirm = resolve }))
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const { runLuaInteractionTrigger } = await import('./scriptings')
+  try {
+    const click = runLuaInteractionTrigger('button', fixture.char, 'click')
+    await vi.waitFor(() => expect(confirm).toBeTypeOf('function'))
+    fixture.session.edit(fixture.session.locate(0), { ...fixture.chat.message[0], data: 'external' })
+    confirm(true)
+
+    if (follows) await click
+    else await expect(click).rejects.toThrow(ConversationSessionStaleError)
+    expect(fixture.chat.message.map(message => message.data)).toEqual(['external', follows ? 'rewritten' : 'second'])
+    expect(fixture.chat.scriptstate).toEqual({ $asked: 'yes' })
     expect(fixture.session.activePinReasons).toEqual([])
   } finally {
     confirm?.(true)
@@ -2561,6 +2679,7 @@ test('stops a Lua handler at the next wait once its conversation is no longer cu
     .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve }) as never)
     .mockResolvedValue({ type: 'success', result: 'second' } as never)
   const { runLuaInteractionTrigger } = await import('./scriptings')
+  const dialogs = watchErrorDialogs()
   try {
     const settled = runLuaInteractionTrigger('button', fixture.char, 'click').then(
       () => null,
@@ -2574,7 +2693,9 @@ test('stops a Lua handler at the next wait once its conversation is no longer cu
     expect(requestChatData).toHaveBeenCalledOnce()
     expect(fixture.chat.scriptstate).toEqual({ $before: '1' })
     expect(other.chat.scriptstate).toBeUndefined()
+    expect(dialogs.messages()).toEqual([])
   } finally {
+    dialogs.restore()
     vi.mocked(requestChatData).mockReset()
     continuationRuntime.session = null
   }
@@ -3215,13 +3336,13 @@ test.each(['current', 'version-changed', 'session-switched'] as const)(
     release(true)
     try {
       const result = await outcome
-      if (state === 'current') {
+      if (state === 'session-switched') {
+        expect(result).toHaveProperty('error')
+        expect(fixture.chat.message[0].data).toBe('message')
+      } else {
         expect(result).toEqual({ value: 'input' })
         expect(fixture.chat.message[0].data).toBe('started effect')
-        expect(mutation).toHaveBeenCalledOnce()
-      } else {
-        expect(result).toHaveProperty('error')
-        expect(fixture.chat.message[0].data).toBe(state === 'version-changed' ? 'concurrent' : 'message')
+        if (state === 'current') expect(mutation).toHaveBeenCalledOnce()
       }
       expect(alertNormal).not.toHaveBeenCalled()
       expect(fixture.session.activePinReasons).toEqual([])
@@ -3279,6 +3400,115 @@ test('preserves synchronous writes and reads around an async LLM boundary', asyn
   })
   expect(result.res).toBe('1:2')
   expect(variables.get('counter')).toBe('2')
+})
+
+test.each(nativeValuesCases.cases)('native values paired product contract: $name', async (entry) => {
+  const variables = new Map<string, string>()
+  const result = await runScripted(`${entry.source}\nlistenEdit('editInput', function(id) return run(id) end)`, {
+    char: { chaId: `native-values-${entry.name}` } as never,
+    chat: { message: structuredClone(nativeValuesCases.rows) } as never,
+    mode: 'editInput',
+    getVar: key => variables.get(key) ?? 'null',
+    setVar: (key, value) => {
+      const changed = variables.get(key) !== value
+      variables.set(key, value)
+      return changed
+    },
+  })
+  expect(result.res).toBe(entry.expected)
+  for (const [key, value] of Object.entries(entry.variables ?? {})) expect(variables.get(key)).toBe(value)
+  for (const key of entry.absentVariables ?? []) expect(variables.has(key)).toBe(false)
+})
+
+test.each(nativeValuesCases.recent)('native values paired recent coercion: $name', async (entry) => {
+  const call = entry.argument === '' ? 'getRecentChats(id)' : `getRecentChats(id,${entry.argument})`
+  const result = await runScripted(`listenEdit('editInput', function(id) return #${call} end)`, {
+    char: { chaId: `native-recent-${entry.name}` } as never,
+    chat: { message: structuredClone(nativeValuesCases.rows) } as never,
+    mode: 'editInput',
+  })
+  expect(result.res).toBe(entry.expected)
+})
+
+// Main-thread only: the Worker runtime traps when a host call runs during another host call's argument conversion.
+localRuntimeTest('native values paired key conversion retains ordered state effects before a history error', async () => {
+  const variables = new Map<string, string>()
+  const result = await runScripted(`listenEdit('editInput', function(id)
+    local passes=0
+    local key=setmetatable({}, {__tostring=function() passes=passes+1; setState(id,'passes',passes); return 'x' end})
+    assert(#getRecentChats(id,{[key]=1})==4 and passes==2)
+    assert(not pcall(getRecentChats,id,{toString=false}))
+    return getState(id,'passes')
+  end)`, {
+    char: { chaId: 'native-values-key-effects' } as never,
+    chat: { message: structuredClone(nativeValuesCases.rows) } as never,
+    mode: 'editInput', getVar: key => variables.get(key) ?? 'null',
+    setVar: (key, value) => { const changed = variables.get(key) !== value; variables.set(key, value); return changed },
+  })
+  expect(result.res).toBe(2)
+  expect(variables.get('__passes')).toBe('2')
+})
+
+// Runs loadLoreBooksMain with the given arguments after the id; the parser and the counter record each text in order.
+async function runLoreBudget(suffix: string, reserveArguments: string) {
+  const fixture = operationCharacterFixture(suffix)
+  installOperationCharacterFixture(fixture)
+  Object.assign(fixture.database, { maxContext: 12 })
+  const events: string[] = []
+  vi.mocked(risuChatParser).mockImplementation(value => {
+    events.push(`parse ${value}`)
+    return value
+  })
+  vi.mocked(loadLoreBookV3PromptFromCompatibilitySnapshot).mockResolvedValueOnce({ actives: [
+    { prompt: 'alpha', role: 'system' },
+    { prompt: '  ', role: 'user' },
+    { prompt: 'longer beta', role: 'assistant' },
+    { prompt: 'gamma', role: 'user' },
+  ] } as never)
+  vi.mocked(tokenCounter).mockReturnValueOnce({
+    prefetch: async (texts: string[]) => { events.push(`prefetch ${texts.join(' | ')}`) },
+    count: async (text: string) => {
+      events.push(`count ${text}`)
+      return text.length
+    },
+  } as never)
+
+  try {
+    const result = await runScripted(`
+      lore_budget = async(function(id)
+        return loadLoreBooksMain(id${reserveArguments}):await()
+      end)
+    `, {
+      char: fixture.char,
+      lowLevelAccess: true,
+      mode: 'lore_budget',
+    })
+    return { books: JSON.parse(result.res), events }
+  }
+  finally {
+    vi.mocked(risuChatParser).mockReset()
+  }
+}
+
+test('counts every active lorebook prompt ahead when no reserve leaves the budget unbounded', async () => {
+  const { books, events } = await runLoreBudget('lore-unbounded', '')
+
+  expect(books).toEqual([
+    { data: 'alpha', role: 'system' },
+    { data: 'longer beta', role: 'char' },
+    { data: 'gamma', role: 'user' },
+  ])
+  expect(events).toEqual([
+    'parse alpha', 'parse   ', 'parse longer beta', 'parse gamma',
+    'prefetch alpha | longer beta | gamma', 'count alpha', 'count longer beta', 'count gamma',
+  ])
+})
+
+test('parses no lorebook prompt past the budget a reserve sets', async () => {
+  const { books, events } = await runLoreBudget('lore-budget', ', 0')
+
+  expect(books).toEqual([{ data: 'alpha', role: 'system' }])
+  expect(events).toEqual(['parse alpha', 'count alpha', 'parse   ', 'parse longer beta', 'count longer beta'])
 })
 
 test('expands lorebook and persona text with the variables and messages written earlier in the Lua button handler', async () => {

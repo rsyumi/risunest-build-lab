@@ -1,12 +1,15 @@
+import type { ConversationHistoryMapping, ConversationHistoryRebaseRequest } from './conversationJournalRebase'
 import { stableSelectionRoot, projectSelectionIndexes } from './persistentSelectionBoundary'
 import { jsonByteLength, prepareNativePersistenceValue, type PayloadTooLargeKind } from './nativePersistenceValue'
 import { invoke } from '@tauri-apps/api/core'
 import { nativeCommitTransport, STAGED_REQUEST_BYTES, type NativeCommitTransport } from './nativeCommitTransport'
 import { rendererDocument } from './rendererDocument'
+import { withCommitAssetExtensions } from './assetTuples'
 
 import type { Chat, Database, botPreset } from './database.svelte'
 import {
     nativePersistentRevisionLease,
+    hasNativePersistentRevisionLease,
     type NativePersistentRevisionLease,
 } from './nativePersistentExport'
 import {
@@ -17,6 +20,10 @@ import {
     type PluginStorageValueQuery,
     type PluginStorageValuePage,
     type ArchivePreview,
+    type ArchiveHistoryWitness,
+    type NativeReceiveEvidence,
+    type ArchiveReconcileRequest,
+    type ArchiveReconcileResult,
     type AssetAlias,
     type AssetAliasIdentity,
     type AssetAliasKind,
@@ -103,7 +110,7 @@ async function invokeStore<T>(command: string, args?: Record<string, unknown>): 
 }
 
 async function invokeArchiveOperation<T>(
-    command: 'pds_archive_character' | 'pds_restore_character',
+    command: 'pds_archive_character' | 'pds_restore_character' | 'pds_hydrate_archive_reconcile' | 'pds_reconcile_archived_character',
     args: Record<string, unknown>,
     signal?: AbortSignal,
 ): Promise<T> {
@@ -403,7 +410,7 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
 
     commit(input: WorkingSetCommit): Promise<{ revision: DataRevision }> {
         const { assetAliases = [], ...commit } = input
-        return this.transport.commit({ commit, assetAliases }).catch((error) => {
+        return this.transport.commit({ commit: withCommitAssetExtensions(commit), assetAliases }).catch((error) => {
             throw restoreStoreError(error)
         })
     }
@@ -426,6 +433,24 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
 
     lwwDrainDeferred(request: LwwApplyReceive): Promise<LwwApplyResult> {
         return invokeStore('pds_lww_drain_deferred', { request })
+    }
+
+    readNativeReceiveEvidence(lease: PersistentRevisionLease): Promise<NativeReceiveEvidence> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Receive evidence requires a native revision lease'))
+        return invokeStore('pds_read_native_receive_evidence', { lease: lease[nativePersistentRevisionLease] })
+    }
+
+    archiveReconcileHistories(lease: PersistentRevisionLease, characterId: string, conversationIds: string[]): Promise<ArchiveHistoryWitness[]> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Archive reconciliation requires a native revision lease'))
+        return invokeStore('pds_archive_reconcile_histories', { lease: lease[nativePersistentRevisionLease], characterId, conversationIds: [...conversationIds] })
+    }
+
+    hydrateArchiveReconcile(characterId: string, signal?: AbortSignal): Promise<void> {
+        return invokeArchiveOperation('pds_hydrate_archive_reconcile', { characterId }, signal)
+    }
+
+    reconcileArchivedCharacter(request: ArchiveReconcileRequest, signal?: AbortSignal): Promise<ArchiveReconcileResult> {
+        return invokeArchiveOperation('pds_reconcile_archived_character', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
     }
 
     archivePreview(characterId: string): Promise<ArchivePreview> {
@@ -524,6 +549,17 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
         return (revision === undefined
             ? invokeStore<Database>('pds_materialize', {})
             : invokeStore<Database>('pds_materialize', { revision })).then(projectSelectionIndexes)
+    }
+
+    rebaseConversationHistory(request: ConversationHistoryRebaseRequest): Promise<ConversationHistoryMapping> {
+        if (!hasNativePersistentRevisionLease(request.baseline) || !hasNativePersistentRevisionLease(request.current)) {
+            throw new TypeError('Native conversation reconciliation requires native revision leases')
+        }
+        return invokeStore('pds_rebase_conversation_history', { request: {
+            baselineLease: request.baseline[nativePersistentRevisionLease], currentLease: request.current[nativePersistentRevisionLease],
+            baselineRevision: request.baseline.revision, currentRevision: request.current.revision,
+            characterId: request.characterId, conversationId: request.conversationId,
+        } })
     }
 
     async acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {

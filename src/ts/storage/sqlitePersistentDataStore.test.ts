@@ -19,6 +19,69 @@ import type { botPreset, character, Database, Message } from './database.svelte'
 import type { PluginStorageValue } from './persistentDataStore'
 
 describe('SqlitePersistentDataStore', () => {
+    it('maps retained history through the native command and forwards the bounded capability through admission', async () => {
+        const packet = { kind: 'mapped', originalCount: 1, currentCount: 2, spans: [{ originalStart: 0, currentStart: 1, count: 1 }] }
+        mocks.invoke.mockImplementation(async (command: string, input: Record<string, unknown>) => {
+            if (command === 'pds_acquire_revision') return { lease: `snapshot-${input.revision}` }
+            if (command === 'pds_rebase_conversation_history') return packet
+            throw new Error(`Unexpected history payload command ${command}`)
+        })
+        const store = createMutationGatedPersistentDataStore(new SqlitePersistentDataStore(), createStorageMutationGate({ locks: createInRealmStorageLockManager() }))
+        const baseline = await store.acquireRevision(3)
+        const current = await store.acquireRevision(4)
+        await expect(store.rebaseConversationHistory!({ baseline, current, characterId: 'character', conversationId: 'conversation' })).resolves.toEqual(packet)
+        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_rebase_conversation_history', { request: {
+            baselineLease: 'snapshot-3', currentLease: 'snapshot-4', baselineRevision: 3, currentRevision: 4,
+            characterId: 'character', conversationId: 'conversation',
+        } })
+    })
+
+    it('reads receive evidence from the retained native lease without rounding the device fence', async () => {
+        const evidence = { identity: { storeId: 'store', libraryEpoch: 'library', generation: 'generation', selectionEpoch: 'selection', revision: 7 },
+            bindingAuthority: '9007199254740993', devicePlugins: { instanceId: 'device', revision: '9007199254740995' } }
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'pds_acquire_revision') return { lease: 'retained-source' }
+            if (command === 'pds_read_native_receive_evidence') return evidence
+            throw new Error(`Unexpected evidence command ${command}`)
+        })
+        const store = createMutationGatedPersistentDataStore(new SqlitePersistentDataStore(), createStorageMutationGate({ locks: createInRealmStorageLockManager() }))
+        const lease = await store.acquireRevision(7)
+        await expect(store.readNativeReceiveEvidence!(lease)).resolves.toEqual(evidence)
+        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_read_native_receive_evidence', { lease: 'retained-source' })
+    })
+
+    it('hydrates archive reconciliation before write admission and retains the captured request and replay result', async () => {
+        let entered!: () => void, release!: () => void
+        const enteredGate = new Promise<void>(resolve => { entered = resolve })
+        const holdGate = new Promise<void>(resolve => { release = resolve })
+        const gate = createStorageMutationGate({ locks: createInRealmStorageLockManager() })
+        let transitionReleased = false
+        const holding = gate.runTransition(async () => { entered(); await holdGate; transitionReleased = true })
+        await enteredGate
+        const request: import('./persistentDataStore').ArchiveReconcileRequest = {
+            header: { bindingAuthority: '1', requestId: 'archive-reconcile' }, expectedRevision: 3, selectionEpoch: 'selection',
+            characterId: 'character', histories: [], conversations: [], assetOwnerHeads: [],
+            unitMutations: [{ type: 'set', key: '["character","character","name"]', value: 'Captured name' }],
+        }
+        mocks.invoke.mockImplementation(async (command: string, input: Record<string, unknown>) => {
+            if (command === 'pds_hydrate_archive_reconcile') return undefined
+            if (command === 'pds_reconcile_archived_character') {
+                expect(transitionReleased).toBe(true)
+                expect(input.request).toMatchObject({ unitMutations: [{ value: 'Captured name' }] })
+                return { status: 'replayed', committedRevision: 4 }
+            }
+            throw new Error(`Unexpected archive command ${command}`)
+        })
+        const store = createMutationGatedPersistentDataStore(new SqlitePersistentDataStore(), gate)
+        try {
+            await expect(store.hydrateArchiveReconcile!('character')).resolves.toBeUndefined()
+            const reconciled = store.reconcileArchivedCharacter!(request)
+            request.unitMutations[0] = { type: 'set', key: '["character","character","name"]', value: 'Later edit' }
+            release()
+            await holding
+            await expect(reconciled).resolves.toEqual({ status: 'replayed', committedRevision: 4 })
+        } finally { release(); await holding }
+    })
     it('activates a bound upstream staging generation through an immutable LWW replacement request', async () => {
         const header={bindingAuthority:'9007199254740993',requestId:'synthetic-import'}
         mocks.invoke.mockImplementation(async (command: string) => {
@@ -248,6 +311,72 @@ describe('SqlitePersistentDataStore', () => {
             ],
             ['pds_materialize', { revision: 9 }],
         ])
+    })
+
+    it('sends every asset tuple of a commit with an extension and leaves the caller\'s lists as they are', async () => {
+        mocks.invoke.mockResolvedValue({ revision: 2 })
+        const store = new SqlitePersistentDataStore()
+        const assets = () => [['short', 'assets/a.png'], ['null', 'assets/b.png', null], ['kept', 'assets/c.png', 'png']]
+        const filled = [['short', 'assets/a.png', ''], ['null', 'assets/b.png', ''], ['kept', 'assets/c.png', 'png']]
+        const module = () => ({ id: 'module', assets: [['trailing', 'assets/d.png', null, 'extra']] })
+        const filledModule = { id: 'module', assets: [['trailing', 'assets/d.png', '', 'extra']] }
+        const persona = () => ({ id: 'persona', embeddedModule: module() })
+        const filledPersona = { id: 'persona', embeddedModule: filledModule }
+        const character = (chaId: string) => ({ chaId, name: chaId, additionalAssets: assets() })
+        const filledCharacter = (chaId: string) => ({ chaId, name: chaId, additionalAssets: filled })
+        const set = (key: unknown, value: unknown) => ({ type: 'set' as const, key: typeof key === 'string' ? key : JSON.stringify(key), value })
+        const whole = {
+            expectedRevision: 1,
+            root: { modules: [module(), { id: 'plain' }], personas: [persona(), { id: 'plain' }] },
+            character: character('a'),
+            characterDetails: [character('b'), { chaId: 'c', name: 'c' }],
+            replaceCharacter: character('d'),
+            addCharacter: character('e'),
+        } as unknown as Parameters<SqlitePersistentDataStore['commit']>[0]
+        const units = (value: { list: unknown; module: unknown; persona: unknown }) => [
+            set(['character', 'a', 'additionalAssets'], value.list),
+            set(['root', 'modules'], [value.module]),
+            set(['root', 'personas'], [value.persona]),
+            set(['record', 'modules', 'module'], value.module),
+            set(['record', 'personas', 'persona'], value.persona),
+            set(['persona', 'persona', 'embeddedModule'], value.module),
+            // The same shapes under keys that hold no asset list stay as sent.
+            set(['character', 'a', 'modules'], assets()),
+            set(['record', 'loadouts', 'modules'], module()),
+            { type: 'delete' as const, key: JSON.stringify(['record', 'modules', 'gone']) },
+        ]
+        const partial = {
+            expectedRevision: 2,
+            rootMutations: [set('modules', [module()]), set('personas', [persona()]), set('username', assets())],
+            unitMutations: units({ list: assets(), module: module(), persona: persona() }),
+        }
+
+        await store.commit(whole)
+        await store.commit(partial)
+
+        expect(mocks.invoke.mock.calls).toEqual([
+            ['pds_commit', {
+                commit: {
+                    expectedRevision: 1,
+                    root: { modules: [filledModule, { id: 'plain' }], personas: [filledPersona, { id: 'plain' }] },
+                    character: filledCharacter('a'),
+                    characterDetails: [filledCharacter('b'), { chaId: 'c', name: 'c' }],
+                    replaceCharacter: filledCharacter('d'),
+                    addCharacter: filledCharacter('e'),
+                },
+                assetAliases: [],
+            }],
+            ['pds_commit', {
+                commit: {
+                    expectedRevision: 2,
+                    rootMutations: [set('modules', [filledModule]), set('personas', [filledPersona]), set('username', assets())],
+                    unitMutations: units({ list: filled, module: filledModule, persona: filledPersona }),
+                },
+                assetAliases: [],
+            }],
+        ])
+        expect(whole.character).toEqual(character('a'))
+        expect(partial.unitMutations).toEqual(units({ list: assets(), module: module(), persona: persona() }))
     })
 
     it('forwards asset alias kind for current and leased reads', async () => {

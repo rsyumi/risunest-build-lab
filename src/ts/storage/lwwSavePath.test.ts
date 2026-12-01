@@ -12,13 +12,14 @@ import { applyLwwWorkingSetUnits, captureLwwWorkingSetBaseline } from './lwwWork
 import { createGeneratingConversationRegistry } from './generatingConversationRegistry'
 import { diffRecordCollection } from './persistentUnitCapture'
 import { createConversationSummaryStubFromChat } from './conversationResidency'
-import { createCatalogCharacterStub, isCatalogCharacterStub } from './workingSetCatalog'
+import { createCatalogCharacterStub, createCatalogPresetWorkingSet, isCatalogCharacterStub, isCatalogPresetLoaded } from './workingSetCatalog'
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import type { Database, Message, character } from './database.svelte'
 import type { ConversationSummary, LwwStageReceive, PersistentDataStore, WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub } from './persistentDataStore.testSupport'
 import { planConversationInsertPages } from './conversationInsertPages'
 import { PluginDeviceKeyspace } from '../plugins/pluginDeviceKeyspace'
+import { ActiveConversationSession } from './activeConversationSession'
 
 async function harness() {
     const database = structuredClone(fixtureDatabase)
@@ -124,6 +125,70 @@ describe('LWW renderer save path', () => {
         expect(reload).not.toHaveBeenCalled()
     })
 
+    it.each(['matched', 'drifted', 'missing'] as const)('checks the %s device fence before publishing a stored receive', async evidenceKind => {
+        let value = 'before'
+        const keyspace = new PluginDeviceKeyspace('evidence-owner', {
+            hydrate: async () => ({ complete: true, byteSize: value.length, entries: [{ space: 'string', key: 'key', value }] }),
+            read: async () => value, keys: async () => ['key'], write: async () => {},
+        })
+        expect(await keyspace.getItem('string', 'key')).toBe('before')
+        const invalidated = vi.fn(() => keyspace.invalidate())
+        const reload = vi.fn()
+        const { runtime, store } = await runtimeHarness(undefined, { onPluginDeviceStorageChanged: invalidated, afterRemotePluginChange: reload })
+        const originalFence = { instanceId: 'device', revision: '9007199254740993' }
+        const identity = { storeId: 'store', libraryEpoch: 'library', generation: 'generation', selectionEpoch: 'selection', revision: runtime.revision }
+        let currentFence = originalFence
+        store.readNativeReceiveEvidence = async lease => ({ identity: { ...identity, revision: lease.revision }, bindingAuthority: '1', devicePlugins: currentFence })
+        store.lwwFinishReceive = async () => {}
+        await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: `evidence-${evidenceKind}`, incomingKeys: [] }, async request => {
+            expect(request.nativeBaseline).toEqual({ identity, bindingAuthority: '1', devicePlugins: originalFence })
+            if (evidenceKind !== 'matched') {
+                value = 'native-device-change'
+                currentFence = { ...originalFence, revision: '9007199254740994' }
+            }
+            return { revision: runtime.revision, affectedKeys: [], heldKeys: [], deferredKeys: [], pluginStorageChangedKeys: [],
+                ...(evidenceKind === 'missing' ? {} : { nativeDevicePluginFence: originalFence }) }
+        })
+        expect(await keyspace.getItem('string', 'key')).toBe(evidenceKind === 'matched' ? 'before' : 'native-device-change')
+        if (evidenceKind === 'matched') expect(invalidated).not.toHaveBeenCalled()
+        else expect(invalidated).toHaveBeenCalledWith()
+        expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('captures only the chosen local conversation and detects later edits without consuming them', async () => {
+        const { database, coordinator } = await harness()
+        const owner = database.characters[0]
+        const chat = owner.chats[0]
+        owner.name = 'Local owner name'
+        chat.note = 'Captured local note'
+        const session = new ActiveConversationSession({ characterId: owner.chaId, conversationId: chat.id!, conversation: chat,
+            storeRevision: coordinator.revision, onMutation: event => coordinator.recordActiveConversationMutation(event) })
+        session.append({ role: 'user', data: 'Captured local message' })
+        const captured = coordinator.captureReceiveConversationEdits(owner.chaId, chat.id!, coordinator.revision)
+        expect(captured.characterFields).toContainEqual({ type: 'set', field: 'name', value: 'Local owner name' })
+        expect(captured.conversationFields).toContainEqual({ type: 'set', field: 'note', value: 'Captured local note' })
+        expect(captured.ranges.flatMap(range => range.messages)).toContainEqual({ role: 'user', data: 'Captured local message' })
+        expect(captured.isCurrent()).toBe(true)
+        const other = { ...structuredClone(chat), id: 'other-local-chat', note: 'Unrelated local edit' }
+        owner.chats.push(other)
+        expect(captured.isCurrent()).toBe(true)
+        const beforeTransient = structuredClone(chat.message)
+        session.append({ role: 'char', data: 'Transient suffix' })
+        session.replaceRange(session.positionAt(chat.message.length - 1), 1, [])
+        expect(chat.message).toEqual(beforeTransient)
+        expect(captured.isCurrent()).toBe(false)
+        expect(() => captured.assertPrefixCurrent()).not.toThrow()
+        chat.note = 'Later local note'
+        session.append({ role: 'char', data: 'Later local message' })
+        expect(captured.isCurrent()).toBe(false)
+        expect(() => captured.assertPrefixCurrent()).not.toThrow()
+        expect(captured.conversationFields).toContainEqual({ type: 'set', field: 'note', value: 'Captured local note' })
+        expect(captured.ranges.flatMap(range => range.messages)).not.toContainEqual({ role: 'char', data: 'Later local message' })
+        expect(owner.chats).toContain(other)
+        expect(chat.note).toBe('Later local note')
+        coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, new Error('Synthetic retained receive conflict'))
+    })
+
     it('stores every page of a newly added character with its final conversation order', async () => {
         const { store, coordinator } = await harness()
         const added = { type: 'character', chaId: 'paged-addition', name: 'Paged addition', chatPage: 1,
@@ -140,7 +205,7 @@ describe('LWW renderer save path', () => {
         for (const chat of added.chats) expect((await store.readConversation(added.chaId, chat.id!))!.value.message).toEqual(chat.message)
     })
 
-    it('persists windowed recency and retains selected rows across an unrelated receive with later reads', async () => {
+    it('persists windowed recency and reads the latest rows when a receive reports only another character', async () => {
         const factory = new IDBFactory()
         const name = `recency-unrelated-receive-${crypto.randomUUID()}`
         const store = new IndexedDbPersistentDataStore(name, factory, IDBKeyRange) as PersistentDataStore
@@ -182,21 +247,23 @@ describe('LWW renderer save path', () => {
         const source = runtime.getActiveConversationViewportSource()!
         await source.ensureRange({ startIndex: 0, limit: 2, reason: 'viewport' })
         const pin = source.acquireRangePin(0, 2, 'editor')
-        const snapshot = source.snapshot()
-        const row = snapshot.rowAt(0)
+        expect(source.snapshot().rowAt(0)?.message.data).toBe('synthetic-0')
+        await reopened.commit({ expectedRevision: runtime.revision, conversations: [{
+            type: 'replace-range', characterId: 'selected', conversationId: 'selected-chat', start: 0, deleteCount: 1,
+            messages: [{ role: 'user', chatId: 'message-0', data: 'Other connection' }],
+        }] })
         let mutations: NonNullable<WorkingSetCommit['unitMutations']> = [{ key: '["character","other","name"]', type: 'set', value: 'Received other' }]
         store.lwwStageReceive = async () => undefined
         store.lwwApplyReceive = async () => {
-            const result = await store.commit({ expectedRevision: runtime.revision, unitMutations: mutations })
+            const result = await store.commit({ expectedRevision: (await store.readRoot()).revision, unitMutations: mutations })
             return { ...result, affectedKeys: mutations.map((value) => value.key), heldKeys: [], deferredKeys: [] }
         }
         store.lwwFinishReceive = async () => undefined
         const receive = () => runtime.applyLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
         await receive()
         expect(runtime.getActiveConversationViewportSource()).toBe(source)
-        expect(source.snapshot().version).toBe(snapshot.version)
-        expect(source.snapshot().rowAt(0)).toBe(row)
-        expect(source.snapshot().keyAt(0)).toBe(snapshot.keyAt(0))
+        await source.ensureRange({ startIndex: 0, limit: 2, reason: 'viewport' })
+        expect(source.snapshot().rowAt(0)?.message.data).toBe('Other connection')
         expect(source.snapshot().storeRevision).toBe(runtime.revision)
         expect(runtime.captureSelectedConversationTarget()!.storeRevision).toBe(runtime.revision)
         await source.ensureRange({ startIndex: 8, limit: 2, reason: 'viewport' })
@@ -207,7 +274,7 @@ describe('LWW renderer save path', () => {
             { key: '["conversation","selected","selected-chat","authorNotePreset"]', type: 'set', value: link },
         ]
         await receive()
-        expect(runtime.getActiveConversationViewportSource()).not.toBe(source)
+        expect(runtime.getSelectedConversationMode()).toBe('windowed')
         expect(selected().chats[0].note).toBe('Received note')
         expect(selected().chats[0].authorNotePreset).toEqual(link)
         const afterReceiveRevision = runtime.revision
@@ -276,7 +343,7 @@ describe('LWW renderer save path', () => {
     })
 
     it('captures receive baselines only for a pull that carries changes', async () => {
-        const {store,runtime} = await runtimeHarness()
+        const {database,store,runtime} = await runtimeHarness()
         const materialized = vi.spyOn(SaveCoordinator.prototype,'captureMaterializedBaseline')
         const presetRecords = vi.spyOn(SaveCoordinator.prototype,'capturePresetRecordBaseline')
         try {
@@ -287,9 +354,15 @@ describe('LWW renderer save path', () => {
             await runtime.applyLwwReceive(request([]))
             expect(materialized).not.toHaveBeenCalled()
             expect(presetRecords).not.toHaveBeenCalled()
-            await runtime.applyLwwReceive(request([{key:'["character","char-a","notes"]',stamp:{physicalMs:'1',logical:'0',writerId:'remote'},value:{kind:'inline',bytes:'InJlbW90ZSI='}}]))
+            const key = '["character","char-a","notes"]'
+            store.lwwApplyReceive = async () => {
+                const {revision} = await store.commit({expectedRevision:runtime.revision,unitMutations:[{key,type:'set',value:'remote'}]})
+                return {revision,affectedKeys:[key],heldKeys:[],deferredKeys:[]}
+            }
+            await runtime.applyLwwReceive(request([{key,stamp:{physicalMs:'1',logical:'0',writerId:'remote'},value:{kind:'inline',bytes:'InJlbW90ZSI='}}]))
             expect(materialized).toHaveBeenCalledOnce()
             expect(presetRecords).toHaveBeenCalledOnce()
+            expect(database.characters.find(value => value.chaId === 'char-a')?.notes).toBe('remote')
         } finally {
             materialized.mockRestore()
             presetRecords.mockRestore()
@@ -356,6 +429,38 @@ describe('LWW renderer save path', () => {
         expect(baseline.root.selectedPersona).toBe('two')
     })
 
+    it.each([true, false])('keeps an inactive preset unloaded on a native rename and reorder (rename first=%s)', async (renameFirst) => {
+        const { database, store } = await harness()
+        const initial = await store.queryPresets()
+        const active = { summary: initial.items[0], value: database.botPresets[0] }
+        const inactiveId = initial.items[1].id
+        const mainPrompt = 'Synthetic inactive prompt. '.repeat(8192)
+        const prepared = await store.commit({ expectedRevision: initial.revision, unitMutations: [
+            { type: 'set', key: JSON.stringify(['preset', inactiveId, 'mainPrompt']), value: mainPrompt },
+        ] })
+        database.botPresets = createCatalogPresetWorkingSet(initial, active)
+        const baseline = captureLwwWorkingSetBaseline(database, capturePersistentRoot(database), null, undefined, [active.value])
+        const rename = { type: 'set', key: JSON.stringify(['preset', inactiveId, 'name']), value: 'Renamed preset' } as const
+        const reorder = { type: 'set', key: '["order","presets"]', value: [inactiveId, active.summary.id] } as const
+        const unitMutations = renameFirst ? [rename, reorder] : [reorder, rename]
+        const received = await store.commit({ expectedRevision: prepared.revision, unitMutations })
+        const reader = await store.acquireRevision(received.revision)
+        const readPreset = vi.spyOn(reader, 'readPreset')
+        try {
+            await applyLwwWorkingSetUnits(database, baseline, reader, unitMutations.map(({ key }) => key), undefined, false, undefined, undefined, true)
+            expect(database.botPresets.map(({ id, name }) => ({ id, name }))).toEqual([
+                { id: inactiveId, name: 'Renamed preset' }, { id: active.summary.id, name: active.summary.name },
+            ])
+            expect(database.botPresets[database.botPresetsId]).toMatchObject({ id: active.summary.id, mainPrompt: active.value.mainPrompt })
+            expect(isCatalogPresetLoaded(database.botPresets, inactiveId)).toBe(false)
+            expect(Object.hasOwn(database.botPresets[0], 'mainPrompt')).toBe(false)
+            expect(readPreset).not.toHaveBeenCalled()
+            expect((await store.readPreset(inactiveId))?.value.mainPrompt === mainPrompt).toBe(true)
+        } finally {
+            await reader.release()
+        }
+    })
+
     it('finishes durable receive progress when renderer projection fails and requires refresh', async () => {
         const {store,runtime}=await runtimeHarness()
         store.lwwStageReceive=async()=>undefined
@@ -397,7 +502,8 @@ describe('LWW renderer save path', () => {
 
     it('reports received root fields whose working-set value changed', async () => {
         const afterRemoteRootChange = vi.fn()
-        const {database,store,runtime} = await runtimeHarness(undefined, {afterRemoteRootChange})
+        const afterDisplayedDataChange = vi.fn()
+        const {database,store,runtime} = await runtimeHarness(undefined, {afterRemoteRootChange, afterDisplayedDataChange})
         const receive = async (key: string, value: unknown, duringReceive?: () => void) => {
             store.lwwStageReceive = async()=>{ duringReceive?.() }
             store.lwwApplyReceive = async()=>{
@@ -413,6 +519,8 @@ describe('LWW renderer save path', () => {
         await receive('colorSchemeName', colorSchemeName)
         expect(database.colorSchemeName).toBe(colorSchemeName)
         expect(afterRemoteRootChange).toHaveBeenCalledExactlyOnceWith(new Set(['colorSchemeName']))
+        // Rendered messages can show received settings.
+        expect(afterDisplayedDataChange).toHaveBeenCalled()
 
         afterRemoteRootChange.mockClear()
         await receive('colorSchemeName', colorSchemeName)
@@ -962,6 +1070,50 @@ describe('received plugin storage protection', () => {
         const h = await pluginHarness()
         await expect(h.receive('remote', options)).rejects.toThrow()
         await expect(h.guest.setItem('settings', 'old')).rejects.toThrow()
+        expect((await h.store.readPluginStorage(h.owner, 'settings'))?.value).toBe('remote')
+        h.guest.dispose()
+    })
+
+    it.each(['projection', 'retry', 'current-recovery', 'current-drift'] as const)('fences plugin observations before awaiting stored receive %s', async phase => {
+        const h = await pluginHarness()
+        await h.guest.getItem('settings')
+        let entered!: () => void
+        let release!: () => void
+        const blocked = new Promise<void>(resolve => { entered = resolve })
+        const resume = new Promise<void>(resolve => { release = resolve })
+        const key = JSON.stringify(['plugin', h.owner, 'settings'])
+        const acquire = h.store.acquireRevision.bind(h.store)
+        let result: { revision: number; affectedKeys: string[]; heldKeys: string[]; deferredKeys: string[]; currentStateRecoveryRequired?: boolean } | undefined
+        if (phase !== 'retry') {
+            vi.spyOn(h.store, 'acquireRevision').mockImplementation(async revision => {
+                const lease = await acquire(revision)
+                if (result) { entered(); await resume }
+                return lease
+            })
+        }
+        let attempt = 0
+        const receiving = h.runtime.applyStoredLwwReceive({ bindingAuthority: 'synthetic', requestId: `fence-before-${phase}`, incomingKeys: [key] }, async () => {
+            if (!result) {
+                const committed = await h.store.commit({ expectedRevision: h.runtime.revision,
+                    pluginStorage: [{ type: 'set', owner: h.owner, key: 'settings', value: 'remote' }] })
+                result = phase === 'current-recovery' || phase === 'current-drift'
+                    ? { revision: h.runtime.revision, affectedKeys: [], heldKeys: [], deferredKeys: [], currentStateRecoveryRequired: phase === 'current-recovery' }
+                    : { ...committed, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+            }
+            if (phase === 'retry') {
+                if (attempt++ === 0) throw new Error('synthetic lost native receive response')
+                entered(); await resume
+            }
+            return result
+        })
+        try {
+            await blocked
+            expect(h.reload).toHaveBeenCalled()
+        } finally {
+            release()
+            await receiving
+        }
+        await expect(h.guest.setItem('settings', 'stale cached value')).rejects.toThrow('PLUGIN_STORAGE_STALE')
         expect((await h.store.readPluginStorage(h.owner, 'settings'))?.value).toBe('remote')
         h.guest.dispose()
     })

@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Chat, character } from './database.svelte'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
+import { WindowedConversationOverlay } from './windowedConversationOverlay'
+import type { Chat, Message, character } from './database.svelte'
 import type {
     CharacterDetail,
     WorkingSetCommit,
 } from './persistentDataStore'
 import { MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError } from './nativePersistenceValue'
+import { RevisionConflictError } from './persistentDataStore'
 import type { WindowedConversationPersistenceAuthority } from './saveCoordinator'
 import {
     captureRoot,
@@ -14,6 +18,8 @@ import {
     SaveCoordinator,
 } from './saveCoordinator.testSupport'
 import { safeStructuredClone } from '../polyfill'
+import { cloneConversationMetadata } from './selectedConversationLifecycle'
+import type { ConversationRowsRewrite } from '../conversationViewportSource'
 
 vi.mock('../polyfill', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../polyfill')>()
@@ -56,7 +62,10 @@ describe('SaveCoordinator', () => {
         function makeWindowedHarness(options: {
             totalMessages?: number
             readRevision?: number
+            overlay?: WindowedConversationOverlay
+            pageBytes?: number
             commit?: Parameters<typeof makeStore>[0]
+            store?: Parameters<typeof makeStore>[1]
         } = {}) {
             const database = makeDatabase()
             const { character: projection, projectedConversation } = makeWindowedProjection()
@@ -67,7 +76,8 @@ describe('SaveCoordinator', () => {
                 characterId: 'char-a',
                 conversationId: 'two',
                 sessionToken,
-                storeRevision: 2,
+                storeRevision: options.overlay?.revision ?? 2,
+                overlay: options.overlay,
                 persistedSessionVersion: 0,
                 sessionVersion: 0,
                 totalMessages: options.totalMessages ?? 10_000,
@@ -88,7 +98,7 @@ describe('SaveCoordinator', () => {
                     hasMoreAfter: true,
                 },
             }))
-            const store = makeStore(commit, { readConversationWindow })
+            const store = makeStore(commit, { readConversationWindow, ...options.store })
             const onPersisted = vi.fn((event) => {
                 if (authority?.sessionToken !== event.sessionToken) return
                 authority = {
@@ -97,8 +107,14 @@ describe('SaveCoordinator', () => {
                     persistedSessionVersion: event.sessionVersion,
                 }
             })
+            // What each local commit told the working set: its revision and, when given, the stored count
+            // and the rows it rewrote.
+            const localRevisions: [number, number | undefined, readonly ConversationRowsRewrite[] | undefined][] = []
+            // The stored count each flush handed to the working set with its revision.
+            const windowedRevisions: [number, number | undefined][] = []
             const coordinator = new SaveCoordinator({
                 store,
+                conversationInsertPageBytes: options.pageBytes,
                 captureRoot: () => captureRoot(database),
                 captureSelectedCharacter: () => selected,
                 captureSelectedConversationAuthority: () => authority,
@@ -107,13 +123,17 @@ describe('SaveCoordinator', () => {
                     : database.characters.find((item) => item.chaId === id) ?? null,
                 replaceDatabase: () => undefined,
                 onConversationMutationPersisted: onPersisted,
-                onWindowedSelectedConversationRevision: (revision) => {
-                    if (authority) authority = { ...authority, storeRevision: revision }
+                onWindowedSelectedConversationRevision: (revision, _totalMessages, _preserveRows, storedTotalMessages) => {
+                    windowedRevisions.push([revision, storedTotalMessages])
+                    if (authority) authority = { ...authority, storeRevision: revision,
+                        ...(options.overlay ? { totalMessages: options.overlay.count, persistedSessionVersion: options.overlay.persistedVersion } : {}) }
                 },
+                onLocalRevision: (revision, storedTotalMessages, rewritten) =>
+                    localRevisions.push([revision, storedTotalMessages, rewritten]),
             })
-            coordinator.initialize(2, database)
+            coordinator.initialize(authority.storeRevision, database)
             expect(coordinator.adoptWindowedSelectedConversation(
-                2,
+                authority.storeRevision,
                 coordinator.mutationGeneration,
                 projection,
                 authority,
@@ -123,6 +143,8 @@ describe('SaveCoordinator', () => {
                 commit,
                 coordinator,
                 database,
+                localRevisions,
+                windowedRevisions,
                 onPersisted,
                 projectedConversation,
                 readConversationWindow,
@@ -199,6 +221,21 @@ describe('SaveCoordinator', () => {
             expect(() => harness.coordinator.retireWindowedSelectedConversation()).toThrow('pending persistence')
             await harness.coordinator.flushPendingDataLocally('complete-before-leaving')
             expect(() => harness.coordinator.retireWindowedSelectedConversation()).not.toThrow()
+        })
+
+        it('rejects inconsistent refresh normalization before clearing an unsaved root edit', async () => {
+            const harness = makeWindowedHarness()
+            harness.database.username = 'Pending root edit'
+            harness.coordinator.markPersistentDataDirty(0)
+            const metadata = cloneConversationMetadata(harness.selected().chats[0])
+            expect(() => harness.coordinator.initialize(2, undefined, {
+                conversation: { before: metadata, after: { ...metadata, isStreaming: false } },
+            })).toThrow(/normalization/)
+            await harness.coordinator.flushPendingDataLocally('after-rejected-normalization')
+            expect(harness.commit.mock.calls[0][0]).toMatchObject({ rootMutations: [
+                { type: 'set', key: 'username', value: 'Pending root edit' },
+            ] })
+            expect(harness.database.username).toBe('Pending root edit')
         })
 
         it('retires windowed ownership while only a storage-only mutation is queued behind the flush', async () => {
@@ -331,6 +368,32 @@ describe('SaveCoordinator', () => {
                 },
             })
         }
+
+        it('captures a windowed recovery prefix without loading history and preserves a later journal suffix', () => {
+            const harness = makeWindowedHarness({ totalMessages: 10_000 })
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 1, totalMessages: 10_001 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 0, sessionVersion: 1,
+                start: 10_000, deleteCount: 0, messages: [{ role: 'user', data: 'Captured append' }] })
+            const captured = harness.coordinator.captureReceiveConversationEdits('char-a', 'two', 2)
+            expect(captured.originalMessageCount).toBe(10_000)
+            expect(captured.messageCount).toBe(10_001)
+            expect(captured.ranges).toEqual([{ start: 10_000, deleteCount: 0, messages: [{ role: 'user', data: 'Captured append' }] }])
+            expect(captured.isCurrent()).toBe(true)
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 2, totalMessages: 10_001 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 1, sessionVersion: 2,
+                start: 10_000, deleteCount: 1, messages: [{ role: 'user', data: 'Later edit of inserted row' }] })
+            expect(captured.isCurrent()).toBe(false)
+            expect(() => captured.assertPrefixCurrent()).not.toThrow()
+            expect(captured.ranges[0].messages[0].data).toBe('Captured append')
+            // The later edit rewrites only the row the captured entry inserted, so it folds into that entry.
+            const later = harness.coordinator.captureReceiveConversationEdits('char-a', 'two', 2)
+            expect(later.ranges).toEqual([{ start: 10_000, deleteCount: 0, messages: [{ role: 'user', data: 'Later edit of inserted row' }] }])
+            expect(later.messageCount).toBe(10_001)
+            expect(harness.readConversationWindow).not.toHaveBeenCalled()
+            expect(harness.commit).not.toHaveBeenCalled()
+            expect(harness.onPersisted).not.toHaveBeenCalled()
+            harness.coordinator.markCommittedWorkingSetRefreshRequired(2, new Error('Synthetic retained receive conflict'))
+        })
 
         it('rejects windowed adoption while ordinary dirty work is pending', () => {
             const database = makeDatabase()
@@ -1263,6 +1326,70 @@ describe('SaveCoordinator', () => {
             expect(harness.commit).not.toHaveBeenCalled()
         })
 
+        // A commit that stores nothing in the open conversation's messages, or only replaces rows one for
+        // one, lets the working set keep the rows that hold edits made meanwhile; one that writes them
+        // otherwise leaves the rows to be read again.
+        const rewrittenMessage = { role: 'user' as const, data: 'rewritten' }
+        it.each<{
+            commit: string
+            units: string[][]
+            // Each range replaces from row 3 with one message: character, conversation, deleted rows, settings.
+            ranges: [string, string, number, Partial<Chat>?][]
+            reported: [number | undefined, ConversationRowsRewrite[] | undefined]
+        }>([
+            { commit: 'a root setting', units: [['root', 'loreBookDepth']], ranges: [], reported: [40, []] },
+            { commit: 'a range in another conversation', units: [], ranges: [['char-a', 'one', 0]], reported: [40, []] },
+            { commit: 'a row rewrite in the open conversation', units: [], ranges: [['char-a', 'two', 1]],
+                reported: [40, [{ start: 3, messages: [rewrittenMessage] }]] },
+            { commit: 'an insertion in the open conversation', units: [], ranges: [['char-a', 'two', 0]], reported: [undefined, undefined] },
+            { commit: 'a row rewrite with the open conversation\'s settings', units: [], ranges: [['char-a', 'two', 1, { name: 'renamed' }]],
+                reported: [undefined, undefined] },
+            { commit: 'messages of the open conversation', units: [['messages', 'char-a', 'two', 'm1']], ranges: [], reported: [undefined, undefined] },
+            { commit: 'the removal of the open conversation', units: [['exists', 'conversation', 'char-a', 'two']], ranges: [], reported: [undefined, undefined] },
+            { commit: 'the removal of its character', units: [['exists', 'character', 'char-a']], ranges: [], reported: [undefined, undefined] },
+        ])('tells the working set what $commit stored in the open windowed conversation\'s rows', async ({ units, ranges, reported }) => {
+            const harness = makeWindowedHarness({ totalMessages: 40 })
+            await harness.coordinator.commitPersistentUnitIntent('unit', units.map((key) => ({ key: JSON.stringify(key), type: 'set' as const, value: 1 })),
+                ranges.map(([characterId, conversationId, deleteCount, conversation]) => ({
+                    type: 'replace-range' as const, characterId, conversationId, start: 3, deleteCount, messages: [rewrittenMessage],
+                    ...conversation ? { conversation: conversation as unknown as Omit<Chat, 'message'> } : {},
+                })))
+            expect(harness.localRevisions).toEqual([[3, ...reported]])
+        })
+
+        // A retry that moves past another writer's commit cannot tell whether it moved the open
+        // conversation's rows, so the working set is not told the rows are current.
+        it.each([
+            { commit: 'a save', retried: false, reported: [[3, 40]] },
+            { commit: 'a save', retried: true, reported: [[4, undefined]] },
+            { commit: 'a chat setting change', retried: false, reported: [[3, 40]] },
+            { commit: 'a chat setting change', retried: true, reported: [[4, undefined]] },
+        ])('tells the working set whether the open windowed conversation\'s rows are current after $commit (retried past another writer: $retried)', async ({ commit, retried, reported }) => {
+            let attempts = 0
+            const harness = makeWindowedHarness({
+                totalMessages: 40,
+                commit: vi.fn(async ({ expectedRevision }) => {
+                    if (retried && !attempts++) throw new RevisionConflictError(expectedRevision, expectedRevision + 1)
+                    return { revision: expectedRevision + 1 }
+                }),
+                store: {
+                    readConversationMetadata: vi.fn(async () => ({ revision: harness.coordinator.revision, value: {
+                        characterId: 'char-a', conversationId: 'two', totalMessages: 40,
+                        conversation: { id: 'two', name: 'Two', note: '' } as Omit<Chat, 'message'>,
+                    } })),
+                },
+            })
+            if (commit === 'a save') {
+                harness.database.username = 'Saved while another writer committed'
+                harness.coordinator.markPersistentDataDirty(0)
+                await harness.coordinator.flushPendingData('save')
+                expect(harness.windowedRevisions).toEqual(reported)
+            } else {
+                await harness.coordinator.mutateConversationBinding('char-a', 'two', { note: 'changed' }, () => {}, { note: '' })
+                expect(harness.localRevisions.map(([revision, storedTotalMessages]) => [revision, storedTotalMessages])).toEqual(reported)
+            }
+        })
+
         function recordAddedChat(
             harness: ReturnType<typeof makeWindowedHarness>,
             messages: unknown[] = [{ role: 'user', data: 'added message' }],
@@ -1394,6 +1521,130 @@ describe('SaveCoordinator', () => {
                 conversations: [{ type: 'delete', characterId: 'char-a', conversationId: 'added' }],
             })
             expect(harness.coordinator.pendingWorkingSetRefreshRevision).toBe(4)
+        })
+
+        async function makeDurableWindowedHarness(messages: Message[], fail?: (request: WorkingSetCommit) => boolean) {
+            const database = makeDatabase()
+            database.characters[0].chats = [{ id: 'two', name: 'Two', localLore: [], note: '', message: messages } as Chat]
+            const indexedDB = new IDBFactory()
+            const name = `windowed-save-${crypto.randomUUID()}`
+            const store = new IndexedDbPersistentDataStore(name, indexedDB, IDBKeyRange)
+            await store.open()
+            const { revision } = await store.replaceFromDatabase(database)
+            const overlay = new WindowedConversationOverlay('char-a', 'two', revision, messages.length)
+            const commit = vi.fn(async (request: WorkingSetCommit) => {
+                if (fail?.(request)) throw new Error('Page write failed')
+                return store.commit(request)
+            })
+            const harness = makeWindowedHarness({ commit, totalMessages: messages.length, overlay, pageBytes: 64,
+                store: {
+                    acquireRevision: (revision) => store.acquireRevision(revision),
+                    readConversationMetadata: (owner, id) => store.readConversationMetadata(owner, id),
+                    readRoot: () => store.readRoot(),
+                    queryPresets: () => store.queryPresets(),
+                    readPreset: (id) => store.readPreset(id),
+                } })
+            const other = new IndexedDbPersistentDataStore(name, indexedDB, IDBKeyRange)
+            await other.open()
+            return { harness, overlay, store, other, revision }
+        }
+
+        it('relocates the dirty reply when a storage-only read observes another writer one revision ahead', async () => {
+            const first: Message = { role: 'user', data: 'neighbour', chatId: 'first' }
+            const reply: Message = { role: 'char', data: 'partial', chatId: 'reply' }
+            const { harness, overlay, store, other, revision } = await makeDurableWindowedHarness([first, reply])
+            const handle = overlay.bind(1, reply)
+            const lease = await store.acquireRevision(revision)
+            try {
+                await overlay.prove(handle, lease)
+            } finally {
+                await lease.release()
+            }
+            const completed = { ...reply, data: 'completed reply' }
+            overlay.applyRange(1, [reply], [completed], 1)
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 1 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 0,
+                sessionVersion: 1, start: 1, deleteCount: 1, messages: [completed] })
+            await other.commit({ expectedRevision: revision, conversations: [{ type: 'replace-range', characterId: 'char-a',
+                conversationId: 'two', start: 0, deleteCount: 2, messages: [reply, first] }] })
+            await harness.coordinator.runStorageOnlyMutation(async () => (await store.readRoot()).revision)
+            await harness.coordinator.flushPendingDataLocally('observed-remote-head')
+            expect((await other.readConversation('char-a', 'two'))?.value.message).toEqual([completed, first])
+            overlay.release(handle)
+        })
+
+        it.each(['protected binding', 'empty prepared intent', 'unchanged presets'] as const)(
+            'adopts a newer head discovered by %s without writing another revision', async (route) => {
+                const neighbour: Message = { role: 'user', data: 'neighbour', chatId: 'user' }
+                const reply: Message = { role: 'char', data: 'reply', chatId: 'reply' }
+                const { harness, overlay, store, other, revision } = await makeDurableWindowedHarness([neighbour, reply])
+                const handle = overlay.bind(1, reply)
+                const lease = await store.acquireRevision(revision)
+                try { await overlay.prove(handle, lease) } finally { await lease.release() }
+                const moved = await other.commit({ expectedRevision: revision, conversations: [{ type: 'replace-range',
+                    characterId: 'char-a', conversationId: 'two', start: 0, deleteCount: 2, messages: [reply, neighbour] }] })
+                if (route === 'protected binding') {
+                    await harness.coordinator.mutateConversationBinding('char-a', 'two', { note: 'unaccepted' },
+                        () => { throw new Error('Binding lost its precondition') }, { note: 'outdated' })
+                } else if (route === 'empty prepared intent') {
+                    expect(await harness.coordinator.commitPreparedUnitIntent('empty', async () => null)).toBeNull()
+                } else await harness.coordinator.mutatePersistentPresets('unchanged', () => {})
+                expect((await store.readRoot()).revision).toBe(moved.revision)
+                expect(harness.coordinator.revision).toBe(moved.revision)
+                expect(overlay.locate(handle)).toBe(0)
+                overlay.release(handle)
+            },
+        )
+
+        it.each(['retry', 'reset'] as const)('transfers a durable patch publication to the queue across a read error and %s', async (recovery) => {
+            const { harness, store, other } = await makeDurableWindowedHarness([])
+            const observations: string[] = []
+            const commit = store.commit.bind(store)
+            vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+                const result = await commit(input)
+                vi.spyOn(store, 'acquireRevision').mockRejectedValueOnce(new Error('Metadata temporarily unavailable'))
+                return result
+            })
+            await expect(harness.coordinator.commitPreparedUnitIntent('patch', async () => ({
+                unitMutations: [{ type: 'set', key: JSON.stringify(['conversation', 'char-a', 'two', 'note']), value: 'durable note' }],
+                conversations: [],
+            }), async () => { observations.push('published') }, true, {
+                committed: () => { observations.push('durable') },
+                retire: () => { observations.push('retired') },
+            })).rejects.toThrow('Metadata temporarily unavailable')
+            const persisted = await other.readConversationMetadata('char-a', 'two')
+            expect(persisted?.value.conversation.note).toBe('durable note')
+            expect(observations).toEqual(['durable'])
+            if (recovery === 'retry') {
+                await harness.coordinator.flushPendingDataLocally('retry-patch-publication')
+                await harness.coordinator.flushPendingDataLocally('unchanged')
+                expect(observations).toEqual(['durable', 'published'])
+            } else {
+                harness.coordinator.initialize(persisted!.revision, harness.database)
+                harness.coordinator.initialize(persisted!.revision, harness.database)
+                expect(observations).toEqual(['durable', 'retired'])
+            }
+            expect((await other.readRoot()).revision).toBe(persisted!.revision)
+        })
+
+        it('keeps the acknowledged reply when a later page of a newly created conversation fails', async () => {
+            const { harness, overlay, other } = await makeDurableWindowedHarness([], (request) =>
+                request.conversations?.some((mutation) => mutation.type === 'replace-range' &&
+                    mutation.conversationId === 'added' && mutation.start > 0) ?? false)
+            expect(recordAddedChat(harness, ['first page', 'second page'].map((data) => ({
+                role: 'char', data: data.padEnd(64), chatId: data,
+            }))).recorded).toBe(true)
+            const reply = { role: 'char' as const, data: 'completed reply', chatId: 'reply' }
+            overlay.applyRange(0, [], [reply], 1)
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 1, totalMessages: 1 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 0,
+                sessionVersion: 1, start: 0, deleteCount: 0, messages: [reply] })
+            await expect(harness.coordinator.flushPendingDataLocally('split-reply')).rejects.toThrow('Page write failed')
+
+            expect((await other.readConversation('char-a', 'two'))?.value.message).toEqual([reply])
+            expect(await other.readConversation('char-a', 'added')).toBeNull()
+            expect(harness.onPersisted.mock.calls.map(([event]) => event.sessionVersion)).toEqual([1])
+            expect(overlay.dirty).toBe(false)
         })
 
         it('reports a save that is too large without creating anything', async () => {

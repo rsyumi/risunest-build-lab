@@ -706,6 +706,15 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
   @androidx.annotation.Keep
   fun appLockCommand(id: Long, operation: String, payload: String) = appLock.command(id, operation, payload)
 
+  @androidx.annotation.Keep
+  private external fun screenCaptureReply(id: Long, png: ByteArray?)
+
+  private val screenCapture = AndroidScreenCapture(this, ::screenCaptureReply)
+
+  @androidx.annotation.Keep
+  fun screenCaptureCommand(id: Long, webView: WebView, x: Double, y: Double, width: Double, height: Double, pixelRatio: Double): Unit =
+    screenCapture.command(id, webView, x, y, width, height, pixelRatio)
+
   private val backNavigationPolicy = BackNavigationPolicy()
   private var lifecycleWebView: WebView? = null
   private var frontendReady = AndroidFrontendReady()
@@ -1515,7 +1524,9 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
           )
           launchSafSourcePicker(
             launch = {
-              if (content) contentSourcePicker.launch(arrayOf("*/*"))
+              if (content && importDestination != SafContentImportDestination.PRESET) {
+                contentSourcePicker.launch(arrayOf("*/*"))
+              }
               else legacyBackupSourcePicker.launch(arrayOf("*/*"))
             },
             onFailure = {
@@ -1919,7 +1930,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
             contentResolverSource(uri, displayName, totalBytes)
           }
         }
-        val (supported, unsupported) = partitionDocumentSources(sources, pending.content)
+        val (supported, unsupported) = partitionDocumentSources(sources, pending.content, pending.importDestination)
         if (supported.isEmpty()) {
           SafSpoolBatch(emptyList(), unsupported)
         } else {

@@ -1,6 +1,6 @@
 use super::lww_client::*;
 use crate::persistent_store::{
-    lww::{Header, UnitMutation},
+    lww::{ApplyReceive, Header, UnitMutation},
     PersistentStore, WorkingSetCommit,
 };
 use risunest_sync_server::{http, store::Store};
@@ -475,6 +475,78 @@ fn receive_crash_replays_exact_page_and_refuses_ack_before_native_durability() {
     target.lww_finish_receive(&replay.header).unwrap();
     b.finish_receive(&target, &replay.header).unwrap();
     assert_eq!(target.read_root(None).unwrap().value["language"], "ja");
+}
+#[test]
+fn staged_remote_alias_rechecks_physical_custody_on_restart_but_applied_page_can_settle() {
+    let server = LocalServerFixture::new();
+    let (_source_root, mut source) = local();
+    let (root, mut target) = local();
+    let a = server.client(&source);
+    let b = server.client(&target);
+    let bytes = vec![42; 128 * 1024];
+    let alias = put_asset(&mut source, "assets/replay.png", &bytes);
+    save(&mut source, &["root", "language"], serde_json::json!("ja"));
+    push(&a, &mut source);
+    let hash = alias.object_hash.as_ref().unwrap();
+    let remote = server.root().join("objects").join(&hash[..2]).join(hash);
+    let request = header(&target);
+    let page = b.receive_page(&mut target, &request).unwrap();
+    target.lww_stage_receive(&page).unwrap();
+    let config = b.client.config();
+    drop(b);
+    drop(target);
+
+    std::fs::remove_file(&remote).unwrap();
+    let mut target = PersistentStore::open(root.path()).unwrap();
+    let mut b = LwwClient::new(root.path(), config).unwrap();
+    b.client.retry_transient = false;
+    let other = crate::persistent_store::lww::ApplyReceive { header: header(&target), generating: vec![] };
+    target.lww_drain_deferred(&other).unwrap();
+    let mut external = page.clone();
+    external.header = other.header.clone();
+    external.changes.clear();
+    external.progress.kind = "external".into();
+    external.progress.writer_id = Some("00000000-0000-4000-8000-000000000002".into());
+    target.lww_stage_receive(&external).unwrap();
+    target.lww_apply_receive(&other).unwrap();
+    target.lww_finish_receive(&other.header).unwrap();
+    let failure = receive_cycle(&b, &mut target, &[]).err().expect("the server lost the body");
+    assert_eq!(failure.code, "storage-io");
+    let stored = ApplyReceive { header: page.header.clone(), generating: vec![] };
+    let failure = b.apply_stored_receive(&mut target, &stored).unwrap_err();
+    assert_eq!(failure.code, "storage-io");
+    assert_eq!(failure.receive_not_applied, Some(true));
+    assert!(target.read_asset_alias("asset", &alias.key, None).unwrap().is_none());
+    assert_ne!(target.read_root(None).unwrap().value["language"], "ja");
+    assert_eq!(server_cursor(&target), None);
+
+    std::fs::write(&remote, &bytes).unwrap();
+    let request = header(&target);
+    let replay = b.receive_page(&mut target, &request).unwrap();
+    assert_eq!(replay.header, page.header);
+    target.device_store().unwrap().connection().execute_batch(
+        "CREATE TEMP TRIGGER fail_stored_receive_device_receipt BEFORE INSERT ON device_settings
+         WHEN NEW.key='native-server-receive-receipt.v1'
+         BEGIN SELECT RAISE(ABORT,'synthetic partition interruption'); END",
+    ).unwrap();
+    let interrupted = b.apply_stored_receive(&mut target, &stored).unwrap_err();
+    assert_eq!(interrupted.receive_not_applied, None);
+    assert_eq!(target.read_asset_alias("asset", &alias.key, None).unwrap().unwrap().value, alias);
+    assert_eq!(target.read_root(None).unwrap().value["language"], "ja");
+    assert_eq!(server_cursor(&target), None);
+    target.device_store().unwrap().connection().execute_batch(
+        "DROP TRIGGER fail_stored_receive_device_receipt",
+    ).unwrap();
+
+    std::fs::remove_file(&remote).unwrap();
+    let revision = target.revision().unwrap();
+    let result = b.apply_stored_receive(&mut target, &stored).unwrap();
+    assert_eq!(result.revision, revision);
+    assert!(result.current_state_recovery_required);
+    assert!(result.affected_keys.contains(&UnitKey::new(&["root", "language"]).unwrap()));
+    assert_eq!(b.apply_stored_receive(&mut target, &stored).unwrap().revision, revision);
+    receive_cycle(&b, &mut target, &[]).unwrap();
+    assert_eq!(server_cursor(&target), Some(page.progress.cursor.0.to_string()));
 }
 #[test]
 fn messages_converge_as_a_whole_list_without_merging_concurrent_appends() {
@@ -2035,4 +2107,142 @@ fn receive_frontier_survives_retry_and_old_page_readers() {
     assert!(!complete.more);
     assert_eq!(complete.receive_frontier, Some(complete.page.progress.cursor));
     assert_eq!(b.query_plugin_storage(None).unwrap().items.len(), 300);
+}
+
+
+#[test]
+fn stored_receive_is_local_exact_and_recovers_the_result_through_ack_retry() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let reject_ack = Arc::new(AtomicBool::new(true));
+    let reject = reject_ack.clone();
+    let server = LocalServerFixture::with_router(move |router| router.layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let reject = reject.clone();
+            async move {
+                if request.uri().path() == "/ack" && reject.load(Ordering::Relaxed) {
+                    return axum::response::Response::builder().status(503).body(axum::body::Body::empty()).unwrap();
+                }
+                next.run(request).await
+            }
+        },
+    )));
+    let (_source_dir, mut source) = local();
+    let (target_dir, mut target) = local();
+    let source_client = server.client(&source);
+    let mut target_client = server.client(&target);
+    target_client.client.retry_transient = false;
+    save(&mut source, &["root", "language"], serde_json::json!("ja"));
+    push(&source_client, &mut source);
+    let descriptor = target_client.receive_descriptor(&mut target, &header(&source)).unwrap();
+    // The pushed unit and the library format unit.
+    assert_eq!(descriptor.incoming_keys, vec![UnitKey::new(&["library-format"]).unwrap(), UnitKey::new(&["root", "language"]).unwrap()]);
+    let io = target_client.client.test_io.as_ref().unwrap().clone();
+    io.reset();
+    let request = ApplyReceive { header: descriptor.header.clone(), generating: vec![] };
+    let wrong_request = ApplyReceive { header: Header { request_id: "another-page".into(), ..request.header.clone() }, generating: vec![] };
+    assert_eq!(target_client.apply_stored_receive(&mut target, &wrong_request).unwrap_err().code, "receive-page-changed");
+    let wrong_binding = ApplyReceive { header: Header { binding_authority: 1.into(), ..request.header.clone() }, generating: vec![] };
+    let rejected = target_client.apply_stored_receive(&mut target, &wrong_binding).unwrap_err();
+    assert_eq!(rejected.code, "binding-authority-changed");
+    assert_eq!(rejected.receive_not_applied, Some(true));
+    let result = target_client.apply_stored_receive(&mut target, &request).unwrap();
+    assert_eq!(target.read_root(None).unwrap().value["language"], "ja");
+    assert_eq!(io.snapshot(), [0, 0, 0], "stored apply must not access the transport");
+    let config = target_client.client.config();
+    drop(target_client);
+    drop(target);
+    let mut target = PersistentStore::open(target_dir.path()).unwrap();
+    let mut target_client = LwwClient::new(target_dir.path(), config).unwrap();
+    target_client.client.retry_transient = false;
+    let replayed = target_client.apply_stored_receive(&mut target, &request).unwrap();
+    let mut expected_replay = result.clone();
+    expected_replay.current_state_recovery_required = true;
+    assert_eq!(serde_json::to_value(&replayed).unwrap(), serde_json::to_value(&expected_replay).unwrap());
+    target.lww_finish_receive(&request.header).unwrap();
+    assert!(target_client.finish_receive(&target, &request.header).is_err());
+    assert_eq!(serde_json::to_value(target_client.apply_stored_receive(&mut target, &request).unwrap()).unwrap(), serde_json::to_value(expected_replay).unwrap());
+    assert_eq!(target.revision().unwrap(), replayed.revision);
+    reject_ack.store(false, Ordering::Relaxed);
+    target_client.finish_receive(&target, &request.header).unwrap();
+    assert_eq!(target_client.apply_stored_receive(&mut target, &request).unwrap_err().code, "receive-page-missing");
+    assert_eq!(target.device_store().unwrap().connection().query_row("SELECT count(*) FROM device_settings WHERE key='native-server-receive-receipt.v1'", [], |row| row.get::<_,i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn stored_native_receive_settles_on_the_transport_acknowledgment_before_its_page_is_deleted() {
+    use crate::persistent_store::receive_batches::{AdvanceRequest, AdvanceResult, BeginRequest, BeginResult, DeliveryRequest, Outcome, Phase, RetireRequest, RetireResult, Source};
+    for superseded in [false, true] {
+    let server = LocalServerFixture::new();
+    let (_a, mut source) = local();
+    let (target_dir, mut target) = local();
+    let a = server.client(&source);
+    let b = server.client(&target);
+    save(&mut source, &["root", "language"], serde_json::json!("ja"));
+    push(&a, &mut source);
+    let request_header = header(&target);
+    let page = b.receive_page(&mut target, &request_header).unwrap();
+    target.lww_stage_receive(&page).unwrap();
+    let stored = Source::Stored { header: page.header.clone() };
+    let lease = target.acquire_revision(target.revision().unwrap()).unwrap().lease;
+    let baseline = target.read_native_receive_evidence(&lease).unwrap();
+    target.release_revision(&lease).unwrap();
+    let request = BeginRequest { candidate: target.prepare_native_receive(&stored).unwrap(), source: stored, native_baseline: Some(baseline) };
+    let (BeginResult::Admitted { mut state } | BeginResult::Existing { mut state }) = target.begin_stored_native_receive(&b.log.0, &request).unwrap()
+        else { panic!("fresh stored admission expected") };
+    let mut changed_identity = false;
+    for _ in 0..1000 {
+        if state.phase == Phase::Sealed { break; }
+        let advance = AdvanceRequest { capability: state.capability.clone(), expected_progress_token: state.progress_token.clone(), generating: vec![] };
+        let AdvanceResult::Advanced { state: next, .. } = target.advance_stored_native_receive(&b.log.0, &advance).unwrap() else { panic!("current token was stale") };
+        state = next;
+        if superseded && !changed_identity && target.read_root(None).unwrap().value["language"] == "ja" {
+            let peer = rusqlite::Connection::open(target_dir.path().join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
+            peer.execute("UPDATE library_sync_selection SET selection_epoch='synthetic-foreign-selection' WHERE singleton=1", []).unwrap();
+            changed_identity = true;
+        }
+    }
+    assert_eq!((state.phase, state.outcome), (Phase::Sealed, Some(if superseded { Outcome::Superseded } else { Outcome::Processed })));
+    assert_eq!(target.read_root(None).unwrap().value["language"], "ja");
+    let roots = state.roots.clone().unwrap();
+    if superseded {
+        assert!(changed_identity && roots.library.pages.0 > 0);
+        target.lww_apply_receive(&ApplyReceive { header: page.header.clone(), generating: vec![] }).unwrap();
+        target.lww_finish_receive(&page.header).unwrap();
+        b.finish_receive(&target, &page.header).unwrap();
+        assert_eq!(b.log.0.query_row("SELECT count(*) FROM receive_pages", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        let BeginResult::Existing { state: retained } = target.begin_stored_native_receive(&b.log.0, &request).unwrap()
+            else { panic!("the superseded history must remain owned") };
+        assert_eq!((retained.phase, retained.roots.as_ref()), (Phase::Sealed, Some(&roots)));
+        let read = crate::persistent_store::receive_batches::ReadPage { capability: state.capability.clone(),
+            partition: crate::persistent_store::receive_batches::Partition::Library,
+            kind: crate::persistent_store::receive_batches::PageKind::Effects, ordinal: 0.into(), previous_digest: "0".repeat(64) };
+        target.read_native_receive_page(&read).unwrap();
+        assert!(target.cleanup_native_receive(&state.capability).is_err());
+        let lease = target.acquire_revision(target.revision().unwrap()).unwrap().lease;
+        let projection = target.read_native_receive_evidence(&lease).unwrap();
+        target.release_revision(&lease).unwrap();
+        let delivery = DeliveryRequest { capability: state.capability.clone(), roots: roots.clone(), projection };
+        assert_eq!(target.acknowledge_native_receive_delivery(&delivery).unwrap().phase, Phase::Delivered);
+        assert!(matches!(target.retire_native_receive(Some(&b.log.0), &RetireRequest { capability: state.capability.clone(), roots }).unwrap(), RetireResult::Retired));
+        for _ in 0..1000 { if target.cleanup_native_receive(&state.capability).unwrap() { break; } }
+        assert!(target.read_native_receive_page(&read).is_err());
+        let next_header = header(&target);
+        assert!(b.receive_page(&mut target, &next_header).unwrap().changes.is_empty());
+        continue;
+    }
+    let lease = target.acquire_revision(target.revision().unwrap()).unwrap().lease;
+    let delivery = DeliveryRequest { capability: state.capability.clone(), roots: roots.clone(), projection: target.read_native_receive_evidence(&lease).unwrap() };
+    target.release_revision(&lease).unwrap();
+    assert_eq!(target.acknowledge_native_receive_delivery(&delivery).unwrap().phase, Phase::Delivered);
+    target.lww_finish_receive(&page.header).unwrap();
+    let retire = RetireRequest { capability: state.capability.clone(), roots };
+    assert!(matches!(target.retire_native_receive(Some(&b.log.0), &retire).unwrap(), RetireResult::Pending));
+    b.finish_receive(&target, &page.header).unwrap();
+    let pending: i64 = b.log.0.query_row("SELECT count(*) FROM receive_pages", [], |row| row.get(0)).unwrap();
+    assert_eq!(pending, 0);
+    // The acknowledgment settled both partitions; a repeated exact delivery reports it.
+    assert_eq!(target.acknowledge_native_receive_delivery(&delivery).unwrap().phase, Phase::Settled);
+    let next_header = header(&target);
+    assert!(b.receive_page(&mut target, &next_header).unwrap().changes.is_empty());
+    }
 }
