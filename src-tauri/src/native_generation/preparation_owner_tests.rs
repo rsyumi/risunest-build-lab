@@ -36,7 +36,7 @@ async fn owned_preparation_matches_sync_prompt_prefix_stop_and_failures() {
     for (patch, stopped, failure) in [
         (json!({"preset":{"mainPrompt":"{{random::FIRST::SECOND}}"}}), false, None),
         (json!({"preset":{"maxContext":1,"maxResponse":0}}), false, Some(PreparationError::ContextLimit)),
-        (json!({"root":{"statics":{"messages":"invalid"}}}), false, Some(PreparationError::Unsupported("statics".into()))),
+        (json!({"root":{"ttsAutoSpeech":true}}), false, Some(PreparationError::Unsupported("ttsAutoSpeech".into()))),
         (json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
             {"type":"v2SetVar","operator":"=","var":"beforeFailure","valueType":"value","value":"kept","indent":0}]}]},
             "messages":[{"role":"user","chatId":"tokenizer-after-trigger","data":"<|endoftext|>"}]}),
@@ -60,10 +60,16 @@ async fn owned_preparation_matches_sync_prompt_prefix_stop_and_failures() {
         let CompletionValue::Prepared { snapshot, attempt } = value else { panic!("owned preparation failed outside the core") };
         let actual = result(attempt);
         assert_eq!(actual, expected, "{patch}");
+        if matches!(failure, Some(PreparationError::Unsupported(_))) {
+            assert_eq!(actual.1, Default::default());
+        }
         if matches!(failure, Some(PreparationError::Tokenizer(_))) {
             assert!(actual.1.assignments.iter().any(|(name, value)| name == "beforeFailure" && value == "kept"));
         }
-        if stopped { assert!(actual.1.assignments.iter().any(|(name, value)| name == "stopped" && value == "true")); }
+        if stopped {
+            assert_eq!(actual.0, Ok(json!({"stopped":true})), "{patch}");
+            assert!(actual.1.assignments.iter().any(|(name, value)| name == "stopped" && value == "true"));
+        }
         assert!(retained_budget.owned_bytes() > Budget::context_bytes());
         assert!(weak.upgrade().is_some());
         drop(actual); drop(snapshot);

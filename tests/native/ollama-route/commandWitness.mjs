@@ -3,6 +3,7 @@ export function installCommandWitness(internals) {
     if (!internals || typeof internals.invoke !== 'function') throw new Error('ollama-ui:native-invoke-missing')
     const original = internals.invoke.bind(internals)
     const events = []
+    const conversationReads = { complete: 0, windowed: 0, maxWindowRows: 0 }
     let barrier = null
     let release = null
     let blocked = null
@@ -15,7 +16,15 @@ export function installCommandWitness(internals) {
         'native_generation_capture_witness', 'native_generation_active',
     ])
     const invoke = async (command, args, options) => {
-        if (!active || !observed.has(command)) return original(command, args, options)
+        if (!active) return original(command, args, options)
+        if (command === 'pds_read_conversation') conversationReads.complete += 1
+        if (command === 'pds_read_conversation_window') {
+            conversationReads.windowed += 1
+            const result = await original(command, args, options)
+            conversationReads.maxWindowRows = Math.max(conversationReads.maxWindowRows, result?.value.messages.length ?? 0)
+            return result
+        }
+        if (!observed.has(command)) return original(command, args, options)
         const event = { command, state: 'pending', result: null, invocationOrder: ++order, completionOrder: null }
         events.push(event)
         try {
@@ -58,6 +67,9 @@ export function installCommandWitness(internals) {
         begin() {
             if (active || blocked) throw new Error('ollama-ui:witness-active')
             events.length = 0
+            conversationReads.complete = 0
+            conversationReads.windowed = 0
+            conversationReads.maxWindowRows = 0
             active = true
         },
         arm(value) {
@@ -70,11 +82,11 @@ export function installCommandWitness(internals) {
             if (!release) throw new Error('ollama-ui:barrier-not-held')
             release()
         },
-        snapshot() { return clone({ events, blocked, active }) },
+        snapshot() { return clone({ events, blocked, active, conversationReads }) },
         end() {
             if (blocked || barrier) throw new Error('ollama-ui:unresolved-barrier')
             active = false
-            return clone({ events, blocked, active })
+            return clone({ events, blocked, active, conversationReads })
         },
     })
 }

@@ -2895,6 +2895,173 @@
         "promptPresetId": "preset-b"
       },
       "decline": "presetChain"
+    },
+    {
+      "id": "history-window-offset",
+      "historyWindow": {
+        "start": 1007,
+        "endedAtAllBefore": false
+      },
+      "character": {
+        "customscript": [
+          {
+            "type": "editprocess",
+            "in": "^Window anchor.+$",
+            "out": "Window anchor.",
+            "ableFlag": false
+          },
+          {
+            "type": "editprocess",
+            "in": "^Window .+$",
+            "out": "$& [index {{chatindex}}, pick {{rollp::1d1000000}}]",
+            "ableFlag": false
+          }
+        ],
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "modifychat",
+                "index": "1006",
+                "value": "Prefix must stay unchanged."
+              },
+              {
+                "type": "modifychat",
+                "index": "1009",
+                "value": "Window edited answer."
+              }
+            ]
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 256
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Window anchor word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+          "chatId": "window-anchor"
+        },
+        {
+          "role": "char",
+          "data": "Window disabled.",
+          "chatId": "window-disabled",
+          "disabled": true
+        },
+        {
+          "role": "char",
+          "data": "Window answer.",
+          "chatId": "window-answer"
+        },
+        {
+          "role": "user",
+          "data": "Window question.",
+          "chatId": "window-question"
+        }
+      ]
+    },
+    {
+      "id": "history-window-all-before",
+      "historyWindow": {
+        "start": 1007,
+        "endedAtAllBefore": true
+      },
+      "character": {
+        "customscript": [
+          {
+            "type": "editprocess",
+            "in": "^Window anchor.+$",
+            "out": "Window anchor.",
+            "ableFlag": false
+          },
+          {
+            "type": "editprocess",
+            "in": "^Window .+$",
+            "out": "$& [index {{chatindex}}, pick {{rollp::1d1000000}}]",
+            "ableFlag": false
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 256
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Window reset.",
+          "chatId": "window-anchor",
+          "disabled": "allBefore"
+        },
+        {
+          "role": "char",
+          "data": "Window disabled.",
+          "chatId": "window-disabled",
+          "disabled": true
+        },
+        {
+          "role": "char",
+          "data": "Window answer.",
+          "chatId": "window-answer"
+        },
+        {
+          "role": "user",
+          "data": "Window question.",
+          "chatId": "window-question"
+        }
+      ]
+    },
+    {
+      "id": "history-window-at-zero",
+      "historyWindow": {
+        "start": 0,
+        "endedAtAllBefore": false
+      },
+      "character": {
+        "customscript": [
+          {
+            "type": "editprocess",
+            "in": "^Window anchor.+$",
+            "out": "Window anchor.",
+            "ableFlag": false
+          },
+          {
+            "type": "editprocess",
+            "in": "^Window .+$",
+            "out": "$& [index {{chatindex}}, pick {{rollp::1d1000000}}]",
+            "ableFlag": false
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 256
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Window anchor word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+          "chatId": "window-anchor"
+        },
+        {
+          "role": "char",
+          "data": "Window disabled.",
+          "chatId": "window-disabled",
+          "disabled": true
+        },
+        {
+          "role": "char",
+          "data": "Window answer.",
+          "chatId": "window-answer"
+        },
+        {
+          "role": "user",
+          "data": "Window question.",
+          "chatId": "window-question"
+        }
+      ]
     }
   ]
 }

@@ -182,14 +182,14 @@ fn remove(text: &[u16], ranges: impl Iterator<Item = (usize, usize)>) -> js::S {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut Vec<usize>, raw_memos: &mut OwnedVec<(usize, &'a Value)>,
     rows: &[Message<'a>], selection: &Selection, character: Character<'_>, db: &Settings<'_>, template: &Template, prompt_settings: Fields<'_>,
-    max_thought_depth: f64)
+    max_thought_depth: f64, history_start: Option<usize>)
     -> Result<f64, StageError> {
     let budget = ctx.budget();
     let send_name = template.using && prompt_settings.truthy("sendName", &budget)?;
     let assets = character.array("additionalAssets", &budget)?.unwrap_or_default();
     let mut tokens = 0.0;
     let mut relative = 0usize;
-    for row in &rows[selection.start..] {
+    for (local_index, row) in rows.iter().enumerate().skip(selection.start) {
         if row.disabled(&budget)? != Disabled::No { continue; }
         let index = relative;
         relative += 1;
@@ -199,7 +199,12 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
         let mut entry_role = if role.equals_ascii(b"user") { Role::User } else { Role::Assistant };
         let data = js::stored_units(row.data(&budget)?, &budget)?;
         let parsed = ctx.parse(&data, TextContext { role: Some(role.copy(&budget)?), ..TextContext::default() })?;
-        let request = ScriptRequest { mode: ScriptMode::EditProcess, input: js::text(&parsed, &budget)?, chat_index: index as i64,
+        let script_index = match history_start {
+            Some(start) => start.checked_add(local_index).and_then(|value| i64::try_from(value).ok())
+                .ok_or_else(|| crate::machine::invalid("history-start"))?,
+            None => index as i64,
+        };
+        let request = ScriptRequest { mode: ScriptMode::EditProcess, input: js::text(&parsed, &budget)?, chat_index: script_index,
             conditions: CbsConditions { first_message: None, chat_role: Some(role) } };
         let mut content = ctx.script(request).await?;
         let budget = ctx.budget();

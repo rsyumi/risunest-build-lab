@@ -699,19 +699,15 @@ pub(super) fn author_note(source: &dyn Conversation, budget: &Budget) -> Result<
         drop(root);
         let raw = conversation.get(b"note", budget).map_err(ir_error)?;
         let value = risunest_records::author_note::resolve(binding.as_ref(), raw, budget).map_err(note_error)?;
-        match value {
-            None | Some(Value::Null | Value::Undefined) => Ok(Value::Text(Text::from_str("", budget).map_err(ir_error)?)),
-            Some(value) => copy_value(value, budget).map_err(ir_error),
-        }
+        let text = match value.unwrap_or(&Value::Undefined).stored_text(budget).map_err(ir_error)? {
+            Some(text) => text,
+            None => Text::from_str("", budget).map_err(ir_error)?,
+        };
+        Ok(Value::Text(text))
     })
 }
 
-fn note_error(error: StageError) -> String {
-    match error {
-        StageError::Unsupported(label) if label == "author-note-presets" => "lua-script-error:author-note-presets".into(),
-        error => format!("lua-author-note: {error:?}"),
-    }
-}
+fn note_error(error: StageError) -> String { format!("lua-author-note: {error:?}") }
 
 
 

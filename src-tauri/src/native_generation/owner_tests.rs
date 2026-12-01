@@ -509,6 +509,54 @@ async fn wire_request_matches_the_typescript_oracle_and_ignores_settings_changed
 }
 
 #[tokio::test]
+async fn the_openai_owner_commits_the_provider_label_and_keeps_failure_text_live() {
+    use super::openai_transport::tests::{completion, config, messages, KEY};
+    use super::ollama_decode::{tests as wire, Cancellation};
+
+    for (response, expected) in [
+        (Reply::Respond { status: "200 OK", body: completion() }, Phase::Completed),
+        (Reply::Respond { status: "401 Unauthorized", body: json!({"error": {"message": format!("Invalid key: {KEY}")}}).to_string().into_bytes() }, Phase::Failed),
+    ] {
+        let server = serve(vec![response]).await;
+        let mut harness = setup(&server.origin, json!({}), None);
+        let mut ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let budget = wire::budget(&Cancellation::new());
+        ready.set_openai_config(config(&format!("{}{}", server.origin, "/v1/chat/completions"), json!({}), &budget), messages(&budget));
+        let before = harness.messages();
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), expected);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/v1/chat/completions");
+        assert_eq!(requests[0].header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+        if expected == Phase::Completed {
+            let rows = harness.messages();
+            assert_eq!(&rows[..before.len()], before);
+            assert_eq!(rows.len(), before.len() + 1);
+            let row = rows.last().unwrap();
+            assert_eq!(row["data"], "Synthetic reply.");
+            assert_eq!(row["generationInfo"]["model"], "custom-synthetic-proxy-model");
+            assert_eq!(row["chatId"], execution.result.unwrap().message_id);
+            assert!(execution.output.is_some());
+        } else {
+            assert_eq!(harness.messages(), before);
+            assert!(execution.output.is_none());
+            let diagnostic = execution.diagnostic.unwrap();
+            assert_eq!(diagnostic.failure.category, "http");
+            assert_eq!(diagnostic.failure.http_status, Some(401));
+            assert_eq!(diagnostic.prefix, Some("httpError"));
+            assert_eq!(String::from_utf16_lossy(&diagnostic.message.unwrap()), "Invalid key: [redacted]");
+            assert_eq!(harness.evidence(&ticket).failure, Some(diagnostic.failure));
+        }
+        let journal = journal(&harness.store);
+        for text in [KEY, &server.origin, "Invalid key", "httpError"] {
+            assert!(!journal.contains(text));
+        }
+    }
+}
+
+#[tokio::test]
 async fn perr_failures_keep_only_the_policy_a_fallback_row() {
     let mut cases: Vec<_> = response_cases().into_iter().filter(|case| case.route != "success")
         .map(|case| (case.id.clone(), reply(case.content.get(), None), Some(case))).collect();
@@ -2856,9 +2904,10 @@ async fn async_preparing_real_early_normalization_error_keeps_original_failure_a
         let mut harness = setup_database(owned_prefix_database(&server.origin, "set"));
         let ticket = harness.reserve();
         let phase = format!("$.journal.records.\"{}\".phase", ticket.sequence.0);
+        let (revision, before) = (harness.store.revision().unwrap(), harness.conversation());
         let change = Fault::After(Box::new(move |store| {
             store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![RootMutation::Set {
-                key: "statics".into(), value: json!({"messages":"invalid","imports":0}),
+                key: "ttsAutoSpeech".into(), value: json!(true),
             }]), ..Default::default() }).unwrap();
         }));
         let settlement = match cut {
@@ -2874,7 +2923,7 @@ async fn async_preparing_real_early_normalization_error_keeps_original_failure_a
         };
         harness.faults(vec![Some(change), settlement]);
         let result = prepared(harness.preparing(&ticket)).await;
-        let original = PreparationError::Unsupported("statics".into());
+        let original = PreparationError::Unsupported("ttsAutoSpeech".into());
         if cut == "success" {
             let ReadyPreparation::Failed { error, status } = result.unwrap() else { panic!("actual normalization admission must report the original input error") };
             assert_eq!(error, original); assert_eq!(status.phase, Phase::Failed); assert_eq!(status.preparation_error, Some(original));
@@ -2893,7 +2942,8 @@ async fn async_preparing_real_early_normalization_error_keeps_original_failure_a
         }
         let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
         assert!(evidence.receipts.is_empty(), "no Interaction, HistoryIds or Variables was admitted");
-        assert!(harness.conversation()["scriptstate"].get("$ownedPrefix").is_none());
+        assert_eq!(harness.store.revision().unwrap(), revision + 1, "{cut}");
+        assert_eq!(harness.conversation(), before, "{cut}");
         assert!(harness.store.generation_execution(&ticket).unwrap().is_none());
         assert!(server.requests().is_empty());
     }

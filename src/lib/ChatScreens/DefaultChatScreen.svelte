@@ -20,7 +20,7 @@
     import { shouldSendMessage } from 'src/ts/ui/messageSendKey';
     import { type Chat as ChatRecord, type Database, type character, type Message } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
-    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, openSelectedHistoryWindow } from "../../ts/process/index.svelte";
+    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, getNativeOllamaSendRoute, openSelectedHistoryWindow } from "../../ts/process/index.svelte";
     import { beginGenerationEndRun, type GenerationEndRun, type GenerationEndStatus } from "../../ts/process/generationEnd";
     import { generationCancellation, reserveGeneration, type GenerationReservation } from '../../ts/process/generationState';
     import { getPersonaPrompt, parseKeyValue, sleep } from "../../ts/util";
@@ -35,6 +35,7 @@
     import AssetInput from './AssetInput.svelte';
     import { aiLawApplies, chatFoldedState, chatFoldedStateMessageIndex, downloadFile, LocalWriter } from 'src/ts/globalApi.svelte';
     import { runTrigger } from 'src/ts/process/triggers';
+    import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax';
     import { generateResponseCandidate, generateWindowedResponseCandidate, moveResponseCandidate, moveWindowedResponseCandidate, type OpenResponseTail } from 'src/ts/durableReroll'
     import { responseRange } from 'src/ts/responseVariants'
     import { processMultiCommand } from 'src/ts/process/command'
@@ -416,29 +417,32 @@
                 windowed = true
                 return await sendMainWindowed(continueResponse, submittedInput, submittedFiles, submittedComposer, generation)
             }
-            if (getSelectedBoundedGenerationFallbackReason() === null &&
-                !submittedInput.startsWith('/') && submittedFiles.length === 0 &&
+            const selectedChat = currentCharacter?.chats[currentCharacter.chatPage]
+            if (selectedChat && !submittedInput.startsWith('/') && submittedFiles.length === 0 && !hasCbsSyntax(submittedInput) &&
                 (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing)) &&
+                (canAppendNativeInput(submittedInput, continueResponse, selectedChat)
+                    || getSelectedBoundedGenerationFallbackReason() === null) &&
                 !pluginV2.editinput?.size &&
                 ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
                     .some((script) => script.type === 'editinput')) {
-                const target = persistentRuntime.captureSelectedConversationTarget()
                 const authority = persistentRuntime.captureSelectedConversationAuthority()
-                if (!target || !authority) return
-                if (submittedInput !== '') {
-                    const chat = { ...cloneConversationMetadata(currentCharacter.chats[currentCharacter.chatPage]), message: [] } as ChatRecord
-                    const controller = persistentRuntime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
-                    if (!controller) return
-                    try {
-                        if (!controller.applyRange(0, 0, [{ role: 'user', data: submittedInput, time: Date.now(), name: null, chatId: v4() }], 'append')) return
-                    } finally { controller.release() }
-                    chatScreenState.clearSubmittedComposer(submittedComposer)
-                    await persistentRuntime.flushPendingData('generation-input')
+                if (authority) {
+                    const target = persistentRuntime.captureSelectedConversationTarget()
+                    if (!target) return
+                    if (submittedInput !== '') {
+                        const chat = { ...cloneConversationMetadata(selectedChat), message: [] } as ChatRecord
+                        const controller = persistentRuntime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
+                        if (!controller) return
+                        try {
+                            if (!controller.applyRange(0, 0, [{ role: 'user', data: submittedInput, time: Date.now(), name: null, chatId: v4() }], 'append')) return
+                        } finally { controller.release() }
+                        chatScreenState.clearSubmittedComposer(submittedComposer)
+                        await persistentRuntime.flushPendingData('generation-input')
+                    }
+                    if (!isSelectedConversationTarget(target)) return
+                    updateInputSizeAll()
+                    return await sendChatMainRaw(continueResponse, generation)
                 }
-                const current = persistentRuntime.captureSelectedConversationTarget()
-                if (!current || current.characterId !== target.characterId || current.conversationId !== target.conversationId || current.navigationGeneration !== target.navigationGeneration) return
-                updateInputSizeAll()
-                return await sendChatMainRaw(continueResponse, generation)
             }
             return await runSelectedConversationOperation(
                 continueResponse ? 'continue-response' : 'send-message',
@@ -451,6 +455,14 @@
             generation.release()
             sending = false
         }
+    }
+
+    function canAppendNativeInput(input: string, continued: boolean, chat: ChatRecord): boolean {
+        if (continued || !input ||
+            getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, !!chat.rerollRecovery) !== 'native') return false
+        // Code triggers and Lua handlers can run for input regardless of their declared trigger type.
+        return ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()].some((trigger) =>
+            trigger.type === 'input' || trigger.effect[0]?.type === 'triggercode' || trigger.effect[0]?.type === 'triggerlua')
     }
 
     function historyLimitApplies(): boolean {

@@ -5494,6 +5494,111 @@
    }
   },
   {
+   "id": "window-absolute-history",
+   "mode": "start",
+   "earlierEdits": [
+    {
+     "setRole": [
+      1004,
+      "user"
+     ]
+    },
+    {
+     "remove": 1000
+    }
+   ],
+   "historyStart": 1001,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [
+       {
+        "type": "chatindex",
+        "operator": "=",
+        "value": "1005"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2GetMessageCount",
+        "outputVar": "initialCount",
+        "indent": 0
+       },
+       {
+        "type": "v2GetLastUserMessage",
+        "outputVar": "lastUser",
+        "indent": 0
+       },
+       {
+        "type": "v2ModifyChat",
+        "index": "1000",
+        "indexType": "value",
+        "value": "before window",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2ModifyChat",
+        "index": "1002",
+        "indexType": "value",
+        "value": "edited",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetMessageAtIndex",
+        "outputVar": "beforeWindow",
+        "index": "1000",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetMessageAtIndex",
+        "outputVar": "edited",
+        "index": "1002",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2CutChat",
+        "start": "1002",
+        "startType": "value",
+        "end": "missing",
+        "endType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2Impersonate",
+        "role": "char",
+        "value": "appended",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetMessageAtIndex",
+        "outputVar": "firstAfterCut",
+        "index": "1001",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetLastMessage",
+        "outputVar": "lastAfterAppend",
+        "indent": 0
+       },
+       {
+        "type": "v2GetMessageCount",
+        "outputVar": "finalCount",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
    "id": "message-reads",
    "mode": "start",
    "character": {

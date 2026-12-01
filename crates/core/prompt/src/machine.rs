@@ -6,7 +6,7 @@
 //! [`PromptMachine::start`] or [`PromptMachine::resume`] as [`Step::NeedsHost`], and the owner answers it with
 //! [`PromptMachine::resume`]; the Lua `editRequest` listeners are the machine's own host request.
 //!
-//! The conversation is the complete stored conversation (no history window). Inputs this stage does not prepare
+//! The conversation holds either the complete history or a suffix window. Inputs this stage does not prepare
 //! natively yet are refused as `StageError::Unsupported(name)`, including group chats, preset chains, history writes,
 //! asset prompts and inlays that need host data.
 
@@ -39,8 +39,12 @@ pub struct PromptInput {
     pub preset: Option<Value>,
     /// The selected character.
     pub character: Value,
-    /// The selected conversation with its complete `message` array, every message with its `chatId`.
+    /// The selected conversation with its history rows, every message with its `chatId`.
     pub conversation: Value,
+    /// The absolute index of the first window row. `None` is the complete conversation path.
+    pub history_start: Option<usize>,
+    /// The history window stopped when it encountered an `allBefore` row.
+    pub history_ended_at_all_before: bool,
 }
 
 /// The stages a send runs through, each built over the same records.
@@ -525,18 +529,20 @@ fn stored(ctx: &mut Ctx) -> Vec<Effect> {
 
 /// The stored `message` array with every message change the stages before the history made, in order, as
 /// `{ message }`; `None` when they made none.
-fn adopted_messages(ctx: &Ctx, conversation: Conversation<'_>, budget: &Budget) -> Result<Option<Value>, StageError> {
+fn adopted_messages(ctx: &Ctx, conversation: Conversation<'_>, history_start: usize, budget: &Budget) -> Result<Option<Value>, StageError> {
     let changes = |effect: &&Effect| matches!(effect, Effect::Message(_))
         || matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"message"));
     let messages = conversation.get("message", budget)?.unwrap_or(&Value::Undefined);
     let applied = |effect: &&Effect| match effect {
-        Effect::Message(edit) => risunest_records::edits::message_edit_applies(messages, 0, edit),
+        Effect::Message(edit) => risunest_records::edits::message_edit_applies(messages, history_start, edit),
         _ => changes(effect),
     };
     if !ctx.effects.iter().any(|effect| applied(&effect)) { return Ok(None); }
     let mut adopted = Value::Object(OwnedVec::new(budget)?);
     adopted.define(Text::from_str("message", budget)?, copy(messages, budget)?, budget)?;
-    for effect in ctx.effects.iter().filter(changes) { crate::response::apply_conversation_effect(&mut adopted, effect, budget)?; }
+    for effect in ctx.effects.iter().filter(changes) {
+        risunest_records::edits::apply_window_conversation_effect(&mut adopted, history_start, effect, budget)?;
+    }
     Ok(Some(adopted))
 }
 
@@ -566,7 +572,9 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let empty = Value::Object(OwnedVec::new(&budget)?);
     let prompt_settings = db.object("promptSettings", &budget)?.unwrap_or(Fields::new(&empty, "promptSettings")?);
     let max_thought_depth = history::max_thought_depth(prompt_settings, &budget)?;
-    let greeting = if selection.reset_by_all_before { None } else { Some(history::greeting_source(character, conversation, &budget)?) };
+    let greeting_outside_window = input.history_start.is_some_and(|start| start > 0) && !input.history_ended_at_all_before;
+    let greeting = if selection.reset_by_all_before || greeting_outside_window { None }
+        else { Some(history::greeting_source(character, conversation, &budget)?) };
     history::parse_current_chat(ctx, &rows)?;
 
     let mut prompt = Prompt::default();
@@ -616,7 +624,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     // TS adopts the trigger's chat (`currentChat = triggerResult.chat`, `index.svelte.ts:1861-1882`) and selects the
     // history again over it (`beginPromptHistoryOperation` and `selectPromptHistory`, `:1910-1921`).
     let budget = ctx.budget();
-    let adopted = adopted_messages(ctx, conversation, &budget)?;
+    let adopted = adopted_messages(ctx, conversation, input.history_start.unwrap_or(0), &budget)?;
     let (rows, selection) = match &adopted {
         Some(adopted) => {
             let rows = Conversation::new(adopted)?.messages(&budget)?;
@@ -627,7 +635,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     };
     let mut raw_memos = OwnedVec::new(&budget)?;
     tokens += history::messages(ctx, &mut prompt, &mut chats, &mut raw_memos, &rows, &selection, character, &db, &template,
-        prompt_settings, max_thought_depth).await?;
+        prompt_settings, max_thought_depth, input.history_start).await?;
     tokens += lore.count_depth(ctx).await?;
 
     let budget = ctx.budget();
@@ -1018,6 +1026,29 @@ pub(crate) mod tests {
         fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<ScriptOutput>, StageError> { Err(invalid("resume")) }
     }
 
+    fn window_scripts(input: &PromptInput, budget: &Budget) -> Box<dyn ScriptRunner + Send> {
+        use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
+        use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
+        let scripts = at(&input.character, "customscript", budget).array().unwrap().iter()
+            .map(|script| CustomScript::from_value(script, budget).unwrap()).collect();
+        let character = Character {
+            id: string(at(&input.character, "chaId", budget)).encode_utf16().collect(),
+            chat: Chat {
+                id: Some(string(at(&input.conversation, "id", budget)).encode_utf16().collect()),
+                window_start: input.history_start,
+                messages: at(&input.conversation, "message", budget).array().unwrap().iter()
+                    .map(|row| copy(row, budget).unwrap()).collect(),
+                ..Chat::default()
+            },
+            ..Character::default()
+        };
+        let source = Source::Database(Box::new(Database { character: Some(character), ..Database::default() }));
+        let processor = Processor::new(Snapshot { source, ..Snapshot::default() }, risunest_ir::rng::Tape::new(Vec::new()));
+        let mut config = ScriptRunnerConfig::new(scripts);
+        config.result_cache = true;
+        Box::new(Runner::new(config, processor, ResultLimits::NORMAL))
+    }
+
     /// `processScriptFull` with no scripts and `hooks` plugin `editprocess` hooks: a string reply replaces the text,
     /// a nullish one keeps it.
     struct HookScripts { hooks: usize, pending: Option<(usize, Text)> }
@@ -1108,6 +1139,7 @@ pub(crate) mod tests {
                 default_variables: text(character, "defaultVariables").unwrap_or_default(),
                 chat: Chat {
                     id: text(conversation, "id"),
+                    window_start: input.history_start,
                     first_message_index: match get(conversation, "fmIndex", budget) { Some(Value::Number(index)) => *index, _ => -1.0 },
                     note, author_note_binding,
                     variables,
@@ -1124,6 +1156,7 @@ pub(crate) mod tests {
             source: Source::Database(Box::new(snapshot)), ..Snapshot::default() }, risunest_ir::rng::Tape::new(Vec::new()));
         // The send rows were captured on Node 24.12 (Unicode 16).
         let mut triggers = TriggerInput::from_records_with_modules(&root, character, conversation, &modules, budget).unwrap();
+        triggers.history_start = input.history_start.unwrap_or(0);
         Box::new(TriggerRun::new(triggers, processor, counter, risunest_regex::engine::JsPatternEngine::default(),
             risunest_ir::rng::Tape::new(Vec::new()), ids))
     }
@@ -1291,10 +1324,17 @@ pub(crate) mod tests {
             .map(|value| copy(value, budget).unwrap());
         let stored_messages = copy(at(&conversation, "message", budget), budget).unwrap();
         drop(settings);
-        let scripts: Box<dyn ScriptRunner + Send> = if is_text(get(params, "decline", budget), "regex") { Box::new(NoRegex) }
-            else { Box::new(HookScripts { hooks, pending: None }) };
+        let history_window = get(params, "historyWindow", budget);
+        let history_start = history_window.map(|window| match at(window, "start", budget) {
+            Value::Number(start) => *start as usize, _ => panic!("history window start"),
+        });
+        let history_ended_at_all_before = history_window.is_some_and(|window|
+            matches!(at(window, "endedAtAllBefore", budget), Value::Bool(true)));
         // The recording's Node 24.12 lowers with Unicode 16 tables under an untailored locale.
-        let input = PromptInput { root, preset, character, conversation };
+        let input = PromptInput { root, preset, character, conversation, history_start, history_ended_at_all_before };
+        let scripts: Box<dyn ScriptRunner + Send> = if history_window.is_some() { window_scripts(&input, budget) }
+            else if is_text(get(params, "decline", budget), "regex") { Box::new(NoRegex) }
+            else { Box::new(HookScripts { hooks, pending: None }) };
         let triggers = match trigger_tokens {
             Some(counter) => start_triggers_with(&input, budget, counter, risunest_triggers::input::RandomIds(risunest_ir::rng::OsEntropy)),
             None => start_triggers(&input, budget),
@@ -1361,14 +1401,14 @@ pub(crate) mod tests {
 
     // The data TS leaves in the stored message slots: the stored messages with the message effects applied in order,
     // then the provider's `Synthetic response.` when the send went out, read over the stored length; `null` when unchanged.
-    fn rewritten(effects: &[Effect], stored: &Value, sent: bool, budget: &Budget) -> String {
+    fn rewritten(effects: &[Effect], stored: &Value, sent: bool, history_start: usize, budget: &Budget) -> String {
         let data = |messages: &[Value]| messages.iter().map(|message| stringify(at(message, "data", budget), budget)).collect::<Vec<_>>();
         let before = data(stored.array().unwrap());
         let mut adopted = Value::Object(OwnedVec::new(budget).unwrap());
         adopted.define(Text::from_str("message", budget).unwrap(), copy(stored, budget).unwrap(), budget).unwrap();
         for effect in effects {
             let message = matches!(effect, Effect::Message(_)) || matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"message"));
-            if message { crate::response::apply_conversation_effect(&mut adopted, effect, budget).unwrap(); }
+            if message { risunest_records::edits::apply_window_conversation_effect(&mut adopted, history_start, effect, budget).unwrap(); }
         }
         let mut after = data(at(&adopted, "message", budget).array().unwrap());
         if sent { after.push("\"Synthetic response.\"".into()); }
@@ -1466,6 +1506,7 @@ pub(crate) mod tests {
             let stored = replay.stored_last_memory.clone();
             let stored_state = replay.stored_scriptstate.as_ref().map(|value| copy(value, &budget).unwrap());
             let stored_messages = copy(&replay.stored_messages, &budget).unwrap();
+            let history_start = replay.input.history_start.unwrap_or(0);
             let tape = get(result, "host", &budget).and_then(Value::array).unwrap_or_default();
             let outcome = run(replay, tape, &budget, &mut problems);
             let mut check = |name: &str, want: String, got: String| {
@@ -1477,7 +1518,7 @@ pub(crate) mod tests {
                 check("lastMemory", want("lastMemory"), last_memory(effects, &stored, &budget));
                 if !ollama {
                     check("scriptstate", want("scriptstate"), scriptstate(effects, stored_state.as_ref(), &budget));
-                    check("rewritten", want("rewritten"), rewritten(effects, &stored_messages, sent, &budget));
+                    check("rewritten", want("rewritten"), rewritten(effects, &stored_messages, sent, history_start, &budget));
                 }
             };
             let not_sent = |check: &mut dyn FnMut(&str, String, String)| {
@@ -1528,7 +1569,7 @@ pub(crate) mod tests {
     #[test]
     fn prompt_preparation_matches_the_send_oracle() {
         let (cases, declined, mismatches) = replay(SEND_EXPECTED, SEND_CASES, false);
-        assert_eq!((cases, declined), (109, 3));
+        assert_eq!((cases, declined), (112, 3));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 

@@ -749,7 +749,7 @@ export async function activateNativeRoutePreset(target: { characterId: string; c
     return typeof id === 'string' ? id : undefined
 }
 
-export async function sendChat(arg:{
+type SendChatArgs = {
     chatAdditonalTokens?:number,
     signal?:AbortSignal,
     continue?:boolean,
@@ -759,7 +759,17 @@ export async function sendChat(arg:{
     nativeIntent?: 'ordinary'
     /** A chat-screen send, which may load only recent messages when the device option is on. */
     historyLimit?:boolean
-} = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
+}
+
+export function getNativeOllamaSendRoute(arg: SendChatArgs, reroll: boolean): 'native' | 'unavailable' | 'native-send-mode' {
+    // Native reads the whole stored conversation, so an applied history window uses TypeScript.
+    if (!isTauri || DBState.db.aiModel !== 'ollama-hosted' || !getNativeOllamaGeneration()
+        || getHistoryWindowMemoryMode(arg.historyLimit) !== null) return 'unavailable'
+    if (arg.nativeIntent !== 'ordinary' || arg.continue || arg.preview || arg.previewPrompt || reroll) return 'native-send-mode'
+    return 'native'
+}
+
+export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
     if (refuseGenerationWhilePluginsWait()) return false
     const authorityEpoch = getPersistentStorageAuthorityEpoch()
     try {
@@ -847,15 +857,11 @@ export async function sendChat(arg:{
             return 'unknown'
         },
     }
-    // The native route reads the whole stored conversation, so a send whose history window applies stays on this route.
-    const nativeRouteAvailable = isTauri && DBState.db.aiModel === 'ollama-hosted' && getNativeOllamaGeneration()
-        && getHistoryWindowMemoryMode(arg.historyLimit) === null
-    const nativeSendModeFallback = nativeRouteAvailable
-        && (arg.nativeIntent !== 'ordinary' || arg.continue || arg.preview || arg.previewPrompt || lifecycle.reroll)
-    let nativeRouteSelected = nativeRouteAvailable && !nativeSendModeFallback
+    const nativeRoute = getNativeOllamaSendRoute(arg, lifecycle.reroll)
+    let nativeRouteSelected = nativeRoute === 'native'
     diagnostics.phase('send-admitted', 'enter')
-    diagnostics.admission(nativeSendModeFallback
-        ? { ...lifecycle.admission, fallback: 'native-send-mode' }
+    diagnostics.admission(nativeRoute === 'native-send-mode'
+        ? { ...lifecycle.admission, fallback: nativeRoute }
         : lifecycle.admission)
     diagnostics.phase('send-admitted', 'exit', { outcome: 'ok' })
     let releaseGeneration: (() => void) | null = null

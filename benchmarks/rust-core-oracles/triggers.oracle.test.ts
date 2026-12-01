@@ -64,12 +64,13 @@ import { deriveEffectivePresetMirrors, getDatabase, normalizeDatabaseDefaults, s
 import { CurrentTriggerIdStore, selectedCharID } from '../../src/ts/stores.svelte'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { ScriptConversationAccess } from '../../src/ts/process/scriptConversationAccess'
-import { getHistoryMessageAt, toHistorySpliceIndex } from '../../src/ts/process/historyWindowIndex'
+import { attachHistoryWindow, getHistoryMessageAt, toHistorySpliceIndex } from '../../src/ts/process/historyWindowIndex'
 import { processMultiCommand } from '../../src/ts/process/command'
 import { requestChatData } from '../../src/ts/process/request/request'
 import { HypaProcesser } from '../../src/ts/process/memory/hypamemory'
 import { alertNormal } from '../../src/ts/alert'
 import { runTrigger } from '../../src/ts/process/triggers'
+import { createHistoryWindowController } from '../../src/ts/process/historyWindowController'
 
 type Fields = { [key: string]: unknown }
 type TriggerCase = OracleCase & {
@@ -81,6 +82,7 @@ type TriggerCase = OracleCase & {
     character?: Fields
     chat?: Fields
     random?: number[]
+    historyStart?: number
     // The decline the native runner gives instead of TS's result, when the case is outside what it runs.
     native?: `unsupported-${string}`
     // The native run declines while running, after an admission that passed.
@@ -228,6 +230,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         // A stored `message` that is not an array is recorded as it is left.
         const rows = () => Array.isArray(chat.message) ? chat.message as Message[] : null
         const originalIds = new Set((rows() ?? []).map(message => message.chatId))
+        if (entry.historyStart !== undefined) attachHistoryWindow(chat, entry.historyStart)
         // The stored chat is the one the database and the session both hold, so CBS and the effects read the edits.
         for (const edit of entry.earlierEdits ?? []) applyEarlierEdit(chat, edit)
         const expectedView = triggerView(structuredClone(database))
@@ -240,14 +243,28 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         // Let the store effects settle before the tape starts.
         await immediate()
         expect(triggerView(getDatabase({ snapshot: true }) as unknown as Fields), entry.id).toEqual(expectedView)
-        runtime.session = new ActiveConversationSession({ characterId: char.chaId, conversationId: chat.id!, conversation: chat, storeRevision: 1 })
+        const prefix = entry.historyStart === undefined ? [] : Array.from({ length: entry.historyStart }, (_, index) => ({
+            role: 'user' as const, data: `unloaded ${index}`, chatId: `prefix-${index}`,
+        }))
+        const complete = entry.historyStart === undefined ? chat : {
+            ...structuredClone(chat), message: [...structuredClone(prefix), ...structuredClone(chat.message)],
+        }
+        const session = new ActiveConversationSession({ characterId: char.chaId, conversationId: chat.id!, conversation: complete, storeRevision: 1 })
+        runtime.session = session
+        const window = entry.historyStart === undefined ? undefined : createHistoryWindowController({
+            captureWindowed: () => null,
+            captureSession: () => ({ session, conversation: complete }),
+            getCurrentSession: () => session,
+            readLiveMetadata: () => complete,
+        }, chat, entry.historyStart)
+        const scriptstateBefore = { ...chat.scriptstate }
         if (entry.earlier) (runtime.session as ActiveConversationSession).updateChatVariables(new Map(entry.earlier as [string, string][]))
         runtime.hosts.splice(0)
         tokenizer.splice(0)
         llm.splice(0, llm.length, ...structuredClone(entry.llm ?? []))
         runtime.lua = entry.lua ? structuredClone(entry.lua) : null
         CurrentTriggerIdStore.set(entry.previousTriggerId ?? null)
-        const writes: [string, string | null][] = []
+        const writes: [string, string | number | boolean | null][] = []
         const setVariable = ScriptConversationAccess.prototype.setVariable
         vi.spyOn(ScriptConversationAccess.prototype, 'setVariable').mockImplementation(function (this: ScriptConversationAccess, key: string, value: string) {
             const changed = setVariable.call(this, key, value)
@@ -268,12 +285,21 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         try {
             result = await runTrigger(char, entry.mode, {
                 chat,
+                historyWindow: window,
                 ...(entry.manualName !== undefined ? { manualName: entry.manualName } : {}),
                 ...(entry.triggerId !== undefined ? { triggerId: entry.triggerId } : {}),
                 ...(display ? { displayMode: true, displayData: entry.mode === 'request' ? '[]' : 'shown' } : {}),
             })
         } catch (thrown) {
             error = { name: (thrown as Error).name, message: (thrown as Error).message }
+        }
+        window?.release()
+        if (window) {
+            expect(complete.message.slice(0, prefix.length), entry.id).toEqual(prefix)
+            expect(complete.message.slice(prefix.length), entry.id).toEqual(chat.message)
+            for (const [key, value] of Object.entries(chat.scriptstate ?? {})) {
+                if (value !== scriptstateBefore[key]) writes.push([key.slice(1), value ?? null])
+            }
         }
         vi.mocked(Math.random).mockRestore()
         vi.mocked(console.log).mockRestore()
@@ -310,6 +336,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
     settleOracle(set, results, {
         generator: import.meta.url,
         tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/scriptConversationAccess.ts', 'src/ts/process/historyWindowIndex.ts',
+            'src/ts/process/historyWindowController.ts', 'src/ts/process/outputScriptConversation.ts',
             'src/ts/process/regexOperations.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts',
             'src/ts/storage/database.svelte.ts', 'src/ts/storage/effectiveIdentityState.ts'],
     })

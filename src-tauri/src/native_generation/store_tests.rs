@@ -1093,18 +1093,30 @@ fn preflight_checks_late_literals_and_selected_ids_before_reservation_or_effects
 
 #[test]
 fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving() {
-    for id in [None, Some(Value::Null)] {
+    for (id, preset_chain) in [(None, ""), (Some(Value::Null), ""), (None, "other")] {
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
-        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":[row]})));
+        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+            "messages": [row],
+            "root": { "presetChain": preset_chain },
+        })));
         let before = effects_conversation(&store);
         let mut expected = before["message"][0].clone();
         expected["chatId"] = json!("00000000-0000-4000-8000-000000000000");
         let bound = serde_json::to_vec(&expected).unwrap().len();
-        assert!(matches!(store.generation_reserve_ollama_limited(&intent, bound - 1), Err(GenerationError::Store(StoreError::Validation { message })) if message == "native-generation:history-limit"));
+        assert!(serde_json::to_vec(&before["message"][0]).unwrap().len() < bound - 1);
+        assert!(matches!(store.generation_reserve_ollama_limited(&intent, 1, bound - 1),
+            Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyReadLimit"));
         assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert_eq!(effects_conversation(&store), before);
-        let ticket = store.generation_reserve_ollama_limited(&intent, bound).unwrap();
+        let reservation = store.generation_reserve_ollama_limited(&intent, 1, bound);
+        if !preset_chain.is_empty() {
+            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "presetChain"));
+            assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+            continue;
+        }
+        let ticket = reservation.unwrap();
         assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }));
         let saved = effects_conversation(&store);
         assert_eq!(serde_json::to_vec(&saved["message"][0]).unwrap().len(), bound);
@@ -1568,18 +1580,34 @@ fn paused_callback_cannot_overwrite_edit_or_aba_edit() {
 
 #[test]
 fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_over() {
-    let (_directory, mut store) = fixture();
-    edit_message(&mut store, "é🦊\n\"");
-    let messages = conversation(&store)["message"].as_array().unwrap().clone();
+    let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+        "messages": [
+            {"role":"user","chatId":"row-a","data":"é🦊\n\""},
+            {"role":"char","chatId":"row-b","data":"A synthetic reply."},
+        ],
+    })));
+    let before = effects_conversation(&store);
+    let messages = before["message"].as_array().unwrap();
     let count = messages.len() as i64;
     let bytes = messages.iter().map(|message| serde_json::to_vec(message).unwrap().len()).sum::<usize>();
-    let request = target(&store);
-    assert_error(store.generation_snapshot_limited(&request, true, count - 1, bytes), "history-limit");
-    assert_error(store.generation_snapshot_limited(&request, true, count, bytes - 1), "history-limit");
-    for (max_messages, max_bytes) in [(count, bytes), (count + 1, bytes), (count, bytes + 1)] {
-        let (history, _) = store.generation_snapshot_limited(&request, true, max_messages, max_bytes).unwrap();
-        assert_eq!(history.messages, messages);
+    for (max_messages, max_bytes) in [(count - 1, bytes), (count, bytes - 1)] {
+        assert_error(store.generation_snapshot_limited(&intent.target, true, max_messages, max_bytes), "history-limit");
+        let result = store.generation_reserve_ollama_limited(&intent, max_messages, max_bytes);
+        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name)))
+            if name == "historyReadLimit"), "{result:?}");
+        assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        assert_eq!(effects_conversation(&store), before);
     }
+    for (max_messages, max_bytes) in [(count, bytes), (count + 1, bytes), (count, bytes + 1)] {
+        let (history, _) = store.generation_snapshot_limited(&intent.target, true, max_messages, max_bytes).unwrap();
+        assert_eq!(&history.messages, messages);
+    }
+
+    let missing = OllamaIntent { effective_preset_id: "missing-preset".into(), ..intent.clone() };
+    let result = store.generation_reserve_ollama_limited(&missing, count, bytes);
+    assert!(matches!(result, Err(GenerationError::Store(StoreError::Validation { message })) if message == "native-generation:missing-preset"));
+    assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
 }
 
 #[test]
@@ -2796,16 +2824,18 @@ fn normal_send_persists_raw_history_identity_and_writes_into_malformed_container
     use crate::native_generation::prepare::prepare_ollama_owned;
     let case = json!({
         "root":{"statics":[],"personas":[{"id":"persona-a","name":true,"personaPrompt":""}]},
-        "character":{"name":7},
         "conversation":{"scriptstate":[],"lastMemory":"older"},
         "preset":{"maxContext":"4200.25","maxResponse":64.5,"promptSettings":{"trimStartNewChat":true},
             "promptTemplate":[{"type":"plain","type2":"main","role":"system","text":"{{setvar::tone::calm}}Stay in character."},
                 {"type":"chat","rangeStart":"0","rangeEnd":"end"}]},
-        "messages":[{"role":"char","disabled":"allBefore","chatId":"reset","data":"Earlier."},
+        "messages":[false,["stored array"],null,{"role":"char","disabled":"allBefore","chatId":"reset","data":"Earlier."},
             {"role":7,"chatId":9,"data":42},{"role":"user","chatId":"question","data":"Continue."}]
     });
     let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
     let original = effects_conversation(&store);
+    assert_eq!(original["message"], case["messages"]);
+    assert_eq!(original["scriptstate"], json!([]));
+    assert_eq!(statics(&store), json!([]));
     let (owner, lifecycle) = preparing_owner(&mut store, &intent);
     assert_eq!(effects_conversation(&store), original);
     store.generation_ensure_history_ids(&owner).unwrap();
@@ -2814,7 +2844,7 @@ fn normal_send_persists_raw_history_identity_and_writes_into_malformed_container
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
     let attempt = prepare_ollama_owned(&snapshot);
     let prepared = attempt.result.unwrap().turn();
-    assert_eq!((prepared.character_name.as_str(), prepared.user_name.as_str()), ("7", "true"));
+    assert_eq!((prepared.character_name.as_str(), prepared.user_name.as_str()), ("Synthetic character", "true"));
     assert_eq!(prepared.max_context.as_f64(), Some(4200.25));
     assert_eq!(prepared.output_tokens.as_f64(), Some(64.5));
     assert_eq!(prepared.last_memory, Some(Some(json!(9))));
@@ -2832,6 +2862,7 @@ fn normal_send_persists_raw_history_identity_and_writes_into_malformed_container
     assert_eq!(saved.get("lastMemory"), Some(&json!(9)));
     assert_eq!(saved["scriptstate"], json!({"$tone":"calm"}));
     assert_eq!(saved["message"], original["message"]);
+    assert_eq!(reopened.read_root(None).unwrap().value["personas"], case["root"]["personas"]);
     assert_eq!(reopened.revision().unwrap(), revision + 1);
     reopened.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Ready, &attempt.variables).unwrap();
     reopened.generation_promote_preparing(&owner, &lifecycle).unwrap();
@@ -3902,18 +3933,25 @@ fn preparing_failure_conversion_prefix_and_admitted_stop_keep_their_original_end
         let budget = plan_budget();
         let (plan, conversion) = preparation_variables(&snapshot, &[
             chat_variable("__internal_ka_a", text_value("true", &budget), &budget),
-            risunest_ir::stage::Effect::ChatField { field: risunest_ir::Text::from_str("lastMemory", &budget).unwrap(), value: risunest_ir::Value::Null },
+            chat_variable("unrepresentable", risunest_ir::Value::Undefined, &budget),
+            chat_variable("__internal_ka_after", text_value("true", &budget), &budget),
         ]);
-        assert_eq!(conversion, Err(PreparationError::Invalid("lastMemory".into())));
-        assert_eq!(plan.assignments.len(), 1);
+        assert_eq!(conversion, Err(PreparationError::Invalid("effect.variable.value".into())));
+        assert_eq!(plan.assignments, [("__internal_ka_a".to_owned(), json!("true"))]);
+        let (revision, receipts) = (store.revision().unwrap(), receipt_count(&store));
         let error = PreparationError::Tokenizer("synthetic original".into());
         let status = store.generation_complete_preparing(&owner, &lifecycle,
             if stopped { PreparingOutcome::Stopped } else { PreparingOutcome::Failed(&error) }, &plan).unwrap();
         assert_eq!((status.phase.clone(), status.stopped, status.preparation_error.clone()),
             (if stopped { Phase::Cancelled } else { Phase::Failed }, stopped, (!stopped).then_some(error)));
-        assert_eq!(effects_conversation(&store)["scriptstate"]["$__internal_ka_a"], "true");
+        let conversation = effects_conversation(&store);
+        let variables = &conversation["scriptstate"];
+        assert_eq!(variables["$__internal_ka_a"], "true");
+        assert!(variables.get("$unrepresentable").is_none());
+        assert!(variables.get("$__internal_ka_after").is_none());
         assert_eq!(store.generation_settle_preparing_hard(&owner, &lifecycle).unwrap(), status);
         assert_eq!(store.generation_cancel(&owner.ticket).unwrap(), status);
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
         assert!(store.generation_execution(&owner.ticket).unwrap().is_none());
     }
     let (_directory, mut store, intent) = effects_fixture(json!({}));
@@ -4464,8 +4502,8 @@ fn the_author_note_commits_with_the_variables_in_one_revision() {
 #[test]
 fn a_failed_preparation_keeps_session_metadata_and_rejects_a_foreign_memory_write() {
     for fields in ["all", "note", "memory"] { for stale in [false, true] {
-        for (original, next) in [(None, Some("prepared marker")), (Some(json!("old marker")), None),
-            (Some(Value::Null), Some("prepared marker")), (None, None)] {
+        for (original, next) in [(None, Some(json!("prepared marker"))), (Some(json!("old marker")), None),
+            (Some(Value::Null), Some(json!("prepared marker"))), (Some(json!("old marker")), Some(Value::Null)), (None, None)] {
             let patch = original.as_ref().map_or_else(|| json!({}), |value| json!({"conversation":{"lastMemory":value}}));
             let (_directory, mut store, intent) = effects_fixture(patch);
             let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| {
@@ -4473,9 +4511,10 @@ fn a_failed_preparation_keeps_session_metadata_and_rejects_a_foreign_memory_writ
                 if fields != "memory" { effects.push(author_note("Trigger note.", budget)); }
                 if fields == "all" { effects.insert(0, chat_variable("mood", text_value("dark", budget), budget)); }
                 // A later write keeps the original precondition while replacing the first value.
-                for marker in [Some("intermediate marker"), next] {
+                let intermediate = json!("intermediate marker");
+                for marker in [Some(&intermediate), next.as_ref()] {
                     effects.push(risunest_ir::stage::Effect::ChatField { field: risunest_ir::Text::from_str("lastMemory", budget).unwrap(),
-                        value: marker.map_or(risunest_ir::Value::Undefined, |value| text_value(value, budget)) });
+                        value: marker.map_or(risunest_ir::Value::Undefined, |value| crate::native_generation::prepare::record_value(value, budget).unwrap()) });
                 }
                 effects
             });
@@ -4488,7 +4527,7 @@ fn a_failed_preparation_keeps_session_metadata_and_rejects_a_foreign_memory_writ
             let status = store.generation_fail_preparation_with_variables(&owner, PreparationError::ContextLimit, &plan).unwrap();
             assert_eq!(status.phase, if stale { Phase::Stale } else { Phase::Failed });
             assert!(!status.pending_commit);
-            let written = !stale && (fields != "memory" || original != next.map(|value| json!(value)));
+            let written = !stale && (fields != "memory" || original != next);
             assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + i64::from(written), receipts + i64::from(written)));
             let conversation = effects_conversation(&store);
             if stale { assert_eq!(conversation, before); }
@@ -4497,8 +4536,7 @@ fn a_failed_preparation_keeps_session_metadata_and_rejects_a_foreign_memory_writ
                 if fields != "memory" { assert_eq!(conversation["note"], "Trigger note."); }
                 else { assert_eq!(conversation.get("note"), before.get("note")); }
                 assert_eq!(conversation["scriptstate"].get("$mood").is_some(), fields == "all");
-                assert_eq!(conversation.get("lastMemory").and_then(Value::as_str), next);
-                assert_eq!(conversation.get("lastMemory").is_none(), next.is_none());
+                assert_eq!(conversation.get("lastMemory"), next.as_ref());
                 let evidence = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
                 assert_eq!(evidence.affected_unit_keys.iter().any(|key| key == NOTE_KEY), written);
                 assert_eq!(evidence.affected_unit_keys.iter().any(|key| key == r#"["conversation","character","conversation","lastMemory"]"#), written);

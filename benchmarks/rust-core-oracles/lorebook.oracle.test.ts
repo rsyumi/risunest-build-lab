@@ -46,7 +46,10 @@ import { getDatabase, setDatabase, type Database, type loreBook } from '../../sr
 import { DBState, selectedCharID } from '../../src/ts/stores.svelte'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { getModuleLorebooks } from '../../src/ts/process/modules'
-import { loadLoreBookV3PromptFromCompatibilitySnapshot } from '../../src/ts/process/lorebook.svelte'
+import { loadLoreBookV3Prompt, loadLoreBookV3PromptFromCompatibilitySnapshot } from '../../src/ts/process/lorebook.svelte'
+import { attachHistoryWindow, getHistoryWindowStart } from '../../src/ts/process/historyWindowIndex'
+import { WindowedConversationHistoryOperation } from '../../src/ts/process/historyWindowHistory'
+import { createCompatibilityConversationHistorySnapshot } from '../../src/ts/storage/conversationHistoryOperation'
 
 type Fields = { [key: string]: unknown }
 type LoreCase = OracleCase & {
@@ -55,6 +58,7 @@ type LoreCase = OracleCase & {
     chat?: Fields
     others?: Fields[]
     random?: number[]
+    historyStart?: number
     orderedObservation?: {
         mode: 'success' | 'count-reject' | 'count-defer'
         targetId: string
@@ -212,7 +216,19 @@ it('records real loadLoreBookV3Prompt selections over synthetic databases', asyn
             return output
         }) : undefined
         observedSetter.events = ordered?.events ?? null
-        const pending = loadLoreBookV3PromptFromCompatibilitySnapshot()
+        const pending = entry.historyStart === undefined ? loadLoreBookV3PromptFromCompatibilitySnapshot() : (async () => {
+            const character = DBState.db.characters[0]
+            const conversation = chat()
+            attachHistoryWindow(conversation, entry.historyStart!)
+            const history = new WindowedConversationHistoryOperation(createCompatibilityConversationHistorySnapshot({
+                characterId: character.chaId, conversationId: conversation.id!, messages: conversation.message, storeRevision: 0,
+            }), getHistoryWindowStart(conversation)!)
+            try {
+                return await loadLoreBookV3Prompt(history)
+            } finally {
+                history.dispose()
+            }
+        })()
         const settled = pending.then(
             value => ({ ok: true as const, value }),
             thrown => ({ ok: false as const, thrown }),
@@ -265,12 +281,15 @@ it('records real loadLoreBookV3Prompt selections over synthetic databases', asyn
     const previous = JSON.parse(readFileSync(set.expectedPath, 'utf8')) as { cases: { id: string; result: unknown }[] }
     for (const [index, entry] of set.cases.entries()) {
         if (!entry.orderedObservation) {
-            expect(results[index], `Unchanged selection oracle ${entry.id}`).toEqual(previous.cases.find(value => value.id === entry.id)!.result)
+            const recorded = previous.cases.find(value => value.id === entry.id)
+            if (!recorded && entry.historyStart !== undefined) continue
+            expect(results[index], `Unchanged selection oracle ${entry.id}`).toEqual(recorded!.result)
         }
     }
     settleOracle(set, results, {
         generator: import.meta.url,
-        tsSources: ['src/ts/process/lorebook.svelte.ts', 'src/ts/process/modules.ts', 'src/ts/process/moduleSelection.ts',
+        tsSources: ['src/ts/process/lorebook.svelte.ts', 'src/ts/process/historyWindowIndex.ts',
+            'src/ts/process/historyWindowHistory.ts', 'src/ts/process/modules.ts', 'src/ts/process/moduleSelection.ts',
             'src/ts/process/selectedChatVariables.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts'],
     })
 })

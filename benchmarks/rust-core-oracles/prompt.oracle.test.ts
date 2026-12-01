@@ -56,7 +56,7 @@ import { bootstrapPersistentDatabase } from '../../src/ts/storage/persistentBoot
 import { prepareDatabaseForBootstrap, preparePersistentRootForWorkingSet } from '../../src/ts/storage/databasePreparation'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { activateNativeRoutePreset, sendChat, type OpenAIChat } from '../../src/ts/process/index.svelte'
-import { updateStartupExclusions } from '../../src/ts/storage/deviceSettings'
+import { getDeviceSettings, updateDeviceSettings, updateStartupExclusions } from '../../src/ts/storage/deviceSettings'
 import type { RecoveryExclusion } from '../../src/ts/storage/startupExclusions'
 import { captureNativeHost } from '../../src/ts/process/nativeHostCapture'
 import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
@@ -66,6 +66,7 @@ type RecordValue = Record<string, unknown>
 type Hook = { suffix?: string; replace?: [string, string]; keep?: boolean; nullish?: boolean; empty?: boolean }
 type SendCase = {
     id: string
+    historyWindow?: { start: number; endedAtAllBefore: boolean }
     lorePlacement?: boolean
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: unknown[]
     // Further library presets after the selected one, each over the base preset.
@@ -129,6 +130,8 @@ const tsSources = [
     'src/ts/storage/effectiveIdentityState.ts', 'src/ts/process/nativeHostCapture.ts', 'src/ts/process/regexExecutionPlan.ts',
     'src/ts/process/lorebook.svelte.ts',
     'src/ts/storage/deviceSettings.ts', 'src/ts/storage/recoveryMode.svelte.ts',
+    'src/ts/process/historyWindowGeneration.ts', 'src/ts/process/historyWindowSelection.ts',
+    'src/ts/process/historyWindowIndex.ts', 'src/ts/process/historyWindowHistory.ts',
 ]
 const settingsSources = [
     'src/ts/characters.ts', 'src/ts/storage/database.svelte.ts', 'src/ts/storage/effectiveIdentityState.ts',
@@ -139,7 +142,10 @@ const settingsSources = [
 ]
 
 function databaseFor(base: Base, entry: SendCase): Database {
-    const conversation = { ...base.conversation, ...entry.conversation, message: entry.messages ?? base.messages }
+    const prefix = Array.from({ length: entry.historyWindow?.start ?? 0 }, (_, index) => ({
+        role: 'user', data: 'Synthetic prefix.', chatId: `prefix-${index}`,
+    }))
+    const conversation = { ...base.conversation, ...entry.conversation, message: [...prefix, ...(entry.messages ?? base.messages)] }
     const character = { ...base.character, ...entry.character, chats: [conversation] }
     const botPresets = [{ ...base.preset, ...entry.preset }, ...(entry.presets ?? []).map(preset => ({ ...base.preset, ...preset }))]
     return structuredClone({ ...base.root, ...entry.root, botPresets, characters: [character] }) as unknown as Database
@@ -286,7 +292,7 @@ async function encodeRecorder() {
 
 it('captures prompt preparation from real sendChat for the Rust prompt machine', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
-    vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const encoder = await encodeRecorder()
@@ -328,6 +334,10 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
         const database = prepared(databaseFor(sendBase, entry))
         await activate(database, `prompt-send-${entry.id}`)
         const view = await nativeView()
+        const historyWindow = entry.historyWindow
+        const historyStart = historyWindow?.start ?? 0
+        const prefix = view.conversation.message.slice(0, historyStart)
+        view.conversation.message = view.conversation.message.slice(historyStart)
         const { store, runtime } = await reload(`prompt-send-${entry.id}-reload`)
         // The record holds the preset the native route sends with, as `sendChat` picks it for this conversation.
         const routePreset = await activateNativeRoutePreset({ characterId: 'character', conversationId: 'conversation' })
@@ -367,18 +377,33 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
         encoder.start()
         recording = true
         const restore = pinEnvironment(entry)
-        const sent = await sendChat({ historyLimit: false }).catch((error: unknown) => {
+        const previousSettings = getDeviceSettings()
+        if (historyWindow) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1 })
+        debug.mockClear()
+        const sent = await sendChat({ historyLimit: !!historyWindow }).catch((error: unknown) => {
             throw new Error(`sendChat failed in ${entry.id}`, { cause: error })
-        }).finally(restore)
+        }).finally(() => {
+            restore()
+            if (historyWindow) updateDeviceSettings({
+                generationHistoryLimitEnabled: previousSettings.generationHistoryLimitEnabled,
+                generationHistoryLimitMultiplier: previousSettings.generationHistoryLimitMultiplier,
+            })
+        })
+        if (historyWindow) {
+            expect(debug.mock.calls, entry.id).toContainEqual(['[Generation history] window', {
+                start: historyStart, messages: view.conversation.message.length, memory: 'none',
+            }])
+        }
         recording = false
         const tokens = encoder.stop()
         // A flush TS cannot complete is part of what the send leaves stored.
         const flushError = await runtime.flushPendingDataLocally(`prompt-send-${entry.id}-after`)
             .then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error))
         const saved = (await store.readConversation('character', 'conversation'))!.value
+        if (historyWindow) expect(saved.message.slice(0, historyStart), entry.id).toEqual(prefix)
         const info = sent ? saved.message.at(-1)?.generationInfo : undefined
         // What the send left stored, failed or not: the history it rewrote and the chat variables.
-        const history = saved.message.slice(0, view.conversation.message.length).map(message => message.data)
+        const history = saved.message.slice(historyStart, historyStart + view.conversation.message.length).map(message => message.data)
         const rewritten = JSON.stringify(history) === JSON.stringify(view.conversation.message.map(message => message.data)) ? null : history
         results.push(json({
             database: view, sent, request, biases: requests.biases,

@@ -414,6 +414,23 @@ fn next_statics_counts_one_send_exactly_and_keeps_unknown_fields() {
     assert_eq!(next_statics(&json!({"statics":{"messages":"many","future":[1]}})).unwrap(), json!({"messages":1,"future":[1]}));
 }
 
+// CBS reads stored arrays and objects as empty text. This row also pins the real TypeScript rendering and
+// its cl100k input count: the first message uses 12 tokens in TypeScript and 4 with native text reads.
+fn native_ollama_expectation(case: &Value, expected: &mut Value, body: Option<&mut String>) {
+    if case["id"] != "cbs-stored-shapes" { return; }
+    const TYPESCRIPT: &str = "Shapes [object Object]|x,2,|false.";
+    const NATIVE: &str = "Shapes ||false.";
+    assert_eq!(expected["messages"][0], json!({"role":"system","content":TYPESCRIPT}));
+    assert_eq!(expected["inputTokens"], 79);
+    expected["messages"][0]["content"] = json!(NATIVE);
+    expected["inputTokens"] = json!(71);
+    if let Some(body) = body {
+        let before = format!(r#""content":"{TYPESCRIPT}""#);
+        assert_eq!(body.matches(before.as_str()).count(), 1);
+        *body = body.replacen(&before, &format!(r#""content":"{NATIVE}""#), 1);
+    }
+}
+
 #[test]
 #[ignore = "requires the real TypeScript Ollama preparation oracle output"]
 fn matches_real_typescript_ollama_oracle() {
@@ -465,13 +482,15 @@ fn matches_real_typescript_ollama_oracle() {
             continue;
         }
         let turn = attempt.result.unwrap().turn();
-        // The owner sends the request body the TS send sent, byte for byte.
+        let mut expected_body = expected["body"].as_str().unwrap().to_owned();
+        let mut expected_turn = expected["prepared"].clone();
+        native_ollama_expectation(case, &mut expected_turn, Some(&mut expected_body));
         let body = String::from_utf8(crate::native_generation::service::wire_body(&snapshot, &turn)).unwrap();
-        assert_eq!(body, expected["body"].as_str().unwrap(), "{}", case["id"]);
+        assert_eq!(body, expected_body, "{}", case["id"]);
         let mut prepared = serde_json::to_value(&turn).unwrap();
         // The recorded request body carries each message's role and content; the example name only marks the response.
         for message in prepared["messages"].as_array_mut().unwrap() { message.as_object_mut().unwrap().remove("name"); }
-        assert_eq!(prepared, expected["prepared"], "{}", case["id"]);
+        assert_eq!(prepared, expected_turn, "{}", case["id"]);
     }
     use crate::native_generation::{owner::OwnerHost, service::{self, PreparedGeneration, ReadyPreparation}};
     let owner_host = OwnerHost::new("RisuNest preparation test").unwrap();
@@ -1105,9 +1124,11 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         }
         let prepared = prepare_ollama(&snapshot).unwrap_or_else(|error| panic!("{}: {error:?}", case["id"]));
         let messages: Vec<Value> = prepared.messages.iter().map(|message| json!({"role": message.role, "content": message.content})).collect();
-        assert_eq!(Value::Array(messages), result["messages"], "{}", case["id"]);
-        assert_eq!(json!({"inputTokens": prepared.input_tokens, "outputTokens": prepared.output_tokens, "maxContext": prepared.max_context}),
-            result["generation"], "{}", case["id"]);
+        let mut expected_turn = result["generation"].clone();
+        expected_turn["messages"] = result["messages"].clone();
+        native_ollama_expectation(case, &mut expected_turn, None);
+        assert_eq!(json!({"messages": messages, "inputTokens": prepared.input_tokens, "outputTokens": prepared.output_tokens,
+            "maxContext": prepared.max_context}), expected_turn, "{}", case["id"]);
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
     assert_eq!(refused, 12);

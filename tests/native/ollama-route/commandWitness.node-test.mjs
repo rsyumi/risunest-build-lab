@@ -10,11 +10,18 @@ const boundary = handler => {
 
 test('the witness preserves a readonly native invoke and keeps setup/readback out of product evidence', async () => {
     const result = { phase: 'running', ticket: { epoch: '1', sequence: '2' } }
-    const invoke = async () => result
+    const history = { value: { messages: [{ data: 'synthetic stored row' }] } }
+    const invoke = async command => command.startsWith('pds_read_conversation') ? history : result
     const { internals, witness } = boundary(invoke)
     witness.begin()
     assert.equal(await witness.inspect('native_generation_status', { ticket: result.ticket }), result)
+    assert.equal(await witness.inspect('pds_read_conversation', {}), history)
     assert.deepEqual(witness.snapshot().events, [])
+    assert.deepEqual(witness.snapshot().conversationReads, { complete: 0, windowed: 0, maxWindowRows: 0 })
+    assert.equal(await witness.invoke('pds_read_conversation', {}), history)
+    assert.equal(await witness.invoke('pds_read_conversation_window', {}), history)
+    assert.deepEqual(witness.snapshot().conversationReads, { complete: 1, windowed: 1, maxWindowRows: 1 })
+    assert.equal(JSON.stringify(witness.snapshot()).includes('synthetic stored row'), false)
     assert.throws(() => witness.inspect('native_generation_execute', {}), /inspection-command-refused/)
     assert.equal(await witness.invoke('native_generation_execute', { ticket: result.ticket }), result)
     assert.equal(internals.invoke, invoke)

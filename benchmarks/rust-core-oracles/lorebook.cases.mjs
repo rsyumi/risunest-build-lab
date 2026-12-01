@@ -33,6 +33,7 @@ function add(id, spec) {
     if (Object.keys(chat).length) entry.chat = chat
     if (spec.others) entry.others = spec.others
     if (spec.random) entry.random = spec.random
+    if (spec.historyStart !== undefined) entry.historyStart = spec.historyStart
     if (spec.native) entry.native = spec.native
     if (spec.orderedObservation) entry.orderedObservation = spec.orderedObservation
     cases.push(entry)
@@ -335,6 +336,22 @@ add('inject-first-matching-source', {
 // Activation decorators.
 add('activate-without-match', { lore: [dragon({ key: 'zzz', content: '@@activate\nForced.' })], messages: [u('dragon')] })
 add('dont-activate-with-match', { lore: [dragon({ content: '@@dont_activate\nBlocked.' })], messages: [u('dragon')] })
+add('window-chat-length-with-greeting', {
+    historyStart: 1001, messages: [u('a dragon')],
+    lore: [
+        dragon({ content: '@@activate_only_after 1003\nLong history.' }),
+        dragon({ content: '@@activate_only_after 1004\nToo soon.' }),
+        dragon({ content: '@@activate_only_every 17\nEvery seventeen.' }),
+    ],
+})
+add('window-scan-depth-uses-absolute-length', {
+    historyStart: 1001, messages: [u('a dragon'), u('second'), u('third'), u('fourth')],
+    lore: [
+        dragon({ content: 'Visible at the default depth.' }),
+        dragon({ content: '@@scan_depth 3\nOutside a shorter scan.' }),
+        dragon({ content: '@@scan_depth 1006\nOutside the last row.' }),
+    ],
+})
 add('activate-only-after-too-early', { lore: [dragon({ content: '@@activate_only_after 3\nLater.' })], messages: [u('dragon')] })
 add('activate-only-after-reached', { lore: [dragon({ content: '@@activate_only_after 3\nLater.' })], messages: [u('x'), u('dragon')] })
 add('activate-only-every-even', { lore: [dragon({ content: '@@activate_only_every 2\nEven.' })], messages: [u('dragon')] })

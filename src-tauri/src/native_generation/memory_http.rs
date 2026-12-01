@@ -450,6 +450,13 @@ impl ReplyEnvelope {
     pub(crate) fn body(&self) -> Option<&Vec<u8>> { match &self.reply { Some(HostReply::Http { body, .. }) => Some(body), _ => None } }
 }
 
+pub(super) const PLUGIN_USER_AGENT: &str = "tauri-plugin-http/2.8.0";
+
+pub(super) fn plugin_client() -> Result<reqwest::Client, reqwest::Error> {
+    crate::platform_tls::client_builder().no_gzip().no_brotli().no_deflate().no_zstd()
+        .redirect(reqwest::redirect::Policy::limited(10)).retry(reqwest::retry::never()).build()
+}
+
 pub(crate) struct Executor {
     pub(crate) decoder: DecoderOwner,
     pub(crate) limits: Limits,
@@ -546,7 +553,7 @@ impl Executor {
         let operation = &self.operation;
         let meta = operation.budget().reserve_owned(ownership::header_map_bytes(6)?)?;
         let mut headers = HeaderMap::with_capacity(6);
-        let mut header_bytes = "user-agenttauri-plugin-http/2.8.0accept-encodinggzipaccept*/*".len();
+        let mut header_bytes = "user-agentaccept-encodinggzipaccept*/*".len() + PLUGIN_USER_AGENT.len();
         if header_bytes > self.limits.header_bytes { return Err(Failure::Limit("native-http-header-bytes")); }
         for (name, value) in request.headers {
             operation.budget().work(name.len())?;
@@ -560,7 +567,7 @@ impl Executor {
                 .map_err(|_| Failure::Invalid("native-http-header-value"))?;
             headers.insert(key, value);
         }
-        headers.insert(header::USER_AGENT, HeaderValue::from_static("tauri-plugin-http/2.8.0"));
+        headers.insert(header::USER_AGENT, HeaderValue::from_static(PLUGIN_USER_AGENT));
         headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
         let body_len = request.body.len();
@@ -568,8 +575,7 @@ impl Executor {
         let mut wire = reqwest::Request::new(Method::POST, parsed.url);
         *wire.headers_mut() = headers;
         *wire.body_mut() = Some(reqwest::Body::from(body));
-        let client = crate::platform_tls::client_builder().no_gzip().no_brotli().no_deflate().no_zstd()
-            .redirect(reqwest::redirect::Policy::limited(10)).retry(reqwest::retry::never()).build()
+        let client = plugin_client()
             .map_err(|_| transport("HTTP client could not be created", operation.budget()))?;
         stop_check(operation, stop)?;
         let response = tokio::select! { biased;

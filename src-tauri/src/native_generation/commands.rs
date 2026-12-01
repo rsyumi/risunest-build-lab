@@ -83,6 +83,8 @@ pub(crate) struct RouteFailure {
     pub(crate) stage: Option<String>,
     pub(crate) http_status: Option<u16>,
     pub(crate) sdk_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prefix: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -246,7 +248,7 @@ pub(crate) struct Proof {
 struct TargetIds { character_id: String, conversation_id: String, library_identity: String }
 
 #[derive(Debug, Clone)]
-struct LiveDiagnostic { failure: FailureDescriptor, sdk_message: Option<String> }
+struct LiveDiagnostic { failure: FailureDescriptor, sdk_message: Option<String>, prefix: Option<&'static str> }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run { Reserved, Running, Finished }
@@ -451,7 +453,7 @@ fn known(store: &PersistentStore, scope: &str, ticket: &Ticket) -> StoreResult<(
 // ---- DTO conversion ----
 
 fn simple(category: &str) -> RouteFailure {
-    RouteFailure { category: category.into(), field: None, stage: None, http_status: None, sdk_message: None }
+    RouteFailure { category: category.into(), field: None, stage: None, http_status: None, sdk_message: None, prefix: None }
 }
 
 fn preparation_failure(error: &PreparationError) -> RouteFailure {
@@ -467,10 +469,13 @@ fn preparation_failure(error: &PreparationError) -> RouteFailure {
 // `sdkMessage` is what the TS route shows for the same outcome; the live message never reaches the journal.
 fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: Option<&LiveDiagnostic>) -> Option<RouteFailure> {
     if let Some(descriptor) = descriptor {
+        let live = live.filter(|live| &live.failure == descriptor);
+        let prefix = live.and_then(|live| live.prefix);
         let sdk_message = match descriptor.category.as_str() {
+            "network" if prefix.is_some() => live.and_then(|live| live.sdk_message.clone()),
             "network" => Some(NETWORK_MESSAGE.to_owned()),
-            "http" | "sdk" | "decode" => live.filter(|live| &live.failure == descriptor).and_then(|live| live.sdk_message.clone()),
-            "type" => live.filter(|live| &live.failure == descriptor).and_then(|live| live.sdk_message.clone()).or_else(|| {
+            "http" | "sdk" | "decode" => live.and_then(|live| live.sdk_message.clone()),
+            "type" => live.and_then(|live| live.sdk_message.clone()).or_else(|| {
                 match descriptor.detail.as_deref() {
                     Some("trim") if descriptor.stage.as_deref() == Some("output") => Some("data.trim is not a function"),
                     Some("indexOf") => Some("text.indexOf is not a function"),
@@ -483,7 +488,7 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
             _ => None,
         };
         return Some(RouteFailure { category: descriptor.category.clone(), field: descriptor.detail.clone(), stage: descriptor.stage.clone(),
-            http_status: descriptor.http_status, sdk_message });
+            http_status: descriptor.http_status, sdk_message, prefix });
     }
     match (&status.phase, &status.preparation_error) {
         (Phase::Failed, Some(error)) => Some(preparation_failure(error)),
@@ -1002,7 +1007,7 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, ready: R
     let pending = execution.as_ref().is_none_or(|execution| execution.result.is_err());
     // The phase decides the outcome; the diagnostic only explains a failure and carries the live SDK text.
     let diagnostic = execution.and_then(|execution| execution.diagnostic).map(|diagnostic| LiveDiagnostic {
-        failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)) });
+        failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)), prefix: diagnostic.prefix });
     publish(&claim, diagnostic.clone()).await;
     if pending || lifecycle {
         settle_later(&app, &ticket, lifecycle).await;

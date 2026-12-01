@@ -78,8 +78,10 @@ impl ChatVariables {
 pub struct LoreInput {
     /// Character lore, chat lore, then module lorebooks.
     pub entries: OwnedVec<LoreEntry>,
-    /// The whole conversation, oldest first; `history.totalMessages` is its length.
+    /// The loaded conversation suffix, oldest first.
     pub messages: Vec<LoreMessage>,
+    /// Absolute index of the first loaded row, zero for complete history.
+    pub history_start: usize,
     /// `` `${DBState.db.username}` ``.
     pub username: Text,
     /// The stored greeting index plus one.
@@ -97,6 +99,8 @@ fn nullish(value: &Value) -> bool { matches!(value, Value::Undefined | Value::Nu
 fn invalid(field: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(field)) }
 
 impl LoreInput {
+    fn total_messages(&self) -> usize { self.history_start + self.messages.len() }
+
     /// Reads the selected conversation of `root.characters[character]` from a stored database.
     pub fn from_database(root: &Value, character: usize, budget: &Budget) -> Result<Self, StageError> {
         let character = get(root, "characters", budget)?.array().and_then(|characters| characters.get(character))
@@ -195,7 +199,7 @@ impl LoreInput {
         }
 
         Ok(Self {
-            entries, messages, username: stored_text(get(root, "username", budget)?, budget)?, greeting, variables, settings,
+            entries, messages, history_start: 0, username: stored_text(get(root, "username", budget)?, budget)?, greeting, variables, settings,
         })
     }
 }
@@ -532,6 +536,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     /// One iteration of the entry loop up to the token count: `None` when the entry stays inactive.
     fn evaluate(&mut self, i: usize, budget: &Budget) -> Result<Option<Pending>, StageError> {
         if self.activated[i] { return Ok(None); }
+        let chat_length = self.input.total_messages() as f64 + 1.0;
         let entries = self.input.entries.as_mut_slice();
         if !entries[i].always_active && !entries[i].has_key() { return Ok(None); }
         let mut activated = true;
@@ -555,7 +560,6 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         }
 
         let settings = self.input.settings;
-        let chat_length = self.input.messages.len() as f64 + 1.0;
         let mut keep = false;
         let mut dont = false;
         let mut position = Vec::<u16>::new();
@@ -759,7 +763,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     #[allow(clippy::too_many_arguments)]
     fn search(&mut self, keys: &[SearchKey], scan_depth: f64, regex: bool, full_word: bool, all: bool, dont_search_recursive: bool,
         budget: &Budget) -> Result<bool, StageError> {
-        let start = slice_start(self.input.messages.len(), scan_depth);
+        let start = slice_start(self.input.total_messages(), scan_depth).saturating_sub(self.input.history_start);
         let base = match self.base_views.iter().position(|(cached, _)| *cached == start) {
             Some(index) => index,
             None => {

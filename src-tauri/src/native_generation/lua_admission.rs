@@ -650,17 +650,31 @@ mod tests {
         assert_eq!(history_fits(&card("getFullChat(id)"), &[Value::Null], nodes), Ok(()));
     }
 
-    // A start trigger's code that is not text passes the screen, and the trigger runner declines it as before.
+    // The admission probe does not compile Lua. The owned run compiles empty code for containers and null,
+    // and attempts to compile the string forms of numbers and booleans.
     #[test]
-    fn a_start_code_that_is_not_text_declines_in_the_runner() {
+    fn start_lua_admits_and_normalizes_stored_non_text_code() {
+        use super::super::prepare::{admit_ollama, prepare_ollama_owned, PreparedSend};
         super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-        for code in [json!(null), json!(1), json!({"a": 1})] {
+        for (code, sends) in [(Value::Null, true), (json!({"a": 1}), true), (json!([1]), true),
+            (json!(1), false), (json!(true), false)] {
             let card = json!({"character": {"triggerscript": [{"comment": "", "type": "start", "conditions": [],
                 "effect": [{"type": "triggerlua", "code": code}]}]}});
             let (_directory, mut store, intent) = stored(&database(&card));
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-            assert_eq!(screen(&snapshot.history.character), Ok(()), "{code}");
-            assert_eq!(super::super::prepare::admit_ollama(&snapshot).map(|_| ()), declined("triggers"), "{code}");
+            assert_eq!(admit_ollama(&snapshot).map(|_| ()), Ok(()), "{code}");
+            let attempt = prepare_ollama_owned(&snapshot);
+            match attempt.result {
+                Ok(PreparedSend::Turn(turn)) if sends => {
+                    assert!(turn.messages.iter().any(|message| message.role == "user" && message.content == "Second question."),
+                        "{code}: {:?}", turn.messages);
+                }
+                Err(PreparationError::Invalid(name)) if !sends && name == "trigger-error" => {}
+                other => panic!("{code}: {other:?}"),
+            }
+            assert!(attempt.variables.assignments.is_empty(), "{code}: {:?}", attempt.variables);
+            let character = store.read_character("character", None).unwrap().unwrap().value;
+            assert_eq!(character["triggerscript"][0]["effect"][0]["code"], code);
         }
     }
 

@@ -33,7 +33,9 @@ const triggerScenarios = {
     'TRIGGER-DECLINE': { caseId: 'trigger-decline-command', native: false },
     'TRIGGER-STOP': { caseId: 'trigger-stop', native: true, units: ['scriptstate'] },
 }
-export const scenarios = ['SUCC', 'SUCC-UNHELD', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'LORE', 'MODULE', 'LORE-MODULE',
+const viewportBudget = 64
+const noPromotionHistoryRows = 96
+export const scenarios = ['SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'LORE', 'MODULE', 'LORE-MODULE',
     ...Object.keys(triggerScenarios), 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
@@ -264,7 +266,7 @@ export class UiDriver {
     invoke(command, args = {}) {
         return this.evaluate(`globalThis.__risunestOllamaUi.witness.inspect(${q(command)}, ${q(args)})`)
     }
-    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null) {
+    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2) {
         this.diagnostic({ event: 'seed-started' })
         await this.invoke('native_startup_status')
         this.diagnostic({ event: 'native-startup-ready' })
@@ -298,6 +300,9 @@ export class UiDriver {
         delete root.name
         const character = { ...base.character, chats: [
             { ...base.conversation, message: lore ? base.conversation.message.slice(0, -1) : [
+                ...Array.from({ length: historyRows - 2 }, (_, index) => ({
+                    role: index % 2 ? 'char' : 'user', data: 'Synthetic history row ' + index, chatId: 'history-' + index,
+                })),
                 { role: 'user', data: 'Synthetic earlier question.', chatId: 'message-a' },
                 { role: 'char', data: 'Synthetic earlier answer.', chatId: 'message-b' },
             ] },
@@ -684,6 +689,8 @@ export async function startScenario(driver, name, origin) {
             driver.lore.module = { ...structuredClone(module), customModuleToggle: 'synthetic=Synthetic module caption=caption' }
         }
         await driver.seed(origin, true, false, false, driver.lore)
+    } else if (name === 'NATIVE-NO-PROMOTION') {
+        await driver.seed(origin, true, false, false, null, null, noPromotionHistoryRows)
     } else await driver.seed(origin, !isJsControl(name), name === 'UNSUPPORTED', hasHistoryLimit(name))
     await driver.startApp()
 }
@@ -1197,7 +1204,8 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     const expectedDisplayedOutput = name === 'PERR-A' ? arrayCoercionDisplayedOutput : expectedOutput
     const hasOutput = status.phase === 'completed' || name === 'PERR-A' || name === 'CAN-ADMITTED'
     assert.equal(status.output, hasOutput ? 'committed' : 'none')
-    assert.equal(rows.length, hasOutput ? 4 : 3)
+    const initialRows = name === 'NATIVE-NO-PROMOTION' ? noPromotionHistoryRows : 2
+    assert.equal(rows.length, initialRows + (hasOutput ? 2 : 1))
     assert.equal(rows.filter(value => value.data === input).length, 1, 'One DOM submission')
     assert.equal(rows.filter(value => value.chatId === status.messageId).length, hasOutput ? 1 : 0)
     if (hasOutput) {
@@ -1205,6 +1213,11 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         assert.equal(proof.outputMessageId, status.messageId)
         assert.equal(rows.find(value => value.chatId === status.messageId).data, expectedOutput)
         if (name !== 'NAV') await driver.shown(status.messageId, expectedDisplayedOutput)
+    }
+    const conversationReads = name === 'NATIVE-NO-PROMOTION' ? (await driver.witness()).conversationReads : null
+    if (conversationReads) {
+        assert.equal(conversationReads.complete, 0, 'The product Send never reads the complete conversation')
+        assert.ok(conversationReads.maxWindowRows <= viewportBudget, 'The product Send reads at most one viewport page at a time')
     }
     assert.equal(proof.failedWithOutput, name === 'PERR-A')
     if (name === 'NAV') {
@@ -1238,6 +1251,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     const staleNativeToken = nativeControl ? await verifyStaleNativeToken(restarted, nativeTrace.token) : null
     return { name, passed: true, requests: fixture.requestCount, ticket, status, issuedProof, proof,
         snapshot, beforeLoss, witness, beforeWitness, recoveryKind, bodyCancellation,
+        ...(conversationReads ? { conversationReads } : {}),
         committedSnapshot: beforeCommittedRows ? { beforeRows: beforeCommittedRows, recoveredRows: recoveredCommittedRows } : null,
         restartEvidence, restartVerified: true, nativeGateObservation, preAdmissionCancellation, nativeTrace, staleNativeToken,
         nativeGateRows: nativeControl ? { beforeRestart: rows, afterRestart: restartedRows } : null }

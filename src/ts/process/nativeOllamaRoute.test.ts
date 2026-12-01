@@ -347,6 +347,70 @@ async function storedEditedRow(h: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('ordinary native Ollama Send', () => {
+    it.each([
+        { name: 'native, windowed selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false },
+        { name: 'native, complete selection', complete: true, historyLimit: false, nativeReply: true, triesNative: true, cbs: false },
+        { name: 'native, CBS input from a bounded HypaV3 selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: true },
+        { name: 'refusal with the history option off', complete: false, historyLimit: false, nativeReply: false, triesNative: true, cbs: false },
+        { name: 'TypeScript with the history option on', complete: false, historyLimit: true, nativeReply: false, triesNative: false, cbs: false },
+    ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, cbs }) => {
+        const messageCount = 96
+        const h = await fixture({ messageCount, hypaV3: cbs })
+        const device = await import('../storage/deviceSettings')
+        const { isMetadataOnlySelectedConversation } = await import('../storage/selectedConversationLifecycle')
+        device.updateDeviceSettings({ generationHistoryLimitEnabled: historyLimit })
+        if (cbs) {
+            const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
+            expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
+        }
+        h.options.unsupported = nativeReply ? '' : 'syncBinding'
+        const provider = h.stubProvider()
+        const selectedChat = () => h.current.selected().chats[0]
+        const target = h.runtime.captureSelectedConversationTarget()!
+        const completeLease = complete ? await h.runtime.acquireCompleteConversation('test-complete-selection', target) : null
+        h.current.completeLeases.mockClear()
+        h.current.fullReads.length = 0
+        const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
+        const { doingChat } = await import('./generationState')
+        const screen = document.createElement('div')
+        document.body.append(screen)
+        mounted = h.current.svelte.mount(DefaultChatScreen, { target: screen })
+        let windowedAtReserve: boolean | undefined
+        h.options.onReserve = () => { windowedAtReserve = isMetadataOnlySelectedConversation(selectedChat()) }
+        try {
+            expect(isMetadataOnlySelectedConversation(selectedChat())).toBe(!complete)
+            const input = screen.querySelector<HTMLTextAreaElement>('textarea.input-text')!
+            input.value = cbs ? 'Hello <char>' : 'Synthetic screen question'
+            const expectedInput = cbs ? 'Hello ' + h.current.selected().name : input.value
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+            await h.current.svelte.tick()
+            screen.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
+            if (nativeReply) {
+                await h.pending()
+                const stored = await h.current.raw.readConversationWindow({ characterId, conversationId,
+                    startIndex: messageCount, limit: 1 })
+                expect(stored?.value.messages[0]).toMatchObject({ role: 'user', data: expectedInput })
+                await h.finish()
+            } else {
+                await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(1))
+            }
+            await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+            expect(h.commands.includes('native_generation_reserve_ollama')).toBe(triesNative)
+            expect(windowedAtReserve).toBe(triesNative ? !complete && !cbs : undefined)
+            if (nativeReply && !complete && !cbs) {
+                expect(isMetadataOnlySelectedConversation(selectedChat())).toBe(true)
+                expect(h.current.fullReads).toEqual([])
+            }
+            const stored = await h.current.raw.readConversationWindow({ characterId, conversationId,
+                startIndex: messageCount, limit: 3 })
+            expect(stored?.value.messages).toMatchObject([
+                { role: 'user', data: expectedInput }, { role: 'char', data: nativeReply ? 'Synthetic native reply' : 'Synthetic TS reply' },
+            ])
+        } finally {
+            if (get(doingChat)) screen.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')?.click()
+            completeLease?.release()
+        }
+    }, 15_000)
     it('saves the screen message editor during native generation started by its Send button', async () => {
         const h = await fixture({ realChat: true })
         h.options.holdCancellation = true
@@ -914,9 +978,9 @@ describe('ordinary native Ollama Send', () => {
         expect(h.commands).toEqual([])
     })
 
-    it('sends on the TypeScript route when the native reservation refuses', async () => {
+    it('sends on the TypeScript route when native history exceeds the reservation limit', async () => {
         const h = await fixture()
-        h.options.unsupported = 'syncBinding'
+        h.options.unsupported = 'historyReadLimit'
         const provider = h.stubProvider()
         const end = await import('./generationEnd')
         const { generatingConversations } = await import('../storage/generatingConversationRegistry')

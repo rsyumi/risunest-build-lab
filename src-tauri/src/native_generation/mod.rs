@@ -22,6 +22,8 @@ mod ollama_transport_tests;
 mod hypa_http_tests;
 pub(crate) mod ollama_decode;
 pub(crate) mod ollama_transport;
+mod provider_http;
+mod openai_transport;
 pub(crate) mod sub_request;
 pub(crate) mod memory_http;
 pub(crate) mod memory_retrieval;

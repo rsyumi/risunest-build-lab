@@ -204,14 +204,15 @@ function jsSnapshot(historyLimit = true) {
 }
 
 test('scenario startup seeds the history option, native opt-in and refusal trigger before the real product entry can start', async () => {
-    for (const name of ['JS-HISTORY', 'NATIVE-HISTORY', 'JS', 'SUCC', 'SUCC-UNHELD', 'UNSUPPORTED']) {
+    for (const name of ['JS-HISTORY', 'NATIVE-HISTORY', 'JS', 'SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'UNSUPPORTED']) {
         const driver = new UiDriver(null, jsManifest)
-        const stored = { settings: {}, root: null, presets: null, committed: false, started: false }
+        const stored = { settings: {}, root: null, presets: null, characters: null, committed: false, started: false }
         driver.invoke = async (command, args = {}) => {
             if (command === 'pds_open') return { revision: 0 }
             if (command === 'pds_replace_begin') return { stagingId: 'synthetic-stage' }
             if (command === 'pds_replace_put_root') stored.root = structuredClone(args.root)
             if (command === 'pds_replace_put_presets') stored.presets = structuredClone(args.presets)
+            if (command === 'pds_replace_add_characters') stored.characters = structuredClone(args.characters)
             if (command === 'pds_replace_commit') stored.committed = true
             if (command === 'pds_set_device_setting') stored.settings[args.key] = JSON.parse(args.value)
             return {}
@@ -222,6 +223,7 @@ test('scenario startup seeds the history option, native opt-in and refusal trigg
             assert.equal(stored.root.language, 'en')
             assert.equal(stored.root.maxContext, 4000)
             assert.equal(stored.root.requestRetrys, 0)
+            assert.equal(stored.characters[0].chats[0].message.length, name === 'NATIVE-NO-PROMOTION' ? 96 : 2)
             const fallback = name === 'UNSUPPORTED' ? ['ollama-hosted'] : undefined
             assert.deepEqual(stored.root.fallbackModels?.model, fallback)
             assert.deepEqual(stored.presets.map(preset => preset.fallbackModels?.model), [fallback])

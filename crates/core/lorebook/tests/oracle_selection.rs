@@ -255,10 +255,15 @@ struct Replayed {
 }
 
 fn select(database: &Value, random: Vec<f64>, patterns: impl PatternEngine, budget: &Budget) -> Replayed {
-    let input = match LoreInput::from_database(database, 0, budget) {
+    select_history(database, 0, random, patterns, budget)
+}
+
+fn select_history(database: &Value, history_start: usize, random: Vec<f64>, patterns: impl PatternEngine, budget: &Budget) -> Replayed {
+    let mut input = match LoreInput::from_database(database, 0, budget) {
         Ok(input) => input,
         Err(error) => return Replayed { result: Err(error), effects: Vec::new(), match_log: Vec::new(), random: 0, tokenizer: Vec::new() },
     };
+    input.history_start = history_start;
     // A memo case names its own plugin provider, which is part of the TS cache key, so the TS cache starts empty
     // like this memo.
     let mut counter = Counter::new(TokenizerId::Plugin, ChatAccounting::default());
@@ -413,7 +418,11 @@ fn replays_the_typescript_lorebook_oracle() {
         let result = &recorded.result;
         if matches!(field(&database, "useTokenizerCaching", &budget), Some(Value::Bool(true))) { memo += 1; }
 
-        let replayed = select(&database, random, JsPatternEngine::default(), &budget);
+        let history_start = match field(case, "historyStart", &budget) {
+            Some(Value::Number(start)) => *start as usize,
+            _ => 0,
+        };
+        let replayed = select_history(&database, history_start, random, JsPatternEngine::default(), &budget);
         let mut differ = |what: &str, detail: String| mismatches.push(format!("{id}: {what}: {detail}"));
         if let Some(native) = &native {
             let name = native.strip_prefix("unsupported-").expect("native names a decline");

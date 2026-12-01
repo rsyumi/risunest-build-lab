@@ -332,9 +332,20 @@ fn edit_batches_match_main_thread_wasmoon() {
             }
             calls.push(observation);
         }
-        let actual = json!({ "calls": calls });
-        if actual == *expected { Ok(()) } else { Err(format!("\n  actual   {actual}\n  expected {expected}")) }
+        compare_edit_calls(case, calls, expected)
     });
+}
+
+fn compare_edit_calls(case: &Json, calls: Vec<Json>, wasmoon: &Json) -> Result<(), String> {
+    let actual = json!({ "calls": calls });
+    let mut expected = wasmoon.clone();
+    if case["id"] == "author-note-malformed-preset-list-is-catchable" {
+        // The accepted malformed-container rule reads a non-array as empty. Wasmoon's preset lookup throws.
+        let data = &mut expected["calls"][0]["data"];
+        assert_eq!(*data, json!(["string", "v|false|kept|kept"]));
+        *data = json!(["string", "v|true|kept|kept"]);
+    }
+    if actual == expected { Ok(()) } else { Err(format!("\n  actual   {actual}\n  expected {expected}")) }
 }
 
 fn acknowledged_variables(saved:&super::lua_edit::SavedEdits,budget:&Budget)->Json {
@@ -911,8 +922,7 @@ fn edit_batches_replayed_over_the_view_match_main_thread_wasmoon() {
             }
             calls.push(observation);
         }
-        let actual = json!({ "calls": calls });
-        if actual == *expected { Ok(()) } else { Err(format!("\n  actual   {actual}\n  expected {expected}")) }
+        compare_edit_calls(case, calls, expected)
     });
 }
 
@@ -1174,6 +1184,8 @@ fn author_note_reads_resolve_links_without_materializing_snapshot_or_store_recor
         (json!({"note":"manual note", "link":link, "presets":{}}), "manual note"),
         (json!({"note":"manual note", "link":link, "presets":presets}), "manual note"),
         (json!({"note":"raw note", "link":{"id":7,"fingerprint":"invalid"}, "presets":presets}), "raw note"),
+        (json!({"note":false}), "false"),
+        (json!({"note":{"text":"invalid note"}}), ""),
         (json!({"note":null}), ""),
         (json!({}), ""),
         (json!({"link":{"id":"p","fingerprint":"0:811c9dc5"}, "presets":presets}), "current note"),
@@ -1202,6 +1214,7 @@ fn author_note_reads_resolve_links_without_materializing_snapshot_or_store_recor
         for reply in [overlay, stored] {
             let HostReply::Lua(reply) = reply.unwrap() else { panic!("case {index}: Lua reply") };
             assert_eq!(text_of(&reply.value), Some(expected), "case {index}");
+            assert!(!reply.stop_sending, "case {index}: reading the note stopped the send");
             assert!(reply.effects.is_empty(), "case {index}: {:?}", reply.effects);
         }
         commit(&access, &store);
@@ -1273,12 +1286,12 @@ fn scalar_history_outputs_retain_both_the_ir_value_and_utf8_until_the_caller_rel
 }
 
 #[test]
-fn malformed_author_note_lists_are_catchable_and_preserve_writes_before_and_after_the_read() {
+fn malformed_author_note_lists_read_as_empty_and_preserve_writes_before_and_after_the_read() {
     let budget = budget();
     let note = json!({"note":"😀","link":{"id":"p","fingerprint":"2:cb31c4b8"},"presets":{}});
     let records = Arc::new(ConversationSnapshot { character:json!({}), messages:vec![],
         conversation:json!({"note":note["note"],"authorNotePreset":note["link"]}), root:json!({"authorNotePresets":{}}) });
-    let code = "function onStart(id) setChatVar(id,'before','kept'); local ok=pcall(getAuthorsNote,id); setChatVar(id,'after','kept'); return tostring(ok)..'|'..getChatVar(id,'before')..'|'..getChatVar(id,'after') end";
+    let code = "function onStart(id) setChatVar(id,'before','kept'); local ok,note=pcall(getAuthorsNote,id); setChatVar(id,'after','kept'); return tostring(ok)..'|'..note..'|'..getChatVar(id,'before')..'|'..getChatVar(id,'after') end";
     let request = || trigger_request(code,"start",false,LuaDeadline::Listener,LuaView::default(),&budget);
     let overlay = run_trigger(&mut host(),&records,request(),&budget);
     let (_directory,store) = fixture_records(&json!([]),&json!({}),None,Some(&note));
@@ -1287,7 +1300,7 @@ fn malformed_author_note_lists_are_catchable_and_preserve_writes_before_and_afte
         cancellation:&Cancellation::default(),budget:&budget});
     for reply in [overlay,stored] {
         let HostReply::Lua(reply) = reply.unwrap() else {panic!("Lua reply")};
-        assert_eq!(text_of(&reply.value),Some("false|kept|kept"));
+        assert_eq!(text_of(&reply.value),Some("true||kept|kept"));
         let writes = reply.effects.iter().map(|effect| { let (name,value)=variable(effect).unwrap(); (name,text_of(value).unwrap()) }).collect::<Vec<_>>();
         assert_eq!(writes,[("before","kept"),("after","kept")]);
     }
@@ -1295,7 +1308,9 @@ fn malformed_author_note_lists_are_catchable_and_preserve_writes_before_and_afte
     let stored = conversation(&store);
     assert_eq!(stored["scriptstate"],json!({"$before":"kept","$after":"kept"}));
     assert_eq!((stored["note"].clone(),stored["authorNotePreset"].clone()),(note["note"].clone(),note["link"].clone()));
-    assert_eq!(records.conversation["note"],note["note"]);
+    assert_eq!(store.borrow().read_root(None).unwrap().value["authorNotePresets"],note["presets"]);
+    assert_eq!(records.conversation,json!({"note":note["note"],"authorNotePreset":note["link"]}));
+    assert_eq!(records.root["authorNotePresets"],note["presets"]);
 }
 
 #[test]

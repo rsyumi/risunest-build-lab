@@ -81,6 +81,18 @@ function writeSend() {
         msg('char', '<Thoughts>third</Thoughts>Three.', 'td-c'), msg('user', '<Thoughts>fourth</Thoughts>Four.', 'td-d')]
     const setvar = (name, value) => ({ type: 'setvar', operator: '=', var: name, value })
     const startTrigger = (...effect) => [{ comment: '', type: 'start', conditions: [], effect }]
+    const windowScripts = {
+        customscript: [
+            { type: 'editprocess', in: '^Window anchor.+$', out: 'Window anchor.', ableFlag: false },
+            { type: 'editprocess', in: '^Window .+$', out: '$& [index {{chatindex}}, pick {{rollp::1d1000000}}]', ableFlag: false },
+        ],
+    }
+    const windowMessages = [
+        msg('user', 'Window anchor ' + 'word '.repeat(300), 'window-anchor'),
+        msg('char', 'Window disabled.', 'window-disabled', { disabled: true }),
+        msg('char', 'Window answer.', 'window-answer'),
+        msg('user', 'Window question.', 'window-question'),
+    ]
 
     const cases = [
         { id: 'base-order' },
@@ -318,6 +330,18 @@ function writeSend() {
             root: { presetChain: 'Chain preset' }, conversation: { promptPresetId: 'preset-b' }, decline: 'presetChain' },
     )
 
+    cases.push(
+        { id: 'history-window-offset', historyWindow: { start: 1007, endedAtAllBefore: false },
+            character: { ...windowScripts, triggerscript: startTrigger(
+                { type: 'modifychat', index: '1006', value: 'Prefix must stay unchanged.' },
+                { type: 'modifychat', index: '1009', value: 'Window edited answer.' },
+            ) }, preset: { maxContext: 256 }, messages: windowMessages },
+        { id: 'history-window-all-before', historyWindow: { start: 1007, endedAtAllBefore: true },
+            character: windowScripts, preset: { maxContext: 256 }, messages: [
+                msg('user', 'Window reset.', 'window-anchor', { disabled: 'allBefore' }), ...windowMessages.slice(1)] },
+        { id: 'history-window-at-zero', historyWindow: { start: 0, endedAtAllBefore: false },
+            character: windowScripts, preset: { maxContext: 256 }, messages: windowMessages },
+    )
     write('send', { schema: 1, base, cases })
     return cases.length
 }

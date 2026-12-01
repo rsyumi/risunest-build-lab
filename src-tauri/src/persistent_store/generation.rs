@@ -64,6 +64,14 @@ fn invalid(code: &str) -> StoreError {
     StoreError::Validation { message: format!("native-generation:{code}") }
 }
 
+fn history_read_decline(error: StoreError) -> GenerationError {
+    if error == invalid("history-limit") {
+        PreparationError::Unsupported("historyReadLimit".into()).into()
+    } else {
+        error.into()
+    }
+}
+
 fn require_preparing_admission(external_hard: Option<&AtomicBool>) -> StoreResult<()> {
     if external_hard.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return Err(invalid("preparing-cancel-pending"));
@@ -1205,10 +1213,10 @@ impl PersistentStore {
     }
 
     pub(crate) fn generation_preparation_snapshot(&mut self, intent: &OllamaIntent) -> StoreResult<PreparationSnapshot> {
-        self.generation_preparation_snapshot_fenced(intent).map(|(snapshot, _)| snapshot)
+        self.generation_preparation_snapshot_fenced(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map(|(snapshot, _)| snapshot)
     }
 
-    fn generation_preparation_snapshot_fenced(&mut self, intent: &OllamaIntent) -> StoreResult<(PreparationSnapshot, Fence)> {
+    fn generation_preparation_snapshot_fenced(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> StoreResult<(PreparationSnapshot, Fence)> {
         let target = &intent.target;
         if target.character_id.is_empty() || target.conversation_id.is_empty() || target.character_id.len() > 512 || target.conversation_id.len() > 512 {
             return Err(invalid("invalid-target"));
@@ -1220,17 +1228,17 @@ impl PersistentStore {
             return Err(invalid("stale-target"));
         }
         let lease = self.acquire_revision(target.expected_revision)?.lease;
-        let result = self.generation_preparation_with_fence(intent, &lease);
+        let result = self.generation_preparation_with_fence(intent, &lease, max_messages, max_bytes);
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
     }
 
     fn generation_preparation_at_lease(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<PreparationSnapshot> {
-        self.generation_preparation_with_fence(intent, lease).map(|(snapshot, _)| snapshot)
+        self.generation_preparation_with_fence(intent, lease, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map(|(snapshot, _)| snapshot)
     }
 
-    fn generation_preparation_with_fence(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<(PreparationSnapshot, Fence)> {
-        let (history, fence) = self.generation_snapshot_at_lease(&intent.target, true, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, lease)?;
+    fn generation_preparation_with_fence(&self, intent: &OllamaIntent, lease: &str, max_messages: i64, max_bytes: usize) -> StoreResult<(PreparationSnapshot, Fence)> {
+        let (history, fence) = self.generation_snapshot_at_lease(&intent.target, true, max_messages, max_bytes, lease)?;
         let root = self.read_root(Some(lease))?.value;
         let preset = self.read_preset(&intent.effective_preset_id, Some(lease))?
             .ok_or_else(|| invalid("missing-preset"))?.value;
@@ -1278,13 +1286,14 @@ impl PersistentStore {
     }
 
     pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent) -> Result<Ticket, GenerationError> {
-        self.generation_reserve_ollama_limited(intent, MAX_HISTORY_BYTES)
+        self.generation_reserve_ollama_limited(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
     }
 
-    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, max_bytes: usize) -> Result<Ticket, GenerationError> {
-        let (snapshot, fence) = self.generation_preparation_snapshot_fenced(intent)?;
+    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> Result<Ticket, GenerationError> {
+        let (snapshot, fence) = self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes)
+            .map_err(history_read_decline)?;
+        normalized_history_fits(&snapshot.history.messages, max_bytes).map_err(history_read_decline)?;
         let admission = admit_ollama(&snapshot)?;
-        normalized_history_fits(&snapshot.history.messages, max_bytes)?;
         Ok(self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
             preset_id: intent.effective_preset_id.clone(), normalization: Normalization::Pending { assignments: None },
             ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: Some(admission.entropy),
@@ -1572,7 +1581,7 @@ impl PersistentStore {
         }
         let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(), host: preparation.host.clone() };
         let lease = self.acquire_revision(self.revision()?)?.lease;
-        let result = self.generation_preparation_with_fence(&intent, &lease)
+        let result = self.generation_preparation_with_fence(&intent, &lease, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
             .map(|(snapshot, fence)| (PreparationSnapshot { entropy: preparation.entropy.clone(), admitted_stop: preparation.admitted_stop, ..snapshot }, fence));
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
