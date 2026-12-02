@@ -12,6 +12,10 @@ on:
         type: choice
         default: timing
         options: [timing, windows-app-oracles, windows-ollama-capture]
+      stream_oracle:
+        description: Include the streamed Ollama oracle in the full Windows app check
+        type: boolean
+        default: false
       expected_source_commit:
         description: Full original RisuNest commit SHA for Windows checks
         type: string
@@ -97,6 +101,7 @@ jobs:
       RUST_TEST_THREADS: '1'
       VITEST_MAX_WORKERS: '2'
       RUST_CORE_ORACLE_WRITE: '0'
+      OLLAMA_STREAM_ORACLE_ENABLED: ${{ inputs.check == 'windows-app-oracles' && inputs.stream_oracle }}
     steps:
       - name: Validate dispatch
         working-directory: ${{ github.workspace }}
@@ -210,8 +215,14 @@ jobs:
             'ollama-oracle' = $env:RISUNEST_OLLAMA_PREPARATION_ORACLE
             'ollama-owner-response-oracle' = $env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE
           }
+          if ($env:OLLAMA_STREAM_ORACLE_ENABLED -ceq 'true') {
+            $env:RISUNEST_OLLAMA_STREAM_ORACLE = Join-Path $oracleDir 'stream.json'
+            $captures['ollama-stream-oracle'] = $env:RISUNEST_OLLAMA_STREAM_ORACLE
+          }
           foreach ($producer in $captures.Keys) {
             $capture = $captures[$producer]
+            $isStream = $producer -ceq 'ollama-stream-oracle'
+            $expectedTests = if ($isStream) { 13 } else { 1 }
             $reportPath = Join-Path $oracleDir "$producer.results.json"
             $vitestArgs = @('run', '--project', 'harness', "benchmarks/generation-send/${producer}.test.ts", '--reporter=json')
             $logPath = Join-Path $oracleDir "$producer.log"
@@ -238,18 +249,42 @@ jobs:
             }
             if ($null -eq $report) { throw "$producer exit $code with no structured test report" }
             if ($code -ne 0 -or $report.success -isnot [bool] -or !$report.success -or
-                $report.numPassedTests -isnot [long] -or $report.numPassedTests -ne 1 -or
+                $report.numPassedTests -isnot [long] -or $report.numPassedTests -ne $expectedTests -or
                 $report.numFailedTests -isnot [long] -or $report.numFailedTests -ne 0 -or
-                $report.numTotalTests -isnot [long] -or $report.numTotalTests -ne 1) {
-              throw "$producer exit $code, expected exactly one passing test"
+                $report.numTotalTests -isnot [long] -or $report.numTotalTests -ne $expectedTests -or
+                ($isStream -and ($report.numPendingTests -isnot [long] -or $report.numPendingTests -ne 0 -or
+                  $report.numTodoTests -isnot [long] -or $report.numTodoTests -ne 0))) {
+              if (!$isStream) { throw "$producer exit $code, expected exactly one passing test" }
+              throw "$producer exit $code, expected 13 passing tests without skipped or pending tests"
             }
             if (!(Test-Path -LiteralPath $capture -PathType Leaf) -or (Get-Item -LiteralPath $capture).Length -eq 0) {
               throw "$producer produced no nonempty capture"
             }
-            Write-Output "$producer exit $code, 1 passed, 0 failed"
+            if ($isStream) {
+              $expectedIds = @(
+                'plain', 'thinking', 'multiple-lines-and-split-utf8', 'output-regex', 'provider-cbs',
+                'stop-before-0', 'stop-before-1', 'stop-before-2', 'error-before-text', 'provider-error',
+                'eof-without-done', 'eof-mid-line', 'escape-output'
+              )
+              $invalid = 'Expected a complete stream oracle with schema 1 and all 13 distinct cases'
+              try { $stream = Get-Content -Raw -LiteralPath $capture | ConvertFrom-Json -AsHashtable -NoEnumerate -ErrorAction Stop }
+              catch { throw $invalid }
+              if ($stream -isnot [System.Collections.IDictionary] -or $stream.schema -isnot [long] -or $stream.schema -ne 1 -or
+                  $stream.complete -isnot [bool] -or !$stream.complete -or $stream.cases -isnot [array] -or
+                  $stream.cases.Count -ne $expectedIds.Count) { throw $invalid }
+              $remainingIds = [System.Collections.Generic.HashSet[string]]::new([string[]]$expectedIds, [StringComparer]::Ordinal)
+              foreach ($row in $stream.cases) {
+                if ($row -isnot [System.Collections.IDictionary] -or $row.id -isnot [string] -or
+                    !$remainingIds.Remove($row.id)) { throw $invalid }
+              }
+            }
+            Write-Output "$producer exit $code, $expectedTests passed, 0 failed"
           }
           "RISUNEST_OLLAMA_PREPARATION_ORACLE=$env:RISUNEST_OLLAMA_PREPARATION_ORACLE" >> $env:GITHUB_ENV
           "RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE=$env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE" >> $env:GITHUB_ENV
+          if ($env:OLLAMA_STREAM_ORACLE_ENABLED -ceq 'true') {
+            "RISUNEST_OLLAMA_STREAM_ORACLE=$env:RISUNEST_OLLAMA_STREAM_ORACLE" >> $env:GITHUB_ENV
+          }
       - name: Run the app library and exact Ollama comparators
         if: ${{ inputs.check == 'windows-app-oracles' && !cancelled() && (steps.ollama_capture.outcome == 'success' || steps.ollama_capture.outcome == 'failure') }}
         working-directory: source/src-tauri
@@ -281,15 +316,23 @@ jobs:
             $failed = $true
           }
           if ($env:OLLAMA_CAPTURE_OUTCOME -cne 'success') {
-            Write-Output 'Skipped three exact Ollama comparators because validated captures are unavailable'
+            if ($env:OLLAMA_STREAM_ORACLE_ENABLED -ceq 'true') {
+              Write-Output 'Skipped four exact Ollama comparators because validated captures are unavailable'
+            } else {
+              Write-Output 'Skipped three exact Ollama comparators because validated captures are unavailable'
+            }
             if ($failed) { exit 1 }
             exit 0
           }
-          foreach ($test in @(
+          $comparators = @(
             'persistent_store::generation::preparation_tests::matches_real_typescript_ollama_oracle'
             'native_generation::owner_tests::send_effects_and_output_metadata_match_the_typescript_oracle'
             'native_generation::owner_tests::editoutput_owner_matches_fresh_typescript_response_oracle'
-          )) {
+          )
+          if ($env:OLLAMA_STREAM_ORACLE_ENABLED -ceq 'true') {
+            $comparators += 'native_generation::owner_tests::streamed_send_owner_matches_the_typescript_ollama_oracle'
+          }
+          foreach ($test in $comparators) {
             $name = ($test -split '::')[-1]
             $logPath = Join-Path $testTemp "$name.log"
             cargo @cargoArgs --offline $test -- --ignored --exact --test-threads=1 *> $logPath
