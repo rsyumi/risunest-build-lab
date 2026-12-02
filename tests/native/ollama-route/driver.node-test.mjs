@@ -5,10 +5,62 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyJsControl, verifyJsRestart, verifyUnsupportedReservation, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
-    qualifyResponseOracle, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopWitness, verifyTriggerStopRows } from './driver.mjs'
+    captureOpenAiWire, qualifyResponseOracle, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopWitness, verifyTriggerStopRows } from './driver.mjs'
 import { installCommandWitness } from './commandWitness.mjs'
 import { installExecutionProfile, assertNoJsProcessing } from '../execution-profile/profile.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
+import { startOpenAiFixture, CHAT_COMPLETIONS_PATH } from '../openaiFixture.mjs'
+
+test('OpenAI scenarios seed the owned endpoint and qualify the live request without recording its bearer', async () => {
+    const fixture = await startOpenAiFixture()
+    try {
+        const stored = {}
+        const driver = new UiDriver({ evaluate(expression) {
+            const capture = expression.match(/^globalThis.__risunestOllamaUi.witness.inspect\("([^"]+)", (.*)\)$/)
+            assert.ok(capture, expression)
+            const [, command, args] = capture
+            stored[command] = JSON.parse(args)
+            return command === 'pds_open' ? { revision: 0 } : { stagingId: 'synthetic-stage' }
+        } }, {})
+        driver.startApp = async () => {}
+        await startScenario(driver, 'OPENAI-STREAM', fixture.origin)
+        assert.equal(stored.pds_replace_put_root.root.useStreaming, true)
+        const preset = stored.pds_replace_put_presets.presets[0]
+        assert.equal(preset.aiModel, 'reverse_proxy')
+        assert.equal(preset.forceReplaceUrl, 'risu::' + fixture.origin + CHAT_COMPLETIONS_PATH)
+        assert.equal(stored.pds_replace_add_characters.characters[0].chats[0].message.length, 2)
+        const { key, model, input } = driver.openAi
+        const request = { model, stream: true, messages: [{ role: 'user', content: input }], nested: { option: { sample: true } } }
+        const response = await fetch(fixture.origin + CHAT_COMPLETIONS_PATH, {
+            method: 'POST', body: JSON.stringify(request), headers: {
+                authorization: 'Bearer ' + key, 'content-type': 'application/json',
+                'x-proxy-risu': 'RisuAI', 'x-synthetic-header': 'a5-loopback',
+            },
+        })
+        assert.equal(response.status, 200)
+        await response.json()
+        const [arrival] = fixture.requests
+        const expected = { key, input, model, origin: fixture.origin, streaming: true }
+        const wire = captureOpenAiWire(arrival, expected)
+        assert.equal(wire.body, JSON.stringify(request))
+        assert.ok(!JSON.stringify(wire).includes(key))
+        assert.throws(() => captureOpenAiWire(arrival, { ...expected, streaming: false }), /model, mode and composer/)
+        assert.throws(() => captureOpenAiWire(arrival, { ...expected, key: 'wrong' }), /synthetic bearer/)
+        assert.throws(() => captureOpenAiWire(arrival, { ...expected, origin: fixture.secondaryOrigin }), /fixture authority/)
+        const duplicateAuth = { ...arrival, rawHeaders: [...arrival.rawHeaders, ['Authorization', 'synthetic duplicate']] }
+        assert.throws(() => captureOpenAiWire(duplicateAuth, expected), /one Authorization/)
+        for (const leak of [
+            { ...arrival, text: arrival.text + key },
+            { ...arrival, rawHeaders: [...arrival.rawHeaders, ['X-Proxy-Authorization', 'Bearer ' + key]] },
+        ]) {
+            assert.throws(() => captureOpenAiWire(leak, expected), error =>
+                error.message === 'OpenAI bearer stays in the Authorization header' && !String(error).includes(key))
+        }
+        await startScenario(driver, 'OPENAI-HTTP', fixture.origin)
+        assert.equal(stored.pds_replace_put_root.root.requestRetrys, 2)
+        await assert.rejects(startScenario(driver, 'OPENAI-JS', 'https://example.invalid'), /http:/)
+    } finally { await fixture.close() }
+})
 
 const ticket = { epoch: 'synthetic-epoch', sequence: '7' }
 const otherTickets = [{ ...ticket, epoch: 'other-epoch' }, { ...ticket, sequence: '8' }]
@@ -124,7 +176,7 @@ const sendSnapshot = () => {
     profile.enter(manifest.identity, 'send.entry')
     return profile.end(manifest.identity)
 }
-function restartBoundary({ execute = false, processing = false, identity = manifest.identity } = {}) {
+function restartBoundary({ execute = false, send = false, processing = false, identity = manifest.identity } = {}) {
     const profile = installExecutionProfile(manifest, {})
     const witness = installCommandWitness({ invoke: async () => [] })
     let rowsChecked = false
@@ -134,6 +186,7 @@ function restartBoundary({ execute = false, processing = false, identity = manif
             async startApp() {
                 await witness.invoke('native_generation_active', {})
                 if (execute) await witness.invoke('native_generation_execute', { ticket })
+                if (send) profile.enter(manifest.identity, 'send.entry')
                 if (processing) profile.enter(manifest.identity, 'send.preparation')
             },
             async profile(end) { assert.equal(rowsChecked, true); assert.equal(end, true); return { ...profile.end(manifest.identity), identity } },
@@ -152,9 +205,10 @@ test('ordinary restart observes startup, retains raw counts and validates only a
     assert.deepEqual(evidence.witness.events.map(value => value.command), ['native_generation_active'])
 })
 
-test('ordinary restart rejects execute, JS processing and mismatched observer identity', async () => {
+test('ordinary restart rejects a new Send, execute, JS processing or mismatched observer identity', async () => {
     for (const [options, expected] of [[{ execute: true }, /Restart never executes/],
-        [{ processing: true }, /js-processing:send.preparation/], [{ identity: 'other-profile' }, /observation-identity/]]) {
+        [{ send: true }, /Restart never enters Send/], [{ processing: true }, /js-processing:send.preparation/],
+        [{ identity: 'other-profile' }, /observation-identity/]]) {
         const boundary = restartBoundary(options)
         await assert.rejects(verifyRestart(boundary.driver, manifest, sendSnapshot(), boundary.checkRows), expected)
     }

@@ -371,6 +371,8 @@ pub(crate) struct Execution {
     pub(crate) lifecycle_id: String,
     #[serde(deserialize_with = "required")]
     pub(crate) dispatch_id: Option<String>,
+    #[serde(default)]
+    pub(crate) dispatch_attempts: u32,
     #[serde(deserialize_with = "required")]
     pub(crate) cancel: Option<CancelReason>,
     #[serde(default)]
@@ -731,6 +733,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
             let ready = record.preparation.as_ref().is_some_and(|value| value.ready && matches!(value.normalization, Normalization::Settled { .. }));
             if record.phase == Phase::Reserved || !ready || !canonical_uuid(&execution.lifecycle_id)
                 || execution.dispatch_id.as_deref().is_some_and(|id| !canonical_uuid(id))
+                || (execution.dispatch_id.is_none() && execution.dispatch_attempts != 0)
                 || execution.terminal.as_ref().is_some_and(|decision| !valid_decision(decision)
                     || (matches!(decision, TerminalDecision::Normal { .. }) && execution.dispatch_id.is_none())) {
                 return Err(invalid("protection-execution"));
@@ -1215,35 +1218,53 @@ impl PersistentStore {
     }
 
     pub(crate) fn generation_preparation_snapshot(&mut self, intent: &OllamaIntent) -> StoreResult<PreparationSnapshot> {
-        self.generation_preparation_snapshot_fenced(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map(|(snapshot, _)| snapshot)
+        self.generation_preparation_snapshot_fenced(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, |_, _| Ok(()))
+            .map(|(snapshot, _)| snapshot)
     }
 
-    fn generation_preparation_snapshot_fenced(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> StoreResult<(PreparationSnapshot, Fence)> {
+    fn generation_preparation_snapshot_fenced<E: From<StoreError>>(&mut self, intent: &OllamaIntent, max_messages: i64,
+        max_bytes: usize, precheck: impl FnOnce(&Value, &Value) -> Result<(), E>) -> Result<(PreparationSnapshot, Fence), E>
+    {
         let target = &intent.target;
         if target.character_id.is_empty() || target.conversation_id.is_empty() || target.character_id.len() > 512 || target.conversation_id.len() > 512 {
-            return Err(invalid("invalid-target"));
+            return Err(invalid("invalid-target").into());
         }
         if intent.effective_preset_id.is_empty() || intent.effective_preset_id.len() > 512 {
-            return Err(invalid("invalid-preset"));
+            return Err(invalid("invalid-preset").into());
         }
         if self.lww_binding_authority()? != target.binding_authority || self.library_identity()? != target.library_identity {
-            return Err(invalid("stale-target"));
+            return Err(invalid("stale-target").into());
         }
         let lease = self.acquire_revision(target.expected_revision)?.lease;
-        let result = self.generation_preparation_with_fence(intent, &lease, max_messages, max_bytes);
+        let result = (|| {
+            let (root, preset) = self.generation_bound_provider_records(intent, &lease)?;
+            precheck(&root, &preset)?;
+            Ok(self.generation_preparation_with_records(intent, &lease, max_messages, max_bytes, root, preset)?)
+        })();
         let released = self.release_revision(&lease);
-        match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
+        match result { Ok(value) => { released?; Ok(value) }, Err(error) => Err(error) }
     }
 
     fn generation_preparation_at_lease(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<PreparationSnapshot> {
         self.generation_preparation_with_fence(intent, lease, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map(|(snapshot, _)| snapshot)
     }
 
-    fn generation_preparation_with_fence(&self, intent: &OllamaIntent, lease: &str, max_messages: i64, max_bytes: usize) -> StoreResult<(PreparationSnapshot, Fence)> {
-        let (history, fence) = self.generation_snapshot_at_lease(&intent.target, true, max_messages, max_bytes, lease)?;
+    fn generation_bound_provider_records(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<(Value, Value)> {
         let root = self.read_root(Some(lease))?.value;
         let preset = self.read_preset(&intent.effective_preset_id, Some(lease))?
             .ok_or_else(|| invalid("missing-preset"))?.value;
+        Ok((root, preset))
+    }
+
+    fn generation_preparation_with_fence(&self, intent: &OllamaIntent, lease: &str, max_messages: i64, max_bytes: usize) -> StoreResult<(PreparationSnapshot, Fence)> {
+        let (root, preset) = self.generation_bound_provider_records(intent, lease)?;
+        self.generation_preparation_with_records(intent, lease, max_messages, max_bytes, root, preset)
+    }
+
+    fn generation_preparation_with_records(&self, intent: &OllamaIntent, lease: &str, max_messages: i64, max_bytes: usize,
+        root: Value, preset: Value) -> StoreResult<(PreparationSnapshot, Fence)>
+    {
+        let (history, fence) = self.generation_snapshot_at_lease(&intent.target, true, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
         Ok((PreparationSnapshot { history, root, preset, selected_preset_id, entropy: None, host: intent.host.clone(), admitted_stop: false }, fence))
     }
@@ -1292,8 +1313,11 @@ impl PersistentStore {
     }
 
     fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> Result<Ticket, GenerationError> {
-        let (snapshot, fence) = self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes)
-            .map_err(history_read_decline)?;
+        let (snapshot, fence) = self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes,
+            crate::native_generation::service::precheck_provider).map_err(|error| match error {
+                GenerationError::Store(error) => history_read_decline(error),
+                error => error,
+            })?;
         send_mode::admit(&snapshot, intent.mode)?;
         normalized_history_fits(&snapshot.history.messages, max_bytes).map_err(history_read_decline)?;
         let admission = admit_ollama(&snapshot)?;
@@ -1470,7 +1494,7 @@ impl PersistentStore {
         preparation.entropy = None;
         preparation.host = None;
         next.preparing = None;
-        next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, cancel: None, terminal: None, output_receipt: None });
+        next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None });
         self.generation_replace_record_checked(&owner.ticket, &previous, &next, external_hard)?;
         Ok(status(&owner.ticket, &next))
     }
@@ -1954,7 +1978,7 @@ impl PersistentStore {
         preparation.error = match end { Some(PreparationEnd::Failed(error)) => Some(error.clone()), _ => None };
         preparation.stopped = matches!(end, Some(PreparationEnd::Stopped));
         if let Some(end) = end { next.phase = end.phase(); }
-        next.execution = lifecycle.map(|lifecycle_id| Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None,
+        next.execution = lifecycle.map(|lifecycle_id| Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0,
             cancel: None, terminal: None, output_receipt: None });
         self.generation_replace_record(&owner.ticket, &previous, &next)?;
         Ok(status(&owner.ticket, &next))
@@ -2448,13 +2472,29 @@ impl PersistentStore {
     // Compare-and-replace from ReadyOwned to Issued. Only a call that returns Issued may send a request.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_claim_dispatch(&mut self, owner: &Owner, lifecycle_id: &str) -> StoreResult<DispatchClaim> {
+        self.generation_claim_attempt(owner, lifecycle_id, None)
+    }
+
+    // The failed dispatch is the compare operand. A repeated or unacknowledged claim cannot issue another attempt.
+    pub(crate) fn generation_claim_retry(&mut self, owner: &Owner, lifecycle_id: &str, failed_dispatch_id: &str) -> StoreResult<DispatchClaim> {
+        self.generation_claim_attempt(owner, lifecycle_id, Some(failed_dispatch_id))
+    }
+
+    fn generation_claim_attempt(&mut self, owner: &Owner, lifecycle_id: &str, retry_of: Option<&str>) -> StoreResult<DispatchClaim> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
         require_owner(&previous, owner)?;
         let execution = previous.execution.as_ref().ok_or_else(|| invalid("execution-evidence-lost"))?;
         if execution.lifecycle_id != lifecycle_id { return Err(invalid("stale-lifecycle")); }
-        if execution.dispatch_id.is_some() { return Err(invalid("dispatch-claimed")); }
+        if execution.dispatch_id.as_deref() != retry_of {
+            return Err(invalid(if retry_of.is_some() { "stale-dispatch" } else { "dispatch-claimed" }));
+        }
+        // Test before resolving an output attempt. Even an unacknowledged offer closes the retry path.
+        if retry_of.is_some() && (previous.attempt.is_some() || previous.checkpoint != 0
+            || previous.output_hash.is_some() || execution.output_receipt.is_some()) {
+            return Err(invalid("retry-output-offered"));
+        }
         let previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
         let execution = previous.execution.as_ref().ok_or_else(|| invalid("execution-evidence-lost"))?;
         if previous.phase != Phase::Running || execution.cancel.is_some() || execution.terminal.is_some() {
@@ -2471,7 +2511,13 @@ impl PersistentStore {
         }
         let dispatch_id = uuid::Uuid::new_v4().to_string();
         let mut next = previous.clone();
-        if let Some(execution) = next.execution.as_mut() { execution.dispatch_id = Some(dispatch_id.clone()); }
+        if let Some(execution) = next.execution.as_mut() {
+            // A journal written before attempt counts were recorded already issued its first dispatch.
+            execution.dispatch_attempts = if retry_of.is_some() {
+                execution.dispatch_attempts.max(1).checked_add(1).ok_or_else(|| invalid("dispatch-attempts"))?
+            } else { 1 };
+            execution.dispatch_id = Some(dispatch_id.clone());
+        }
         self.generation_replace_record(&owner.ticket, &previous, &next)?;
         Ok(DispatchClaim::Issued { dispatch_id, status: status(&owner.ticket, &next) })
     }

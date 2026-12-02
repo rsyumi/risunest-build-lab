@@ -8,10 +8,43 @@ const sampleIntervalMs = 250
 const baselineMs = 3000
 const sendTimeoutMs = 45_000
 
+async function readRendererHeap(page, timeoutMs) {
+    const value = await page.send('Runtime.getHeapUsage', {}, timeoutMs).catch(() => null)
+    return Number.isFinite(value?.usedSize) ? value.usedSize : null
+}
+
+export async function startRendererHeapObservation(page) {
+    const baseline = await readRendererHeap(page, 1000)
+    const intervalMs = 100
+    const stop = new AbortController()
+    let samples = 0
+    let unavailableSamples = 0
+    let peak = null
+    const sampling = (async () => {
+        while (!stop.signal.aborted) {
+            await delay(intervalMs, null, { signal: stop.signal })
+            const usedBytes = await readRendererHeap(page, 1000)
+            if (stop.signal.aborted) return
+            if (usedBytes === null) unavailableSamples++
+            else {
+                samples++
+                peak = Math.max(peak ?? 0, usedBytes)
+            }
+        }
+    })().catch(error => { if (error.name !== 'AbortError') throw error })
+    return async () => {
+        stop.abort()
+        await sampling
+        return {
+            metric: 'CDP Runtime.getHeapUsage usedSize',
+            intervalMs, baselineBytes: baseline, peakSampledBytes: peak, samples, unavailableSamples,
+        }
+    }
+}
+
 async function captureMemory(page, browser, appPid) {
     const started = performance.now()
-    const heap = page.send('Runtime.getHeapUsage').catch(() => null)
-        .then(value => ({ at: performance.now(), bytes: value?.usedSize ?? null }))
+    const heap = readRendererHeap(page).then(bytes => ({ at: performance.now(), bytes }))
     const processInfo = await browser?.send('SystemInfo.getProcessInfo').catch(() => null)
     const renderers = (processInfo?.processInfo ?? []).filter(entry => entry.type === 'renderer'
         && Number.isSafeInteger(entry.id) && entry.id > 0)

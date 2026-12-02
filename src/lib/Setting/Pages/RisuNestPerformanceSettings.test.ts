@@ -36,7 +36,7 @@ describe('RisuNestPerformanceSettings', () => {
         platform.isTauri = false
     })
 
-    it('offers generating Ollama replies in the app only in the native app and stores the choice', async () => {
+    it('offers in-app reply generation only in the native app and stores the choice', async () => {
         const find = (target: HTMLElement) => [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((input) =>
             input.getAttribute('aria-label') === strings.nativeOllamaGeneration
                 || input.closest('label')?.textContent?.includes(strings.nativeOllamaGeneration))

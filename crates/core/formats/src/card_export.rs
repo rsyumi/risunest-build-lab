@@ -186,7 +186,7 @@ fn create_base(character: &Value, v3: Option<&dyn Clock>, budget: &Budget) -> Re
         let extensions = field_mut(&mut data, "extensions", budget)?.expect("data.extensions");
         for (key, value) in stored.as_slice() {
             budget.work(1)?;
-            if key.equals_ascii(b"risuai") || key.equals_ascii(b"depth_prompt") { continue; }
+            if key.equals_ascii(b"risuai") || key.equals_ascii(b"depth_prompt") || key.equals_ascii(b"risunestUpdateBase") { continue; }
             extensions.define(key.copy(budget)?, copy(value, budget)?, budget)?;
         }
     }

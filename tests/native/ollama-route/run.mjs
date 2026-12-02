@@ -8,9 +8,10 @@ import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
+import { startOpenAiFixture } from '../openaiFixture.mjs'
 import { UiDriver, runScenario, startScenario, scenarios, uncovered,
-    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison } from './driver.mjs'
-import { measureHistorySend } from './historyMeasurement.mjs'
+    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario } from './driver.mjs'
+import { measureHistorySend, startRendererHeapObservation } from './historyMeasurement.mjs'
 import { launchSpecification, ownedCommandLinePattern, ownedProcessScript } from './launch.mjs'
 import { nativeEntryScenarios, nativeGateCases, createNativeControlState, cleanupNativeControls } from './nativeControls.mjs'
 
@@ -68,6 +69,10 @@ if (selected.includes('PLUGIN-NATIVE')) {
     assert.ok(selected.includes('PLUGIN-JS') && selected.indexOf('PLUGIN-JS') < selected.indexOf('PLUGIN-NATIVE'),
         'Run PLUGIN-JS before PLUGIN-NATIVE to capture the real TypeScript oracle')
 }
+if (selected.includes('OPENAI-NATIVE')) {
+    assert.ok(selected.includes('OPENAI-JS') && selected.indexOf('OPENAI-JS') < selected.indexOf('OPENAI-NATIVE'),
+        'Run OPENAI-JS before OPENAI-NATIVE to capture the real TypeScript wire and reply')
+}
 const runId = randomUUID().replaceAll('-', '')
 const output = resolve(root, '.tmp/test-results/ollama-route', runId)
 mkdirSync(join(output, 'binary'), { recursive: true })
@@ -86,7 +91,15 @@ if (measuring) run.historyMeasurement = {
         'tests/native/ollama-route/historyMeasurement.mjs', 'tests/native/ollamaFixture.mjs', 'benchmarks/phase3/tauri-cdp.mjs',
     ].map(file => [file, sha256(join(root, file))])),
 }
-const report = () => writeFileSync(join(output, 'report.json'), JSON.stringify(run, null, 2))
+const openAiFixtureKeys = new Set()
+let activeDriver
+const redactFixtureKeys = value => {
+    if (typeof value !== 'string') return value
+    if (activeDriver?.openAi?.key) openAiFixtureKeys.add(activeDriver.openAi.key)
+    for (const key of openAiFixtureKeys) value = value.replaceAll(key, '[redacted]')
+    return value
+}
+const report = () => writeFileSync(join(output, 'report.json'), JSON.stringify(run, (_, value) => redactFixtureKeys(value), 2))
 
 async function freePort() {
     const server = createServer()
@@ -183,7 +196,10 @@ for (const name of selected) {
     let creationIdentity
     let page
     let browser
+    let stopHeapObservation
+    let rendererHeap
     let fixture
+    activeDriver = undefined
     let verified = false
     const nativeControl = launchMode === 'test-executable' ? createNativeControlState() : null
     const startup = { scenario: name, milestones: [], runtimeExceptions: [], droppedExceptions: 0 }
@@ -272,9 +288,12 @@ for (const name of selected) {
     try {
         await launch()
         const attached = await attach()
+        activeDriver = attached.driver
         let requestAt = null
-        fixture = await startOllamaFixture({ corsOrigin: attached.origin,
-            onChatRequest: measuring ? at => { requestAt ??= at } : undefined })
+        fixture = isOpenAiScenario(name)
+            ? await startOpenAiFixture({ corsOrigin: attached.origin })
+            : await startOllamaFixture({ corsOrigin: attached.origin,
+                onChatRequest: measuring ? at => { requestAt ??= at } : undefined })
         if (measuring) {
             const native = name.startsWith('H8-NATIVE')
             const seededHistoryBytes = await seedHistoryComparison(attached.driver, native, fixture.origin)
@@ -302,8 +321,19 @@ for (const name of selected) {
             console.log('Real UI startup diagnostic: ready, no control accepted')
         } else {
             const pluginOracle = results.find(result => result.name === 'PLUGIN-JS')?.observation
-            results.push(await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
-                nativeControl, pluginOracle }))
+            const openAiOracle = results.find(result => result.name === 'OPENAI-JS')?.observation
+            const observeHeap = ['SUCC', 'PLUG-REPL'].every(scenario => selected.includes(scenario))
+                && ['SUCC', 'PLUG-REPL'].includes(name)
+            const heap = observeHeap ? {
+                async start() { stopHeapObservation = await startRendererHeapObservation(page) },
+                async stop() {
+                    rendererHeap = await stopHeapObservation()
+                    stopHeapObservation = undefined
+                },
+            } : undefined
+            const observation = await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
+                nativeControl, pluginOracle, heap, openAiOracle })
+            results.push({ ...observation, ...(observeHeap ? { rendererHeap } : {}) })
             run.acceptedControls.push(name)
             report()
             console.log(`Real UI ${name}: passed`)
@@ -318,9 +348,13 @@ for (const name of selected) {
             catch { run.failure.diagnostics = { captureFailed: true } }
         } else run.failure.diagnostics = { captureSkipped: 'no-current-verified-page' }
         try { report() } catch {}
+        if (error instanceof Error && redactFixtureKeys(error.stack) !== error.stack) {
+            throw new Error(redactFixtureKeys(error.message))
+        }
         throw error
     } finally {
         try {
+            await stopHeapObservation?.()
             await cleanupNativeControls(nativeControl, async () => {
                 await page?.evaluate(`(() => {
                     const witness = globalThis.__risunestOllamaUi?.witness

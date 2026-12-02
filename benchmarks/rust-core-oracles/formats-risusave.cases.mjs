@@ -91,6 +91,14 @@ const full = {
 external('external-minimal', { characters: [] })
 external('external-full', full)
 external('external-compat', compat)
+// The block reader keeps both fields on chats decoded from RisuNest's own backups.
+external('external-decoded-risunest-preset-bindings', {
+    characters: [character('bound', { chats: [
+        { id: 'bound-chat', message: [], promptPresetId: 'preset-1', bindedBotPreset: 'old-preset' },
+        { id: 'legacy-chat', message: [], bindedBotPreset: 'old-preset' },
+    ] })],
+    botPresets: [{ id: 'preset-1', name: 'Bound preset' }],
+})
 external('external-empty-folder-dropped', { characters: [{ type: 'group', chaId: 'g' }], characterOrder: [{ id: 'f', data: ['g'] }, { id: 'kept', data: [] }, 'g', 'other'] })
 external('external-group-without-id', { characters: [{ type: 'group' }, character('a')], characterOrder: ['a', 'undefined'] })
 external('external-group-number-id', { characters: [{ type: 'group', chaId: 5 }], characterOrder: [{ data: [5, '5'] }] })

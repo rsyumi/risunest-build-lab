@@ -78,8 +78,8 @@ async function runReplacers(call: NativeHostCall, signal: AbortSignal): Promise<
     try {
         const value = JSON.stringify(messages)
         if (value !== undefined) return `{"ok":true,"value":${value}}`
-    } catch { /* A result that cannot cross JSON fails the send. */ }
-    return failureAnswer(language.risuNest.plugins.generationPromptResult)
+    } catch { /* The native owner rejects values that cannot cross JSON. */ }
+    return '{"ok":true,"value":null}'
 }
 
 async function pumpHost(ticket: NativeGenerationTicket, controller: AbortController): Promise<void> {

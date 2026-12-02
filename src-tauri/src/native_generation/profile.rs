@@ -1,0 +1,149 @@
+use super::{
+    inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot},
+    openai_transport::OpenAiConfig,
+    prepare::{ir_value, PREPARATION_LIMITS},
+};
+use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
+use risunest_providers::{
+    catalog::{self, Source},
+    openai_compatible::{project, BuildError},
+};
+use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
+use risunest_tokenizer::{id::{self, ModelTokenizer, TokenizerId, TokenizerSettings}, tiktoken::Encoding};
+use serde_json::Value;
+use std::sync::{atomic::AtomicBool, Arc};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Profile { Ollama, OpenAiCompatible }
+
+impl Profile {
+    pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
+        // A bound preset resets the root's unprotected model and format mirrors before applying its values.
+        match preset["aiModel"].as_str() {
+            Some("ollama-hosted") => Ok(Self::Ollama),
+            Some("reverse_proxy") if preset["customAPIFormat"].is_null() || preset["customAPIFormat"].as_f64() == Some(0.0) =>
+                Ok(Self::OpenAiCompatible),
+            _ => Err(unsupported("model")),
+        }
+    }
+
+    // Ordinary Send requests streaming when the stored user setting enables it.
+    pub(super) fn check_streaming(root: &Value) -> Result<(), PreparationError> {
+        if truth(&root["useStreaming"]) { return Err(unsupported("useStreaming")); }
+        Ok(())
+    }
+
+    pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+        if self != Self::OpenAiCompatible { return Ok(()); }
+        if truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
+        if truth(&snapshot.preset["seperateParametersEnabled"]) && truth(&db["seperateParametersByModel"]) {
+            return Err(unsupported("seperateParameters"));
+        }
+        if truth(&snapshot.preset["jsonSchemaEnabled"]) { return Err(unsupported("jsonSchema")); }
+        if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
+            return Err(unsupported("logitBias"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn encoding(self, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<Encoding, PreparationError> {
+        if self == Self::Ollama { return Ok(Encoding::Cl100kBase); }
+        let invalid = |_| unsupported("requestBudget");
+        let model = Text::from_str("reverse_proxy", budget).map_err(invalid)?;
+        let custom_tokenizer = custom_tokenizer.map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
+        let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: custom_tokenizer.as_ref(),
+            google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::Unknown, plugin: None };
+        match id::select(&settings) {
+            Ok(TokenizerId::Cl100kBase) => Ok(Encoding::Cl100kBase),
+            Ok(TokenizerId::O200kBase) => Ok(Encoding::O200kBase),
+            _ => Err(unsupported("tokenizer")),
+        }
+    }
+}
+
+// The catalog and projector read only a small list of resolved settings. Keep failures budgeted while
+// collecting those values, before the projector's infallible lookup interface is used.
+pub(super) struct ProviderSource<'a> {
+    settings: Vec<(&'static str, &'a Ir)>,
+    defaults: Ir,
+}
+
+impl<'a> ProviderSource<'a> {
+    pub(super) fn new(settings: &'a Settings<'_>, fields: &[&'static str], budget: &Budget)
+        -> Result<Self, risunest_ir::stage::StageError>
+    {
+        let mut values = Vec::with_capacity(fields.len());
+        for &name in fields {
+            if let Some(value) = settings.get(name, budget)? { values.push((name, value)); }
+        }
+        Ok(Self { settings: values, defaults: Ir::Undefined })
+    }
+
+    fn with_defaults(mut self, budget: &Budget) -> Result<Self, Error> {
+        self.defaults = risunest_ir::parse_json(DEFAULTS, budget)?;
+        Ok(self)
+    }
+}
+
+impl Source for ProviderSource<'_> {
+    fn get(&self, name: &str) -> Option<&Ir> {
+        let value = self.settings.iter().find(|(field, _)| *field == name).map(|(_, value)| *value);
+        match name {
+            "autofillRequestUrl" | "generationSeed" | "newOAIHandle" | "gptVisionQuality" =>
+                value.filter(|value| !matches!(value, Ir::Null)).or_else(|| self.default(name)),
+            _ => value,
+        }
+    }
+    fn default(&self, name: &str) -> Option<&Ir> {
+        self.defaults.object()?.iter().find(|(key, _)| key.equals_ascii(name.as_bytes())).map(|(_, value)| value)
+    }
+}
+
+// Database normalization defaults used by the projector for non-mirrored fields and malformed numbers.
+const DEFAULTS: &str = r#"{"autofillRequestUrl":true,"generationSeed":-1,"newOAIHandle":true,"gptVisionQuality":"low","maxResponse":500,"temperature":80,"frequencyPenalty":70,"PresensePenalty":70,"top_p":1,"top_k":0,"repetition_penalty":1,"min_p":0,"top_a":0,"reasoningEffort":0,"verbosity":1}"#;
+
+pub(super) fn build_error(error: BuildError) -> PreparationError {
+    match error {
+        BuildError::Unsupported(name) => unsupported(name),
+        BuildError::Fail(_) | BuildError::Thrown(_) => unsupported("requestBuild"),
+        BuildError::Budget(_) => unsupported("requestBudget"),
+    }
+}
+
+pub(super) fn openai_config(root: &Ir, preset: Option<&Ir>, raw_root: &Value, budget: &Budget)
+    -> Result<OpenAiConfig, PreparationError>
+{
+    let capture_error = |_| unsupported("requestBudget");
+    let root = Root::new(root).map_err(capture_error)?;
+    let preset = preset.map(Preset::new).transpose().map_err(capture_error)?;
+    let settings = Settings::derive(root, preset, budget).map_err(capture_error)?;
+    let source = ProviderSource::new(&settings, project::FIELDS, budget).map_err(capture_error)?
+        .with_defaults(budget).map_err(|_| unsupported("requestBudget"))?;
+    let id = Text::from_str("reverse_proxy", budget).map_err(|_| unsupported("requestBudget"))?;
+    let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
+    let model = catalog::describe(&id, &source, budget).map_err(build_error)?;
+    let projected = project::project(&source, model, &mode, budget).map_err(build_error)?;
+    let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+    Ok(OpenAiConfig::new(projected, retry_count))
+}
+
+fn provider_record(record: &Value, preset: bool, budget: &Budget) -> Result<Ir, Error> {
+    let mut result = Ir::Object(OwnedVec::new(budget)?);
+    let protection = ["disableSeperateParameterChangeOnPresetChange", "protectedPresetValues"];
+    for &name in project::FIELDS.iter().chain(protection.iter().take(if preset { 0 } else { protection.len() })) {
+        let key = if preset {
+            MIRRORS.iter().find(|(field, _)| *field == name).map(|(_, key)| *key).unwrap_or(name)
+        } else { name };
+        if let Some(value) = record.get(key) {
+            result.define(Text::from_str(key, budget)?, ir_value(value, 0, budget)?, budget)?;
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn capture_openai(snapshot: &PreparationSnapshot) -> Result<OpenAiConfig, PreparationError> {
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(|_| unsupported("requestBudget"))?;
+    let root = provider_record(&snapshot.root, false, &budget).map_err(|_| unsupported("requestBudget"))?;
+    let preset = provider_record(&snapshot.preset, true, &budget).map_err(|_| unsupported("requestBudget"))?;
+    openai_config(&root, Some(&preset), &snapshot.root, &budget)
+}

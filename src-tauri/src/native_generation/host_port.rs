@@ -12,7 +12,6 @@ const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 // Keep retired document identities until settlement so none can take a later call on this ticket.
 const MAX_CONSUMERS: usize = 64;
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum HostCall {
     ReplacerBefore { mode: Text, messages: Value },
 }
@@ -26,7 +25,6 @@ impl fmt::Debug for HostCall {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum HostAnswer {
     Unchanged,
     Value(Value),
@@ -128,7 +126,6 @@ impl AnswerParts {
         Ok(())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     fn decode(self, budget: &Budget) -> Result<HostAnswer, HostAnswer> {
         let mut value = json::parse_json(&self.text, budget)?;
         match value.get(b"ok", budget)? {
@@ -232,7 +229,6 @@ pub(crate) struct HostPort {
 impl HostPort {
     fn state(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn call(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
         let (id, mut answer) = match self.offer(call, cancel, budget) {
@@ -255,7 +251,6 @@ impl HostPort {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
         let HostCall::ReplacerBefore { mode, messages } = call;
         let mut payload = Value::Object(OwnedVec::new(budget)?);

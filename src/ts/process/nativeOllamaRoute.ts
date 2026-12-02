@@ -38,7 +38,12 @@ function failureMessage(status: NativeGenerationStatus): string {
     if (status.failure) {
         const message = nativeGenerationFailureMessage(status.failure)
         if (message !== null) return message
-        if (status.failure.category === 'plugin') return language.risuNest.plugins.generationFailure
+        if (status.failure.category === 'plugin') {
+            if (status.failure.stage === 'replacer-before' && status.failure.field === 'result') {
+                return language.risuNest.plugins.generationPromptResult
+            }
+            return language.risuNest.plugins.generationFailure
+        }
         return `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
     }
     return `Native generation ${status.preparationError?.kind ?? status.phase}`

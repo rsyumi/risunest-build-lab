@@ -687,23 +687,93 @@ fn machine_refusals_come_before_host_requests_and_reservation() {
 }
 
 #[test]
+fn buffered_openai_default_counts_with_o200k_and_exposes_catalog_model_info() {
+    use risunest_tokenizer::tiktoken::Encoding;
+    let text = "生成言語のためのテストを続けます。";
+    let counts = [Encoding::O200kBase, Encoding::Cl100kBase].map(|encoding| encoding.count(text).unwrap());
+    assert_ne!(counts[0], counts[1], "fixture must distinguish the tokenizers");
+
+    let prepare = |greeting: &str| {
+        let card = database(&json!({ "root":{"customTokenizer":"tik", "bias":[["stale root bias",3]]}, "character":{"firstMessage":greeting},
+            "preset":{"aiModel":"reverse_proxy", "bias":null, "mainPrompt":"{{modelname}}", "forceReplaceUrl":"http://127.0.0.1:1/"}}));
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert!(crate::native_generation::prepare::admit_ollama(&snapshot).is_ok());
+        prepare_ollama(&snapshot).unwrap()
+    };
+    let short = "test";
+    let control = prepare(short);
+    let actual = prepare(text);
+    let expected = control.input_tokens.as_u64().unwrap() + counts[0] as u64 - Encoding::O200kBase.count(short).unwrap() as u64;
+    assert_eq!(actual.input_tokens.as_u64(), Some(expected));
+    assert!(actual.openai_messages().unwrap().iter().any(|message| message.content.as_unicode() == Some("Custom API")));
+}
+
+#[test]
+fn buffered_openai_refuses_unserved_settings_and_request_builds_before_reservation() {
+    use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
+    let cases = [
+        ("model", json!({"preset":{"customAPIFormat":2}})),
+        ("useStreaming", json!({"root":{"useStreaming":true}})),
+        ("reverseProxyOobaMode", json!({"root":{"reverseProxyOobaMode":true}})),
+        ("seperateParameters", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
+        ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
+        ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
+        ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
+        ("tokenizer", json!({"root":{"customTokenizer":"claude"}})),
+        ("plugins", json!({})),
+        ("additional-parameter-prototype-key", json!({"root":{"additionalParams":[["constructor.x","true"]]}})),
+        ("additional-parameter-receiver", json!({"root":{"additionalParams":[["model.x","true"]]}})),
+        ("url-form", json!({"preset":{"forceReplaceUrl":""}})),
+    ];
+    for (field, case) in cases {
+        let mut card = database(&case);
+        let preset = &mut card["botPresets"][0];
+        preset["aiModel"] = json!("reverse_proxy");
+        if case["preset"]["forceReplaceUrl"].is_null() {
+            preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
+        }
+        let (_directory, mut store, mut intent) = stored(&card);
+        let mut host = lore_host();
+        host.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1,
+            body_intercepters: u32::from(field == "plugins"), ..Default::default() });
+        intent.host = Some(host);
+        let root = store.read_root(None).unwrap().value;
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(crate::native_generation::prepare::route_admission_host_requests(&snapshot),
+            (Err(PreparationError::Unsupported(field.into())), 0), "{field}: {case}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(PreparationError::Unsupported(ref name)))
+            if name == field), "{field}: {case}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{field}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{field}");
+        assert_eq!(store.read_root(None).unwrap().value["statics"], root["statics"], "{field}");
+    }
+
+    let mut card = database(&json!({"root":{"aiModel":"reverse_proxy"}, "preset":{"aiModel":null}}));
+    card["botPresets"][0].as_object_mut().unwrap().remove("aiModel");
+    let (_directory, mut store, intent) = stored(&card);
+    assert!(matches!(service::reserve_ollama(&mut store, &intent),
+        Err(GenerationError::Preparation(PreparationError::Unsupported(ref field))) if field == "model"));
+}
+
+#[test]
 fn plugin_participation_uses_the_reservation_capture_before_the_prompt_probe() {
     use crate::native_generation::{cbs::PluginCapture, prepare::{admission_host_requests, admit_ollama}, service::{self, GenerationError}};
     let empty = PluginCapture { settled: true, ..Default::default() };
     let cases = [
-        ("no host", true, None, false),
-        ("no plugin report", true, Some(None), false),
-        ("empty report", true, Some(Some(empty.clone())), true),
-        ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), false),
-        ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), false),
-        ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), false),
-        ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), false),
-        ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), false),
-        ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), false),
-        ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), true),
-        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), false),
+        ("no host", true, None, Some("plugins")),
+        ("no plugin report", true, Some(None), Some("plugins")),
+        ("empty report", true, Some(Some(empty.clone())), None),
+        ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
+        ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), Some("plugins.editProcess")),
+        ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
+        ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), None),
+        ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), Some("plugins.afterRequest")),
+        ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), None),
+        ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), None),
+        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), Some("plugins.editProcess")),
     ];
-    for (name, enabled, plugins, admitted) in cases {
+    for (name, enabled, plugins, unsupported) in cases {
         let card = database(&json!({"root":{"plugins":[{"name":"synthetic", "enabled":enabled, "version":"3.0"}]}}));
         let (_directory, mut store, mut intent) = stored(&card);
         intent.host = plugins.map(|plugins| {
@@ -712,16 +782,17 @@ fn plugin_participation_uses_the_reservation_capture_before_the_prompt_probe() {
             host
         });
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported("plugins".into());
-        let expected = if admitted { Ok(()) } else { Err(refusal.clone()) };
-        assert_eq!(admit_ollama(&snapshot).map(|_| ()), expected, "{name}");
+        let result = admit_ollama(&snapshot).map(|_| ());
         let reservation = service::reserve_ollama(&mut store, &intent);
-        if admitted {
-            assert_eq!(admission_host_requests(&snapshot), (Ok(()), 0), "{name}");
-            assert!(reservation.is_ok(), "{name}: {reservation:?}");
-        } else {
+        if let Some(field) = unsupported {
+            let refusal = PreparationError::Unsupported(field.into());
+            assert_eq!(result, Err(refusal.clone()), "{name}");
             assert!(matches!(reservation, Err(GenerationError::Preparation(error)) if error == refusal), "{name}");
             assert!(service::active_generations(&store).unwrap().is_empty(), "{name}");
+        } else {
+            assert_eq!(result, Ok(()), "{name}");
+            assert_eq!(admission_host_requests(&snapshot), (Ok(()), 0), "{name}");
+            assert!(reservation.is_ok(), "{name}: {reservation:?}");
         }
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{name}");
     }
@@ -737,7 +808,7 @@ fn plugin_participation_uses_the_reservation_capture_before_the_prompt_probe() {
         assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(ref field))) if field == name));
         assert!(service::active_generations(store).unwrap().is_empty());
     };
-    reserve(&mut store, &intent, "plugins");
+    reserve(&mut store, &intent, "plugins.editOutput");
     intent.host.as_mut().unwrap().plugins.as_mut().unwrap().edit_output = 0;
     reserve(&mut store, &intent, "cbs.screenheight");
 }
@@ -922,7 +993,10 @@ fn every_admission_refusal_is_in_the_ledger() {
         r#"\bliteral\([^;\n]*?, "([A-Za-z]+)"\)\?"#, r#"\b(?:js::string|js::number|text_or)\([^;\n]*?, "([A-Za-z.]+)", &?budget\)"#,
         r#"\bto_number\([^;\n]*?, "([A-Za-z-]+)", budget\)"#, r#"\.truthy_text\("([A-Za-z-]+)"\)"#]
         .map(|pattern| regex::Regex::new(pattern).unwrap());
-    let mut sources = vec![manifest.join("src/persistent_store/generation.rs")];
+    // The buffered reverse proxy also forwards the shared request parameter and URL refusals.
+    let mut sources = vec![manifest.join("src/persistent_store/generation.rs"),
+        manifest.join("../crates/core/providers/src/common/params.rs"),
+        manifest.join("../crates/core/providers/src/common/url.rs")];
     for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {
         for entry in std::fs::read_dir(manifest.join(directory)).unwrap() {
             let path = entry.unwrap().path();
@@ -2075,7 +2149,7 @@ fn real_lore_uses_effective_defaults_and_shares_completed_variables_with_later_c
 fn lore_text_counts_have_no_message_overhead_and_budget_exclusion_keeps_writes() {
     use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
     let first = "L05ONLY_FIRST";
-    let count = crate::native_tokenizer::count_cl100k_text(first).unwrap();
+    let count = crate::native_tokenizer::count_generation_text(risunest_tokenizer::tiktoken::Encoding::Cl100kBase, first).unwrap();
     for tokens in [count, count - 1] {
         let case = json!({"character":{"loreSettings":{"recursiveScanning":false,"tokenBudget":tokens},"globalLore":[
             lore_entry("first", &format!("@@keep_activate_after_match\n{first}")),

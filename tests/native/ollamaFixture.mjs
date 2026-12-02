@@ -17,6 +17,7 @@ const CONTROL_HEADERS = {
  *
  * With `control`, a page that cannot reach the test process drives it over
  * `/__fixture/` (`state`, `hold`, `hold-body`, `release`, `reply`, `reset`), which is not counted.
+ * @param {{ host?: string, control?: boolean, corsOrigin?: string, onChatRequest?: (time: number) => void }} [options]
  */
 export async function startOllamaFixture({ host = '127.0.0.1', control = false, corsOrigin, onChatRequest } = {}) {
     if (corsOrigin !== undefined) {

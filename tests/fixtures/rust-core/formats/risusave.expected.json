@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/formats-risusave.oracle.test.ts",
-  "fixtureSha256": "fa3e5caaa0c421772a3743a5f492a8918af37a2d9f533d36e13f0f194f7b296f",
+  "fixtureSha256": "fcaaea530efdf7eb0d7d55c8fe6ed0ecdabc598cdd3441325d24fce2d698ceef",
   "tsSourceSha256": {
     "src/ts/storage/upstreamImport.ts": "07dda49abcd9dd8682d6b25e30f449513e6d179039687ecb81d84f8aa45794b7",
     "src/ts/storage/importedIdentity.ts": "4884e661a4649f1e827468af0b17bef7e7d3a09339d67520d4953020375f140a",
@@ -9,7 +9,7 @@
     "src/ts/storage/databasePreparation.ts": "a49c3a32007ceecde84e26c00fc19acb4c1d32511d657d23907443293c35057c",
     "src/ts/storage/risuSaveFileRoute.ts": "3000f39e972db850d677527e213852084a6e0b72859b05b6e8707e695e7b9397",
     "src/ts/storage/risuSave.ts": "f5449f56cb409d25aa03b7c86f14129b00221bd04206c35c0a05c3d1ff93a034",
-    "src/ts/storage/database.svelte.ts": "ae66cc5548da267390e4b2fcd78b510cc601e0ecfffd3c03f54176600ef44929",
+    "src/ts/storage/database.svelte.ts": "35b23859685495d633cf41a8e27f4c2fbd8ea799bbc0027c33a188abebcf9223",
     "src/ts/storage/saveCoordinatorHelpers.ts": "cc7678b2f01aaeced11b0cb05e7472b3656d8ed3a9e782b3eab2ccaf412d4880",
     "src/ts/process/coldPayloadExpansion.ts": "140b52adef6fd90f5a7376a876fbc8acd6b8482a98cb82de28f4541927b824bc"
   },
@@ -39,6 +39,12 @@
       "id": "external-compat",
       "result": {
         "ok": "{\"characters\":[{\"chaId\":\"synthetic-a\",\"type\":\"character\",\"name\":\"Character synthetic-a\",\"chats\":[{\"id\":\"synthetic-chat-1\",\"name\":\"Chat\",\"message\":[{\"role\":\"user\",\"data\":\"합성 질문\"},{\"role\":\"char\",\"data\":\"합성 답변\"}]},{\"id\":\"synthetic-chat-2\",\"name\":\"Empty\",\"message\":[]}]},{\"chaId\":\"synthetic-b\",\"type\":\"character\",\"name\":\"Character synthetic-b\",\"chats\":[]}],\"characterOrder\":[\"synthetic-a\",\"synthetic-b\"],\"pluginCustomStorage\":{\"syntheticPlugin\":{\"arbitrary\":null,\"nested\":[\"한글\",0.125,9007199254740991],\"text\":\"do not rewrite assets/synthetic.png substring\"}},\"personas\":[{\"id\":\"synthetic-persona\",\"name\":\"Synthetic Persona\",\"personaPrompt\":\"Synthetic prompt\",\"icon\":\"\"}],\"modules\":[],\"botPresets\":[],\"adaptiveThinkingEffort\":\"high\",\"formatversion\":5}"
+      }
+    },
+    {
+      "id": "external-decoded-risunest-preset-bindings",
+      "result": {
+        "ok": "{\"characters\":[{\"chaId\":\"bound\",\"type\":\"character\",\"name\":\"Character bound\",\"chats\":[{\"id\":\"bound-chat\",\"message\":[],\"promptPresetId\":\"preset-1\",\"bindedBotPreset\":\"old-preset\"},{\"id\":\"legacy-chat\",\"message\":[],\"bindedBotPreset\":\"old-preset\"}]}],\"botPresets\":[{\"id\":\"preset-1\",\"name\":\"Bound preset\"}]}"
       }
     },
     {

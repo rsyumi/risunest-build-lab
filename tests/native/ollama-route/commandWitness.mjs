@@ -4,6 +4,7 @@ export function installCommandWitness(internals) {
     const original = internals.invoke.bind(internals)
     const events = []
     const generationEnds = []
+    const pluginCalls = { count: 0, delivered: [] }
     const conversationReads = { complete: 0, windowed: 0, maxWindowRows: 0 }
     let barrier = null
     let release = null
@@ -18,6 +19,17 @@ export function installCommandWitness(internals) {
     ])
     const invoke = async (command, args, options) => {
         if (!active) return original(command, args, options)
+        if (command === 'native_generation_host_exchange') {
+            const result = await original(command, args, options)
+            if (result?.state === 'call') {
+                pluginCalls.count++
+                if (pluginCalls.delivered.length < 8) {
+                    const { kind, mode } = result.call
+                    pluginCalls.delivered.push({ id: result.id, kind, mode })
+                }
+            }
+            return result
+        }
         if (command === 'pds_read_conversation') conversationReads.complete += 1
         if (command === 'pds_read_conversation_window') {
             conversationReads.windowed += 1
@@ -60,6 +72,7 @@ export function installCommandWitness(internals) {
     const inspectionCommands = new Set([
         'native_startup_status', 'pds_open', 'pds_replace_begin', 'pds_replace_put_root', 'pds_replace_put_presets',
         'pds_replace_add_characters', 'pds_replace_commit', 'pds_set_device_setting',
+        'pds_write_plugin_permission', 'pds_write_plugin_permission_grant',
         'pds_read_conversation', 'native_generation_status', 'native_generation_proof', 'native_generation_active',
         'ollama_ui_arm', 'ollama_ui_snapshot', 'ollama_ui_release', 'ollama_ui_retire',
     ])
@@ -73,6 +86,8 @@ export function installCommandWitness(internals) {
             if (active || blocked) throw new Error('ollama-ui:witness-active')
             events.length = 0
             generationEnds.length = 0
+            pluginCalls.count = 0
+            pluginCalls.delivered.length = 0
             conversationReads.complete = 0
             conversationReads.windowed = 0
             conversationReads.maxWindowRows = 0
@@ -91,11 +106,11 @@ export function installCommandWitness(internals) {
         recordGenerationEnd(record) {
             if (active) generationEnds.push(clone(record))
         },
-        snapshot() { return clone({ events, generationEnds, blocked, active, conversationReads }) },
+        snapshot() { return clone({ events, generationEnds, blocked, active, conversationReads, pluginCalls }) },
         end() {
             if (blocked || barrier) throw new Error('ollama-ui:unresolved-barrier')
             active = false
-            return clone({ events, generationEnds, blocked, active, conversationReads })
+            return clone({ events, generationEnds, blocked, active, conversationReads, pluginCalls })
         },
     })
 }

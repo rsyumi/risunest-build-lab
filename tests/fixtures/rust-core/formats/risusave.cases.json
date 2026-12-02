@@ -258,6 +258,38 @@
       }
     },
     {
+      "id": "external-decoded-risunest-preset-bindings",
+      "kind": "external",
+      "database": {
+        "characters": [
+          {
+            "chaId": "bound",
+            "type": "character",
+            "name": "Character bound",
+            "chats": [
+              {
+                "id": "bound-chat",
+                "message": [],
+                "promptPresetId": "preset-1",
+                "bindedBotPreset": "old-preset"
+              },
+              {
+                "id": "legacy-chat",
+                "message": [],
+                "bindedBotPreset": "old-preset"
+              }
+            ]
+          }
+        ],
+        "botPresets": [
+          {
+            "id": "preset-1",
+            "name": "Bound preset"
+          }
+        ]
+      }
+    },
+    {
       "id": "external-empty-folder-dropped",
       "kind": "external",
       "database": {

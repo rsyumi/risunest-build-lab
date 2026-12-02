@@ -65,13 +65,6 @@ impl NativeTokenizerId {
         })
     }
 
-    fn encoding(self) -> Encoding {
-        match self.engine() {
-            Engine::Tiktoken(encoding) => encoding,
-            Engine::Model(_) => unreachable!("{self:?} has no tiktoken encoding"),
-        }
-    }
-
     // The tokenizer name TS uses, also the request's `tokenizer_id`.
     fn name(self) -> &'static str {
         match self {
@@ -218,7 +211,7 @@ impl<A: ModelAssets> Models<A> {
     }
 }
 
-// The cl100k counter of native generation, which reads no model.
+// The built-in counters of native generation, which read no model.
 struct NoAssets;
 
 impl ModelAssets for NoAssets {
@@ -471,8 +464,11 @@ fn tokenize_batch_core<A: ModelAssets>(
     }
 }
 
-pub(crate) fn count_cl100k_text(text: &str) -> Result<u32, NativeTokenizerError> {
-    let tokenizer_id = NativeTokenizerId::Cl100kBase;
+pub(crate) fn count_generation_text(encoding: Encoding, text: &str) -> Result<u32, NativeTokenizerError> {
+    let tokenizer_id = match encoding {
+        Encoding::Cl100kBase => NativeTokenizerId::Cl100kBase,
+        Encoding::O200kBase => NativeTokenizerId::O200kBase,
+    };
     let response = tokenize_batch_core(TokenizeBatchRequest {
         tokenizer_id,
         artifact_fingerprint: tokenizer_id.fingerprint().into_owned(),
@@ -485,21 +481,21 @@ pub(crate) fn count_cl100k_text(text: &str) -> Result<u32, NativeTokenizerError>
     }
 }
 
-/// Why `count_cl100k_text` fails for `text` before it encodes anything other than a special token.
+/// Why `count_generation_text` fails for `text` before it encodes anything other than a special token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cl100kDecline {
+pub(crate) enum GenerationDecline {
     /// More than the command's 1 MiB of UTF-8 input (`aggregate_input_limit_exceeded`).
     InputLimit,
     /// Text the encoder cannot finish (`tokenizer_regex_limit`).
     RegexLimit,
 }
 
-/// The failure `count_cl100k_text` returns for `text` other than a special token, checked in one pass without encoding.
-pub(crate) fn cl100k_declines(text: &str) -> Option<Cl100kDecline> {
+/// The failure `count_generation_text` returns for `text` other than a special token, checked in one pass without encoding.
+pub(crate) fn generation_declines(encoding: Encoding, text: &str) -> Option<GenerationDecline> {
     if text.len() > MAX_AGGREGATE_INPUT_BYTES {
-        return Some(Cl100kDecline::InputLimit);
+        return Some(GenerationDecline::InputLimit);
     }
-    NativeTokenizerId::Cl100kBase.encoding().screen(text).err().map(|_| Cl100kDecline::RegexLimit)
+    encoding.screen(text).err().map(|_| GenerationDecline::RegexLimit)
 }
 
 #[tauri::command]

@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/formats-cards.oracle.test.ts",
-  "fixtureSha256": "f78025da2603d016cca762865fb05dc55341de1674401c9cfe41ebcbd60b836e",
+  "fixtureSha256": "52d5d9ec6dd2b8633c563949b0c802d5a3678408d5018a93c92f7c7d77249d35",
   "tsSourceSha256": {
-    "src/ts/characterCards.ts": "39d9af7c38912dc8e4bae3db19c59665d34366b556d3533c97c4903f095a10f0",
+    "src/ts/characterCards.ts": "d523caca9fa1fba3da453b9ab58f83d71ceb921ba89ebeb1abdb50d67bb05bd4",
     "src/ts/onboarding.ts": "e26ae8adaf3a14454b488237e8f4b61337cced558f9957d4e8dd7d2f82101a8a",
-    "src/ts/storage/database.svelte.ts": "ae66cc5548da267390e4b2fcd78b510cc601e0ecfffd3c03f54176600ef44929",
+    "src/ts/storage/database.svelte.ts": "35b23859685495d633cf41a8e27f4c2fbd8ea799bbc0027c33a188abebcf9223",
     "src/ts/storage/nativePngCardAdapter.ts": "6dd099daa117c7540fc44718edaf8891553b643329660153e767dcab3f603f7d"
   },
   "node": "v24.12.0",
@@ -469,6 +469,12 @@
       }
     },
     {
+      "id": "export-update-base",
+      "result": {
+        "ok": "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":{\"name\":\"Updated character\",\"description\":\"\",\"personality\":\"\",\"scenario\":\"\",\"first_mes\":\"\",\"mes_example\":\"\",\"creator_notes\":\"\",\"system_prompt\":\"\",\"post_history_instructions\":\"\",\"alternate_greetings\":[],\"character_book\":{\"extensions\":{\"risu_fullWordMatching\":false},\"entries\":[]},\"tags\":[],\"creator\":\"\",\"character_version\":\"undefined\",\"extensions\":{\"risuai\":{\"virtualscript\":\"\",\"vits\":{},\"lowLevelAccess\":false,\"defaultVariables\":\"\",\"prebuiltAssetCommand\":\"\",\"prebuiltAssetExclude\":[],\"prebuiltAssetStyle\":\"\",\"toggles\":\"\",\"hideChatIcon\":false},\"custom\":{\"color\":\"blue\"}},\"group_only_greetings\":[],\"nickname\":\"\",\"source\":[],\"creation_date\":0,\"modification_date\":1767225600,\"assets\":[]}}"
+      }
+    },
+    {
       "id": "export-minimal",
       "result": {
         "ok": "{\"spec\":\"chara_card_v3\",\"spec_version\":\"3.0\",\"data\":{\"name\":\"Minimal\",\"description\":\"\",\"personality\":\"\",\"scenario\":\"\",\"first_mes\":\"\",\"mes_example\":\"\",\"creator_notes\":\"\",\"system_prompt\":\"\",\"post_history_instructions\":\"\",\"alternate_greetings\":[],\"character_book\":{\"extensions\":{\"risu_fullWordMatching\":false},\"entries\":[]},\"tags\":[],\"creator\":\"\",\"character_version\":\"undefined\",\"extensions\":{\"risuai\":{\"virtualscript\":\"\",\"vits\":{},\"lowLevelAccess\":false,\"defaultVariables\":\"\",\"prebuiltAssetCommand\":\"\",\"prebuiltAssetExclude\":[],\"prebuiltAssetStyle\":\"\",\"toggles\":\"\",\"hideChatIcon\":false}},\"group_only_greetings\":[],\"nickname\":\"\",\"source\":[],\"creation_date\":0,\"modification_date\":1767225600,\"assets\":[]}}"
@@ -601,6 +607,12 @@
       "id": "export-v2-full",
       "result": {
         "ok": "{\"spec\":\"chara_card_v2\",\"spec_version\":\"2.0\",\"data\":{\"name\":\"Stored Character\",\"description\":\"stored desc\",\"personality\":\"p\",\"scenario\":\"s\",\"first_mes\":\"first\",\"mes_example\":\"example\",\"creator_notes\":\"creator notes\",\"system_prompt\":\"system\",\"post_history_instructions\":\"replace note\",\"alternate_greetings\":[\"alt\"],\"character_book\":{\"scan_depth\":4,\"token_budget\":800,\"recursive_scanning\":true,\"extensions\":{\"existing\":\"ext\",\"risu_fullWordMatching\":true},\"entries\":[{\"keys\":[\"alpha\",\"beta\",\"gamma\"],\"content\":\"Lore content\",\"extensions\":{},\"enabled\":true,\"insertion_order\":100,\"constant\":false,\"selective\":false,\"name\":\"Lore\",\"comment\":\"Lore\",\"case_sensitive\":false,\"mode\":\"normal\"},{\"keys\":[\"alpha\",\"beta\",\"gamma\"],\"secondary_keys\":[\"s1\",\"s2\",\"\"],\"content\":\"Lore content\",\"extensions\":{\"risu_case_sensitive\":true,\"custom\":1,\"risu_activationPercent\":30,\"risu_loreCache\":{\"key\":\"k\",\"data\":[\"d\"]}},\"enabled\":true,\"insertion_order\":100,\"constant\":false,\"selective\":true,\"name\":\"Lore\",\"comment\":\"Lore\",\"case_sensitive\":true,\"mode\":\"normal\",\"folder\":\"folder-1\"},{\"keys\":[\"\"],\"content\":\"Lore content\",\"extensions\":{},\"enabled\":true,\"insertion_order\":100,\"constant\":false,\"selective\":false,\"case_sensitive\":false,\"mode\":\"normal\"},{\"keys\":[\"wide\",\"nbsp\"],\"content\":12,\"extensions\":{},\"enabled\":true,\"insertion_order\":100,\"constant\":false,\"selective\":false,\"name\":\"Lore\",\"comment\":\"Lore\",\"case_sensitive\":false,\"mode\":\"normal\"}]},\"tags\":[\"t1\"],\"creator\":\"Creator\",\"character_version\":\"3.1\",\"extensions\":{\"3\":\"index\",\"risuai\":{\"bias\":[[\"b\",1]],\"viewScreen\":\"none\",\"customScripts\":[{\"comment\":\"regex\"}],\"utilityBot\":false,\"sdData\":[[\"always\",\"x\"]],\"backgroundHTML\":\"<b>bg</b>\",\"license\":\"CC-BY\",\"triggerscript\":[{\"comment\":\"trigger\"}],\"additionalText\":\"more\",\"virtualscript\":\"\",\"largePortrait\":true,\"lorePlus\":false,\"inlayViewScreen\":false,\"newGenData\":{\"prompt\":\"np\"},\"vits\":{}},\"depth_prompt\":{\"depth\":3,\"prompt\":\"dp\"},\"custom\":{\"nested\":[1,2]},\"sillytavern\":null}}}"
+      }
+    },
+    {
+      "id": "export-v2-update-base",
+      "result": {
+        "ok": "{\"spec\":\"chara_card_v2\",\"spec_version\":\"2.0\",\"data\":{\"name\":\"Updated character\",\"description\":\"\",\"personality\":\"\",\"scenario\":\"\",\"first_mes\":\"\",\"mes_example\":\"\",\"creator_notes\":\"\",\"system_prompt\":\"\",\"post_history_instructions\":\"\",\"alternate_greetings\":[],\"character_book\":{\"extensions\":{\"risu_fullWordMatching\":false},\"entries\":[]},\"tags\":[],\"creator\":\"\",\"character_version\":\"undefined\",\"extensions\":{\"risuai\":{\"virtualscript\":\"\",\"vits\":{}},\"custom\":{\"color\":\"blue\"}}}}"
       }
     },
     {
