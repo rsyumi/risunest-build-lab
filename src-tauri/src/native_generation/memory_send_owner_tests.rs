@@ -1,5 +1,5 @@
 use super::*;
-use crate::native_generation::{memory_http::COMPLETIONS_LOOPBACK, prepare::route_admission_host_requests};
+use crate::native_generation::{memory_http::OPENAI_MEMORY_LOOPBACK, prepare::route_admission_host_requests};
 
 const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
 const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
@@ -110,13 +110,18 @@ fn verify_requests(requests: &[loopback::Request], expected: &[Value], steps: &[
         if matches!(phase, "completions" | "embedding") {
             let endpoint = url::Url::parse(expected["url"].as_str().unwrap()).unwrap();
             assert_eq!(request.path, endpoint.path(), "{id}: {phase}");
-            for header in expected["headers"].as_array().unwrap() {
+            let headers = expected["headers"].as_array().unwrap();
+            if !headers.iter().any(|header| header[0].as_str().is_some_and(|name| name.eq_ignore_ascii_case("authorization"))) {
+                assert!(request.header("authorization").is_none(), "{id}: {phase} remains keyless");
+            }
+            for header in headers {
                 let name = header[0].as_str().unwrap().to_ascii_lowercase();
                 assert!(request.header(&name) == header[1].as_str(), "{id}: {phase} {name} must match the captured request");
             }
         } else {
             assert_eq!(request.path, "/api/chat", "{id}: {phase}");
             assert_eq!(request.header("content-type"), Some("application/json"), "{id}: {phase}");
+            assert!(request.header("authorization").is_none(), "{id}: {phase} stays on the unauthenticated Ollama fixture");
         }
     }
 }
@@ -141,7 +146,7 @@ fn verify_refusal(server: &loopback::Server, mut harness: Harness, name: &str, i
 
 async fn prepare_completion(harness: &Harness, ticket: &Ticket, server: &loopback::Server) -> ReadyPreparation {
     let origin = url::Url::parse(&server.origin).unwrap();
-    COMPLETIONS_LOOPBACK.scope(origin, harness.prepare(ticket)).await.unwrap()
+    OPENAI_MEMORY_LOOPBACK.scope(origin, harness.prepare(ticket)).await.unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -220,13 +225,24 @@ async fn compare_send(base: &Value, entry: &Value, observation: &Value) {
     let mut observation = observation.clone();
     let steps = entry["steps"].as_array().unwrap();
     let release = Arc::new(Notify::new());
-    let replies = steps.iter().map(|step| {
+    let embedding_usage = observation.get("embeddingCache").map(|entries| {
+        let bytes = steps.first().unwrap()["vectors"].as_array().unwrap().iter()
+            .map(|vector| vector.as_array().unwrap().len() as u64 * 4).sum();
+        (entries.as_array().unwrap().len() as u64, bytes)
+    });
+    let replies = steps.iter().enumerate().map(|(index, step)| {
         if aborts_request && step["abort"] == true { return Reply::HoldHeaders; }
         let reply = response(step);
-        if step["phase"] == "main" || step["abort"] == true { gated(&release, reply) } else { reply }
+        if step["phase"] == "main" || step["abort"] == true || (embedding_usage.is_some() && index == 1) {
+            gated(&release, reply)
+        } else { reply }
     }).collect();
     let server = serve(replies).await;
-    let mut harness = setup_database(database(base, entry, &server.origin));
+    let mut database = database(base, entry, &server.origin);
+    if embedding_usage.is_some() {
+        database["hypaCustomSettings"]["url"] = json!(format!("{}/v1", server.origin));
+    }
+    let mut harness = setup_database(database);
     let before = harness.conversation();
     assert_eq!(memory(&before), observation["before"], "{id}");
     verify_admission(&mut harness, Ok(()), id);
@@ -248,6 +264,16 @@ async fn compare_send(base: &Value, entry: &Value, observation: &Value) {
         prepared(preparing).await.unwrap()
     } else if completions {
         prepare_completion(&harness, &ticket, &server).await
+    } else if let Some(usage) = embedding_usage {
+        assert_eq!(harness.cache_opens(), 0, "{id}: reservation never opens the cache");
+        assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), (0, 0));
+        let preparing = harness.preparing(&ticket);
+        while server.requests().len() < 2 { server.seen().await; }
+        assert_eq!(memory(&harness.conversation()), observation["trace"][1]["jsonMemory"], "{id}: pre-primary conversation");
+        assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
+        assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), usage, "{id}: documents are durable before a query");
+        release.notify_one();
+        prepared(preparing).await.unwrap()
     } else {
         prepared(harness.preparing(&ticket)).await.unwrap()
     };
@@ -314,6 +340,9 @@ async fn compare_send(base: &Value, entry: &Value, observation: &Value) {
     assert_eq!(duplicate.phase, expected_phase, "{id}");
     let restored = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     assert_eq!(restored, after, "{id}: reopened store");
+    if let Some(usage) = embedding_usage {
+        assert_eq!(reopened.device_store().unwrap().hypa_embedding_usage().unwrap(), usage, "{id}: reopened document cache");
+    }
     verify_wire(&server, entry, &observation);
 }
 
@@ -327,7 +356,7 @@ fn hanurai_database(base: &Value, entry: &Value, origin: &str) -> Value {
     database
 }
 
-fn hanurai_conversation(store: &PersistentStore, id: &str) -> Value {
+fn stored_conversation(store: &PersistentStore, id: &str) -> Value {
     store.read_conversation("character", id, None).unwrap().unwrap().value
 }
 
@@ -353,7 +382,7 @@ async fn compare_hanurai_send(base: &Value, entry: &Value, observation: &Value) 
         ("conversation", 0, &steps[..], &trace[..]),
         ("warm", steps.len(), &steps[1..], &trace[1..]),
     ] {
-        let before = hanurai_conversation(&harness.store, id);
+        let before = stored_conversation(&harness.store, id);
         let device_before = harness.store.device_store().unwrap().revision().unwrap();
         let usage_before = harness.store.device_store().unwrap().hypa_embedding_usage().unwrap();
         let cache_opens = harness.cache_opens();
@@ -363,7 +392,7 @@ async fn compare_hanurai_send(base: &Value, entry: &Value, observation: &Value) 
         assert_eq!(harness.cache_opens(), cache_opens, "{id}: no cache segments in reservation");
         assert_eq!(harness.store.device_store().unwrap().revision().unwrap(), device_before, "{id}: no device write in reservation");
         assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), usage_before);
-        assert_eq!(hanurai_conversation(&harness.store, id), before);
+        assert_eq!(stored_conversation(&harness.store, id), before);
         let preparing = harness.preparing(&ticket);
         let query_pending = start + if id == "warm" { 1 } else { 2 };
         while server.requests().len() < query_pending { server.seen().await; }
@@ -375,10 +404,10 @@ async fn compare_hanurai_send(base: &Value, entry: &Value, observation: &Value) 
         let ReadyPreparation::Ready(ready) = prepared(preparing).await.unwrap() else { panic!("{id}: Hanurai must finish preparation") };
         assert_eq!(server.requests().len(), start + expected_steps.len() - 1, "{id}: no primary request during preparation");
         assert_eq!(harness.cache_opens() - cache_opens, if id == "warm" { 1 } else { 2 }, "{id}: queries never touch the cache");
-        assert_eq!(memory(&hanurai_conversation(&harness.store, id)), observation["before"]);
+        assert_eq!(memory(&stored_conversation(&harness.store, id)), observation["before"]);
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
-        let after = hanurai_conversation(&harness.store, id);
+        let after = stored_conversation(&harness.store, id);
         let rows = after["message"].as_array().unwrap();
         assert_eq!(rows.len(), harness.message_count + 1);
         assert_eq!(&rows[..harness.message_count], before["message"].as_array().unwrap());
@@ -391,7 +420,7 @@ async fn compare_hanurai_send(base: &Value, entry: &Value, observation: &Value) 
             assert_eq!(output["generationInfo"][field], observation["output"][field], "{id}: {field}");
         }
         let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
-        assert_eq!(hanurai_conversation(&reopened, id), after);
+        assert_eq!(stored_conversation(&reopened, id), after);
         assert_eq!(reopened.device_store().unwrap().hypa_embedding_usage().unwrap(), expected_usage);
         if id == "warm" {
             assert_eq!(reopened.device_store().unwrap().revision().unwrap(), device_before, "warm cache neither rewrites documents nor stores queries");
@@ -403,14 +432,108 @@ async fn compare_hanurai_send(base: &Value, entry: &Value, observation: &Value) 
     }
 }
 
+async fn compare_hypav2_send(base: &Value, entry: &Value, observation: &Value, fails: bool, stops: bool) {
+    let id = entry["id"].as_str().unwrap();
+    let steps = entry["steps"].as_array().unwrap();
+    let trace = observation["trace"].as_array().unwrap();
+    let phase = if stops { Phase::Cancelled } else if fails { Phase::Failed } else { Phase::Completed };
+    let auxiliary = if fails { 3 } else { 5 };
+    let reply_count = auxiliary + usize::from(phase == Phase::Completed);
+    let release = Arc::new(Notify::new());
+    let query_error = json!({"error":"Synthetic HypaV2 query failure."});
+    let server = serve(steps[..reply_count].iter().enumerate().map(|(index, step)| {
+        let reply = if fails && index == 2 {
+            response(&json!({"phase":"embedding", "status":503, "reply":query_error}))
+        } else { response(step) };
+        gated(&release, reply)
+    }).collect()).await;
+    let mut database = database(base, entry, &server.origin);
+    if fails {
+        database["characters"][0]["chats"][0]["hypaV2Data"] = json!({"lastMainChunkID":0,"chunks":[],"mainChunks":[]});
+    }
+    let mut harness = setup_database(database);
+    let before = harness.conversation();
+    let old_memory = memory(&before);
+    verify_admission(&mut harness, Ok(()), id);
+    let device_revision = harness.store.device_store().unwrap().revision().unwrap();
+    let ticket = harness.reserve();
+    assert!(server.requests().is_empty());
+    assert_eq!(harness.cache_opens(), 0);
+    assert_eq!(harness.store.device_store().unwrap().revision().unwrap(), device_revision);
+    assert_eq!(harness.conversation(), before);
+    let origin = url::Url::parse(&server.origin).unwrap();
+    let preparing = tokio::spawn(OPENAI_MEMORY_LOOPBACK.scope(origin,
+        service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(), Arc::default())));
+    for index in 0..auxiliary {
+        while server.requests().len() <= index { server.seen().await; }
+        assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
+        let expected_memory = if fails { &old_memory } else { &trace[index]["jsonMemory"] };
+        assert_eq!(&memory(&harness.conversation()), expected_memory, "HypaV2 memory stays uncommitted during auxiliary requests");
+        assert_eq!(harness.messages(), before["message"].as_array().unwrap().clone());
+        let usage = if index < 2 { (0, 0) } else { (1, 12) };
+        assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), usage);
+        if index == 2 && stops {
+            assert_eq!(service::cancel_generation(&mut harness.store, &ticket).unwrap().phase, Phase::Running);
+            assert_eq!(harness.evidence(&ticket).cancel_decision, Some(CancelReason::User));
+            assert!(!preparing.is_finished(), "HypaV2 finishes the held query after Stop");
+        }
+        release.notify_one();
+    }
+    match prepared(preparing).await.unwrap() {
+        ReadyPreparation::Ready(ready) => {
+            assert_eq!(phase, Phase::Completed);
+            let execution = harness.execute(ready);
+            while server.requests().len() < reply_count { server.seen().await; }
+            assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::Issued);
+            assert_eq!(memory(&harness.conversation()), trace[auxiliary]["jsonMemory"], "HypaV2 memory is durable before the primary reply");
+            assert_eq!(harness.messages(), before["message"].as_array().unwrap().clone());
+            release.notify_one();
+            let execution = finish(execution).await;
+            assert_eq!(super::phase(&execution), Phase::Completed);
+            assert_labeled_output_row(&harness, &ticket, &execution, observation["output"]["data"].as_str().unwrap(),
+                "Ollama Local synthetic-memory-model");
+            let output = harness.messages().pop().unwrap();
+            for field in ["inputTokens", "outputTokens"] {
+                assert_eq!(output["generationInfo"][field], observation["output"][field]);
+            }
+        }
+        ReadyPreparation::Failed { status, error } => {
+            assert_eq!(phase, Phase::Failed);
+            assert_eq!(status.phase, Phase::Failed);
+            assert_eq!(status.preparation_error, Some(PreparationError::MemoryFailed));
+            assert!(error == PreparationError::Memory(query_error.to_string()), "HypaV2 surfaces the bounded query failure");
+        }
+        ReadyPreparation::Existing(status) => {
+            assert_eq!(phase, Phase::Cancelled);
+            assert_eq!(status.phase, Phase::Cancelled);
+            assert!(status.preparation_error.is_none(), "a stopped Send is silent even when its query fails");
+        }
+    }
+    if phase != Phase::Completed {
+        assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
+        assert_eq!(harness.messages(), before["message"].as_array().unwrap().clone());
+    }
+    let after = harness.conversation();
+    assert_eq!(memory(&after), if fails { old_memory } else { observation["afterReloadStored"].clone() });
+    assert_eq!(after["futureConversation"], before["futureConversation"]);
+    let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
+    assert_eq!(stored_conversation(&reopened, "conversation"), after);
+    assert_eq!(reopened.device_store().unwrap().hypa_embedding_usage().unwrap(), (1, 12));
+    assert_eq!(harness.cache_opens(), 2, "only the document cache segments run");
+    assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, phase);
+    let ReadyPreparation::Existing(duplicate) = harness.prepare(&ticket).await.unwrap() else { panic!("duplicate executes") };
+    assert_eq!(duplicate.phase, phase);
+    verify_requests(&server.requests(), &trace[..reply_count], &steps[..reply_count], id);
+}
+
 #[tokio::test]
 async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_before_reservation() {
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let entries = cases["cases"].as_array().unwrap();
     let observations = expected["cases"].as_array().unwrap();
-    assert_eq!(entries.len(), 22);
+    assert_eq!(entries.len(), 23);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 17);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 19);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
         if let Some(reason) = entry["nativeDecline"].as_str() {
@@ -419,11 +542,184 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
             verify_refusal(&server, harness, reason, entry["id"].as_str().unwrap());
         } else if entry["id"] == "hanurai-remote-embedding" {
             compare_hanurai_send(&cases["base"], entry, &observation["result"]).await;
+        } else if entry["id"] == "hypav2-remote-embedding" {
+            compare_hypav2_send(&cases["base"], entry, &observation["result"], false, false).await;
         } else {
             assert!(matches!(entry["mode"].as_str(), Some("supa" | "hypav3")));
             compare_send(&cases["base"], entry, &observation["result"]).await;
         }
     }
+}
+
+#[tokio::test]
+async fn memory_send_hypav3_retains_the_summary_and_documents_on_similarity_failure_or_stop() {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    let id = "hypav3-summary-success";
+    let entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+    let summary_result = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
+    let remote = cases["cases"].as_array().unwrap().iter()
+        .find(|entry| entry["id"] == "hypav3-remote-similarity-picks-middle").unwrap();
+    let remote_result = &expected["cases"].as_array().unwrap().iter()
+        .find(|entry| entry["id"] == remote["id"]).unwrap()["result"];
+    let summary_step = &entry["steps"][0];
+    let mut documents = remote["steps"][0].clone();
+    documents["vectors"] = json!([[1, 0]]);
+    let query_failure = json!({"error":"Synthetic HypaV3 query failure."});
+    for (stops, short_documents, blank_query) in [
+        (false, false, false), (true, false, false), (false, true, false), (false, true, true),
+    ] {
+        let release = Arc::new(Notify::new());
+        let held_query = if stops { Reply::HoldHeaders } else {
+            gated(&release, response(&json!({"phase":"embedding", "status":503, "reply":query_failure})))
+        };
+        let mut summary = (*summary_step).clone();
+        let replies = if short_documents {
+            // Two distinct chunks, only the first of which the provider returns a vector for.
+            summary["content"] = json!("Synthetic summary A.\n\nSynthetic summary B.");
+            vec![response(&summary), gated(&release, response(&documents))]
+        } else {
+            vec![response(&summary), response(&documents), held_query]
+        };
+        let expected_requests = replies.len();
+        let server = serve(replies).await;
+        let mut database = database(&cases["base"], entry, &server.origin);
+        database["hypaModel"] = remote["root"]["hypaModel"].clone();
+        database["hypaCustomSettings"] = remote["root"]["hypaCustomSettings"].clone();
+        database["hypaCustomSettings"]["url"] = json!(format!("{}/v1", server.origin));
+        if blank_query {
+            // Remove the last turn's 25 content tokens while keeping one summary necessary.
+            let history = database["characters"][0]["chats"][0]["message"].as_array_mut().unwrap();
+            history.last_mut().unwrap()["data"] = json!("");
+            database["botPresets"][0]["maxContext"] = json!(255);
+        }
+        let settings = &mut database["hypaV3Presets"][0]["settings"];
+        settings["recentMemoryRatio"] = json!(0);
+        settings["similarMemoryRatio"] = json!(1);
+        if blank_query {
+            settings["queryChatCount"] = json!(1);
+            settings["memoryTokensRatio"] = json!(0.22);
+        }
+        let mut harness = setup_database(database);
+        let before = harness.conversation();
+        let ticket = harness.reserve();
+        assert!(server.requests().is_empty());
+        let preparing = harness.preparing(&ticket);
+        while server.requests().len() < expected_requests { server.seen().await; }
+        let requests = server.requests();
+        verify_requests(&requests[..1], &summary_result["trace"].as_array().unwrap()[..1], std::slice::from_ref(summary_step), id);
+        let model = remote["root"]["hypaCustomSettings"]["model"].as_str().unwrap();
+        assert_eq!(requests[1].path, "/v1/embeddings");
+        let chunks = summary["content"].as_str().unwrap().split("\n\n").collect::<Vec<_>>();
+        assert_eq!(serde_json::from_slice::<Value>(&requests[1].body).unwrap(), json!({"input":chunks, "model":model}));
+        assert_eq!(harness.conversation(), before, "A summary is still provisional during similarity work");
+        if !short_documents {
+            verify_requests(&requests[2..], &remote_result["trace"].as_array().unwrap()[1..2],
+                &remote["steps"].as_array().unwrap()[1..2], id);
+            assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), (1, 8),
+                "completed document cache is already durable");
+        }
+        assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
+        if stops {
+            assert_eq!(service::cancel_generation(&mut harness.store, &ticket).unwrap().phase, Phase::Running);
+        } else {
+            release.notify_one();
+        }
+        let expected_phase = if stops { Phase::Cancelled } else { Phase::Failed };
+        match prepared(preparing).await.unwrap() {
+            ReadyPreparation::Existing(status) if stops => {
+                assert_eq!(status.phase, expected_phase);
+                assert!(status.preparation_error.is_none(), "Stop is silent");
+            }
+            ReadyPreparation::Failed { status, error } if !stops => {
+                assert_eq!(status.phase, expected_phase);
+                assert_eq!(status.preparation_error, Some(PreparationError::MemoryFailed));
+                let diagnostic = if short_documents { "Embedding response has no vector for a summary chunk".into() }
+                    else { query_failure.to_string() };
+                assert_eq!(error, PreparationError::Memory(format!("[HypaV3] Similarity search failed: Error: {diagnostic}")));
+            }
+            other => panic!("unexpected V3 similarity outcome: {other:?}"),
+        }
+        assert_eq!(server.requests().len(), expected_requests, "No subsequent query or primary may be dispatched");
+        assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
+        let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
+        let restored = stored_conversation(&reopened, "conversation");
+        let mut summaries = summary_result["afterReloadStored"]["hypaV3Data"]["value"]["summaries"].clone();
+        summaries[0]["text"] = summary["content"].clone();
+        assert_eq!(restored["hypaV3Data"], json!({"summaries":summaries}));
+        assert_eq!(restored["lastMemory"], before["lastMemory"]);
+        assert_eq!(restored["message"], before["message"]);
+        assert_eq!(reopened.device_store().unwrap().hypa_embedding_usage().unwrap(), (1, 8));
+        assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, expected_phase);
+    }
+}
+
+#[tokio::test]
+async fn memory_send_hypav2_keeps_completed_cache_writes_during_stop_and_query_failure() {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    let id = "hypav2-remote-embedding";
+    let entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+    let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
+    for (fails, stops) in [(false, true), (true, false), (true, true)] {
+        compare_hypav2_send(&cases["base"], entry, observation, fails, stops).await;
+    }
+}
+
+#[tokio::test]
+async fn memory_send_hypav2_uses_legacy_completions_then_remote_embeddings() {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    let id = "hypav2-remote-embedding";
+    let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
+    let mut observation = expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"].clone();
+    let summary: Value = serde_json::from_str(observation["trace"][0]["body"].as_str().unwrap()).unwrap();
+    let text = summary["messages"][0]["content"].as_str().unwrap();
+    let instruction = summary["messages"][1]["content"].as_str().unwrap();
+    let body = json!({
+        "model":"gpt-3.5-turbo-instruct", "prompt":format!("{text}\n\n{instruction}\n\nOutput:"),
+        "max_tokens":600, "temperature":0
+    });
+    entry["root"]["supaModelType"] = json!("instruct35");
+    entry["steps"][0] = json!({"phase":"completions", "reply":{"choices":[{"text":entry["steps"][0]["content"]}]}});
+    let headers = observation["trace"][1]["headers"].clone();
+    let trace = &mut observation["trace"][0];
+    trace["phase"] = json!("completions");
+    trace["url"] = json!("https://api.openai.com/v1/completions");
+    trace["headers"] = headers;
+    trace["body"] = json!(body.to_string());
+    compare_hypav2_send(&cases["base"], &entry, &observation, false, false).await;
+}
+
+#[tokio::test]
+async fn memory_send_hypav2_with_no_documents_queries_without_a_summarizer_or_cache() {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    let id = "hypav2-remote-embedding";
+    let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
+    let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
+    entry["root"]["supaModelType"] = json!("distilbart");
+    entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
+    entry["preset"]["fallbackModels"] = cases["base"]["preset"]["fallbackModels"].clone();
+    entry["preset"]["fallbackModels"]["memory"] = json!(["unsupported-summary"]);
+    let steps = &entry["steps"].as_array().unwrap()[2..];
+    let server = serve(steps.iter().map(response).collect()).await;
+    let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
+    let before = harness.conversation();
+    verify_admission(&mut harness, Ok(()), id);
+    let ticket = harness.reserve();
+    let origin = url::Url::parse(&server.origin).unwrap();
+    let ReadyPreparation::Ready(ready) = OPENAI_MEMORY_LOOPBACK.scope(origin, harness.prepare(&ticket)).await.unwrap()
+        else { panic!("HypaV2 only needs the configured embedding provider"); };
+    verify_requests(&server.requests(), &observation["trace"].as_array().unwrap()[2..5], &steps[..3], id);
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed);
+    assert_labeled_output_row(&harness, &ticket, &execution, observation["output"]["data"].as_str().unwrap(),
+        "Ollama Local synthetic-memory-model");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[3].path, "/api/chat");
+    let after = harness.conversation();
+    assert_eq!(after["hypaV2Data"], json!({"lastMainChunkID":0,"chunks":[],"mainChunks":[]}));
+    assert_eq!(after["lastMemory"], before["lastMemory"]);
+    assert_eq!(harness.cache_opens(), 0);
+    assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), (0, 0));
 }
 
 #[tokio::test]
@@ -481,7 +777,7 @@ async fn memory_send_hanurai_keeps_the_document_cache_when_a_query_fails_or_send
         if !stops { assert!(!journal(&reopened).contains(key), "The wire credential never enters the Send journal"); }
         assert_eq!(reopened.device_store().unwrap().revision().unwrap(), device_revision);
         assert_eq!(reopened.device_store().unwrap().hypa_embedding_usage().unwrap(), (6, 72));
-        assert_eq!(hanurai_conversation(&reopened, "conversation"), before);
+        assert_eq!(stored_conversation(&reopened, "conversation"), before);
         assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, expected_phase);
         let ReadyPreparation::Existing(duplicate) = harness.prepare(&ticket).await.unwrap() else { panic!("duplicate executes") };
         assert_eq!(duplicate.phase, expected_phase);

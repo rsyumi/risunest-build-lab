@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/ollama-memory-send.oracle.test.ts",
-  "fixtureSha256": "81e6b78be8319de79eca35edf0cabde4bdd7108bc660a80cbc751818d06179e1",
+  "fixtureSha256": "de312cb6372bf7be8661be45a47956c4b1d3ba6ecf6b96fdaf70e8ae2c0fb883",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "3fdad048a21632a94ed65621417de0cbff55f9fbc78738e737ae92628a80281b",
     "src/ts/process/memory/supaMemory.ts": "6bb15d32e97c79bd61358143453702a058192685337baf32ea8d91bbd7329c5d",
@@ -4904,6 +4904,911 @@
             "value": "memory-message-3"
           }
         },
+        "violations": []
+      }
+    },
+    {
+      "id": "hypav3-remote-similarity-picks-middle",
+      "result": {
+        "id": "hypav3-remote-similarity-picks-middle",
+        "trace": [
+          {
+            "phase": "embedding",
+            "url": "http://127.0.0.1/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"input\":[\"Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.\",\"Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.\",\"Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.\"],\"model\":\"synthetic-v3-similarity-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "embedding",
+            "url": "http://127.0.0.1/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"input\":\"Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\",\"model\":\"synthetic-v3-similarity-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "embedding",
+            "url": "http://127.0.0.1/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"input\":\"Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\",\"model\":\"synthetic-v3-similarity-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "embedding",
+            "url": "http://127.0.0.1/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"input\":\"Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\",\"model\":\"synthetic-v3-similarity-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "main",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"system\",\"content\":\"<Previous Conversation><Past Events Summary>\\nTurn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.\\n</Past Events Summary></Previous Conversation>\"},{\"role\":\"assistant\",\"content\":\"Turn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"user\",\"content\":\"Turn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"user\",\"content\":\"Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [],
+                    "lastSimilarSummaries": [
+                      1
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "lighthouse"
+                      ]
+                    },
+                    {
+                      "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "observatory"
+                      ]
+                    },
+                    {
+                      "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": [
+                        "greenhouse"
+                      ]
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [],
+                    "lastSimilarSummaries": [
+                      1
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          }
+        ],
+        "before": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": true,
+            "value": {
+              "summaries": [
+                {
+                  "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+                  "chatMemos": [
+                    "memory-message-1"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "lighthouse"
+                  ]
+                },
+                {
+                  "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+                  "chatMemos": [
+                    "memory-message-2"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "observatory"
+                  ]
+                },
+                {
+                  "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+                  "chatMemos": [
+                    "memory-message-3"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "greenhouse"
+                  ]
+                }
+              ],
+              "metrics": {
+                "lastImportantSummaries": [],
+                "lastRecentSummaries": [
+                  2
+                ],
+                "lastSimilarSummaries": [],
+                "lastRandomSummaries": []
+              }
+            }
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "historyTextTokens": [
+          {
+            "id": "memory-message-1",
+            "count": 25
+          },
+          {
+            "id": "memory-message-2",
+            "count": 25
+          },
+          {
+            "id": "memory-message-3",
+            "count": 25
+          },
+          {
+            "id": "memory-message-4",
+            "count": 25
+          },
+          {
+            "id": "memory-message-5",
+            "count": 25
+          },
+          {
+            "id": "memory-message-6",
+            "count": 25
+          },
+          {
+            "id": "memory-message-7",
+            "count": 25
+          },
+          {
+            "id": "memory-message-8",
+            "count": 25
+          }
+        ],
+        "outcome": {
+          "kind": "returned",
+          "value": true
+        },
+        "alerts": [],
+        "afterFlush": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": true,
+            "value": {
+              "metrics": {
+                "lastImportantSummaries": [],
+                "lastRandomSummaries": [],
+                "lastRecentSummaries": [],
+                "lastSimilarSummaries": [
+                  1
+                ]
+              },
+              "summaries": [
+                {
+                  "chatMemos": [
+                    "memory-message-1"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "lighthouse"
+                  ],
+                  "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-2"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "observatory"
+                  ],
+                  "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-3"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "greenhouse"
+                  ],
+                  "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses."
+                }
+              ]
+            }
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "output": {
+          "role": "char",
+          "data": "Synthetic final response.",
+          "inputTokens": 193,
+          "outputTokens": 8
+        },
+        "afterReload": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": true,
+            "value": {
+              "metrics": {
+                "lastImportantSummaries": [],
+                "lastRandomSummaries": [],
+                "lastRecentSummaries": [],
+                "lastSimilarSummaries": [
+                  1
+                ]
+              },
+              "summaries": [
+                {
+                  "chatMemos": [
+                    "memory-message-1"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "lighthouse"
+                  ],
+                  "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-2"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "observatory"
+                  ],
+                  "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-3"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "greenhouse"
+                  ],
+                  "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses."
+                }
+              ]
+            }
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "afterReloadStored": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": true,
+            "value": {
+              "metrics": {
+                "lastImportantSummaries": [],
+                "lastRandomSummaries": [],
+                "lastRecentSummaries": [],
+                "lastSimilarSummaries": [
+                  1
+                ]
+              },
+              "summaries": [
+                {
+                  "chatMemos": [
+                    "memory-message-1"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "lighthouse"
+                  ],
+                  "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-2"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "observatory"
+                  ],
+                  "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-3"
+                  ],
+                  "isImportant": false,
+                  "tags": [
+                    "greenhouse"
+                  ],
+                  "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses."
+                }
+              ]
+            }
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "embeddingCache": [
+          "1547a3e8c9e00ed62a0481cf127d64bcba83a077fba37fdb3a08cbac2b250704",
+          "600c86c869763a749f833c396b9103b79d77f5cc129149162b7d88e0972f121a",
+          "ae9b3ffb135de16049b69c602ab64bf7bfbb3f1fb69bbb91f16792251e8c58b0"
+        ],
         "violations": []
       }
     }

@@ -136,6 +136,8 @@ struct Attempt {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     supa_memory_written: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hypa_v2_written: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     hypa_v3_written: bool,
 }
 
@@ -181,6 +183,7 @@ pub(crate) struct SendEffectKeys {
     note: UnitKey,
     memory: UnitKey,
     supa_memory_data: UnitKey,
+    hypa_v2_data: UnitKey,
     hypa_v3_data: UnitKey,
     messages: UnitKey,
 }
@@ -203,6 +206,7 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
         note: key(&["conversation", &target.character_id, &target.conversation_id, "note"])?,
         memory: key(&["conversation", &target.character_id, &target.conversation_id, "lastMemory"])?,
         supa_memory_data: key(&["conversation", &target.character_id, &target.conversation_id, "supaMemoryData"])?,
+        hypa_v2_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV2Data"])?,
         hypa_v3_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV3Data"])?,
         messages: key(&["messages", &target.character_id, &target.conversation_id])?,
     })
@@ -250,6 +254,7 @@ fn variable_mutation(history: &StoredHistory, plan: &PreparedVariablePlan, keys:
     for (field, key, planned) in [
         ("lastMemory", &keys.memory, &plan.last_memory),
         ("supaMemoryData", &keys.supa_memory_data, &plan.supa_memory_data),
+        ("hypaV2Data", &keys.hypa_v2_data, &plan.hypa_v2_data),
         ("hypaV3Data", &keys.hypa_v3_data, &plan.hypa_v3_data),
     ] {
         let Some(planned) = planned else { continue };
@@ -426,6 +431,8 @@ struct Preparation {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     supa_memory_written: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hypa_v2_written: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     hypa_v3_written: bool,
     // The reservation's admission stopped at a start trigger's `stopSending`, where the owned run must stop as well; a
     // record without it was admitted to send.
@@ -521,7 +528,7 @@ pub(crate) enum PreparingOutcome<'a> {
     #[cfg(test)]
     UserStopped,
     Failed(&'a PreparationError),
-    HypaV3MemoryFailure(&'a PreparationError),
+    StoppableMemoryFailure(&'a PreparationError),
     Stopped,
 }
 
@@ -753,7 +760,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         } else if record.phase == Phase::Reserved { reserved += 1; } else { terminal += 1; }
         if let Some(attempt) = &record.attempt {
             if !canonical_uuid(&attempt.request_id) || !digest(&attempt.intent_digest) || attempt.expected_revision < 0
-                || ((attempt.settles_memory || attempt.supa_memory_written || attempt.hypa_v3_written)
+                || ((attempt.settles_memory || attempt.supa_memory_written || attempt.hypa_v2_written || attempt.hypa_v3_written)
                     && attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables })
                 || attempt.edited_count.is_some_and(|count| !within_history_limit(count)
                     || attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables }) {
@@ -804,7 +811,8 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
             }
             // Edits and summary writes must be backed by a Variables receipt.
             if preparation.edited_count.is_some_and(|count| !within_history_limit(count))
-                || ((preparation.edited_count.is_some() || preparation.supa_memory_written || preparation.hypa_v3_written)
+                || ((preparation.edited_count.is_some() || preparation.supa_memory_written
+                    || preparation.hypa_v2_written || preparation.hypa_v3_written)
                     && !matches!(preparation.effects.variables, EffectState::Settled { receipt: Some(_) })) {
                 return Err(invalid("protection-effects"));
             }
@@ -1614,7 +1622,7 @@ impl PersistentStore {
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
             ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: Some(admission.entropy),
-            host: intent.host.clone(), edited_count: None, supa_memory_written: false, hypa_v3_written: false, admitted_stop: admission.stops, stopped: false,
+            host: intent.host.clone(), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, admitted_stop: admission.stops, stopped: false,
         }))?;
         Ok((ticket, admission.streaming))
     }
@@ -1712,7 +1720,7 @@ impl PersistentStore {
         let (end, completion) = match outcome {
             PreparingOutcome::Ready => (None, Some(PreparingCompletion::Ready)),
             // Resolve a Stop under the same gate that records it. A previously pinned failure retains its outcome.
-            PreparingOutcome::HypaV3MemoryFailure(_) if preparing.cancel == Some(CancelReason::User)
+            PreparingOutcome::StoppableMemoryFailure(_) if preparing.cancel == Some(CancelReason::User)
                 && preparation.pinned_phase().is_none() =>
                 (None, Some(PreparingCompletion::Cancelled { reason: CancelReason::User })),
             #[cfg(test)]
@@ -1720,7 +1728,7 @@ impl PersistentStore {
                 (None, Some(PreparingCompletion::Cancelled { reason: CancelReason::User })),
             #[cfg(test)]
             PreparingOutcome::UserStopped => return Err(invalid("preparing-cancel")),
-            PreparingOutcome::Failed(error) | PreparingOutcome::HypaV3MemoryFailure(error) =>
+            PreparingOutcome::Failed(error) | PreparingOutcome::StoppableMemoryFailure(error) =>
                 (Some(PreparationEnd::Failed(error)), None),
             PreparingOutcome::Stopped => (Some(PreparationEnd::Stopped), None),
         };
@@ -2009,18 +2017,18 @@ impl PersistentStore {
                 }
             };
             let (mutations, messages) = mutations;
-            let (supa_memory_written, hypa_v3_written) = if let Some(units) = mutations.as_ref().filter(|_| effect == SendEffect::Variables) {
+            let (supa_memory_written, hypa_v2_written, hypa_v3_written) = if let Some(units) = mutations.as_ref().filter(|_| effect == SendEffect::Variables) {
                 let keys = send_effect_unit_keys(&previous.target)?;
                 let wrote = |key: &UnitKey| units.iter().any(|unit| unit.key() == key);
-                (wrote(&keys.supa_memory_data), wrote(&keys.hypa_v3_data))
-            } else { (false, false) };
+                (wrote(&keys.supa_memory_data), wrote(&keys.hypa_v2_data), wrote(&keys.hypa_v3_data))
+            } else { (false, false, false) };
             let request_id = uuid::Uuid::new_v4().to_string();
             let commit = WorkingSetCommit { expected_revision: history.revision, request_id: Some(request_id.clone()),
                 binding_authority: Some(previous.target.binding_authority), unit_mutations: mutations,
                 conversations: messages.as_ref().map(|(messages, _)| vec![messages.clone()]), ..Default::default() };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 expected_revision: commit.expected_revision, kind: AttemptKind::Effect { effect }, edited_count: messages.map(|(_, count)| count),
-                settles_memory, supa_memory_written, hypa_v3_written };
+                settles_memory, supa_memory_written, hypa_v2_written, hypa_v3_written };
             let mut issued = previous.clone();
             if let Some(end) = end { pin_preparation_end(&mut issued, end)?; }
             if let Some(completion) = completion { pin_preparing_completion(&mut issued, completion)?; }
@@ -2210,7 +2218,7 @@ impl PersistentStore {
         let request_id = uuid::Uuid::new_v4().to_string();
         let commit = normalization_commit(&previous.target, snapshot.history.offset(), &snapshot.history.messages, &assignments, snapshot.history.revision, &request_id)?;
         let attempt = Attempt { request_id, expected_revision: commit.expected_revision,
-            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v3_written: false };
+            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false };
         let mut issued = previous.clone();
         issued.attempt = Some(attempt.clone());
         self.generation_replace_record_checked(&owner.ticket, &previous, &issued, external_hard)?;
@@ -2530,6 +2538,7 @@ impl PersistentStore {
                     // The receipt proves the rows were written, whatever the target holds now.
                     if attempt.edited_count.is_some() { preparation.edited_count = attempt.edited_count; }
                     if attempt.supa_memory_written { preparation.supa_memory_written = true; }
+                    if attempt.hypa_v2_written { preparation.hypa_v2_written = true; }
                     if attempt.hypa_v3_written { preparation.hypa_v3_written = true; }
                     attempt.edited_count.unwrap_or(previous.initial_count)
                 }
@@ -2724,7 +2733,7 @@ impl PersistentStore {
             };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 kind: AttemptKind::Output { sequence: checkpoint.sequence, output_hash: output_hash.clone() }, expected_revision: snapshot.revision,
-                edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v3_written: false };
+                edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false };
             let mut issued = previous.clone();
             issued.attempt = Some(attempt.clone());
             self.generation_replace_record(&owner.ticket, &previous, &issued)?;
@@ -2845,6 +2854,7 @@ impl PersistentStore {
             if effect == SendEffect::Variables {
                 if preparation.edited_count.is_some() { effect_keys.push(&keys.messages); }
                 if preparation.supa_memory_written { effect_keys.push(&keys.supa_memory_data); }
+                if preparation.hypa_v2_written { effect_keys.push(&keys.hypa_v2_data); }
                 if preparation.hypa_v3_written { effect_keys.push(&keys.hypa_v3_data); }
             }
             evidence.affected_unit_keys.extend(effect_keys.iter().map(|key| key.as_str().to_owned()));

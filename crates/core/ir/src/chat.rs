@@ -22,8 +22,8 @@ fn define_extra(properties: &mut Properties, extra: &[(Text, Value)], budget: &B
     Ok(())
 }
 
-// A deep copy that keeps `undefined`, `-0` and `NaN`, which a JSON round trip would not.
-pub(crate) fn copy_value(value: &Value, depth: usize, budget: &Budget) -> Result<Value, Error> {
+/// A budgeted deep copy that keeps `undefined`, `-0` and `NaN`, which a JSON round trip would not.
+pub fn copy_value(value: &Value, depth: usize, budget: &Budget) -> Result<Value, Error> {
     budget.work(1)?;
     if depth > budget.limits().max_depth { return Err(Error::Limit("json-depth")); }
     Ok(match value {

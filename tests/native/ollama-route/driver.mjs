@@ -159,19 +159,25 @@ const memoryScenarios = {
     'HYPA-V3-STOP-JS': { caseId: 'hypav3-abort-during-summary' },
     'HYPA-V3-STOP': { caseId: 'hypav3-abort-during-summary', control: 'HYPA-V3-STOP-JS' },
 }
-const hanuraiScenarios = {
+const embeddingMemoryScenarios = {
     'HANURAI-JS': { native: false, outcome: 'completed' },
     'HANURAI-NATIVE': { native: true, outcome: 'completed', control: 'HANURAI-JS' },
     'HANURAI-FAILURE': { native: true, outcome: 'failed' },
     'HANURAI-STOP': { native: true, outcome: 'cancelled' },
+    'HYPA-V2-JS': { native: false, outcome: 'completed', caseId: 'hypav2-remote-embedding' },
+    'HYPA-V2-NATIVE': { native: true, outcome: 'completed', caseId: 'hypav2-remote-embedding', control: 'HYPA-V2-JS' },
+    'HYPA-V2-STOP': { native: true, outcome: 'cancelled', caseId: 'hypav2-remote-embedding' },
+    'HYPA-V3-SIMILARITY-JS': { native: false, outcome: 'completed', caseId: 'hypav3-remote-similarity-picks-middle' },
+    'HYPA-V3-SIMILARITY-NATIVE': { native: true, outcome: 'completed', caseId: 'hypav3-remote-similarity-picks-middle', control: 'HYPA-V3-SIMILARITY-JS' },
+    'HYPA-V3-SIMILARITY-STOP': { native: true, outcome: 'cancelled', caseId: 'hypav3-remote-similarity-picks-middle' },
 }
-export const isHanuraiScenario = name => Object.hasOwn(hanuraiScenarios, name)
-export const memoryControlFor = name => memoryScenarios[name]?.control ?? hanuraiScenarios[name]?.control
+export const isEmbeddingMemoryScenario = name => Object.hasOwn(embeddingMemoryScenarios, name)
+export const memoryControlFor = name => memoryScenarios[name]?.control ?? embeddingMemoryScenarios[name]?.control
 
 const viewportBudget = 64
 const noPromotionHistoryRows = 96
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'UNSUPPORTED-CONTINUE', 'LORE', 'MODULE', 'LORE-MODULE',
-    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(hanuraiScenarios), 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON, numeric content and a streamed error line',
@@ -1117,7 +1123,7 @@ function memorySetup({ caseId }, origin) {
     const observation = expected.cases.find(captured => captured.id === caseId).result
     assert.equal(entry.nativeDecline, null)
     assert.deepEqual(entry.steps.map(step => step.phase), observation.trace.map(step => step.phase))
-    assert.equal(entry.steps[0].phase, entry.mode === 'hanurai' ? 'embedding' : 'summary')
+    const embeddings = entry.steps.some(step => step.phase === 'embedding')
     const seed = corpus.base
     Object.assign(seed.root, entry.root)
     Object.assign(seed.preset, entry.preset)
@@ -1125,10 +1131,18 @@ function memorySetup({ caseId }, origin) {
     // The real composer adds a turn. Keep enough context after the captured first batch to send the primary request.
     if (caseId === 'hypav3-summary-success') seed.preset.maxContext = 290
     let composer = input
-    if (entry.mode === 'hanurai') {
+    if (embeddings) {
+        const endpoint = new URL(origin)
+        assert.ok(endpoint.protocol === 'http:' && endpoint.hostname === '127.0.0.1' && endpoint.origin === origin,
+            'Memory witnesses use only the owned loopback origin')
+        if (entry.mode === 'hypav2') {
+            const embedding = observation.trace.find(step => step.phase === 'embedding')
+            seed.root.hypaCustomSettings = { key: seed.root.supaMemoryKey, model: JSON.parse(embedding.body).model }
+            seed.root.hypaModel = 'custom'
+        }
         seed.root.hypaCustomSettings.url = origin + '/v1'
-        seed.duplicateHistory = true
-        // Submit the captured last turn. Hanurai receives the same text for documents and queries.
+        seed.duplicateHistory = entry.mode === 'hanurai'
+        // Submit the captured last turn so the live run preserves the exact auxiliary input.
         composer = seed.messages.at(-1).data
     } else seed.messages.push({ role: 'user', data: input })
     return { seed, entry, observation, composer, fixtureSha256: expected.fixtureSha256 }
@@ -1147,9 +1161,10 @@ export async function startScenario(driver, name, origin) {
         // Keep the startup gate closed: this case only uses reserve, status and cancellation.
         return
     }
-    if (isHanuraiScenario(name)) {
-        driver.memory = memorySetup({ caseId: 'hanurai-remote-embedding' }, origin)
-        await driver.seed(origin, hanuraiScenarios[name].native, false, false, null, null, 2, null, 0, null, driver.memory.seed)
+    if (isEmbeddingMemoryScenario(name)) {
+        const { native, caseId = 'hanurai-remote-embedding' } = embeddingMemoryScenarios[name]
+        driver.memory = memorySetup({ caseId }, origin)
+        await driver.seed(origin, native, false, false, null, null, 2, null, 0, null, driver.memory.seed)
     } else if (Object.hasOwn(memoryScenarios, name)) {
         driver.memory = memorySetup(memoryScenarios[name])
         await driver.seed(origin, Boolean(memoryControlFor(name)), false, false, null, null, 2, null, 0, null, driver.memory.seed)
@@ -2158,19 +2173,49 @@ async function runMemoryScenario({ name, driver, fixture, manifest, restart, mem
 
 const hanuraiQueryFailure = { error: 'Synthetic Hanurai query failure.' }
 
-async function runHanuraiAttempt({ driver, fixture, manifest, settings, native, outcome, warm = false }) {
+async function sendWarmHanurai(driver, text, history) {
+    const expected = { index: '1', name: 'Synthetic other', rowIds: history.map(message => message.chatId).sort() }
+    const selectedConversation = `(() => {
+        const selected = [...document.querySelectorAll('button[data-risu-chat-idx].bg-selected')]
+            .filter(button => button.getClientRects().length)
+        const rowIds = [...document.querySelectorAll('[data-chat-id]')].filter(row => row.getClientRects().length)
+            .map(row => row.getAttribute('data-chat-id')).filter(Boolean).sort()
+        return {
+            index: selected.length === 1 ? selected[0].getAttribute('data-risu-chat-idx') : null,
+            name: selected.length === 1 ? selected[0].querySelector(':scope > span')?.textContent.trim() : null,
+            rowIds,
+        }
+    })()`
+    await until(() => driver.evaluate(selectedConversation), value => isDeepStrictEqual(value, expected),
+        'Warm conversation selected and original rows shown')
+    await driver.fill('textarea.text-input-area', text)
+    return until(() => driver.evaluate(`(() => {
+        const selection = ${selectedConversation}
+        const buttons = [...document.querySelectorAll('.button-icon-send')].filter(button =>
+            button.getClientRects().length && !button.disabled)
+        if (buttons.length !== 1 || JSON.stringify(selection) !== ${q(q(expected))}) return null
+        buttons[0].click()
+        return selection
+    })()`), Boolean, 'Send submits in the selected warm conversation')
+}
+
+async function runEmbeddingMemoryAttempt({ driver, fixture, manifest, settings, native, outcome, warm = false }) {
     const { entry, observation, composer } = settings
     const chatId = warm ? 'conversation-other' : conversationId
-    const first = warm ? 1 : 0
+    const document = entry.steps.findIndex(step => step.phase === 'embedding')
+    const firstQuery = document + 1
+    const first = warm ? firstQuery : 0
     const completed = outcome === 'completed'
-    const steps = entry.steps.slice(first, outcome === 'failed' ? 2 : completed ? undefined : 4)
-    const expectedCache = { count: observation.embeddingCache.length, bytes: entry.steps[0].vectors.flat().length * 4 }
+    const abortsQuery = entry.mode === 'hypav3' && outcome === 'cancelled'
+    const stopsAtFirstQuery = outcome === 'failed' || abortsQuery
+    const steps = entry.steps.slice(first, stopsAtFirstQuery ? firstQuery + 1 : completed ? undefined : -1)
+    const expectedCache = { count: observation.embeddingCache.length, bytes: entry.steps[document].vectors.flat().length * 4 }
     const cache = () => driver.invoke('pds_hypa_embedding_usage')
     const readMemory = chat => Object.fromEntries(Object.keys(observation.before).map(field => [field,
         Object.hasOwn(chat, field) ? { present: true, value: chat[field] } : { present: false },
     ]))
     const holdReply = (step, position) => {
-        const fails = outcome === 'failed' && position === 1
+        const fails = outcome === 'failed' && position === firstQuery
         const body = fails ? hanuraiQueryFailure : step.vectors && {
             object: 'list',
             data: step.vectors.map((embedding, index) => ({ object: 'embedding', index, embedding })),
@@ -2179,12 +2224,18 @@ async function runHanuraiAttempt({ driver, fixture, manifest, settings, native, 
         fixture.hold()
     }
     const before = await driver.conversation(chatId)
+    if (!warm && entry.mode !== 'hanurai') {
+        assert.deepEqual(before.message.map(message => message.chatId), observation.historyTextTokens.slice(0, -1).map(row => row.id))
+        const tail = before.message.at(-1)
+        await driver.shown(tail.chatId, tail.data, { exactBody: true })
+    }
     assert.deepEqual(readMemory(before), observation.before)
     assert.deepEqual(await cache(), warm ? expectedCache : { count: 0, bytes: 0 })
     const offset = fixture.requestCount
     holdReply(steps[0], first)
     await driver.begin()
-    await driver.send(false, composer)
+    const warmSelection = warm ? await sendWarmHanurai(driver, composer, before.message) : null
+    if (!warm) await driver.send(false, composer)
     const ticket = native ? await driver.ticket() : null
     for (const [index, step] of steps.entries()) {
         await fixture.waitForRequests(offset + index + 1)
@@ -2193,27 +2244,50 @@ async function runHanuraiAttempt({ driver, fixture, manifest, settings, native, 
         const { method, url, text, headers } = fixture.requests[offset + index]
         assert.equal(method, 'POST')
         assert.equal(url, step.phase === 'embedding' ? '/v1/embeddings' : '/api/chat')
-        if (step.phase === 'embedding') {
-            assert.equal(text, observation.trace[position].body, 'Hanurai sends the captured embedding input')
-            assert.ok(headers.authorization === observation.trace[position].headers.find(([name]) => name === 'Authorization')[1],
-                'Hanurai uses the captured authorization header')
-            assert.equal(headers['content-type'], 'application/json')
-            if (native) assert.equal((await driver.status(ticket)).dispatch, 'none', 'Embeddings are sent during preparation')
+        if (step.phase !== 'main') {
+            assert.equal(text, observation.trace[position].body, 'Memory sends the captured auxiliary input')
+            assert.deepEqual(readMemory(await driver.conversation(chatId)), observation.trace[position].jsonMemory,
+                'Conversation memory stays uncommitted during auxiliary requests')
+            if (native) assert.equal((await driver.status(ticket)).dispatch, 'none', 'Auxiliary calls run during preparation')
         }
-        if (position === 1) {
+        if (step.phase === 'embedding') {
+            assert.ok(headers.authorization === observation.trace[position].headers
+                .find(([name]) => name.toLowerCase() === 'authorization')?.[1],
+                'Embedding requests use the captured authorization header')
+            assert.equal(headers['content-type'], 'application/json')
+        } else assert.ok(headers.authorization === undefined, 'The embedding credential stays out of Ollama requests')
+        if (position === firstQuery) {
             assert.deepEqual(await cache(), expectedCache, 'Documents are durable before the first query reply')
             if (outcome === 'cancelled') {
                 await driver.stop()
                 await until(() => driver.witness(), value => value.events.some(event => event.command === 'native_generation_cancel'
                     && event.state === 'resolved' && sameTicket(event.result?.ticket, ticket) && event.result.cancelDecision === 'user'
-                    && event.result.phase === 'running'), 'Hanurai records Stop while its query is held')
-                assert.equal(fixture.heldCount, 1, 'Hanurai finishes its queries after Stop')
+                    && (abortsQuery || event.result.phase === 'running')), 'Stop is recorded while the query is held')
+                if (abortsQuery) {
+                    await until(() => fixture.abortedCount, count => count === 1, 'HypaV3 Stop closes the active query')
+                    assert.equal(fixture.heldCount, 0)
+                    break
+                }
+                assert.equal(fixture.heldCount, 1, 'The memory stage finishes its queries after Stop')
             }
         }
+        if (step.phase === 'main' && entry.mode === 'hypav3') {
+            const expectedBody = JSON.parse(observation.trace[position].body)
+            // The UI submits the captured text as a user, while the canonical last row is an assistant.
+            expectedBody.messages.at(-1).role = 'user'
+            assert.deepEqual(JSON.parse(text), expectedBody, 'The primary carries the captured ranked V3 memory and composed history')
+        }
         if (step.phase === 'main' && native) {
-            await until(() => driver.witness(), hasStatusAfterIssuedProof, 'Hanurai primary Issued proof adopted')
-            verifyIssued(await driver.invoke('native_generation_proof', { ticket, normalization: null }), { requireLastMemory: false })
-            assert.deepEqual(readMemory(await driver.conversation(chatId)), observation.before)
+            await until(() => driver.witness(), hasStatusAfterIssuedProof, 'Primary Issued proof adopted')
+            const proof = await driver.invoke('native_generation_proof', { ticket, normalization: null })
+            verifyIssued(proof, { requireLastMemory: false })
+            if (entry.mode === 'hypav2') {
+                assert.ok(proof.affectedUnitKeys.includes(conversationUnit('hypaV2Data')), 'Issued proof includes the V2 memory')
+            } else if (entry.mode === 'hypav3') {
+                assert.ok(proof.affectedUnitKeys.includes(conversationUnit('hypaV3Data')), 'Issued proof includes the V3 selection')
+            }
+            assert.deepEqual(readMemory(await driver.conversation(chatId)), observation.trace[position].jsonMemory,
+                'The primary request sees the captured committed memory')
         }
         fixture.release()
         if (steps[index + 1]) holdReply(steps[index + 1], position + 1)
@@ -2230,17 +2304,18 @@ async function runHanuraiAttempt({ driver, fixture, manifest, settings, native, 
     await driver.idle()
     if (outcome !== 'failed') assert.deepEqual(await driver.errorDialogs(), [])
     const after = await settledRead(() => driver.conversation(chatId), value =>
-        value.message.length === before.message.length + (completed ? 2 : 1), 'Hanurai stores the composer and any primary reply')
+        value.message.length === before.message.length + (completed ? 2 : 1), 'Send stores the composer and any primary reply')
     assert.deepEqual(after.message.slice(0, before.message.length), before.message)
     const submitted = after.message[before.message.length]
     assert.deepEqual({ role: submitted.role, data: submitted.data }, { role: 'user', data: composer })
     assert.deepEqual(after.futureConversation, before.futureConversation)
     const memory = readMemory(after)
-    assert.deepEqual(memory, observation.afterReloadStored, 'Hanurai preserves conversation memory')
+    assert.deepEqual(memory, stopsAtFirstQuery ? observation.before : observation.afterReloadStored,
+        'Persisted conversation memory matches the Send outcome')
     assert.deepEqual(await cache(), expectedCache, 'Queries do not enter the device cache')
     const wire = fixture.requests.slice(offset).map(({ method, url, text }) => ({ method, url, text }))
     assert.equal(wire.length, steps.length, 'Only the expected embedding and primary requests were sent')
-    assert.equal(fixture.abortedCount, 0, 'Hanurai finishes held queries after Stop')
+    assert.equal(fixture.abortedCount, Number(abortsQuery), 'Only a V3 Stop aborts the held embedding query')
     const row = completed ? after.message.at(-1) : null
     const output = row ? { role: row.role, data: row.data, inputTokens: row.generationInfo.inputTokens,
         outputTokens: row.generationInfo.outputTokens } : null
@@ -2259,14 +2334,14 @@ async function runHanuraiAttempt({ driver, fixture, manifest, settings, native, 
         assert.deepEqual(witness.events, [])
         verifyJsControl(snapshot, manifest)
     }
-    return { observation: { wire, output, memory }, status, snapshot, witness, cache: expectedCache, conversation: after }
+    return { observation: { wire, output, memory }, status, snapshot, witness, cache: expectedCache, conversation: after, warmSelection }
 }
 
-async function runHanuraiScenario({ name, driver, fixture, manifest, restart, memoryOracle }) {
-    const { native, outcome, control } = hanuraiScenarios[name]
+async function runEmbeddingMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle }) {
+    const { native, outcome, control } = embeddingMemoryScenarios[name]
     if (control) assert.ok(memoryOracle, `Run ${control} before ${name}`)
     const settings = driver.memory
-    const cold = await runHanuraiAttempt({ driver, fixture, manifest, settings, native, outcome })
+    const cold = await runEmbeddingMemoryAttempt({ driver, fixture, manifest, settings, native, outcome })
     const requests = fixture.requestCount
     const checkRestart = async (current, result, id) => {
         assert.deepEqual(await current.conversation(id), result.conversation)
@@ -2282,17 +2357,26 @@ async function runHanuraiScenario({ name, driver, fixture, manifest, restart, me
     assert.equal(fixture.requestCount, requests, 'Restart makes no embedding or primary request')
     const { conversation: _coldConversation, ...coldResult } = cold
     if (outcome !== 'completed') return { name, passed: true, cold: coldResult, coldRestart }
+    if (settings.entry.mode !== 'hanurai') {
+        if (native) assert.deepEqual(cold.observation, memoryOracle, 'Native and TypeScript Hypa Send agree on wire, memory and output')
+        return { name, passed: true, observation: cold.observation, cold: coldResult, coldRestart }
+    }
 
+    if (native) await reopened.evaluate('globalThis.__risunestOllamaUi.witness.end()')
     assert.deepEqual(await reopened.messages('conversation-other'), cold.conversation.message.slice(0, -2), 'Warm Send starts with the same history')
     await reopened.navigateSidebar('Synthetic other')
-    const warm = await runHanuraiAttempt({ driver: reopened, fixture, manifest, settings, native, outcome, warm: true })
+    const warm = await runEmbeddingMemoryAttempt({ driver: reopened, fixture, manifest, settings, native, outcome, warm: true })
+    assert.deepEqual(await reopened.conversation(conversationId), cold.conversation, 'Warm Send leaves the original cold conversation intact')
     assert.deepEqual(warm.observation, { ...cold.observation, wire: cold.observation.wire.slice(1) },
         'Warm Send repeats the queries and primary over the original history with cached documents')
     const observation = { cold: cold.observation, warm: warm.observation }
     if (native) assert.deepEqual(observation, memoryOracle, 'Native and TypeScript Hanurai send the same requests and store the same outputs')
     const warmRequests = fixture.requestCount
     const warmRestart = native
-        ? await verifyRestart(await restart(reopened), manifest, warm.snapshot, current => checkRestart(current, warm, 'conversation-other'))
+        ? await verifyRestart(await restart(reopened), manifest, warm.snapshot, async current => {
+            await checkRestart(current, warm, 'conversation-other')
+            assert.deepEqual(await current.conversation(conversationId), cold.conversation)
+        })
         : null
     assert.equal(fixture.requestCount, warmRequests, 'Warm restart never redispatches')
     const { conversation: _warmConversation, ...warmResult } = warm
@@ -2606,7 +2690,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
     else assert.ok(!Object.hasOwn(nativeGateCases, name), 'Native gates require the explicit test executable')
     if (Object.hasOwn(streamScenarios, name)) return runStreamScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, checkpoint })
-    if (isHanuraiScenario(name)) return runHanuraiScenario({ name, driver, fixture, manifest, restart, memoryOracle })
+    if (isEmbeddingMemoryScenario(name)) return runEmbeddingMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle })
     if (Object.hasOwn(memoryScenarios, name)) return runMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle })
     if (isOpenAiScenario(name)) return runOpenAiScenario({ name, driver, fixture, manifest, restart, openAiOracle })
     if (name === 'ANTHROPIC-DEFAULT-RESERVE') return runAnthropicDefaultReservation({ name, driver, fixture, manifest })

@@ -5,7 +5,7 @@ mod data;
 pub(crate) mod key;
 
 use crate::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
-use data::{memo_value, Memory};
+use data::{memo_value, raw_memo, Memory};
 use key::{unique, Key, KeyIndex};
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::num::number_to_text;
@@ -83,11 +83,13 @@ struct AggregatedScore { document: Text, score: f64 }
 
 struct State {
     chats: Vec<PromptMessage>,
+    raw_memos: OwnedVec<(usize, Value)>,
     memory: Memory,
     tokens: f64,
     max_context: f64,
     idx: usize,
     failures: u32,
+    persist: bool,
     batch: OwnedVec<usize>,
     batch_tokens: f64,
     /// The message being counted when the count must outlive a yield or becomes part of the result.
@@ -136,7 +138,18 @@ fn whitespace_only(content: &Text, budget: &Budget) -> Result<bool, StageError> 
     Ok(true)
 }
 
-fn same_memo(left: &Option<Text>, right: &Option<Text>, budget: &Budget) -> Result<bool, StageError> {
+fn memo_key(text: Option<&Text>, raw: Option<&Value>, budget: &Budget) -> Result<Option<Key>, StageError> {
+    match raw { Some(value) => Key::of(value, budget), None => Ok(Some(Key::memo(text, budget)?)) }
+}
+
+fn same_memo(left: (&Option<Text>, Option<&Value>), right: (&Option<Text>, Option<&Value>), budget: &Budget)
+    -> Result<bool, StageError> {
+    let ((left, left_raw), (right, right_raw)) = (left, right);
+    if left_raw.is_some() || right_raw.is_some() {
+        let left = memo_key(left.as_ref(), left_raw, budget)?;
+        let right = memo_key(right.as_ref(), right_raw, budget)?;
+        return Ok(left.is_some() && left == right);
+    }
     budget.work(1)?;
     Ok(match (left, right) {
         (None, None) => true,
@@ -190,13 +203,15 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
         Self { config, stored, tokenizer, retrieval, summary, started: false, suspended: None }
     }
 
-    fn admit(&mut self, input: MemoryInput, budget: &Budget) -> Result<Box<State>, StageError> {
+    fn admit(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, budget: &Budget) -> Result<Box<State>, StageError> {
         budget.check()?;
         let mut memos = KeyIndex::new();
         for (position, chat) in input.chats.iter().enumerate() {
-            memos.first(Key::memo(chat.memo.as_ref(), budget)?, position, budget)?;
+            if let Some(key) = memo_key(chat.memo.as_ref(), raw_memo(raw_memos.as_slice(), position), budget)? {
+                memos.first(key, position, budget)?;
+            }
         }
-        let mut memory = Memory::decode(self.stored.take(), &input.chats, &memos, budget)?;
+        let mut memory = Memory::decode(self.stored.take(), &input.chats, raw_memos.as_slice(), &memos, budget)?;
         memory.clean(&memos, budget)?;
         // Continue after the first chat whose memo is the final surviving main's lastChatMemo (`:380-395`).
         let resumed = match memory.last_chat_memo(budget)? { Some(key) => memos.get(&key, budget)?.map(|position| position + 1), None => None };
@@ -204,7 +219,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
         let tokens = input.current_tokens - self.config.max_response + self.config.allocated_tokens;
         let end = resumed.unwrap_or(0);
         Ok(Box::new(State {
-            chats: input.chats, memory, tokens, max_context: input.max_context_tokens, idx: end, failures: 0,
+            chats: input.chats, raw_memos, memory, tokens, max_context: input.max_context_tokens, idx: end, failures: 0, persist: true,
             batch: OwnedVec::new(budget)?, batch_tokens: 0.0, candidate: None,
             main_index: 0, main_prompt: text("", budget)?, main_tokens: 0.0,
             distance: 1, scores: OwnedVec::new(budget)?, score_index: KeyIndex::new(), ranked: OwnedVec::new(budget)?, rank_index: 0,
@@ -270,6 +285,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
                     }
                     state.phase = Phase::Prepare;
                 }
+                Phase::Prepare if !state.persist => { state.phase = Phase::Detail; }
                 Phase::Prepare => {
                     let mut documents = OwnedVec::new(budget)?;
                     let prefix = text(DOCUMENT_PREFIX, budget)?;
@@ -423,9 +439,12 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
                 let summary = state.candidate.take().ok_or_else(|| invalid("hypa-v2-summary"))?.content;
                 let details = summary_details(&summary, budget)?;
                 let mut memos = OwnedVec::new(budget)?;
-                for &position in state.batch.as_slice() { memos.push(memo_value(&state.chats[position], budget)?)?; }
+                let raw = state.raw_memos.as_slice();
+                for &position in state.batch.as_slice() {
+                    memos.push(memo_value(&state.chats[position], raw_memo(raw, position), budget)?)?;
+                }
                 let last = *state.batch.as_slice().last().ok_or_else(|| invalid("hypa-v2-batch"))?;
-                let last = memo_value(&state.chats[last], budget)?;
+                let last = memo_value(&state.chats[last], raw_memo(raw, last), budget)?;
                 let memos = unique(memos.as_mut_slice(), budget)?;
                 state.memory.append(summary, memos, last, details, budget)?;
                 state.tokens -= state.batch_tokens;
@@ -473,14 +492,13 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
 
     fn finish(&self, state: Box<State>, finish: Finish, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         budget.check()?;
-        let State { chats, memory, tokens, idx, candidate, .. } = *state;
+        let State { chats, raw_memos, memory, tokens, idx, candidate, persist, .. } = *state;
         if let Finish::Error(error) = finish {
             // Errors return the original chats and publish no stored-memory change.
             return Ok(Step::Done(MemoryOutput { chats, current_tokens: tokens, effects: Vec::new(), error: Some(error) }));
         }
         let mut message = candidate.ok_or_else(|| invalid("hypa-v2-wrapper"))?;
         message.memo = Some(text("supaMemory", budget)?);
-        let value = memory.encode(budget)?;
         let length = chats.len();
         let limit = || StageError::Limit(Cow::Borrowed("owned-bytes"));
         let capacity = length.saturating_sub(idx).checked_add(3).ok_or_else(limit)?;
@@ -489,24 +507,36 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
             .and_then(|n| n.checked_add(size_of::<Effect>())).ok_or_else(limit)?)?;
         let mut output = Vec::new();
         output.try_reserve_exact(capacity).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
-        let mut effects = Vec::new();
-        effects.try_reserve_exact(1).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
         output.push(message);
-        let mut held: [Option<PromptMessage>; 2] = [None, None];
+        let mut held: [Option<(usize, PromptMessage)>; 2] = [None, None];
         for (position, chat) in chats.into_iter().enumerate() {
             budget.work(1)?;
             if position >= idx { output.push(chat); }
-            else if position + 2 >= length { held[position + 2 - length] = Some(chat); }
+            else if position + 2 >= length { held[position + 2 - length] = Some((position, chat)); }
         }
         // Each of the original last two returns unless an output memo already equals its memo (`:642-647`).
-        for chat in held.into_iter().flatten() {
+        let retained = output.len();
+        let mut appended = None;
+        let raw = raw_memos.as_slice();
+        for (position, chat) in held.into_iter().flatten() {
+            let memo = (&chat.memo, raw_memo(raw, position));
             let mut present = false;
-            for existing in &output {
-                if same_memo(&existing.memo, &chat.memo, budget)? { present = true; break; }
+            for (offset, existing) in output.iter().enumerate() {
+                let original = match offset {
+                    0 => None,
+                    offset if offset < retained => Some(idx + offset - 1),
+                    _ => appended,
+                };
+                let existing = (&existing.memo, original.and_then(|position| raw_memo(raw, position)));
+                if same_memo(existing, memo, budget)? { present = true; break; }
             }
-            if !present { output.push(chat); }
+            if !present { output.push(chat); appended = Some(position); }
         }
-        effects.push(Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value });
+        let mut effects = Vec::new();
+        if persist {
+            effects.try_reserve_exact(1).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
+            effects.push(Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value: memory.encode(budget)? });
+        }
         Ok(Step::Done(MemoryOutput { chats: output, current_tokens: tokens - self.config.allocated_tokens, effects, error: None }))
     }
 
@@ -541,6 +571,16 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
         }
     }
 
+    /// Finish the admission prompt after the pending summary batch without serving the summary or accessing retrieval.
+    pub fn probe_at_summary(&mut self, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("hypa-v2-not-suspended"))?;
+        if !matches!(dependency, Dependency::Summary) { return Err(invalid("hypa-v2-probe-dependency")); }
+        state.persist = false;
+        state.tokens -= state.batch_tokens;
+        state.phase = Phase::Main;
+        self.drive(state, budget)
+    }
+
     fn suspend(&mut self, state: Box<State>, dependency: Dependency, request: HostRequest) -> Step<MemoryOutput> {
         self.suspended = Some((state, dependency));
         Step::NeedsHost(request)
@@ -549,9 +589,14 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
 
 impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> MemoryStage for HypaV2<T, R, S> {
     fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.run_with_memos(input, OwnedVec::new(budget)?, budget)
+    }
+
+    fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
+        -> Result<Step<MemoryOutput>, StageError> {
         if self.started { return Err(invalid("hypa-v2-already-started")); }
         self.started = true;
-        let state = self.admit(input, budget)?;
+        let state = self.admit(input, raw_memos, budget)?;
         self.drive(state, budget)
     }
 

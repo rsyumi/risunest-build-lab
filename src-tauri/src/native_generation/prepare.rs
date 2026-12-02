@@ -508,8 +508,10 @@ impl MachineCore {
         self.trace.memory_cut.pending(Dependency::Summary) || self.waiting_on_hypa_v3_summary()
     }
     pub(super) fn waiting_on_hypa_v3_summary(&self) -> bool { self.trace.memory_cut.pending(Dependency::HypaV3Summary) }
+    pub(super) fn waiting_on_hypa_v3_embedding(&self) -> bool { self.trace.memory_cut.pending(Dependency::HypaV3Embedding) }
     pub(super) fn waiting_on_memory_http(&self) -> bool {
         self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
+            || self.waiting_on_hypa_v3_embedding()
     }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.

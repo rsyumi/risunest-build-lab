@@ -1,7 +1,7 @@
 //! The stored `hypaV2Data` record: released legacy conversion, current-format decoding, invalid-entry cleanup and the
 //! serializable value a successful run stores (`src/ts/process/memory/hypav2.ts:146-332`).
 use super::key::{unique, Key, KeyIndex};
-use risunest_ir::chat::PromptMessage;
+use risunest_ir::chat::{copy_value, PromptMessage};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use std::borrow::Cow;
@@ -44,8 +44,14 @@ fn take_array(value: &mut Value, key: &[u8], budget: &Budget) -> Result<Option<O
 }
 
 /// The memo identity TS stores for a prompt message: absent is `undefined`, distinct from `null` and `""`.
-pub(crate) fn memo_value(message: &PromptMessage, budget: &Budget) -> Result<Value, StageError> {
+pub(crate) fn memo_value(message: &PromptMessage, raw: Option<&Value>, budget: &Budget) -> Result<Value, StageError> {
+    if let Some(raw) = raw { return Ok(copy_value(raw, 0, budget)?); }
     Ok(match &message.memo { Some(memo) => Value::Text(memo.copy(budget)?), None => { budget.work(1)?; Value::Undefined } })
+}
+
+pub(crate) fn raw_memo(memos: &[(usize, Value)], position: usize) -> Option<&Value> {
+    let index = memos.binary_search_by_key(&position, |(index, _)| *index).ok()?;
+    Some(&memos[index].1)
 }
 
 /// `isOldHypaV2Data` (`:165-184`): both arrays exist and every entry has string `text` and `targetId`, so two empty
@@ -75,11 +81,12 @@ impl Memory {
 
     /// Converts the captured record after the conversation is known. A shape the TS policy throws on, or handles
     /// in a way this port does not model, declines before any dependency call.
-    pub(crate) fn decode(stored: Option<Value>, chats: &[PromptMessage], memos: &KeyIndex, budget: &Budget) -> Result<Self, StageError> {
+    pub(crate) fn decode(stored: Option<Value>, chats: &[PromptMessage], raw_memos: &[(usize, Value)],
+        memos: &KeyIndex, budget: &Budget) -> Result<Self, StageError> {
         let Some(mut stored) = stored.filter(Value::truthy) else {
             return Self::empty(&["lastMainChunkID", "chunks", "mainChunks"], budget);
         };
-        if is_legacy(&stored, budget)? { return Self::legacy(stored, chats, memos, budget); }
+        if is_legacy(&stored, budget)? { return Self::legacy(stored, chats, raw_memos, memos, budget); }
         if !matches!(stored, Value::Object(_)) { return Err(decline("hypaV2Data")); }
         let mains = take_array(&mut stored, b"mainChunks", budget)?.ok_or_else(|| decline("hypaV2Data"))?;
         let details = take_array(&mut stored, b"chunks", budget)?.ok_or_else(|| decline("hypaV2Data"))?;
@@ -112,7 +119,8 @@ impl Memory {
     }
 
     /// `convertOldToNewHypaV2Data` (`:187-271`). Only known fields are rebuilt.
-    fn legacy(mut stored: Value, chats: &[PromptMessage], memos: &KeyIndex, budget: &Budget) -> Result<Self, StageError> {
+    fn legacy(mut stored: Value, chats: &[PromptMessage], raw_memos: &[(usize, Value)], memos: &KeyIndex, budget: &Budget)
+        -> Result<Self, StageError> {
         let mut memory = Self::empty(&["lastMainChunkID", "mainChunks", "chunks"], budget)?;
         let mut old_mains = take_array(&mut stored, b"mainChunks", budget)?.expect("legacy main chunks");
         let mut old_details = take_array(&mut stored, b"chunks", budget)?.expect("legacy chunks");
@@ -143,7 +151,7 @@ impl Memory {
             };
             let mut chat_memos = OwnedVec::new(budget)?;
             if let Some(range) = range {
-                for position in range { chat_memos.push(memo_value(&chats[position], budget)?)?; }
+                for position in range { chat_memos.push(memo_value(&chats[position], raw_memo(raw_memos, position), budget)?)?; }
             }
             let chat_memos = unique(chat_memos.as_mut_slice(), budget)?;
             let id = memory.last_id;

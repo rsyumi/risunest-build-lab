@@ -381,7 +381,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             Ok(executor) => executor,
                             Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),
                         };
-                        let stop = resources.stop.as_ref().filter(|_| resources.host.is_none());
+                        let stop = resources.stop.as_ref().filter(|_| resources.host.is_none() || core.waiting_on_hypa_v3_embedding());
                         let reply = executor.execute(request, stop).await;
                         match reply {
                             Ok(reply) => work = Work::ResumeHttp { core, executor, reply },

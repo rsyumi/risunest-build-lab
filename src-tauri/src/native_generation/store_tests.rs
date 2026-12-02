@@ -581,7 +581,7 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
         ]) };
         row.attempt = issued.then(|| Attempt {
             request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
-            intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v3_written: false,
+            intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false,
         });
         validate_protection_journal(&journal).unwrap();
         let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&ticket.sequence.0)
@@ -2872,7 +2872,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     let request_id = uuid::Uuid::new_v4().to_string();
     pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
         expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted.") },
-        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v3_written: false });
+        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false });
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
@@ -4747,13 +4747,23 @@ fn preparing_lost_owner_never_reissues_the_machine_and_recovery_resolves_exact_p
         "summaries": [{"text": "Completed summary.", "chatMemos": ["m1", null], "isImportant": true, "tags": ["synthetic"]}],
         "extension": {"enabled": true},
     });
+    let original_v2 = json!({"lastMainChunkID": 0, "mainChunks": [], "chunks": []});
+    let completed_v2 = json!({
+        "lastMainChunkID": 1,
+        "mainChunks": [{"id": 1, "text": "Completed summary.", "chatMemos": ["m1"], "lastChatMemo": "m1"}],
+        "chunks": [{"mainChunkID": 1, "text": "Completed summary."}],
+    });
     for hard in [false, true] {
-        for window in ["uncomputed", "ready", "missing", "receipt", "cancelled-receipt", "failed-receipt", "hypa-v3-cancelled-receipt"] {
+        for window in ["uncomputed", "ready", "missing", "receipt", "cancelled-receipt", "failed-receipt",
+            "hypa-v3-cancelled-receipt", "hypa-v2-cancelled-receipt", "hypa-v2-failure-after-stop-receipt"] {
             let hypa_cancelled = window == "hypa-v3-cancelled-receipt";
             let failed = window == "failed-receipt";
+            let v2_completed = window == "hypa-v2-cancelled-receipt";
+            let v2_stopped_failure = window == "hypa-v2-failure-after-stop-receipt";
             let mut conversation = json!({"lastMemory":"old marker","supaMemoryData":"old summary"});
             if hypa_cancelled { conversation.as_object_mut().unwrap().remove("lastMemory"); }
             if failed { conversation["hypaV3Data"] = json!({"summaries": [], "extension": {"enabled": true}}); }
+            if v2_completed || v2_stopped_failure { conversation["hypaV2Data"] = original_v2.clone(); }
             let (directory, mut store, intent) = effects_fixture(json!({"conversation": conversation}));
             let (owner, lifecycle, mut plan) = preparing_plan(&mut store, &intent);
             if window == "cancelled-receipt" {
@@ -4761,13 +4771,14 @@ fn preparing_lost_owner_never_reissues_the_machine_and_recovery_resolves_exact_p
                     value: Some(json!("new summary")), original: Some(json!("old summary")),
                 }), selected_preset_id: plan.selected_preset_id, ..Default::default() };
             }
-            if hypa_cancelled || failed {
+            if hypa_cancelled || failed || v2_completed {
+                let (field, data) = if v2_completed { ("hypaV2Data", &completed_v2) } else { ("hypaV3Data", &hypa_data) };
                 let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
                 let budget = plan_budget();
                 let (hypa_plan, converted) = crate::native_generation::preparation_effects::preparation_variables(&snapshot, &[
                     risunest_ir::stage::Effect::ChatField {
-                        field: risunest_ir::Text::from_str("hypaV3Data", &budget).unwrap(),
-                        value: risunest_ir::json::parse_json(&hypa_data.to_string(), &budget).unwrap(),
+                        field: risunest_ir::Text::from_str(field, &budget).unwrap(),
+                        value: risunest_ir::json::parse_json(&data.to_string(), &budget).unwrap(),
                     },
                 ]);
                 converted.unwrap();
@@ -4775,8 +4786,8 @@ fn preparing_lost_owner_never_reissues_the_machine_and_recovery_resolves_exact_p
             }
             let revision = store.revision().unwrap();
             let error = PreparationError::Memory("Synthetic live failure details.".into());
-            let cancelled = window == "cancelled-receipt" || hypa_cancelled;
-            let outcome = if failed || hypa_cancelled { PreparingOutcome::HypaV3MemoryFailure(&error) }
+            let cancelled = window == "cancelled-receipt" || hypa_cancelled || v2_completed || v2_stopped_failure;
+            let outcome = if failed || hypa_cancelled || v2_stopped_failure { PreparingOutcome::StoppableMemoryFailure(&error) }
                 else { PreparingOutcome::Ready };
             if cancelled {
                 // The outcome was computed before another store acknowledged Stop.
@@ -4866,10 +4877,14 @@ fn preparing_lost_owner_never_reissues_the_machine_and_recovery_resolves_exact_p
                 let wrote_hypa = hypa_cancelled || failed;
                 assert_eq!(stored["supaMemoryData"], if wrote_supa { "new summary" } else { "old summary" });
                 assert_eq!(stored.get("hypaV3Data"), wrote_hypa.then_some(&hypa_data));
+                let expected_v2 = if v2_completed { Some(&completed_v2) }
+                    else if v2_stopped_failure { Some(&original_v2) } else { None };
+                assert_eq!(stored.get("hypaV2Data"), expected_v2);
                 assert_eq!(stored.get("lastMemory"), conversation.get("lastMemory"));
                 let evidence = reopened.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
                 assert_eq!(evidence.affected_unit_keys.contains(&r#"["conversation","character","conversation","supaMemoryData"]"#.into()), wrote_supa);
                 assert_eq!(evidence.affected_unit_keys.contains(&r#"["conversation","character","conversation","hypaV3Data"]"#.into()), wrote_hypa);
+                assert_eq!(evidence.affected_unit_keys.contains(&r#"["conversation","character","conversation","hypaV2Data"]"#.into()), v2_completed);
             }
         }
     }
@@ -4893,7 +4908,7 @@ fn preparing_conflicts_retry_only_the_live_plan_and_stale_target_or_original_val
         assert!(store.generation_record(&owner.ticket).unwrap().attempt.is_none());
         assert_eq!(store.device_store().unwrap().connection().query_row("SELECT count(*) FROM lww_intents WHERE complete=0", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
     }
-    for change in ["unrelated", "variable", "note", "memory", "summary", "hypaV3Data", "target", "aba", "authority"] {
+    for change in ["unrelated", "variable", "note", "memory", "summary", "hypaV2Data", "hypaV3Data", "target", "aba", "authority"] {
         let (_directory, mut store, intent) = effects_fixture(json!({"conversation":{"lastMemory":"old marker","supaMemoryData":"old summary"}}));
         let (owner, lifecycle, mut plan) = preparing_plan(&mut store, &intent);
         let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
@@ -4913,13 +4928,18 @@ fn preparing_conflicts_retry_only_the_live_plan_and_stale_target_or_original_val
             "summary" => { store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![
                 UnitMutation::Set { key: send_effect_unit_keys(&intent.target).unwrap().supa_memory_data, value: json!("other summary") },
             ]), ..Default::default() }).unwrap(); }
-            "hypaV3Data" => {
-                plan.hypa_v3_data = Some(crate::native_generation::preparation_effects::PreparedMemory {
-                    value: Some(json!({"summaries": []})), original: snapshot.history.conversation.get("hypaV3Data").cloned(),
+            "hypaV2Data" | "hypaV3Data" => {
+                let keys = send_effect_unit_keys(&intent.target).unwrap();
+                let (key, memory, value) = if change == "hypaV2Data" {
+                    (keys.hypa_v2_data, &mut plan.hypa_v2_data, json!({"lastMainChunkID": 0, "mainChunks": [], "chunks": []}))
+                } else { (keys.hypa_v3_data, &mut plan.hypa_v3_data, json!({"summaries": []})) };
+                *memory = Some(crate::native_generation::preparation_effects::PreparedMemory {
+                    value: Some(value.clone()), original: snapshot.history.conversation.get(change).cloned(),
                 });
+                let mut foreign = value;
+                foreign["extension"] = json!("updated");
                 store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![
-                    UnitMutation::Set { key: send_effect_unit_keys(&intent.target).unwrap().hypa_v3_data,
-                        value: json!({"summaries": [], "extension": "updated"}) },
+                    UnitMutation::Set { key, value: foreign },
                 ]), ..Default::default() }).unwrap();
             }
             "authority" => switch_binding(&mut store),

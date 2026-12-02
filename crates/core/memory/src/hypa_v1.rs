@@ -120,22 +120,25 @@ struct Entry { document: Option<Text>, vector: EmbeddingVector }
 struct Preparation {
     documents: OwnedVec<Text>, keys: OwnedVec<CacheKey>, rows: OwnedVec<Option<CacheRow>>, index: KeyIndex,
     pending: OwnedVec<usize>, vectors: EmbeddingBatch, next: usize, stale_checked: bool,
-    fresh_width: usize,
+    fresh_width: usize, requested: usize, short_reply: bool,
 }
 enum State { New, Preparing(Preparation), Ready(OwnedVec<Entry>), Querying(OwnedVec<Entry>), Failed }
 pub struct HypaV1Retrieval<C, E> {
-    target: EmbeddingTarget, cache: C, embeddings: E, cache_batch: usize, state: State,
+    target: EmbeddingTarget, cache: C, embeddings: E, cache_batch: usize, state: State, summary_chunks: bool,
 }
 impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
     pub fn new(target: EmbeddingTarget, cache: C, embeddings: E, cache_batch_limit: usize) -> Result<Self, StageError> {
         if cache_batch_limit == 0 { return Err(StageError::Invalid("hypa-cache-batch-limit".into())); }
-        Ok(Self { target, cache, embeddings, cache_batch: cache_batch_limit.min(1024), state: State::New })
+        Ok(Self { target, cache, embeddings, cache_batch: cache_batch_limit.min(1024), state: State::New, summary_chunks: false })
     }
+
+    /// HypaV3 associates chunks with the first vector for each text before ranking them itself.
+    pub fn for_summary_chunks(mut self) -> Self { self.summary_chunks = true; self }
     fn initial(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Preparation, StageError> {
         let _input = budget.reserve_owned(documents.capacity().checked_mul(size_of::<Text>()).ok_or_else(owned_limit)?)?;
         let mut state = Preparation { documents: OwnedVec::new(budget)?, keys: OwnedVec::new(budget)?,
             rows: OwnedVec::new(budget)?, index: KeyIndex::new(), pending: OwnedVec::new(budget)?,
-            vectors: OwnedVec::new(budget)?, next: 0, stale_checked: false, fresh_width: 0 };
+            vectors: OwnedVec::new(budget)?, next: 0, stale_checked: false, fresh_width: 0, requested: 0, short_reply: false };
         for document in documents {
             state.keys.push(self.target.cache_key(&document, budget)?)?;
             state.documents.push(document)?;
@@ -169,24 +172,42 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
         }
         Ok(state)
     }
-    fn append(state: &mut Preparation, mut output: EmbeddingBatch, budget: &Budget) -> Result<(), StageError> {
-        for slot in output.as_mut_slice() { budget.work(1)?; state.vectors.push(slot.take())?; }
+    fn append(&self, state: &mut Preparation, mut output: EmbeddingBatch, budget: &Budget) -> Result<(), StageError> {
+        let slots = output.as_mut_slice();
+        let count = if self.summary_chunks {
+            // Keep each vector paired with its own request. A short reply ends the batch sequence.
+            state.short_reply = slots.len() < state.requested;
+            slots.len().min(state.requested)
+        } else { slots.len() };
+        for slot in &mut slots[..count] { budget.work(1)?; state.vectors.push(slot.take())?; }
+        Ok(())
+    }
+    fn require_summary_vectors(state: &Preparation, writes: &[CacheWrite], budget: &Budget) -> Result<(), StageError> {
+        // Pending chunks have no usable cache hit. A returned vector also covers subsequent identical chunks.
+        let mut fresh = KeyIndex::new();
+        for key in writes.iter().filter_map(|write| write.key) { fresh.insert(key, 0, budget)?; }
+        for &index in &state.pending.as_slice()[writes.len()..] {
+            if fresh.get(&state.keys.as_slice()[index], budget)?.is_none() {
+                return Err(StageError::Invalid("hypa-summary-chunk-vector".into()));
+            }
+        }
         Ok(())
     }
     fn drive(&mut self, mut state: Preparation, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         loop {
             budget.check()?;
-            if state.next < state.pending.as_slice().len() {
+            if state.next < state.pending.as_slice().len() && !state.short_reply {
                 let end = state.next.saturating_add(50).min(state.pending.as_slice().len());
                 let mut texts = OwnedVec::new(budget)?;
                 for &index in &state.pending.as_slice()[state.next..end] { texts.push(state.documents.as_slice()[index].copy(budget)?)?; }
+                state.requested = end - state.next;
                 state.next = end;
                 let request = EmbeddingRequest { target: self.target.copy(budget)?, purpose: EmbeddingPurpose::Document, input: EmbeddingInput::Batch(texts) };
                 let step = self.embeddings.embed(request, budget)?;
                 budget.check()?;
                 match step {
                     Step::NeedsHost(request) => { self.state = State::Preparing(state); return Ok(Step::NeedsHost(request)); }
-                    Step::Done(output) => { budget.check()?; Self::append(&mut state, output, budget)?; continue; }
+                    Step::Done(output) => { budget.check()?; self.append(&mut state, output, budget)?; continue; }
                 }
             }
             if !state.stale_checked {
@@ -198,7 +219,7 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
                             if state.rows.as_slice()[row].as_ref().expect("indexed row").dimensions != state.fresh_width { state.pending.push(index)?; }
                         }
                     }
-                    if state.next < state.pending.as_slice().len() { continue; }
+                    if !state.short_reply && state.next < state.pending.as_slice().len() { continue; }
                 }
             }
             return self.finish(state, budget);
@@ -223,6 +244,9 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
                 Ok(()) => {}, Err(CacheError::Unavailable) => break, Err(CacheError::Terminal(error)) => return Err(error),
             }
             budget.check()?;
+        }
+        if self.summary_chunks && writes.as_slice().len() < state.pending.as_slice().len() {
+            Self::require_summary_vectors(&state, writes.as_slice(), budget)?;
         }
         for (index, key) in state.keys.as_slice().iter().enumerate() {
             if let Some(row) = state.index.get(key, budget)? {
@@ -252,7 +276,7 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
             scores.push(score)?;
             order.push(index)?;
         }
-        rank(order.as_mut_slice(), &|index| scores.as_slice()[index], budget)?;
+        if !self.summary_chunks { rank(order.as_mut_slice(), &|index| scores.as_slice()[index], budget)?; }
         let _result_charge = budget.reserve_owned(order.as_slice().len().checked_mul(size_of::<ScoredDocument>()).ok_or_else(owned_limit)?)?;
         let mut result = Vec::new();
         result.try_reserve_exact(order.as_slice().len()).map_err(|_| StageError::Limit("allocation".into()))?;
@@ -292,7 +316,7 @@ impl<C: ImmediateCache, E: EmbeddingService> Retrieval for HypaV1Retrieval<C, E>
         match step {
             Step::NeedsHost(request) => { self.state = state; Ok(Step::NeedsHost(request)) }
             Step::Done(output) => match state {
-                State::Preparing(mut state) => { budget.check()?; Self::append(&mut state, output, budget)?; self.drive(state, budget) }
+                State::Preparing(mut state) => { budget.check()?; self.append(&mut state, output, budget)?; self.drive(state, budget) }
                 State::Querying(entries) => self.scored(entries, output, budget),
                 _ => unreachable!(),
             },
@@ -343,6 +367,104 @@ mod tests {
         assert!(order.windows(2).all(|pair| scores[pair[0]] >= scores[pair[1]]));
         assert_eq!(b.owned_bytes(), Budget::context_bytes());
         reads.get()
+    }
+
+    #[derive(Default)]
+    struct ChunkCache {
+        stale: Option<CacheKey>,
+        written: Vec<(CacheKey, u32)>,
+    }
+    impl ImmediateCache for ChunkCache {
+        fn read_batch(&mut self, keys: &[CacheKey], budget: &Budget) -> Result<OwnedVec<Option<CacheRow>>, CacheError> {
+            let result = (|| {
+                let mut rows = OwnedVec::new(budget)?;
+                if let Some(key) = self.stale.filter(|key| keys.contains(key)) {
+                    let mut bits = OwnedVec::new(budget)?;
+                    bits.extend(&[0, 0])?;
+                    rows.push(Some(CacheRow { key, dimensions: 2, bits }))?;
+                }
+                Ok::<_, risunest_ir::Error>(rows)
+            })();
+            result.map_err(|error| CacheError::Terminal(error.into()))
+        }
+        fn write_batch(&mut self, _: &EmbeddingTarget, entries: &[CacheWrite], _: &Budget) -> Result<(), CacheError> {
+            self.written.extend(entries.iter().map(|entry| (entry.key.unwrap(), entry.bits.as_slice()[0])));
+            Ok(())
+        }
+    }
+    struct DistinctVectors(std::collections::VecDeque<&'static [f64]>);
+    impl EmbeddingService for DistinctVectors {
+        fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+            let mut batch = OwnedVec::new(budget)?;
+            for score in match request.purpose { EmbeddingPurpose::Document => self.0.pop_front().unwrap(), EmbeddingPurpose::Query => &[1.0] } {
+                let mut vector = OwnedVec::new(budget)?;
+                vector.push(*score)?;
+                batch.push(Some(EmbeddingVector::F64(vector)))?;
+            }
+            Ok(Step::Done(batch))
+        }
+        fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<EmbeddingBatch>, StageError> { unreachable!() }
+    }
+
+    #[test]
+    fn summary_chunks_keep_the_first_produced_vector_visible_for_duplicate_text() {
+        let b = budget(1_000_000, Arc::new(AtomicBool::new(false)));
+        let text = |value: &str| Text::from_str(value, &b).unwrap();
+        let target = EmbeddingTarget::capture(&text("ada"), None, &text(""), &text(""), &b).unwrap();
+        let replies = DistinctVectors([&[1.0, 9.0][..]].into());
+        let mut retrieval = HypaV1Retrieval::new(target, ChunkCache::default(), replies, 64).unwrap().for_summary_chunks();
+        assert!(matches!(retrieval.prepare(vec![text("same"), text("same")], &b).unwrap(), Step::Done(RetrievalOutput::Prepared)));
+        let Step::Done(RetrievalOutput::Scored(scores)) = retrieval.query(text("query"), &b).unwrap() else { panic!("expected scores"); };
+        let first = scores.iter().find(|row| row.document.as_ref().unwrap().as_unicode() == Some("same")).unwrap();
+        assert_eq!(first.score, 1.0);
+    }
+
+    #[test]
+    fn short_summary_vectors_check_distinct_chunks_after_writing_completed_vectors() {
+        let b = budget(1_000_000, Arc::new(AtomicBool::new(false)));
+        let text = |value: &str| Text::from_str(value, &b).unwrap();
+        for second in ["same", "missing"] {
+            let target = EmbeddingTarget::capture(&text("ada"), None, &text(""), &text(""), &b).unwrap();
+            let written = target.cache_key(&text("same"), &b).unwrap();
+            let replies = DistinctVectors([&[1.0][..]].into());
+            let mut retrieval = HypaV1Retrieval::new(target, ChunkCache::default(), replies, 64).unwrap().for_summary_chunks();
+            let output = retrieval.prepare(vec![text("same"), text(second)], &b);
+            if second == "same" {
+                assert!(matches!(output, Ok(Step::Done(RetrievalOutput::Prepared))));
+            } else {
+                assert!(matches!(output, Err(StageError::Invalid(kind)) if kind == "hypa-summary-chunk-vector"));
+            }
+            assert_eq!(retrieval.cache.written, [(written, 1.0f32.to_bits())]);
+        }
+    }
+
+    #[test]
+    fn summary_vector_slots_belong_to_their_own_request_batch() {
+        let b = budget(1_000_000, Arc::new(AtomicBool::new(false)));
+        let text = |value: &str| Text::from_str(value, &b).unwrap();
+        for (stale, batches, prepared, expected, remaining) in [
+            (false, [&[1.0; 49][..], &[9.0][..]], false, 0..49, 1),
+            (false, [&[1.0; 51][..], &[9.0][..]], true, 0..51, 0),
+            (true, [&[1.0; 50][..], &[][..]], false, 1..51, 0),
+        ] {
+            let target = EmbeddingTarget::capture(&text("ada"), None, &text(""), &text(""), &b).unwrap();
+            let documents: Vec<_> = (0..51).map(|index| text(&format!("summary {index}"))).collect();
+            let keys: Vec<_> = documents.iter().map(|doc| target.cache_key(doc, &b).unwrap()).collect();
+            let cache = ChunkCache { stale: stale.then_some(keys[0]), ..Default::default() };
+            let mut retrieval = HypaV1Retrieval::new(target, cache, DistinctVectors(batches.into()), 64).unwrap().for_summary_chunks();
+            let output = retrieval.prepare(documents, &b);
+            let expected: Vec<_> = expected.map(|index| {
+                let score = if prepared && index == 50 { 9.0f32 } else { 1.0 };
+                (keys[index], score.to_bits())
+            }).collect();
+            assert_eq!(retrieval.cache.written, expected, "cache writes must stay paired with their request's document");
+            assert_eq!(retrieval.embeddings.0.len(), remaining);
+            if prepared {
+                assert!(matches!(output, Ok(Step::Done(RetrievalOutput::Prepared))));
+            } else {
+                assert!(matches!(output, Err(StageError::Invalid(kind)) if kind == "hypa-summary-chunk-vector"));
+            }
+        }
     }
 
     #[test]

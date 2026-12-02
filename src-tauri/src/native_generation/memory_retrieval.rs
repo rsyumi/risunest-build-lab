@@ -139,6 +139,8 @@ impl<C: ImmediateCache, F: Fn(&Budget) -> Result<CapturedConfig, Failure>> Polic
         let inner = HypaV1Retrieval::new(target, cache, Adapter::new(capture, candidates.clone()), cache_batch)?;
         Ok(Self { inner, prepared: false, allowance: None, excess: None, host_charge: None, candidates })
     }
+    pub(crate) fn for_summary_chunks(mut self) -> Self { self.inner = self.inner.for_summary_chunks(); self }
+
     fn accept(&mut self, result: Result<Step<RetrievalOutput>, StageError>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         budget.check()?;
         match result {
@@ -149,8 +151,10 @@ impl<C: ImmediateCache, F: Fn(&Budget) -> Result<CapturedConfig, Failure>> Polic
                 if extra > self.excess.as_ref().map_or(0, |(_, bytes)| *bytes) { self.excess = Some((budget.reserve_owned(extra)?, extra)); }
                 Ok(Step::Done(RetrievalOutput::Scored(values)))
             }
-            Err(StageError::Invalid(kind)) if matches!(kind.as_ref(), "hypa-embedding-vector" | "hypa-query-vector") => {
-                let text = Text::from_str("Embedding response has no vector", budget)?;
+            Err(StageError::Invalid(kind)) if matches!(kind.as_ref(), "hypa-embedding-vector" | "hypa-query-vector" | "hypa-summary-chunk-vector") => {
+                let message = if kind == "hypa-summary-chunk-vector" { "Embedding response has no vector for a summary chunk" }
+                    else { "Embedding response has no vector" };
+                let text = Text::from_str(message, budget)?;
                 let (error, charge) = host_units(&text, budget)?;
                 self.host_charge = Some(charge);
                 Err(error)

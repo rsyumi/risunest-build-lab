@@ -67,6 +67,7 @@ pub struct HypaV3<T, R, S, G> {
     rng: G,
     started: bool,
     suspended: Option<(Box<State>, Dependency)>,
+    similarity_probe: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -203,8 +204,17 @@ fn accumulate(previous: f64, addend: f64) -> f64 { (if previous != 0.0 && !previ
 impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: Rng + Send> HypaV3<T, R, S, G> {
     /// `stored` is the room's `hypaV3Data` as captured, `None` when absent.
     pub fn new(config: HypaV3Config, stored: Option<Value>, tokenizer: T, retrieval: R, summary: S, rng: G) -> Self {
-        Self { config, stored, tokenizer, retrieval, summary, rng, started: false, suspended: None }
+        Self { config, stored, tokenizer, retrieval, summary, rng, started: false, suspended: None, similarity_probe: None }
     }
+
+    /// Inspect reachable summary calls and stop before ranking. The probe's retrieval adapter must make
+    /// `prepare` synchronous and cache-free so it can observe the boundary before a correction prompt.
+    pub fn with_similarity_probe(mut self) -> Self {
+        self.similarity_probe = Some(false);
+        self
+    }
+
+    pub fn reached_similarity_dependency(&self) -> bool { self.similarity_probe == Some(true) }
 
     /// Settings and stored-data checks before the first dependency call. `Err(output)` is a result decided here.
     fn admit(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
@@ -436,6 +446,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                     state.phase = Phase::RandomStart;
                 }
                 Phase::RandomStart => {
+                    if self.reached_similarity_dependency() { return Ok(Next::Finish(Finish::Probe)); }
                     state.reserved_random = (state.available * random_ratio).floor();
                     if !(random_ratio > 0.0) { state.phase = Phase::Final; continue; }
                     let unused_recent = state.reserved_recent - state.consumed_recent;
@@ -473,7 +484,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
         }
     }
 
-    /// Per-chunk scores of one ranked list, looked up by chunk text in the retrieval order.
+    /// Per-chunk scores using the first vector for each text in the embedding producer's order.
     fn scores(state: &State, results: &[ScoredDocument], budget: &Budget) -> Result<OwnedVec<f64>, StageError> {
         let mut positions = KeyIndex::new();
         for (position, result) in results.iter().enumerate() {
@@ -766,24 +777,36 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                 }
                 Call::Summarize(input) => (Dependency::Summary, self.summary.summarize(input, budget).map(|step| lift(step, Reply::Summary))),
                 Call::Prepare(documents, charge) => {
+                    if let Some(reached) = &mut self.similarity_probe {
+                        *reached = !documents.is_empty();
+                    }
                     let step = self.retrieval.prepare(documents, budget);
                     drop(charge);
                     (Dependency::Retrieval, step.map(|step| lift(step, Reply::Retrieval)))
                 }
-                Call::Query(query) => (Dependency::Retrieval, self.retrieval.query(query, budget).map(|step| lift(step, Reply::Retrieval))),
+                Call::Query(query) => {
+                    if let Some(reached) = &mut self.similarity_probe {
+                        *reached = true;
+                        return self.finish(state, Finish::Probe, budget);
+                    }
+                    (Dependency::Retrieval, self.retrieval.query(query, budget).map(|step| lift(step, Reply::Retrieval)))
+                }
             };
             state = match self.deliver(state, dependency, step, budget)? { Ok(state) => state, Err(step) => return Ok(step) };
         }
     }
 
-    /// Continue a dry prompt with the memory marker and the suffix after the pending batch.
+    /// Continue a dry prompt with the memory marker and the suffix left by this summary call.
     pub fn probe_at_summary(&mut self, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("hypa-v3-not-suspended"))?;
-        if !matches!((dependency, &state.phase), (Dependency::Summary, Phase::Summary)) {
-            return Err(invalid("hypa-v3-probe-dependency"));
+        match (dependency, &state.phase) {
+            (Dependency::Summary, Phase::Summary) => {
+                state.start = state.batch_end;
+                state.tokens -= state.batch_tokens;
+            }
+            (Dependency::Summary, Phase::Correction) => {}
+            _ => return Err(invalid("hypa-v3-probe-dependency")),
         }
-        state.start = state.batch_end;
-        state.tokens -= state.batch_tokens;
         self.finish(state, Finish::Probe, budget)
     }
 

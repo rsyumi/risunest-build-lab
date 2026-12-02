@@ -660,7 +660,7 @@
     {
       "id": "hypav2-remote-embedding",
       "mode": "hypav2",
-      "nativeDecline": "hypa-v2-memory",
+      "nativeDecline": null,
       "root": {
         "hypav2": true,
         "hypaModel": "openai3small",
@@ -1003,6 +1003,137 @@
       ],
       "expected": "success",
       "summaryCount": 1
+    },
+    {
+      "id": "hypav3-remote-similarity-picks-middle",
+      "mode": "hypav3",
+      "nativeDecline": null,
+      "root": {
+        "hypaV3": true,
+        "hypaV3PresetId": 0,
+        "hypaV3Presets": [
+          {
+            "name": "Synthetic ranked memory",
+            "settings": {
+              "summarizationModel": "subModel",
+              "summarizationPrompt": "Summarize the synthetic history.",
+              "memoryTokensRatio": 0.015,
+              "recentMemoryRatio": 0,
+              "similarMemoryRatio": 1,
+              "enableSimilarityCorrection": false,
+              "useExperimentalImpl": false,
+              "maxChatsPerSummary": 4,
+              "queryChatCount": 3
+            }
+          }
+        ],
+        "hypaModel": "custom",
+        "usePlainFetch": true,
+        "hypaCustomSettings": {
+          "url": "http://127.0.0.1/v1",
+          "model": "synthetic-v3-similarity-model"
+        }
+      },
+      "conversation": {
+        "hypaV3Data": {
+          "summaries": [
+            {
+              "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The copper lighthouse signals at dawn.",
+              "chatMemos": [
+                "memory-message-1"
+              ],
+              "isImportant": false,
+              "tags": [
+                "lighthouse"
+              ]
+            },
+            {
+              "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The basalt observatory records a comet.",
+              "chatMemos": [
+                "memory-message-2"
+              ],
+              "isImportant": false,
+              "tags": [
+                "observatory"
+              ]
+            },
+            {
+              "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern. The glass greenhouse shelters winter roses.",
+              "chatMemos": [
+                "memory-message-3"
+              ],
+              "isImportant": false,
+              "tags": [
+                "greenhouse"
+              ]
+            }
+          ],
+          "metrics": {
+            "lastImportantSummaries": [],
+            "lastRecentSummaries": [
+              2
+            ],
+            "lastSimilarSummaries": [],
+            "lastRandomSummaries": []
+          }
+        }
+      },
+      "steps": [
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              0,
+              1
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              -1,
+              0
+            ]
+          ]
+        },
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 0
     }
   ]
 }

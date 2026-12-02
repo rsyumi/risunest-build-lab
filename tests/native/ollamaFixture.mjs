@@ -18,9 +18,9 @@ const CONTROL_HEADERS = {
  *
  * With `control`, a page that cannot reach the test process drives it over
  * `/__fixture/`, which is not counted.
- * @param {{ host?: string, control?: boolean, corsOrigin?: string, hanurai?: boolean, onChatRequest?: (time: number) => void }} [options]
+ * @param {{ host?: string, control?: boolean, corsOrigin?: string, embeddings?: boolean, onChatRequest?: (time: number) => void }} [options]
  */
-export async function startOllamaFixture({ host = '127.0.0.1', control = false, corsOrigin, hanurai = false, onChatRequest } = {}) {
+export async function startOllamaFixture({ host = '127.0.0.1', control = false, corsOrigin, embeddings = false, onChatRequest } = {}) {
     if (corsOrigin !== undefined) {
         const parsed = new URL(corsOrigin)
         if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== corsOrigin) {
@@ -185,7 +185,7 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
     }
 
     const server = createServer((request, response) => {
-        const embedding = hanurai && request.url === '/v1/embeddings'
+        const embedding = embeddings && request.url === '/v1/embeddings'
         const supported = request.url === '/api/chat' || embedding
         if (corsOrigin !== undefined && supported) {
             const origin = request.headers.origin
