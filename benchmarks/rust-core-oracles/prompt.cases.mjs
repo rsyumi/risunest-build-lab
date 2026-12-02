@@ -211,7 +211,7 @@ function writeSend() {
 
         // What TS stores when a send fails after a stage changed the conversation.
         { id: 'failure-parser-setvar-context-limit', preset: { maxContext: 20 },
-            messages: [msg('user', 'Question {{setvar::parsed::yes}}one.', 'pv-a')], decline: 'historyRewrite' },
+            messages: [msg('user', 'Question {{setvar::parsed::yes}}one.', 'pv-a')] },
         { id: 'trigger-setvar', character: { triggerscript: startTrigger(setvar('started', 'yes')) } },
         { id: 'failure-trigger-setvar-context-limit', preset: { maxContext: 20 },
             character: { triggerscript: startTrigger(setvar('started', 'yes')) } },

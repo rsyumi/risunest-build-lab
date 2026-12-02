@@ -7,7 +7,7 @@
 //! [`PromptMachine::resume`]; the Lua `editRequest` listeners are the machine's own host request.
 //!
 //! The conversation holds either the complete history or a suffix window. Inputs this stage does not prepare
-//! natively yet are refused as `StageError::Unsupported(name)`, including group chats, preset chains, history writes,
+//! natively yet are refused as `StageError::Unsupported(name)`, including group chats, preset chains,
 //! asset prompts and inlays that need host data.
 
 use crate::{accounting, examples, history, items, notes, placement::Placement};
@@ -270,7 +270,7 @@ impl Ctx {
     // it stands when it runs (`getVar` through the access's session, `src/ts/process/triggers.ts:1339-1345`,
     // `scriptConversationAccess.ts:93-104`), so every change made before it also goes to the trigger stage, whose CBS
     // and variables are its own.
-    fn absorb(&mut self, effects: Vec<Effect>, from_text: bool) -> Result<(), StageError> {
+    pub(crate) fn absorb(&mut self, effects: impl IntoIterator<Item = Effect>, from_text: bool) -> Result<(), StageError> {
         let budget = self.budget();
         for effect in effects {
             if !from_text { self.stages.text.apply(&effect, &budget)?; }
@@ -310,6 +310,7 @@ impl Ctx {
 
     pub(crate) async fn lore(&mut self) -> Result<LoreOutput, StageError> {
         let budget = self.budget();
+        for effect in &self.effects { self.stages.lore.apply_preparation_effect(effect, &budget)?; }
         let mut step = self.stages.lore.select(&budget);
         loop {
             match step {
@@ -575,7 +576,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let greeting_outside_window = input.history_start.is_some_and(|start| start > 0) && !input.history_ended_at_all_before;
     let greeting = if selection.reset_by_all_before || greeting_outside_window { None }
         else { Some(history::greeting_source(character, conversation, &budget)?) };
-    history::parse_current_chat(ctx, &rows)?;
+    history::parse_current_chat(ctx, &rows, input.history_start)?;
 
     let mut prompt = Prompt::default();
     let template = items::Template::read(&db, character, prompt_settings, &budget)?;
@@ -1569,7 +1570,7 @@ pub(crate) mod tests {
     #[test]
     fn prompt_preparation_matches_the_send_oracle() {
         let (cases, declined, mismatches) = replay(SEND_EXPECTED, SEND_CASES, false);
-        assert_eq!((cases, declined), (112, 3));
+        assert_eq!((cases, declined), (112, 2));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -1836,8 +1837,46 @@ pub(crate) mod tests {
             set(&mut replay.input.character, "utilityBot", "true", budget);
             set(&mut replay.input.character, "prebuiltAssetCommand", "true", budget);
         }), "prebuiltAssetCommand");
-        // The current chat parser pass would store a rewritten message.
-        assert_eq!(declined(&|replay: &mut Replay, _: &Budget| replay.stages.text = Box::new(Rewrite)), "historyRewrite");
+    }
+
+    #[test]
+    fn presend_history_uses_live_complete_rows_a_window_snapshot_and_updated_lore() {
+        use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
+        use risunest_lorebook::selector::{LoreInput, LoreSelection};
+        for history_start in [None, Some(0), Some(8)] {
+            let (mut replay, budget) = base_replay(|character, conversation, budget| {
+                set(character, "loreSettings", r#"{"scanDepth":1,"recursiveScanning":false}"#, budget);
+                set(character, "globalLore", r#"[
+                    {"id":"matched","key":"latest last","content":"Matched the rewritten row.","insertorder":100},
+                    {"id":"forced","key":"absent","content":"@@keep_activate_after_match\nRead the new variable.","insertorder":100}]"#, budget);
+                set(conversation, "message", &format!(r#"[
+                    {{"role":"user","data":"{{{{setvar::mood::first}}}}First.","chatId":"a"}},
+                    {{"role":"char","data":"Saw {{{{previouschatlog::{}}}}}/{{{{getvar::mood}}}}/{{{{role}}}}.{{{{setvar::mood::last}}}}","chatId":"b"}},
+                    {{"role":"user","data":"Latest {{{{getvar::mood}}}}.{{{{setvar::__internal_ka_forced::true}}}}","chatId":"c"}}]"#,
+                    history_start.unwrap_or_default()), budget);
+            });
+            replay.input.history_start = history_start;
+            let mut lore = LoreInput::from_records(&replay.input.root, &replay.input.character, &replay.input.conversation, &budget).unwrap();
+            lore.history_start = history_start.unwrap_or_default();
+            replay.stages.lore = Box::new(LoreSelection::new(lore, Passthrough, lore_counter(risunest_tokenizer::id::TokenizerId::Cl100kBase),
+                risunest_regex::engine::JsPatternEngine::default(), risunest_ir::rng::Tape::new(Vec::new())));
+            let stored = at(&replay.input.conversation, "message", &budget);
+            let character = Character { chat: Chat { window_start: history_start,
+                messages: stored.array().unwrap().iter().map(|row| copy(row, &budget).unwrap()).collect(), ..Chat::default()
+            }, ..Character::default() };
+            let source = Source::Database(Box::new(Database { character: Some(character), ..Database::default() }));
+            replay.stages.text = Box::new(Processor::new(Snapshot { source, ..Snapshot::default() }, risunest_ir::rng::Tape::new(Vec::new())));
+            let stored = copy(stored, &budget).unwrap();
+            let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
+            let sent = contents(&outcome).join("\n");
+            assert!(sent.contains("user:Latest last."), "{sent}");
+            assert!(sent.contains("Matched the rewritten row."), "{sent}");
+            assert!(sent.contains("Read the new variable."), "{sent}");
+            let PromptOutcome::Ready(output) = outcome else { unreachable!() };
+            let observed = if history_start.is_some() { "{{setvar::mood::first}}First." } else { "First." };
+            assert_eq!(rewritten(&output.effects, &stored, false, history_start.unwrap_or_default(), &budget),
+                format!(r#"["First.","Saw {observed}/first/null.","Latest last."]"#));
+        }
     }
 
     struct UnreachedLore;
@@ -2212,8 +2251,7 @@ pub(crate) mod tests {
         fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<TriggerOutput>, StageError> { Err(invalid("resume")) }
     }
 
-    /// CBS whose first prompt parse outside a message also writes a variable; a write in the current-chat pass would
-    /// refuse the send as `historyRewrite` before any token count.
+    /// CBS whose first prompt parse outside the current-chat pass also writes a variable.
     struct FirstParseWrites { inner: Box<dyn TextProcessor + Send>, written: Arc<std::sync::atomic::AtomicBool> }
     impl TextProcessor for FirstParseWrites {
         fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
@@ -2468,16 +2506,6 @@ pub(crate) mod tests {
     impl TextProcessor for Passthrough {
         fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
             Ok(TextOutput { text: input.copy(budget)?, effects: Vec::new() })
-        }
-        fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
-    }
-    /// CBS that changes the texts it parses with `runVar`.
-    struct Rewrite;
-    impl TextProcessor for Rewrite {
-        fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-            let mut units: Vec<u16> = input.units().collect();
-            if context.run_var { units.push(0x21); }
-            Ok(TextOutput { text: Text::from_units(&units, budget)?, effects: Vec::new() })
         }
         fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
     }

@@ -98,6 +98,7 @@ export interface NativeGenerationStatus {
     checkpoint: NativeGenerationDecimal
     committedRevision: number | null
     pendingCommit: boolean
+    streaming: boolean
     preparationReady: boolean
     preparationError: { kind: string; field?: string } | null
     /** The start trigger's `stopSending` ended the send; a status without it was not stopped. */
@@ -112,6 +113,14 @@ export interface NativeGenerationStatus {
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
     | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable'>
+    & Partial<Pick<NativeGenerationStatus, 'streaming'>>
+
+export interface NativeGenerationStreamUpdate {
+    sequence: NativeGenerationDecimal
+    keep: number
+    append: string
+    closed: boolean
+}
 
 export interface NativeGenerationLease {
     token: string
@@ -209,6 +218,16 @@ export async function nativeGenerationStatus(
         ? null
         : Math.min(Math.max(Math.trunc(waitMs), 0), NATIVE_GENERATION_STATUS_WAIT_CAP_MS)
     return invoke<NativeGenerationStatus>('native_generation_status', { ticket, waitMs: wait, ...(after === undefined ? {} : { after }) })
+}
+
+export async function nativeGenerationStream(
+    ticket: NativeGenerationTicket,
+    have: NativeGenerationDecimal | undefined,
+    waitMs: number,
+): Promise<NativeGenerationStreamUpdate> {
+    requireTauri()
+    const wait = Math.min(Math.max(Math.trunc(waitMs), 0), NATIVE_GENERATION_STATUS_WAIT_CAP_MS)
+    return invoke<NativeGenerationStreamUpdate>('native_generation_stream', { ticket, waitMs: wait, ...(have === undefined ? {} : { have }) })
 }
 
 export async function nativeGenerationActive(): Promise<NativeGenerationStatus[]> {
@@ -310,11 +329,13 @@ export function createNativeGenerationPort(
                 committedRevision: current.committedRevision, pendingCommit: current.pendingCommit,
                 preparationReady: current.preparationReady, output: current.output,
                 cancelDecision: current.cancelDecision, diagnosticsAvailable: current.diagnosticsAvailable,
+                streaming: current.streaming,
             }
             const next = await result(nativeGenerationStatus(ticket, waitMs, after))
             remember(next)
             return next
         },
+        stream: (ticket, have, waitMs) => result(nativeGenerationStream(ticket, have, waitMs)),
         proof: (ticket) => result(nativeGenerationProof(ticket)),
         async cancel(ticket, reason) {
             const status = await result(nativeGenerationCancel(ticket, reason))

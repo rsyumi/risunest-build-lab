@@ -2,6 +2,7 @@ use super::{
     cbs::HostCapture,
     host_port::{HostAnswerPart, HostExchange, HostPort},
     inputs::{HistoryWindowRequest, OllamaIntent, PreparationError},
+    live_output::{LiveOutput, StreamUpdate},
     operation::{
         DispatchState, GenerationLease, NormalizationEvidence, NormalizationMapping, NormalizationReceipt, NormalizationWitness,
         NormalizedResidentRow, OriginalIdState, OriginalRowWitness, OutputState, OwnerStatus, Phase, ProjectionIdentity, Status, Target, Ticket,
@@ -112,6 +113,7 @@ pub(crate) struct RouteStatus {
     pub(crate) cancel_decision: Option<CancelReason>,
     pub(crate) failure: Option<RouteFailure>,
     pub(crate) diagnostics_available: bool,
+    pub(crate) streaming: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -126,6 +128,7 @@ pub(crate) struct StatusObservation {
     output: RouteOutput,
     cancel_decision: Option<CancelReason>,
     diagnostics_available: bool,
+    streaming: Option<bool>,
 }
 
 impl From<&RouteStatus> for StatusObservation {
@@ -133,7 +136,7 @@ impl From<&RouteStatus> for StatusObservation {
         Self { phase: status.phase.clone(), dispatch: status.dispatch, checkpoint: status.checkpoint,
             committed_revision: status.committed_revision, pending_commit: status.pending_commit,
             preparation_ready: status.preparation_ready, output: status.output, cancel_decision: status.cancel_decision,
-            diagnostics_available: status.diagnostics_available }
+            diagnostics_available: status.diagnostics_available, streaming: Some(status.streaming) }
     }
 }
 
@@ -517,7 +520,7 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
     }
 }
 
-fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>) -> RouteStatus {
+fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>, streaming: bool) -> RouteStatus {
     let OwnerStatus { status, dispatch, output, cancel_decision, failure, .. } = evidence;
     // An owner or recovery that settled on a cancellation names its reason even when no caller decision was persisted.
     let cancel_decision = cancel_decision.or_else(|| match execution.and_then(|execution| execution.terminal.as_ref()) {
@@ -532,8 +535,13 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         stopped: status.stopped,
         dispatch: match dispatch { DispatchState::None => RouteDispatch::None, DispatchState::Issued => RouteDispatch::Issued, DispatchState::Uncertain => RouteDispatch::Uncertain },
         output: match output { OutputState::None => RouteOutput::None, OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
-        cancel_decision, failure, diagnostics_available: live.is_some(),
+        cancel_decision, failure, diagnostics_available: live.is_some(), streaming,
     }
+}
+
+fn stream_in_library(store: &PersistentStore, scope: &str, ticket: &Ticket, library: &str) -> StoreResult<Option<Arc<LiveOutput>>> {
+    let Some(live) = owner::stream_output(scope, ticket) else { return Ok(None) };
+    Ok((store.library_identity()? == library).then_some(live))
 }
 
 fn report(store: &PersistentStore, scope: &str, ticket: &Ticket) -> StoreResult<(RouteStatus, bool)> {
@@ -541,7 +549,9 @@ fn report(store: &PersistentStore, scope: &str, ticket: &Ticket) -> StoreResult<
     let execution = store.generation_execution(ticket)?;
     let (target, live, publishing) = known(store, scope, ticket)?;
     let pending = publishing && evidence.status.phase.terminal();
-    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref()), pending))
+    let streaming = !evidence.status.phase.terminal()
+        && stream_in_library(store, scope, ticket, &target.library_identity)?.is_some();
+    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming), pending))
 }
 
 // Settles a deferred or abandoned owner first, so a waiting record progresses without HTTP; an unresolved offer stays pending.
@@ -705,12 +715,42 @@ pub(crate) async fn status<R: Runtime>(app: AppHandle<R>, ticket: Ticket, wait_m
     status_after(app, ticket, wait_ms, None).await
 }
 
+pub(crate) async fn stream<R: Runtime>(app: AppHandle<R>, ticket: Ticket, have: Option<DecimalU64>, wait_ms: Option<u64>) -> StoreResult<StreamUpdate> {
+    let selected = blocking_renderer(&app, move |store| {
+        let scope = owner::scope(store)?;
+        let Some(live) = owner::stream_output(&scope, &ticket) else {
+            store.generation_status(&ticket)?;
+            return Ok(None);
+        };
+        let registered = registry().find(&scope, &ticket).and_then(|operation| operation.target.as_ref())
+            .map(|target| target.library_identity.clone());
+        let library = match registered {
+            Some(library) => library,
+            None => store.generation_target(&ticket)?.library_identity,
+        };
+        Ok((store.library_identity()? == library).then_some((live, scope, library)))
+    }).await?;
+    let Some((live, scope, library)) = selected else { return Ok(StreamUpdate::closed()) };
+    let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
+    let update = live.read(have.map(|value| value.0), wait).await;
+    // The store can be replaced after the lookup. Recheck its identity before releasing the reply.
+    if !blocking_renderer(&app, move |store| Ok(owner::scope(store)? == scope && store.library_identity()? == library)).await? {
+        return Ok(StreamUpdate::closed());
+    }
+    Ok(update)
+}
+
 pub(crate) async fn status_after<R: Runtime>(app: AppHandle<R>, ticket: Ticket, wait_ms: Option<u64>, after: Option<StatusObservation>) -> StoreResult<RouteStatus> {
     let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
     let deadline = tokio::time::Instant::now() + wait;
     let mut updates = changes().subscribe();
     let first = read_published(&app, &ticket).await?;
-    if wait.is_zero() || first.phase.terminal() || after.as_ref().is_some_and(|after| after != &StatusObservation::from(&first)) { return Ok(first); }
+    let status_changed = after.is_some_and(|after| {
+        let mut observed = StatusObservation::from(&first);
+        if after.streaming.is_none() { observed.streaming = None; }
+        after != observed
+    });
+    if wait.is_zero() || first.phase.terminal() || status_changed { return Ok(first); }
     #[cfg(test)]
     status_waiting(&ticket);
     loop {
@@ -743,6 +783,11 @@ pub(crate) async fn active<R: Runtime>(app: AppHandle<R>) -> StoreResult<Vec<Rou
 // Leases belong to the renderer's own store, so the witness and the projection read that store, not a job store.
 fn with_renderer_store<R: Runtime, T>(app: &AppHandle<R>, work: impl FnOnce(&PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
     with_store_if_ready(&app.state::<PersistentStoreState>(), work)?.ok_or_else(|| invalid("store-unavailable"))
+}
+
+async fn blocking_renderer<R: Runtime, T: Send + 'static>(app: &AppHandle<R>, work: impl FnOnce(&PersistentStore) -> StoreResult<T> + Send + 'static) -> StoreResult<T> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || with_renderer_store(&app, work)).await.unwrap_or_else(|_| Err(invalid("worker-stopped")))
 }
 
 pub(crate) async fn capture_witness<R: Runtime>(app: AppHandle<R>, ticket: Ticket, original: Lease, indices: Vec<usize>) -> StoreResult<Witness> {
@@ -1419,6 +1464,12 @@ pub(crate) async fn native_generation_cancel(app: AppHandle, ticket: Ticket, rea
 #[tauri::command]
 pub(crate) async fn native_generation_status(app: AppHandle, ticket: Ticket, wait_ms: Option<u64>, after: Option<StatusObservation>) -> Result<RouteStatus, StoreError> {
     logged("native_generation_status", Box::pin(status_after(app, ticket, wait_ms, after)).await)
+}
+
+#[tauri::command]
+pub(crate) async fn native_generation_stream(webview: tauri::Webview, ticket: Ticket, have: Option<DecimalU64>, wait_ms: Option<u64>) -> Result<StreamUpdate, StoreError> {
+    if webview.label() != "main" { return Err(invalid("stream-access-denied")); }
+    logged("native_generation_stream", Box::pin(stream(webview.app_handle().clone(), ticket, have, wait_ms)).await)
 }
 
 #[tauri::command]

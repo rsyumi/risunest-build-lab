@@ -1100,6 +1100,27 @@ mod tests {
     }
 
     #[test]
+    fn repeated_text_edits_keep_the_snapshot_and_work_within_a_linear_budget() {
+        let (setup, _) = budget(limits());
+        let mut source = history_snapshot(&setup);
+        let Source::Database(db) = &mut source.source else { unreachable!() };
+        let chat = &mut db.character.as_mut().unwrap().chat;
+        chat.window_start = Some(8);
+        chat.messages = (0..256).map(|_| risunest_ir::parse_json(r#"{"role":"user","data":"original"}"#, &setup).unwrap()).collect();
+        let mut processor = Processor::new(source, Tape::new(Vec::new()));
+        let edit = |index, data| Effect::Message(MessageEdit::SetData { index, data: Value::Text(Text::from_str(data, &setup).unwrap()) });
+        processor.apply(&edit(8.0, "snapshot"), &setup).unwrap();
+        let snapshot = processor.context.clone();
+
+        let (editing, _) = budget(Limits { max_work: 16_384, ..limits() });
+        for index in 8..264 { processor.apply(&edit(f64::from(index), "changed"), &editing).unwrap(); }
+        let context = TextContext::default();
+        assert_eq!(process(&mut processor, "{{previouschatlog::8}}/{{lastmessage}}", &context, &setup).unwrap(), "changed/changed");
+        processor.context = snapshot;
+        assert_eq!(process(&mut processor, "{{previouschatlog::8}}/{{lastmessage}}", &context, &setup).unwrap(), "snapshot/original");
+    }
+
+    #[test]
     fn failed_or_unsupported_view_updates_leave_the_last_view_intact() {
         let (b, _) = budget(limits());
         let mut p = Processor::new(history_snapshot(&b), Tape::new(Vec::new()));

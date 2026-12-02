@@ -3,7 +3,7 @@ import ollama from '../fixtures/native-generation/ollama-text.json'
 import {
     nativeGenerationActive, nativeGenerationCancel, nativeGenerationCaptureWitness, nativeGenerationExecute,
     nativeGenerationFailureMessage, nativeGenerationHostExchange, nativeGenerationHostInit, nativeGenerationProof, nativeGenerationReserveOllama,
-    nativeGenerationStatus, type NativeGenerationStatus, type NativeGenerationTicket,
+    nativeGenerationStatus, nativeGenerationStream, type NativeGenerationStatus, type NativeGenerationTicket,
 } from '../../src/ts/storage/nativeGeneration'
 
 interface Phase { runId: string; phase: string; accountOrigin?: string }
@@ -129,6 +129,25 @@ async function successOnce(fixture: ReturnType<typeof fixtureControl>): Promise<
     check((await nativeGenerationActive()).length === 0, 'nothing active after completion')
 }
 
+async function streamRead(fixture: ReturnType<typeof fixtureControl>): Promise<void> {
+    await fixture.reset()
+    await fixture.hold()
+    await fixture.reply({ content: 'Buffered stream-read witness.' })
+    const ticket = await reserve()
+    await nativeGenerationExecute(ticket)
+    await fixture.until(state => state.heldCount === 1, 'held buffered request')
+    const running = await issued(ticket)
+    check(running.phase === 'running' && running.streaming === false, 'running buffered ticket has no live output')
+    const held = await nativeGenerationStream(ticket, undefined, 0)
+    check(held.closed && held.sequence === '0' && held.keep === 0 && held.append === '', 'buffered ticket returns a closed empty update')
+    await fixture.release()
+    const status = await settled(ticket)
+    check(status.phase === 'completed' && status.streaming === false, 'finished ticket has no live output')
+    const finished = await nativeGenerationStream(ticket, held.sequence, 0)
+    check(finished.closed && finished.sequence === '0' && finished.keep === 0 && finished.append === '', 'finished ticket returns a closed empty update')
+    check((await messages()).at(-1)?.data === 'Buffered stream-read witness.', 'buffered reply still commits')
+}
+
 async function providerError(fixture: ReturnType<typeof fixtureControl>): Promise<void> {
     await fixture.reset()
     await fixture.reply({ status: 500, body: { error: 'Synthetic failure' } })
@@ -170,6 +189,9 @@ async function unknownTicket(): Promise<void> {
     try { await nativeGenerationStatus({ epoch: ticket.epoch, sequence: '999999' }) } catch (failure) { error = failure }
     const unknown = { code: 'validation', message: 'native-generation:unknown-ticket' }
     check(JSON.stringify(error) === JSON.stringify(unknown), 'unknown ticket error')
+    let streamError: unknown
+    try { await nativeGenerationStream({ epoch: ticket.epoch, sequence: '999999' }, undefined, 0) } catch (failure) { streamError = failure }
+    check(JSON.stringify(streamError) === JSON.stringify(unknown), 'unknown stream ticket error')
     const consumer = crypto.randomUUID()
     let exchangeError: unknown
     try {
@@ -215,6 +237,8 @@ export async function runGenerationPhase(phase: Phase, openedRevision: number | 
         cases.push('proof-at-issued')
         await successOnce(fixture)
         cases.push('success-once')
+        await streamRead(fixture)
+        cases.push('stream-read')
         await providerError(fixture)
         cases.push('provider-error')
         await cancelBeforeExecute(fixture)

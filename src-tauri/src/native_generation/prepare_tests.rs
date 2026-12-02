@@ -150,13 +150,6 @@ fn machine_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"root":{"enabledModules":["plain"],"modules":[{"id":"plain","name":"Plain module","assets":[["synthetic","asset","bin"]]}]}}), "modules"),
-        // The current chat parser pass stores the history it rewrites, even in disabled rows and rows before a reset.
-        (json!({"messages":[{"role":"user","chatId":"disabled","disabled":true,"data":"{{user}}"}]}), "historyRewrite"),
-        (json!({"messages":[{"role":"user","chatId":"before","data":"{{char}}"},{"role":"char","chatId":"reset","disabled":"allBefore","data":"Reset."},{"role":"user","chatId":"selected","data":"Selected question."}]}), "historyRewrite"),
-        // It also stores the chat variables a message writes, whether or not the message changes.
-        (json!({"messages":[{"role":"user","chatId":"write","data":"{{setvar::x::y}}"}]}), "historyRewrite"),
-        (json!({"conversation":{"scriptstate":{"$same":"{{getvar::same}}{{addvar::n::1}}"}},
-            "messages":[{"role":"user","chatId":"same","data":"{{getvar::same}}{{addvar::n::1}}"}]}), "historyRewrite"),
         (json!({"messages":[{"role":"user","data":"{{inlay::synthetic}}","chatId":"media"}]}), "inlay"),
         // CBS that reads host state the route does not capture, named by that state.
         (json!({"character":{"exampleMessage":"<START>\n{{char}}: {{screenwidth}}"}}), "cbs.screenwidth"),
@@ -366,6 +359,7 @@ fn preparation_lease_keeps_root_preset_character_and_history_from_one_revision()
 
 #[test]
 fn prepared_cases_cover_reset_trimming_defaults_and_inactive_settings() {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     // `every_ollama_case_prepares_what_the_recorded_send_sent` pins the refusal of the rows the route refuses.
     for case in cases()["cases"].as_array().unwrap().iter().filter(|case| route_decline(case).is_none()) {
         let prepared = prepare_case(case);
@@ -753,7 +747,7 @@ fn assert_claude_model_availability(data: &Value) {
 fn buffered_openai_refuses_unserved_settings_and_request_builds_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
     let cases = [
-        ("model", json!({"preset":{"customAPIFormat":2}})),
+        ("model", json!({"preset":{"customAPIFormat":1}})), // OpenAI Legacy Instruct
         ("useStreaming", json!({"root":{"useStreaming":true}})),
         ("reverseProxyOobaMode", json!({"root":{"reverseProxyOobaMode":true}})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
@@ -861,7 +855,7 @@ fn buffered_anthropic_custom_api_screens_the_final_request_before_reserving() {
         let url = if field == "url-form" { "http://user:password@127.0.0.1:1/" } else { "http://127.0.0.1:1/fixture" };
         let data = database(&json!({
             "root":{"aiModel":"ollama-hosted","customAPIFormat":0,"additionalParams":extra},
-            "preset":{"aiModel":"reverse_proxy","customAPIFormat":2,"forceReplaceUrl":url},
+            "preset":{"aiModel":"reverse_proxy","customAPIFormat":2,"forceReplaceUrl":url,"customProxyRequestModel":"synthetic-proxy-claude"},
         }));
         let (_directory, mut store, intent) = stored(&data);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -1233,10 +1227,10 @@ fn every_reserved_send_prepares() {
                 | PreparedGeneration::Failed { error: PreparationError::ContextLimit | PreparationError::Tokenizer(_), .. }), "{label}: {prepared:?}");
         }
     }
-    // The 12 trigger rows the route declines are refused with their `decline`, and the three that stop the send end it; at
+    // The trigger rows the route declines are refused with their `decline`, and the three that stop the send end it; at
     // least as many inputs as the cases the route admits, plus two, reserve.
     let admitted = fixture["cases"].as_array().unwrap().iter().filter(|case| route_decline(case).is_none()).count();
-    assert_eq!((refused, stopped), (12, 3));
+    assert_eq!((refused, stopped), (11, 3));
     assert!(reserved >= admitted + 2, "{reserved}");
 }
 
@@ -1412,7 +1406,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
             "maxContext": prepared.max_context}), expected_turn, "{}", case["id"]);
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
-    assert_eq!(refused, 12);
+    assert_eq!(refused, 11);
 }
 
 // The conversation's `scriptstate` and `note` once the send stores `plan`, as its Variables effect writes them.
@@ -1552,7 +1546,7 @@ fn start_trigger_rows_run_natively_or_decline_before_host_requests() {
             }
         }
     }
-    assert_eq!((native, declined), (34, 12));
+    assert_eq!((native, declined), (35, 11));
 }
 
 // The admission that reserves a send runs no Lua: its probe answers each Lua call as a handler that returned and wrote
@@ -2237,6 +2231,66 @@ fn lore_database(case: &Value) -> Value {
         db["characters"][0]["loreSettings"] = json!({"recursiveScanning":false});
     }
     db
+}
+
+#[test]
+fn presend_history_keeps_disabled_and_reset_rows_and_their_variables() {
+    use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
+    let same = "{{getvar::same}}{{addvar::n::1}}";
+    let case = json!({"conversation":{"bindedPersona":"persona-a","scriptstate":{"$same":same,"preserve":"value"}},"messages":[
+        {"role":"user","chatId":"before","data":"{{char}}{{setvar::n::2}}","futureMessage":{"preserve":true}},
+        {"role":"char","chatId":"reset","disabled":"allBefore","data":"{{user}} reset."},
+        {"role":"user","chatId":"disabled","disabled":true,"data":same},
+        {"role":"user","chatId":"selected","data":"Selected {{getvar::n}}."}
+    ]});
+    let (_directory, mut store, intent) = stored(&database(&case));
+    let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    snapshot.entropy = Some(admit_ollama(&snapshot).unwrap().entropy);
+    let attempt = prepare_ollama_owned(&snapshot);
+    let messages = attempt.result.unwrap().turn().messages;
+    assert_eq!(messages.iter().filter(|message| message.role == "user").map(|message| message.content.as_str()).collect::<Vec<_>>(),
+        ["Selected 3."]);
+    let mut expected = case["messages"].as_array().unwrap().clone();
+    expected[0]["data"] = json!("Synthetic character");
+    expected[1]["data"] = json!("Synthetic user reset.");
+    expected[3]["data"] = json!("Selected 3.");
+    assert_eq!(messages_after(&snapshot.history.messages, &attempt.variables), expected);
+    assert_eq!(stored_after(&snapshot.history.conversation, &attempt.variables).0, json!({"$same":same,"$n":"3","preserve":"value"}));
+}
+
+#[test]
+fn presend_history_drives_lore_activation_and_leaves_a_decline_unwritten() {
+    use crate::native_generation::{prepare::{admission_host_requests, admit_ollama, prepare_ollama_owned}, service::{self, GenerationError}};
+    for unavailable in [false, true] {
+        let mut matched = lore_entry("matched", if unavailable { "{{screenwidth}}" } else { "Matched the rewritten row." });
+        matched["key"] = json!("opal");
+        matched["alwaysActive"] = json!(false);
+        let mut forced = lore_entry("forced", "@@keep_activate_after_match\nRead the newly set variable.");
+        forced["key"] = json!("absent keyword");
+        forced["alwaysActive"] = json!(false);
+        let case = json!({"character":{"loreSettings":{"scanDepth":1,"recursiveScanning":false},"globalLore":[matched,forced]},
+            "messages":[{"role":"user","chatId":"first","data":"{{setvar::marker::opal}}{{setvar::__internal_ka_forced::true}}First."},
+                        {"role":"user","chatId":"last","data":"Look at the {{getvar::marker}}."}]});
+        let (_directory, mut store, mut intent) = stored(&lore_database(&case));
+        intent.host = Some(lore_host());
+        let before = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+        let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        if unavailable {
+            let refusal = PreparationError::Unsupported("cbs.screenwidth".into());
+            assert_eq!(admission_host_requests(&snapshot), (Err(refusal.clone()), 0));
+            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+            assert!(service::active_generations(&store).unwrap().is_empty());
+        } else {
+            snapshot.entropy = Some(admit_ollama(&snapshot).unwrap().entropy);
+            let messages = prepare_ollama_owned(&snapshot).result.unwrap().turn().messages.into_iter()
+                .map(|message| message.content).collect::<Vec<_>>().join("\n");
+            assert!(messages.contains("Matched the rewritten row."), "{messages}");
+            assert!(messages.contains("Read the newly set variable."), "{messages}");
+            assert!(messages.contains("Look at the opal."), "{messages}");
+        }
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value, before);
+    }
 }
 
 #[test]

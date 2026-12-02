@@ -1315,8 +1315,7 @@
           "data": "Question {{setvar::parsed::yes}}one.",
           "chatId": "pv-a"
         }
-      ],
-      "decline": "historyRewrite"
+      ]
     },
     {
       "id": "trigger-setvar",

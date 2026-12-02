@@ -142,7 +142,10 @@ type Corpus = { schema: number; expectationStatus: string; continuePrefix: strin
 type Baseline = { root: Data; preset: Data; character: Data; conversation: Data; messages: Message[] }
 type Event = { stage: string; value: unknown }
 type CaseResult = { id: string; excludedFromNativeAdmission: boolean; events: Event[]; observations: Data }
-const windowResponsePath = "tests/fixtures/native-generation/ollama-owner-window-response.json"
+const windowPaths = [
+    'tests/fixtures/native-generation/ollama-owner-window-response.json',
+    'tests/fixtures/native-generation/ollama-owner-presend-window.json',
+]
 const sourcePaths = [
     'benchmarks/generation-send/ollama-owner-response-oracle.test.ts',
     'tests/fixtures/native-generation/ollama-owner-response.json',
@@ -154,18 +157,18 @@ const sourcePaths = [
     'src/ts/storage/persistentDataRuntime.ts', 'src/ts/storage/persistentDataRuntime.svelte.ts',
     'src/ts/storage/indexedDbPersistentDataStore.ts',
     'src/ts/storage/nativePersistenceValue.ts', 'src/ts/storage/nativeCommitTransport.ts',
-    'pnpm-lock.yaml', 'vitest.config.ts', 'tests/vitestShared.ts', 'vitest.setup.ts', windowResponsePath,
+    'pnpm-lock.yaml', 'vitest.config.ts', 'tests/vitestShared.ts', 'vitest.setup.ts', ...windowPaths,
 ]
 const corpusSource = readFileSync(resolve(sourcePaths[1]), 'utf8')
 const corpus = JSON.parse(corpusSource) as Corpus
-corpus.cases.push(JSON.parse(readFileSync(resolve(windowResponsePath), 'utf8')) as ResponseCase)
+for (const path of windowPaths) corpus.cases.push(JSON.parse(readFileSync(resolve(path), 'utf8')) as ResponseCase)
 const baseline = JSON.parse(readFileSync(resolve(sourcePaths[2]), 'utf8')) as Baseline
 const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text-low-unit',
     'array-coercion', 'array-marker', 'array-shadowed-tostring', 'thinking-coerces-number',
     'number-without-thinking', 'text-cbs', 'continue-array', 'continue-high-unit',
     'output-order-modes', 'output-excluded', 'output-index-cbs', 'output-random',
     'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-static-unsupported',
-    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults', 'output-windowed-history']
+    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults', 'output-windowed-history', 'output-windowed-presend-history']
 
 // Traverse synthetic data without invoking Array/Object string coercion or JSON hooks.
 function copyValue(value: unknown, depth = 0, budget = { remaining: 20000 }): unknown {
@@ -296,6 +299,11 @@ it('characterizes synthetic responses through real Ollama Send, application and 
         if (active.midflightVariables || active.midflightDefaults) {
             requestEntered!()
             await responseReleased
+        }
+        if (active.id === 'output-windowed-presend-history') {
+            await getPersistentDataRuntime().flushPendingDataLocally('synthetic-owner-before-provider-reply')
+            const chat = (await store.readConversation('character', 'conversation'))!.value
+            observation.capture('provider:flushed-before-reply', { messages: chat.message, scriptstate: chat.scriptstate })
         }
         return new Response(JSON.stringify({ model: 'synthetic-model', done: true,
             message: { role: 'assistant', content: active.content, thinking: active.thinking ?? '' } }), {
@@ -486,15 +494,25 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expectedHistory[0] = { ...expectedHistory[0], data: 'Rewritten earlier row.' }
                 }
                 if (entry.historyWindow) {
-                    expect(expectedHistory[2].data).toBe('Visible seed.')
+                    const presend = entry.id === 'output-windowed-presend-history'
+                    expect(expectedHistory[2].data).toBe(presend ? 'Visible {{getvar::mood}}.' : 'Visible seed.')
                     expectedHistory[2] = { ...expectedHistory[2], data: 'Visible old.' }
                     expectedHistory[3] = { ...expectedHistory[3], data: 'Ordinary edited question.' }
                     expect(flushed.value.scriptstate?.$mood).toBe('bright')
                     expect((events('process-output:enter')[0].value as { index: number }).index).toBe(4)
                     const loaded = events('current-chat:enter')[0].value as Message[]
                     expect(loaded[0].chatId).toBe('reset')
-                    expect(loaded[1].data).toBe('Visible {{getvar::mood}}.')
+                    expect(loaded[1].data).toBe(presend ? 'Visible old.' : 'Visible {{getvar::mood}}.')
                     expect(loaded).toHaveLength(4)
+                    if (presend) {
+                        const held = events('provider:flushed-before-reply')[0].value
+                        expect(held).toEqual({ messages: expectedHistory, scriptstate: original.scriptstate })
+                        const request = wire as { messages: { role: string; content: string }[] }
+                        expect(request.messages.filter(message => message.role !== 'system')).toEqual([
+                            { role: 'assistant', content: 'Visible old.' }, { role: 'user', content: 'Ordinary edited question.' },
+                        ])
+                        result.observations.beforeProviderReply = held
+                    }
                 }
                 const histories = [settled.value.message, flushed.value.message]
                 if (memory) histories.unshift(memory)

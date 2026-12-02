@@ -28,7 +28,7 @@ const observation = (status: NativeGenerationStatus): NativeGenerationStatusObse
     phase: status.phase, dispatch: status.dispatch, checkpoint: status.checkpoint,
     committedRevision: status.committedRevision, pendingCommit: status.pendingCommit,
     preparationReady: status.preparationReady, output: status.output,
-    cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable,
+    cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
 })
 function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
@@ -209,10 +209,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (guarded && runtime.getNativeGenerationGuards().some(entry => entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence)) {
             try {
                 if (status && terminal(status)) await settle(status)
-                else await runtime.settleNativeGeneration({ ...target, ticket: ticket!, phase: 'failed', pendingCommit: false,
+                else await runtime.settleNativeGeneration({ ...target, ticket: ticket!, phase: 'failed', pendingCommit: false, streaming: false,
                     output: 'unavailable', committedRevision: status?.committedRevision })
             } catch {
-                await runtime.settleNativeGeneration({ ...target, ticket: ticket!, phase: 'failed', pendingCommit: false,
+                await runtime.settleNativeGeneration({ ...target, ticket: ticket!, phase: 'failed', pendingCommit: false, streaming: false,
                     output: 'unavailable', committedRevision: status?.committedRevision })
             }
         }

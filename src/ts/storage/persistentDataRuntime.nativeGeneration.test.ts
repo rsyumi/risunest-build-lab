@@ -43,7 +43,7 @@ const routeStatus = (
     output: NativeGenerationRouteStatus['output'],
     committedRevision: DataRevision | null = null,
     sequence = '1',
-): NativeGenerationRouteStatus => ({ ticket: ticket(sequence), phase, pendingCommit: false, output, ...TARGET, committedRevision })
+): NativeGenerationRouteStatus => ({ ticket: ticket(sequence), phase, pendingCommit: false, streaming: false, output, ...TARGET, committedRevision })
 const proofAt = (revision: DataRevision, at: NativeGenerationProof['at'] = 'completed', affectedUnitKeys = [MESSAGES_KEY]): NativeGenerationProof =>
     ({ ticket: ticket(), revision, at, affectedUnitKeys })
 
@@ -67,6 +67,9 @@ function createNativePort(active: readonly NativeGenerationRouteStatus[]) {
             const status = statuses.get(value.sequence)
             if (!status) throw new NativeGenerationUnknownTicketError()
             return status
+        },
+        async stream() {
+            throw new Error('Unexpected native stream read')
         },
         async proof(value) {
             const proof = proofs.get(value.sequence)

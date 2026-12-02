@@ -2518,7 +2518,6 @@
     },
     {
       "id": "lua-read-after-cbs-setvar",
-      "decline": "historyRewrite",
       "observeTriggers": true,
       "triggerEditsMessages": true,
       "messages": [

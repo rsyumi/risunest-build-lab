@@ -1,3 +1,4 @@
+import type { NativeGenerationDecimal, NativeGenerationStreamUpdate } from './nativeGeneration'
 import type { DataRevision } from './persistentDataStore'
 import type {
     NativeGenerationGuardCancelReason,
@@ -13,6 +14,7 @@ import type {
 export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus {
     readonly characterId: string
     readonly conversationId: string
+    readonly streaming: boolean
     /** The revision of the ticket's last commit, or null before its first. */
     readonly committedRevision?: DataRevision | null
 }
@@ -51,6 +53,8 @@ export interface NativeGenerationPort {
      * rejects with `NativeGenerationUnknownTicketError` when native no longer knows the ticket.
      */
     status(ticket: NativeGenerationGuardTicket, waitMs?: number): Promise<NativeGenerationRouteStatus>
+    /** Reads the current reply text or a delta from the last delivered display sequence. */
+    stream(ticket: NativeGenerationGuardTicket, have: NativeGenerationDecimal | undefined, waitMs: number): Promise<NativeGenerationStreamUpdate>
     /** `native_generation_proof` at Issued or at the terminal phase. */
     proof(ticket: NativeGenerationGuardTicket): Promise<NativeGenerationProof>
     /** `native_generation_cancel`. */

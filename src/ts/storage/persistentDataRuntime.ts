@@ -1019,7 +1019,7 @@ export function createPersistentDataRuntime(
         last: NativeGenerationRouteStatus | null,
     ): NativeGenerationRouteStatus => ({
         ...last, ticket: guarded.ticket, characterId: guarded.characterId, conversationId: guarded.conversationId,
-        phase: 'interrupted', pendingCommit: false, output: 'unavailable',
+        phase: 'interrupted', pendingCommit: false, streaming: false, output: 'unavailable',
     })
     /** Runs a guard call whose adoption, if it starts one, projects under the refresh fence `owner` holds. */
     const adoptUnderRefreshFence = (owner: symbol, run: () => Promise<NativeGenerationSettlement>) => {

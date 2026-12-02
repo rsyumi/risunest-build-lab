@@ -537,6 +537,8 @@ pub struct LoreOutput {
 
 /// `loadLoreBookV3Prompt` over the history and lore the selector was built with.
 pub trait LoreSelector {
+    /// A change made in the preparing conversation before lore selection.
+    fn apply_preparation_effect(&mut self, _effect: &Effect, _budget: &Budget) -> Result<(), StageError> { Ok(()) }
     fn select(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError>;
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<LoreOutput>, StageError>;
     /// Completed effects not already returned in a successful output.

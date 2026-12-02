@@ -5236,6 +5236,35 @@ fn a_lost_acknowledgement_of_the_message_edits_resolves_from_their_receipt_witho
     assert_eq!((&rows[..7], &rows[7]["data"]), (&expected[..], &json!("Output.")));
 }
 
+#[test]
+fn presend_history_increment_and_rewrite_share_one_receipt_after_lost_acknowledgement() {
+    use crate::native_generation::prepare::prepare_ollama_owned;
+    let patch = json!({"conversation":{"scriptstate":{"$n":"2","preserve":"value"}},"messages":[
+        {"role":"user","chatId":"question","data":"{{addvar::n::1}}Question {{getvar::n}}.","future":{"kept":true}}
+    ]});
+    let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
+    let (owner, lifecycle) = preparing_owner(&mut store, &intent);
+    store.generation_ensure_history_ids(&owner).unwrap();
+    let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    let prepared = prepare_ollama_owned(&snapshot);
+    assert!(prepared.result.unwrap().turn().messages.iter().any(|message| message.content == "Question 3."));
+    let (revision, receipts) = (store.revision().unwrap(), receipt_count(&store));
+    let cancelled = AtomicBool::new(false);
+    lose_variable_ack(&store, &owner.ticket);
+    assert!(store.generation_complete_preparing_guarded(&owner, &lifecycle, PreparingOutcome::Ready, &prepared.variables, &cancelled).is_err());
+    let after = effects_conversation(&store);
+    assert_eq!(after["message"], json!([{"role":"user","chatId":"question","data":"Question 3.","future":{"kept":true}}]));
+    assert_eq!(after["scriptstate"], json!({"$n":"3","preserve":"value"}));
+    assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
+    store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_variable_ack").unwrap();
+    let mut retry = store.open_native_job_store().unwrap();
+    let ready = retry.generation_complete_preparing_guarded(&owner, &lifecycle, PreparingOutcome::Ready, &prepared.variables, &cancelled).unwrap();
+    assert_eq!((ready.phase, ready.preparation_ready, ready.pending_commit), (Phase::Running, false, false));
+    assert!(retry.generation_promote_preparing(&owner, &lifecycle).unwrap().preparation_ready);
+    assert_eq!(effects_conversation(&retry), after);
+    assert_eq!((retry.revision().unwrap(), receipt_count(&retry)), (revision + 1, receipts + 1));
+}
+
 // TS keeps a trigger's message edits with its variables when the send then fails at the context limit, whether or not
 // the history needed new IDs first.
 #[test]

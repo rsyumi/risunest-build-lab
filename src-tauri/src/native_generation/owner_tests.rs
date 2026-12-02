@@ -838,6 +838,135 @@ fn stream_line(value: &Value) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn stream_read_command_delivers_deltas_resets_and_closure() {
+    use super::commands;
+    use crate::persistent_store::PersistentStoreState;
+    use risunest_sync_wire::stamp::DecimalU64;
+    use std::time::Duration;
+    use tauri::Manager;
+
+    let tail = Arc::new(Notify::new());
+    let shifted = Arc::new(Notify::new());
+    let rewrite = Arc::new(Notify::new());
+    let server = serve(vec![Reply::Stream(vec![
+        (stream_line(&json!({"message":{"content":"A🙂"},"done":false})), None),
+        (stream_line(&json!({"message":{"content":" tail"},"done":false})), Some(tail.clone())),
+        (stream_line(&json!({"message":{"content":" shifted"},"done":false})), Some(shifted.clone())),
+        (stream_line(&json!({"message":{"content":" rewrite"},"done":false})), Some(rewrite.clone())),
+        (stream_line(&json!({"message":{"content":""},"done":true})), Some(Arc::new(Notify::new()))),
+    ])]).await;
+    let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[
+        output_rule(r"^A🙂 tail shifted$", "A🙃 shifted"), output_rule(r"^.* rewrite$", "Rewritten.")
+    ]}}));
+    let mut ready = harness.ready().await;
+    ready.set_streaming();
+    let ticket = ready.ticket().clone();
+    let app = crate::test_app::mock_app();
+    app.manage(PersistentStoreState::with_test_store(PersistentStore::open(harness.directory.path()).unwrap()));
+    let read = |have: Option<u64>, wait| commands::stream(app.handle().clone(), ticket.clone(), have.map(DecimalU64), wait);
+    let wire = |update| serde_json::to_value(update).unwrap();
+    let expected = |sequence: &str, keep, append: &str, closed| json!({ "sequence": sequence, "keep": keep, "append": append, "closed": closed });
+    assert!(!commands::status(app.handle().clone(), ticket.clone(), None).await.unwrap().streaming);
+    assert_eq!(wire(read(None, Some(u64::MAX)).await.unwrap()), expected("0", 0, "", true));
+
+    let task = harness.execute(ready);
+    server.seen().await;
+    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+    assert_eq!(&*live_text(&live).await, "A🙂");
+    assert!(commands::status(app.handle().clone(), ticket.clone(), None).await.unwrap().streaming);
+    assert_eq!(wire(read(None, None).await.unwrap()), expected("1", 0, "A🙂", false));
+
+    let request_wait = Some(u64::MAX);
+    let old = tokio::spawn(read(Some(1), request_wait));
+    tokio::time::timeout(Duration::from_secs(5), live.wait_for_reader(2)).await.unwrap();
+    assert!(!old.is_finished(), "matching cursor should wait for new text");
+    let newest = tokio::spawn(read(Some(1), request_wait));
+    let superseded = tokio::time::timeout(Duration::from_secs(5), old).await.expect("new read must release the old reader").unwrap().unwrap();
+    assert_eq!(wire(superseded), expected("1", 3, "", false));
+    tail.notify_one();
+    assert_eq!(wire(tokio::time::timeout(Duration::from_secs(5), newest).await.unwrap().unwrap().unwrap()), expected("2", 3, " tail", false));
+
+    assert_eq!(wire(read(Some(1), request_wait).await.unwrap()), expected("2", 0, "A🙂 tail", false));
+    assert_eq!(wire(read(None, request_wait).await.unwrap()), expected("2", 0, "A🙂 tail", false));
+
+    tokio::time::pause();
+    let capped = tokio::spawn(read(Some(2), request_wait));
+    live.wait_for_reader(6).await;
+    tokio::time::advance(Duration::from_millis(24_999)).await;
+    assert!(!capped.is_finished());
+    let capped = tokio::time::timeout(Duration::from_millis(3), capped).await.expect("read wait must cap at 25 seconds").unwrap().unwrap();
+    tokio::time::resume();
+    assert_eq!(wire(capped), expected("2", 8, "", false));
+
+    shifted.notify_one();
+    assert_eq!(wire(read(Some(2), request_wait).await.unwrap()), expected("3", 1, "🙃 shifted", false));
+    rewrite.notify_one();
+    assert_eq!(wire(read(Some(3), request_wait).await.unwrap()), expected("4", 0, "Rewritten.", false));
+
+    let closing = tokio::spawn(read(Some(4), request_wait));
+    tokio::time::timeout(Duration::from_secs(5), live.wait_for_reader(9)).await.unwrap();
+    let (settling, release) = hold_preparation(&harness, 0);
+    let scope = owner::scope(&harness.store).unwrap();
+    assert_eq!(owner::signal(&scope, &ticket, CancelReason::User), owner::Presence::Live);
+    tokio::time::timeout(Duration::from_secs(5), settling).await.unwrap().unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(5), closing).await.expect("Stop must release the reader").unwrap().unwrap();
+    assert_eq!(wire(closed), expected("4", 10, "", true));
+    let awaiting_settlement = commands::status(app.handle().clone(), ticket.clone(), None).await.unwrap();
+    assert_eq!((awaiting_settlement.phase, awaiting_settlement.streaming), (Phase::Running, true));
+    assert_eq!(wire(read(None, None).await.unwrap()), expected("4", 0, "Rewritten.", true));
+    release.send(()).unwrap();
+    assert_eq!(finish(task).await.result.unwrap().phase, Phase::Cancelled);
+    assert!(!commands::status(app.handle().clone(), ticket.clone(), None).await.unwrap().streaming);
+    assert_eq!(wire(read(Some(4), request_wait).await.unwrap()), expected("0", 0, "", true));
+    let unknown = Ticket { epoch: ticket.epoch, sequence: DecimalU64(ticket.sequence.0 + 1) };
+    let error = commands::stream(app.handle().clone(), unknown, None, None).await.unwrap_err();
+    assert!(matches!(error, StoreError::Validation { message } if message == "native-generation:unknown-ticket"));
+}
+
+#[tokio::test]
+async fn stream_read_command_discards_an_update_after_library_replacement() {
+    use super::commands;
+    use crate::persistent_store::PersistentStoreState;
+    use std::time::Duration;
+    use tauri::Manager;
+
+    let tail = Arc::new(Notify::new());
+    let terminal = Arc::new(Notify::new());
+    let server = serve(vec![Reply::Stream(vec![
+        (stream_line(&json!({"message":{"content":"Initial."},"done":false})), None),
+        (stream_line(&json!({"message":{"content":" Old library."},"done":false})), Some(tail.clone())),
+        (stream_line(&json!({"message":{"content":""},"done":true})), Some(terminal.clone())),
+    ])]).await;
+    let mut harness = output_harness(&server.origin, &json!({}));
+    let mut ready = harness.ready().await;
+    ready.set_streaming();
+    let ticket = ready.ticket().clone();
+    let app = crate::test_app::mock_app();
+    app.manage(PersistentStoreState::with_test_store(PersistentStore::open(harness.directory.path()).unwrap()));
+    let read = |have, wait| commands::stream(app.handle().clone(), ticket.clone(), have, wait);
+    let task = harness.execute(ready);
+    server.seen().await;
+    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+    assert_eq!(&*live_text(&live).await, "Initial.");
+    assert_eq!(serde_json::to_value(read(None, None).await.unwrap()).unwrap()["append"], "Initial.");
+    let pending = tokio::spawn(read(Some(1.into()), Some(25_000)));
+    tokio::time::timeout(Duration::from_secs(5), live.wait_for_reader(2)).await.unwrap();
+
+    let stage = harness.store.replace_begin().unwrap();
+    harness.store.replace_put_root(&stage.staging_id, &json!({"syntheticReplacement":true})).unwrap();
+    harness.store.replace_put_presets(&stage.staging_id, &[]).unwrap();
+    harness.store.replace_commit(&stage.staging_id, Some(harness.store.revision().unwrap())).unwrap();
+    tail.notify_one();
+    assert_eq!(&*wait_for_live_text(&live, |text| text != "Initial.").await, "Initial. Old library.");
+    let update = tokio::time::timeout(Duration::from_secs(5), pending).await.unwrap().unwrap().unwrap();
+    let closed = json!({"sequence":"0","keep":0,"append":"","closed":true});
+    assert_eq!(serde_json::to_value(update).unwrap(), closed);
+    assert_eq!(serde_json::to_value(read(None, None).await.unwrap()).unwrap(), closed);
+    terminal.notify_one();
+    finish(task).await;
+}
+
+#[tokio::test]
 async fn streamed_send_keeps_one_dispatch_and_skips_buffered_after_request() {
     use std::time::Duration;
     use super::{cbs::PluginCapture, host_port::{HostExchange, HostPort}};
@@ -2757,7 +2886,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 27);
+    assert_eq!(compared, 28);
 }
 
 // The start trigger's message edits run through the owner: the stored history is the one TS stored (the Send oracle's
@@ -3030,13 +3159,15 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         ("tests/fixtures/native-generation/ollama-owner-response.json", include_bytes!("../../../tests/fixtures/native-generation/ollama-owner-response.json").as_slice()),
         ("tests/fixtures/native-generation/ollama-text.json", include_bytes!("../../../tests/fixtures/native-generation/ollama-text.json").as_slice()),
         ("tests/fixtures/native-generation/ollama-owner-window-response.json", include_bytes!("../../../tests/fixtures/native-generation/ollama-owner-window-response.json").as_slice()),
+        ("tests/fixtures/native-generation/ollama-owner-presend-window.json", include_bytes!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json").as_slice()),
         ("benchmarks/generation-send/ollama-owner-response-oracle.test.ts", include_bytes!("../../../benchmarks/generation-send/ollama-owner-response-oracle.test.ts").as_slice()),
     ] { assert_eq!(hashes[name], hex::encode(Sha256::digest(source)), "{name}"); }
     let mut raw_definitions = raw_response_cases();
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-window-response.json")).unwrap());
+    raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 16);
+    assert_eq!(scoped.len(), 17);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -3073,6 +3204,11 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
             let ticket = ready.ticket().clone();
             let task = harness.execute(ready);
             server.seen().await;
+            if case.id == "output-windowed-presend-history" {
+                let before_reply = &observed["beforeProviderReply"];
+                assert_eq!(&harness.messages()[..], before_reply["messages"].as_array().unwrap(), "{}", case.id);
+                assert_eq!(harness.conversation()["scriptstate"], before_reply["scriptstate"], "{}", case.id);
+            }
             if observed["midflight"].is_object() {
                 let database = &observed["midflight"]["database"];
                 let variables = database["characters"][0]["chats"][0]["scriptstate"].clone();
@@ -3105,7 +3241,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 16);
+    assert_eq!(compared, 17);
 }
 
 #[test]
