@@ -8,12 +8,12 @@ on:
         type: string
         required: true
       check:
-        description: Storage timing or Windows x64 app tests and Ollama comparators
+        description: Storage timing, Windows app tests and Ollama comparators, or Windows Ollama capture only
         type: choice
         default: timing
-        options: [timing, windows-app-oracles]
+        options: [timing, windows-app-oracles, windows-ollama-capture]
       expected_source_commit:
-        description: Full original RisuNest commit SHA for Windows app and oracle checks
+        description: Full original RisuNest commit SHA for Windows checks
         type: string
         required: false
 permissions:
@@ -83,7 +83,7 @@ jobs:
           path: source/artifacts/
           retention-days: 3
   windows-app-oracles:
-    if: inputs.check == 'windows-app-oracles' && github.repository == 'rsyumi/risunest-build-lab'
+    if: (inputs.check == 'windows-app-oracles' || inputs.check == 'windows-ollama-capture') && github.repository == 'rsyumi/risunest-build-lab'
     runs-on: windows-2022
     timeout-minutes: 180
     defaults:
@@ -141,6 +141,7 @@ jobs:
         with:
           package_json_file: source/package.json
       - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        if: inputs.check == 'windows-app-oracles'
         with:
           toolchain: '1.97.1'
           targets: x86_64-pc-windows-msvc
@@ -208,6 +209,11 @@ jobs:
             if ($null -eq $report) { Write-CaptureStartupDiagnostics $producer 'pnpm' $logPath }
             if ($code -ne 0 -and $null -eq $report) {
               Write-Output "$producer pnpm exit $code with no structured test report, retrying with Node"
+              $viteConfigFailure = '^(?:\x1b\[[0-9;]*m)*failed to load config from '
+              if (Select-String -LiteralPath $logPath -CaseSensitive -Quiet -Pattern $viteConfigFailure -ErrorAction SilentlyContinue) {
+                $vitestArgs += '--configLoader=runner'
+                Write-Output "$producer retry uses the Vite runner config loader"
+              }
               $vitestCli = './node_modules/vitest/vitest.mjs'
               if (!(Test-Path -LiteralPath $vitestCli -PathType Leaf)) { throw 'Expected the installed Vitest CLI' }
               if (Test-Path -LiteralPath $capture -PathType Leaf) { Remove-Item -LiteralPath $capture }
@@ -233,7 +239,7 @@ jobs:
           "RISUNEST_OLLAMA_PREPARATION_ORACLE=$env:RISUNEST_OLLAMA_PREPARATION_ORACLE" >> $env:GITHUB_ENV
           "RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE=$env:RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE" >> $env:GITHUB_ENV
       - name: Run the app library and exact Ollama comparators
-        if: ${{ !cancelled() && (steps.ollama_capture.outcome == 'success' || steps.ollama_capture.outcome == 'failure') }}
+        if: ${{ inputs.check == 'windows-app-oracles' && !cancelled() && (steps.ollama_capture.outcome == 'success' || steps.ollama_capture.outcome == 'failure') }}
         working-directory: source/src-tauri
         env:
           OLLAMA_CAPTURE_OUTCOME: ${{ steps.ollama_capture.outcome }}
