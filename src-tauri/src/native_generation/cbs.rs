@@ -219,7 +219,8 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
     let model_value = setting("aiModel")?;
     let model = optional(model_value, budget)?;
     let model_info = match model_value {
-        Some(Value::Text(id)) if id.equals_ascii(b"reverse_proxy") => {
+        Some(Value::Text(id)) if id.equals_ascii(b"reverse_proxy")
+            || id.as_unicode().is_some_and(risunest_providers::catalog::is_direct_anthropic) => {
             let source = super::profile::ProviderSource::new(&settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
             use risunest_providers::openai_compatible::BuildError;
             Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {
@@ -448,19 +449,27 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-fn reverse_proxy_cbs_reads_the_catalog_model_name() {
+fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
     use super::prepare::{prompt_input, PREPARATION_LIMITS};
     use crate::persistent_store::generation::preparation_tests::{database, stored};
 
-    let card = database(&serde_json::json!({ "preset": { "aiModel": "reverse_proxy" } }));
-    let (_directory, mut store, intent) = stored(&card);
-    let captured = store.generation_preparation_snapshot(&intent).unwrap();
-    let budget = Budget::new(PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
-    let input = prompt_input(&captured, &budget).unwrap();
-    let Source::Database(database) = snapshot(&input, &budget, captured.host.as_ref()).unwrap().source else {
-        panic!("CBS database missing");
-    };
-    let model = database.model_info.unwrap();
-    let Some(Value::Text(name)) = model.get(b"name", &budget).unwrap() else { panic!("model name missing") };
-    assert_eq!(name.as_unicode(), Some("Custom API"));
+    use serde_json::json;
+
+    for (id, expected_name) in [("reverse_proxy", "Custom API"), ("claude-sonnet-4-6", "Claude 4.6 Sonnet")] {
+        let card = database(&json!({"root":{"aiModel":"ollama-hosted"},"preset":{"aiModel":id}}));
+        let (_directory, mut store, intent) = stored(&card);
+        let captured = store.generation_preparation_snapshot(&intent).unwrap();
+        let budget = Budget::new(PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
+        let input = prompt_input(&captured, &budget).unwrap();
+        let Source::Database(database) = snapshot(&input, &budget, captured.host.as_ref()).unwrap().source else {
+            panic!("CBS database missing");
+        };
+        let model = database.model_info.unwrap();
+        let Some(Value::Text(name)) = model.get(b"name", &budget).unwrap() else { panic!("model name missing") };
+        assert_eq!(name.as_unicode(), Some(expected_name));
+        let mut cbs = processor(&input, &budget, &Draws::Fresh, None).unwrap();
+        let source = Text::from_str("Prefill={{prefill_supported}}.", &budget).unwrap();
+        let result = cbs.process(&source, &TextContext::default(), &budget).unwrap();
+        assert_eq!(result.text.as_unicode(), Some("Prefill=0."));
+    }
 }

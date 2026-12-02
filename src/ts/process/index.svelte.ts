@@ -37,7 +37,8 @@ import { runImageEmbedding } from "./transformers";
 import { hanuraiMemory } from "./memory/hanuraiMemory";
 import { hypaMemoryV2 } from "./memory/hypav2";
 import { runLuaEditTrigger } from "./scriptings";
-import { getModelInfo, LLMFlags, LLMFormat } from "../model/modellist";
+import { getModelInfo, LLMFlags, LLMFormat, LLMProvider } from "../model/modellist";
+import { AnthropicModels } from "../model/providers/anthropic";
 import { getCurrentHypaV3Preset, hypaMemoryV3 } from "./memory/hypav3";
 import { getModuleAssets, getModuleLorebooks, getModuleRegexScripts, getModuleToggles, getModuleTriggers } from "./modules";
 import { readImage } from "../globalApi.svelte";
@@ -765,8 +766,13 @@ type SendChatArgs = {
 }
 
 function hasNativeSendProfile({ aiModel, customAPIFormat }: { aiModel?: string, customAPIFormat?: LLMFormat }): boolean {
+    if (aiModel === 'reverse_proxy') {
+        return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
+            || customAPIFormat === LLMFormat.Anthropic
+    }
     return aiModel === 'ollama-hosted'
-        || (aiModel === 'reverse_proxy' && (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible)
+        || AnthropicModels.some(model => model.id === aiModel
+            && model.provider === LLMProvider.Anthropic && model.format === LLMFormat.Anthropic)
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {

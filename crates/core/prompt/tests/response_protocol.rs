@@ -12,8 +12,8 @@ use risunest_ir::stage::{
 };
 use risunest_ir::{Budget, Value};
 use risunest_prompt::response::{
-    apply_conversation_effect, Emotion, OutputScripts, OutputTriggers, PassPolicy, ResponseEffect, ResponseInput, ResponseOutcome,
-    ResponseSettings, ResponseStage,
+    apply_conversation_effect, stream_snapshot, Emotion, OutputScripts, OutputTriggers, PassPolicy, Reply, ResponseEffect,
+    ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage,
 };
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,6 +92,116 @@ fn windowed_response_uses_absolute_script_and_edit_indices_with_a_physical_outpu
         ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index: 1007.0, .. })))));
     let rows = values(field(stage.conversation(), "message", &budget).unwrap());
     assert_eq!(field(&rows[0], "data", &budget).unwrap().to_text(&budget).unwrap().as_unicode(), Some("Question for Synthetic character."));
+}
+
+fn stream_processor(input: &ResponseInput, budget: &Budget) -> Processor<Tape> {
+    Processor::new(Snapshot {
+        user: "Synthetic user".encode_utf16().collect(),
+        source: Source::Database(Box::new(Database {
+            character: Some(Character { chat: Chat {
+                window_start: Some(input.history_start),
+                messages: values(field(&input.conversation, "message", budget).unwrap()).iter()
+                    .map(|row| copy(row, budget)).collect(),
+                variables: [("n".encode_utf16().collect(), "0".encode_utf16().collect())].into(),
+                ..Chat::default()
+            }, ..Character::default() }),
+            ..Database::default()
+        })),
+        ..Snapshot::default()
+    }, Tape::new(Vec::new()))
+}
+
+#[test]
+fn streamed_output_trims_before_scripts_and_parses_variable_writes_only_on_completion() {
+    use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
+
+    let budget = budget();
+    let fixture = entry(CHARACTER, ONE, PLAIN, 0, &budget);
+    let mut inputs = inputs(&fixture, &budget);
+    inputs.input.history_start = 1007;
+    inputs.input.settings.remove_incomplete_response = true;
+    let source = [r#"{"in":"^Hi ","out":"Hi [{{chatindex}}] ","type":"editoutput"}"#,
+        r#"{"in":"\\}$","out":"} script tail","type":"editoutput"}"#];
+    let make_scripts = |cache| {
+        let rules = source.map(|script| CustomScript::from_value(&parse(script, &budget), &budget).unwrap());
+        let mut config = ScriptRunnerConfig::new(rules.into());
+        config.result_cache = cache;
+        Scripts(Runner::new(config, stream_processor(&inputs.input, &budget), ResultLimits::NORMAL))
+    };
+    let mut preview = make_scripts(false);
+    preview.apply(&Effect::Message(MessageEdit::Append {
+        role: risunest_ir::chat::MessageRole::Char, data: Value::Text(text("", &budget)), chat_id: text("generation", &budget),
+    }), &budget).unwrap();
+    let raw = "  Hi {{user}}.{{addvar::n::1}}unfinished  ";
+    let mut previous = text("", &budget);
+    for _ in 0..2 {
+        previous = stream_snapshot(&mut preview, &text(raw, &budget), 1008, true, &budget).unwrap();
+        assert_eq!(string(&previous), "Hi [1008] Synthetic user.{{addvar::n::1}} script tail");
+    }
+    let runtime_check = stream_snapshot(&mut preview, &text("{{getvar::n}}", &budget), 1008, false, &budget).unwrap();
+    assert_eq!(string(&runtime_check), "0");
+
+    let final_scripts = make_scripts(true);
+    let final_text = stream_processor(&inputs.input, &budget);
+    let mut stages = stages(&mut inputs, None, &budget);
+    stages.text = Box::new(final_text);
+    stages.scripts = Box::new(final_scripts);
+    inputs.input.reply = Reply::Streamed { cumulative: text(raw, &budget), previous };
+    let mut stage = ResponseStage::new(inputs.input, stages);
+    let Step::Done(ResponseOutcome::Applied(applied)) = stage.start(&budget).unwrap() else { panic!("stream did not complete") };
+    assert_eq!(applied.output, 1);
+    assert_eq!(string(&applied.result), "  Hi {{user}}.{{addvar::n::1}}");
+    let rows = values(field(stage.conversation(), "message", &budget).unwrap());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(field(&rows[1], "data", &budget).unwrap().to_text(&budget).unwrap().as_unicode(),
+        Some("Hi [1008] Synthetic user. script tail"));
+    let state = field(stage.conversation(), "scriptstate", &budget).unwrap();
+    assert_eq!(field(state, "$n", &budget).unwrap().to_text(&budget).unwrap().as_unicode(), Some("1"));
+}
+
+#[test]
+fn streamed_output_cbs_reads_previous_text_at_the_transient_reply_slot() {
+    use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}};
+
+    let budget = budget();
+    let fixture = entry(CHARACTER, ONE, PLAIN, 0, &budget);
+    let mut inputs = inputs(&fixture, &budget);
+    inputs.input.history_start = 1007;
+    inputs.input.conversation = parse(r#"{"message":[{"role":"user","data":"{{lastmessage}} / {{lastmessageid}}","chatId":"message-a"}]}"#, &budget);
+    inputs.input.reply = Reply::Streamed {
+        cumulative: text("{{lastmessage}} / {{lastmessageid}} / {{chatindex}}", &budget),
+        previous: text("Previous preview", &budget),
+    };
+    let final_text = stream_processor(&inputs.input, &budget);
+    let final_scripts = stream_processor(&inputs.input, &budget);
+    let mut stages = stages(&mut inputs, None, &budget);
+    stages.text = Box::new(final_text);
+    stages.scripts = Box::new(Scripts(Runner::new(ScriptRunnerConfig::new(Vec::new()), final_scripts, ResultLimits::NORMAL)));
+    let mut stage = ResponseStage::new(inputs.input, stages);
+    let Step::Done(ResponseOutcome::Applied(applied)) = stage.start(&budget).unwrap() else { panic!("stream did not complete") };
+    assert_eq!(applied.output, 1);
+    let rows = values(field(stage.conversation(), "message", &budget).unwrap());
+    assert_eq!(rows.len(), 2);
+    let data = |index: usize| field(&rows[index], "data", &budget).unwrap().to_text(&budget).unwrap();
+    assert_eq!(data(1).as_unicode(), Some("Previous preview / 1008 / 1008"));
+    assert_eq!(data(0).as_unicode(), Some("Previous preview / 1008 / 1008 / 1008"));
+}
+
+#[test]
+fn streamed_output_script_failure_leaves_the_durable_prefix_available_for_closing() {
+    let budget = budget();
+    let fixture = entry(CHARACTER, ONE, PLAIN, 1, &budget);
+    let mut stage = stage(&fixture, |input| input.reply = Reply::Streamed {
+        cumulative: text("Raw failed snapshot.", &budget),
+        previous: text("Previous preview.", &budget),
+    }, None, &budget);
+    assert!(matches!(stage.start(&budget), Ok(Step::NeedsHost(HostRequest::PluginHook { .. }))));
+    let failure = text("Output script failed.", &budget);
+    let result = stage.resume(HostReply::Failed { message: failure.copy(&budget).unwrap() }, &budget);
+    assert!(matches!(result, Err(StageError::Host(message)) if message.iter().copied().eq(failure.units())));
+    assert!(stage.take_effects().is_empty(), "failed candidate must not replace the previous publication");
+    let rows = values(field(stage.conversation(), "message", &budget).unwrap());
+    assert_eq!(rows.len(), 1);
 }
 
 #[test]

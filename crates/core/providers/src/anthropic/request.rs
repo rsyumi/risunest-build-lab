@@ -380,6 +380,22 @@ pub fn build_request(
     finish(utf8(&url)?, body, &headers, call.stream, budget)
 }
 
+/// Whether the built request asks the provider to generate a thinking response.
+pub fn requests_thinking(request: &BuiltRequest) -> bool {
+    matches!(js::get(&request.body, "thinking").and_then(|value| js::get(value, "type")),
+        Some(J::Str(kind)) if kind.equals_ascii(b"enabled") || kind.equals_ascii(b"adaptive"))
+}
+
+/// Whether an additional parameter enables streaming in the final request.
+pub fn requests_streaming(request: &BuiltRequest) -> bool {
+    matches!(js::get(&request.body, "stream"), Some(J::Bool(true)))
+}
+
+/// Whether the final request supplies tools to the provider.
+pub fn requests_tools(request: &BuiltRequest) -> bool {
+    matches!(js::get(&request.body, "tools"), Some(J::Arr(tools)) if !tools.is_empty())
+}
+
 /// A response whose content holds `tool_use` blocks: the request TS sends next appends the model's blocks to the
 /// assistant message and one `tool_result` per `tool_use` to a new user message, and turns streaming off.
 pub fn push_tool_round(

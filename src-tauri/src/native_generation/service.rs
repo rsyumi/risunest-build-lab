@@ -1,7 +1,7 @@
 use super::{inputs::{text, OllamaIntent, PreparationError, PreparationSnapshot}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{Think, ThinkLevel}, owner::{self, BufferedProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
-use super::profile::{self, Profile};
+use super::profile::Profile;
 use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, sync_selection::SyncTarget, PersistentStore, StoreError, StoreResult};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -95,24 +95,24 @@ async fn preparing_segment<T: Send + 'static>(access: &Arc<dyn owner::OwnerStore
 
 enum CapturedSettings {
     Ollama(CapturedOllama),
-    OpenAiCompatible(Box<super::openai_transport::OpenAiConfig>),
+    Buffered(BufferedProvider),
 }
 
 impl CapturedSettings {
     fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
-        match Profile::select(&snapshot.preset)? {
-            Profile::Ollama => capture_ollama(&snapshot.root).map(Self::Ollama),
-            Profile::OpenAiCompatible => profile::capture_openai(snapshot).map(Box::new).map(Self::OpenAiCompatible),
+        match Profile::select(&snapshot.preset)?.capture_buffered(snapshot)? {
+            Some(provider) => Ok(Self::Buffered(provider)),
+            None => capture_ollama(&snapshot.root).map(Self::Ollama),
         }
     }
 
     fn ready(self, prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost) -> ReadyConfig {
         match self {
             Self::Ollama(config) => ReadyConfig::Ollama(config.ready(host)),
-            Self::OpenAiCompatible(config) => {
-                let messages = prepared.openai_messages.take().expect("OpenAI profile prepared a provider prompt");
+            Self::Buffered(provider) => {
+                let messages = prepared.buffered_messages.take().expect("buffered profile prepared a provider prompt");
                 let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
-                ReadyConfig::Buffered { provider: BufferedProvider::OpenAiCompatible(config), messages, before_request }
+                ReadyConfig::Buffered { provider, messages, before_request }
             }
         }
     }
@@ -214,8 +214,8 @@ pub(crate) fn cancel_generation(store: &mut PersistentStore, ticket: &Ticket) ->
 
 // The live owner hears the signal first; without one, the recorded decision settles through recovery.
 pub(crate) fn cancel_generation_for(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Status> {
-    let presence = owner::signal(&owner::scope(store)?, ticket, reason);
-    let status = store.generation_cancel_for(ticket, reason)?;
+    let (presence, closing) = owner::signal_with_output(&owner::scope(store)?, ticket, reason);
+    let status = store.generation_cancel_with_output(ticket, reason, closing.as_ref())?;
     match presence {
         owner::Presence::Live => Ok(status),
         owner::Presence::Abandoned => owner::resolve_owner(store, ticket),

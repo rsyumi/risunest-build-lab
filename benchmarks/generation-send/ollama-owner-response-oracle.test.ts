@@ -486,13 +486,14 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expectedHistory[0] = { ...expectedHistory[0], data: 'Rewritten earlier row.' }
                 }
                 if (entry.historyWindow) {
-                    expect(expectedHistory[2].data).toBe('Visible {{getvar::mood}}.')
+                    expect(expectedHistory[2].data).toBe('Visible seed.')
                     expectedHistory[2] = { ...expectedHistory[2], data: 'Visible old.' }
                     expectedHistory[3] = { ...expectedHistory[3], data: 'Ordinary edited question.' }
                     expect(flushed.value.scriptstate?.$mood).toBe('bright')
                     expect((events('process-output:enter')[0].value as { index: number }).index).toBe(4)
                     const loaded = events('current-chat:enter')[0].value as Message[]
                     expect(loaded[0].chatId).toBe('reset')
+                    expect(loaded[1].data).toBe('Visible {{getvar::mood}}.')
                     expect(loaded).toHaveLength(4)
                 }
                 const histories = [settled.value.message, flushed.value.message]

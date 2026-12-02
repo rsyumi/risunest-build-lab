@@ -87,17 +87,20 @@ pub(super) fn at(stage: Stage, error: CompatError) -> Failure {
 fn text(value: &str, budget: &Budget, stage: Stage) -> Result<Text, Failure> { Text::from_str(value, budget).map_err(|error| at(stage, error)) }
 fn empty(budget: &Budget, stage: Stage) -> Result<Value, Failure> { Ok(Value::Text(text("", budget, stage)?)) }
 
-pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, pub(super) buffered: bool, _charge: Charge }
+pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, pub terminal: bool, pub(super) buffered: bool, _charge: Charge }
 impl std::fmt::Debug for Snapshot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.debug_struct("Snapshot").field("sequence", &self.sequence).finish_non_exhaustive() }
 }
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ConsumerStop { Cancelled, Failed }
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum OfferResult { Accepted, Rejected(ConsumerStop), Unknown }
+pub(crate) enum OfferResult { Observed, Accepted, Rejected(ConsumerStop), Unknown }
 #[async_trait]
 pub(crate) trait OutputSink: Send {
+    // A paced sink takes whole-read batches. The default keeps frame-by-frame transport clients.
+    fn stream_ready_at(&self) -> Option<tokio::time::Instant> { None }
     async fn credit(&mut self) -> Result<(), ConsumerStop>;
+    // Observed is volatile and valid only for a non-terminal offer.
     // Accepted may be returned only after the consumer's own durable receipt.
     // Dropping this future does not establish that the offer was rolled back.
     async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult;
@@ -156,15 +159,16 @@ impl<'a> Delivery<'a> {
         Outcome { settlement, last_accepted: self.last, in_flight: self.in_flight }
     }
 
+    #[cfg(test)]
     async fn publish(&mut self, value: Value, limits: TransportLimits) -> Result<(), Failure> {
-        self.publish_snapshot(value, limits, false).await
+        self.publish_snapshot(value, limits, false, false).await
     }
 
     pub(super) async fn publish_buffered(&mut self, value: Value, limits: TransportLimits) -> Result<(), Failure> {
-        self.publish_snapshot(value, limits, true).await
+        self.publish_snapshot(value, limits, true, true).await
     }
 
-    async fn publish_snapshot(&mut self, value: Value, limits: TransportLimits, buffered: bool) -> Result<(), Failure> {
+    async fn publish_snapshot(&mut self, value: Value, limits: TransportLimits, buffered: bool, terminal: bool) -> Result<(), Failure> {
         self.budget.check().map_err(|error| at(Stage::Credit, error))?;
         output_value_units(&value, limits.max_output_value_units, self.budget)?;
         if let Value::Text(value) = &value {
@@ -173,7 +177,7 @@ impl<'a> Delivery<'a> {
             }
         }
         let charge = self.budget.reserve_owned(size_of::<Snapshot>() + 2 * size_of::<usize>()).map_err(|error| at(Stage::Credit, error))?;
-        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, _charge: charge });
+        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, _charge: charge });
         tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
             result = self.sink.credit() => match result {
@@ -188,6 +192,12 @@ impl<'a> Delivery<'a> {
             value = self.sink.offer(candidate) => value,
         };
         match accepted {
+            OfferResult::Observed => {
+                self.in_flight = None;
+                if self.cancel.is_cancelled() { return Err(Failure::Cancelled); }
+                if terminal { return Err(Failure::Consumer { stage: Stage::Offer }); }
+                Ok(())
+            }
             OfferResult::Accepted => {
                 self.last = self.in_flight.take();
                 self.next = self.next.checked_add(1).ok_or(Failure::Limit("snapshot-sequence"))?;
@@ -533,17 +543,39 @@ fn buffered_value<'a>(mut response: Value, prepared: impl Into<ReplyNames<'a>>, 
     unstringlize(format_thinking(thinking, content, budget)?, prepared.into(), budget)
 }
 
-struct StreamState { decoder: Utf8Decoder, line: Text, line_bytes: usize, thinking: Text, content: Text }
+const THINKING_OPEN: &str = "<Thoughts>\n";
+const THINKING_CLOSE: &str = "\n</Thoughts>\n\n";
+
+#[derive(Clone, Copy)]
+struct StreamPrefix { thinking: usize, content: usize }
+
+struct StreamState {
+    decoder: Utf8Decoder,
+    line: Text,
+    line_bytes: usize,
+    thinking: Text,
+    thinking_bytes: usize,
+    content: Text,
+    content_bytes: usize,
+}
+
 impl StreamState {
     fn new(budget: &Budget) -> Result<Self, Failure> {
         Ok(Self { decoder: Utf8Decoder::new(), line: text("", budget, Stage::StreamJson)?, line_bytes: 0,
-            thinking: text("", budget, Stage::Transform)?, content: text("", budget, Stage::Transform)? })
+            thinking: text("", budget, Stage::Transform)?, thinking_bytes: 0,
+            content: text("", budget, Stage::Transform)?, content_bytes: 0 })
     }
+
     fn append_line(&mut self, part: &str, limits: TransportLimits, budget: &Budget) -> Result<(), Failure> {
         self.line_bytes = self.line_bytes.checked_add(part.len()).filter(|length| *length <= limits.max_line_bytes).ok_or(Failure::Limit("ndjson-line-bytes"))?;
         self.line.append(&text(part, budget, Stage::StreamJson)?).map_err(|error| at(Stage::StreamJson, error))
     }
-    fn frame(&mut self, budget: &Budget) -> Result<Option<(Value, bool)>, Failure> {
+
+    fn prefix(&self) -> StreamPrefix {
+        StreamPrefix { thinking: self.thinking.len_units(), content: self.content.len_units() }
+    }
+
+    fn advance(&mut self, limits: TransportLimits, budget: &Budget) -> Result<Option<bool>, Failure> {
         let line = std::mem::replace(&mut self.line, text("", budget, Stage::StreamJson)?);
         self.line_bytes = 0;
         let value = match ir::parse_json(line.as_unicode().expect("network line is Unicode"), budget) {
@@ -556,51 +588,140 @@ impl StreamState {
             return Err(Failure::Sdk { stage: Stage::SdkIterator, message: error.to_text(budget).map_err(|error| at(Stage::SdkIterator, error))? });
         }
         let message = value.get(b"message", budget).map_err(|error| at(Stage::Transform, error))?;
-        if let Some(thinking) = message_field(message, b"thinking", budget)?.filter(|value| !matches!(value, Value::Null)) {
-            self.thinking.append(&thinking.to_text(budget).map_err(|error| at(Stage::Transform, error))?).map_err(|error| at(Stage::Transform, error))?;
-        }
-        if let Some(content) = message_field(message, b"content", budget)?.filter(|value| !matches!(value, Value::Null)) {
-            self.content.append(&content.to_text(budget).map_err(|error| at(Stage::Transform, error))?).map_err(|error| at(Stage::Transform, error))?;
-        }
+        let field = |name: &[u8]| -> Result<Option<Text>, Failure> {
+            message_field(message, name, budget)?.filter(|value| !matches!(value, Value::Null))
+                .map(|value| value.to_text(budget).map_err(|error| at(Stage::Transform, error))).transpose()
+        };
+        let thinking = field(b"thinking")?;
+        let content = field(b"content")?;
         let done = value.get(b"done", budget).map_err(|error| at(Stage::SdkIterator, error))?.is_some_and(Value::truthy);
         let success = match value.get(b"status", budget).map_err(|error| at(Stage::SdkIterator, error))? {
             Some(Value::Text(status)) => { budget.work(7).map_err(|error| at(Stage::SdkIterator, error))?; status.equals_ascii(b"success") }
             _ => false,
         };
-        let output = if self.thinking.len_units() == 0 {
-            Value::Text(self.content.copy(budget).map_err(|error| at(Stage::Transform, error))?)
-        } else {
-            let mut output = text("<Thoughts>\n", budget, Stage::Transform)?;
-            output.append(&self.thinking).map_err(|error| at(Stage::Transform, error))?;
-            output.append(&text("\n</Thoughts>\n\n", budget, Stage::Transform)?).map_err(|error| at(Stage::Transform, error))?;
-            output.append(&self.content).map_err(|error| at(Stage::Transform, error))?;
-            Value::Text(output)
-        };
-        Ok(Some((output, done || success)))
+        let (thinking_bytes, thinking_units) = joined_size(&self.thinking, self.thinking_bytes, thinking.as_ref(), budget)?;
+        let (content_bytes, content_units) = joined_size(&self.content, self.content_bytes, content.as_ref(), budget)?;
+        let markup = if thinking_units != 0 { THINKING_OPEN.len() + THINKING_CLOSE.len() } else { 0 };
+        if 1usize.saturating_add(thinking_units).saturating_add(content_units).saturating_add(markup) > limits.max_output_value_units {
+            return Err(Failure::Limit("output-value-units"));
+        }
+        if thinking_bytes.saturating_add(content_bytes).saturating_add(markup) > limits.max_output_bytes {
+            return Err(Failure::Limit("formatted-output-bytes"));
+        }
+        if let Some(thinking) = thinking { self.thinking.append(&thinking).map_err(|error| at(Stage::Transform, error))?; }
+        if let Some(content) = content { self.content.append(&content).map_err(|error| at(Stage::Transform, error))?; }
+        self.thinking_bytes = thinking_bytes;
+        self.content_bytes = content_bytes;
+        Ok(Some(done || success))
     }
-    async fn emit(&mut self, body: &mut Option<Pipeline>, delivery: &mut Delivery<'_>, limits: TransportLimits) -> Result<bool, Failure> {
-        let Some((value, terminal)) = self.frame(delivery.budget)? else { return Ok(false) };
-        if terminal { drop(body.take()); }
-        delivery.publish(value, limits).await?;
-        Ok(terminal)
+
+    fn output(&self, prefix: StreamPrefix, budget: &Budget) -> Result<Value, Failure> {
+        let copy = |part: &Text, len| -> Result<Text, Failure> {
+            let failed = |error| at(Stage::Transform, error);
+            if len == part.len_units() { return part.copy(budget).map_err(failed); }
+            part.prefix(len, budget).map_err(failed)
+        };
+        let content = copy(&self.content, prefix.content)?;
+        if prefix.thinking == 0 { return Ok(Value::Text(content)); }
+        let mut output = text(THINKING_OPEN, budget, Stage::Transform)?;
+        output.append(&copy(&self.thinking, prefix.thinking)?).map_err(|error| at(Stage::Transform, error))?;
+        output.append(&text(THINKING_CLOSE, budget, Stage::Transform)?).map_err(|error| at(Stage::Transform, error))?;
+        output.append(&content).map_err(|error| at(Stage::Transform, error))?;
+        Ok(Value::Text(output))
+    }
+
+    #[cfg(test)]
+    fn frame(&mut self, limits: TransportLimits, budget: &Budget) -> Result<Option<(Value, bool)>, Failure> {
+        self.advance(limits, budget)?.map(|terminal| {
+            Ok((self.output(self.prefix(), budget)?, terminal))
+        }).transpose()
     }
 }
-async fn stream(body: Pipeline, delivery: &mut Delivery<'_>, limits: TransportLimits) -> Result<(), Failure> {
-    let mut body = Some(body);
+
+// Isolated UTF-16 units count as replacement characters unless two parts join to form a pair.
+fn joined_size(previous: &Text, bytes: usize, next: Option<&Text>, budget: &Budget) -> Result<(usize, usize), Failure> {
+    let Some(next) = next else { return Ok((bytes, previous.len_units())); };
+    let next_bytes = next.utf8_accounting_len(budget).map_err(|error| at(Stage::Transform, error))?;
+    let paired = previous.as_unicode().is_none() && next.as_unicode().is_none()
+        && previous.units().last().is_some_and(|u| (0xd800..=0xdbff).contains(&u))
+        && next.units().next().is_some_and(|u| (0xdc00..=0xdfff).contains(&u));
+    Ok((bytes.saturating_add(next_bytes).saturating_sub(2 * usize::from(paired)),
+        previous.len_units().saturating_add(next.len_units())))
+}
+
+async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: TransportLimits) -> Result<(), Failure> {
     let mut state = StreamState::new(delivery.budget)?;
+    let mut pending = None;
+    let paced = delivery.sink.stream_ready_at().is_some();
     loop {
-        let part = body.as_mut().expect("body retained until terminal").pull(delivery.cancel).await?;
-        let eof = part.is_none();
-        let decoded = state.decoder.decode(part.as_ref().map_or(&[][..], Chunk::bytes), eof, delivery.budget).map_err(|error| at(Stage::Body, error))?;
-        for segment in decoded.as_unicode().expect("network decoder emits Unicode").split_inclusive('\n') {
-            let newline = segment.ends_with('\n');
-            state.append_line(if newline { &segment[..segment.len() - 1] } else { segment }, limits, delivery.budget)?;
-            if newline && state.emit(&mut body, delivery, limits).await? { return Ok(()); }
-        }
-        if eof {
-            if state.line_bytes != 0 && state.emit(&mut body, delivery, limits).await? { return Ok(()); }
-            return Err(Failure::Sdk { stage: Stage::SdkIterator,
-                message: text("Did not receive done or success response in stream.", delivery.budget, Stage::SdkIterator)? });
+        let part = {
+            let pull = body.pull(delivery.cancel);
+            tokio::pin!(pull);
+            if let (Some(prefix), Some(ready_at)) = (pending, delivery.sink.stream_ready_at()) {
+                let ready = async {
+                    if ready_at > tokio::time::Instant::now() { tokio::time::sleep_until(ready_at).await; }
+                };
+                tokio::select! { biased;
+                    _ = ready => {
+                        pending = None;
+                        let value = state.output(prefix, delivery.budget)?;
+                        delivery.publish_snapshot(value, limits, false, false).await?;
+                        pull.await
+                    }
+                    part = &mut pull => part,
+                }
+            } else { pull.await }
+        };
+        let result: Result<bool, Failure> = async {
+            let part = part?;
+            let eof = part.is_none();
+            let decoded = state.decoder.decode(part.as_ref().map_or(&[][..], Chunk::bytes), eof, delivery.budget)
+                .map_err(|error| at(Stage::Body, error))?;
+            for segment in decoded.as_unicode().expect("network decoder emits Unicode").split_inclusive('\n') {
+                let newline = segment.ends_with('\n');
+                state.append_line(if newline { &segment[..segment.len() - 1] } else { segment }, limits, delivery.budget)?;
+                if newline {
+                    if let Some(terminal) = state.advance(limits, delivery.budget)? {
+                        if terminal { return Ok(true); }
+                        let prefix = state.prefix();
+                        if paced {
+                            pending = Some(prefix);
+                        } else {
+                            let value = state.output(prefix, delivery.budget)?;
+                            delivery.publish_snapshot(value, limits, false, false).await?;
+                        }
+                    }
+                }
+            }
+            if eof {
+                if state.line_bytes != 0 {
+                    if let Some(terminal) = state.advance(limits, delivery.budget)? {
+                        if terminal { return Ok(true); }
+                        pending = Some(state.prefix());
+                    }
+                }
+                return Err(Failure::Sdk { stage: Stage::SdkIterator,
+                    message: text("Did not receive done or success response in stream.", delivery.budget, Stage::SdkIterator)? });
+            }
+            Ok(false)
+        }.await;
+        match result {
+            Ok(true) => {
+                drop(body);
+                let value = state.output(state.prefix(), delivery.budget)?;
+                return delivery.publish_snapshot(value, limits, false, true).await;
+            }
+            Ok(false) => (),
+            Err(error) => {
+                drop(body);
+                if !delivery.cancel.is_cancelled() {
+                    if let Some(prefix) = pending.take() {
+                        let value = state.output(prefix, delivery.budget)?;
+                        delivery.publish_snapshot(value, limits, false, false).await?;
+                    }
+                }
+                return Err(error);
+            }
         }
     }
 }
@@ -713,7 +834,7 @@ mod tests {
             max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
     }
     fn prepared() -> PreparedOllamaTurn {
-        PreparedOllamaTurn { messages: Vec::new(), before_request: None, openai_messages: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
+        PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
             character_name: "Synthetic".into(), user_name: "Earlier".into() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }
@@ -737,23 +858,23 @@ mod tests {
     fn streamed_presence_primitive_and_surrogate_rules_remain_distinct() {
         let cancel = Cancellation::new(); let budget = wire::budget(&cancel); let mut state = StreamState::new(&budget).unwrap();
         state.append_line(r#"{"error":0,"done":true}"#, limits(), &budget).unwrap();
-        assert!(matches!(state.frame(&budget), Err(Failure::Sdk { message, .. }) if message.as_unicode() == Some("0")));
+        assert!(matches!(state.frame(limits(), &budget), Err(Failure::Sdk { message, .. }) if message.as_unicode() == Some("0")));
         state.append_line("null", limits(), &budget).unwrap();
-        assert!(matches!(state.frame(&budget), Err(Failure::Type { operation: "error-in-message", .. })));
+        assert!(matches!(state.frame(limits(), &budget), Err(Failure::Type { operation: "error-in-message", .. })));
         state.append_line(r#"{"message":{"content":"\ud800"}}"#, limits(), &budget).unwrap();
-        let (first, done) = state.frame(&budget).unwrap().unwrap(); assert!(!done);
+        let (first, done) = state.frame(limits(), &budget).unwrap().unwrap(); assert!(!done);
         assert!(matches!(first, Value::Text(value) if value.units().eq([0xd800])));
         state.append_line(r#"{"message":{"content":"\udc00"},"done":[]}"#, limits(), &budget).unwrap();
-        let (second, done) = state.frame(&budget).unwrap().unwrap(); assert!(done);
+        let (second, done) = state.frame(limits(), &budget).unwrap().unwrap(); assert!(done);
         assert_eq!(string(&second), Some("\u{10000}"));
-        state.append_line("malformed", limits(), &budget).unwrap(); assert!(state.frame(&budget).unwrap().is_none());
+        state.append_line("malformed", limits(), &budget).unwrap(); assert!(state.frame(limits(), &budget).unwrap().is_none());
         // The pending-line cap spans fragments of one line, then restarts with the next line.
         let mut line = limits(); line.max_line_bytes = 4;
         state.append_line("{}", line, &budget).unwrap(); state.append_line("  ", line, &budget).unwrap();
         assert!(matches!(state.append_line(" ", line, &budget), Err(Failure::Limit("ndjson-line-bytes"))));
         let mut state = StreamState::new(&budget).unwrap();
         state.append_line("{}  ", line, &budget).unwrap();
-        assert!(state.frame(&budget).unwrap().is_some());
+        assert!(state.frame(limits(), &budget).unwrap().is_some());
         state.append_line("null", line, &budget).unwrap();
     }
 
@@ -818,6 +939,82 @@ mod tests {
             assert_eq!(delivery.last.is_some(), normal, "a later event cannot rewrite settled acceptance");
         }
     }
+    struct PacedSink {
+        ready_at: tokio::time::Instant,
+        snapshots: Vec<(u64, bool, String)>,
+        signal: Option<(usize, Cancellation)>,
+    }
+
+    #[async_trait]
+    impl OutputSink for PacedSink {
+        fn stream_ready_at(&self) -> Option<tokio::time::Instant> { Some(self.ready_at) }
+        async fn credit(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
+        async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
+            self.snapshots.push((snapshot.sequence, snapshot.terminal, string(&snapshot.value).unwrap().into()));
+            self.ready_at = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            if let Some((after, cancel)) = &self.signal {
+                if *after == self.snapshots.len() { cancel.cancel(); }
+            }
+            if snapshot.terminal { OfferResult::Accepted } else { OfferResult::Observed }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paced_stream_batches_per_read_and_processes_pending_text_when_the_provider_stalls() {
+        let cancel = Cancellation::new();
+        let budget = wire::budget(&cancel);
+        let mut sink = PacedSink { ready_at: tokio::time::Instant::now(), snapshots: Vec::new(), signal: Some((2, cancel.clone())) };
+        let first = concat!(r#"{"message":{"content":"a"}}"#, "\n", r#"{"message":{"content":"b"}}"#, "\n").as_bytes().to_vec();
+        let third = b"{\"message\":{\"content\":\"c\"}}\n".to_vec();
+        let (body, _, _) = wire::pipeline(vec![wire::Action::Data(first), wire::Action::Data(third),
+            wire::Action::Hold(Arc::default())], "", wire::limits(), &budget);
+        let mut delivery = Delivery { sink: &mut sink, cancel: &cancel, budget: &budget, last: None, in_flight: None, next: 1 };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(20), stream(body, &mut delivery, limits()))
+            .await.expect("a stalled provider must not hold a due preview");
+        let outcome = delivery.settle(result);
+        assert!(matches!(outcome.settlement, Settlement::Cancelled(_)));
+        assert!(outcome.last_accepted.is_none() && outcome.in_flight.is_none());
+        assert_eq!(sink.snapshots, vec![(1, false, "ab".into()), (1, false, "abc".into())]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paced_stream_accepts_only_its_terminal_snapshot_and_flushes_prefix_before_late_errors() {
+        for (last, max_bytes, complete) in [
+            (Some(r#"{"message":{"content":"cd"},"done":true}"#), 8, true),
+            (Some(r#"{"error":"late"}"#), 8, false),
+            (Some(r#"{"message":{"content":"overflow"}}"#), 3, false),
+            (None, 8, false),
+        ] {
+            let cancel = Cancellation::new();
+            let budget = wire::budget(&cancel);
+            let mut sink = PacedSink { ready_at: tokio::time::Instant::now(), snapshots: Vec::new(), signal: None };
+            let first = b"{\"message\":{\"content\":\"a\"}}\n".to_vec();
+            let b = r#"{"message":{"content":"b"}}"#;
+            let later = last.map_or_else(|| b.to_owned(), |last| format!("{b}\n{last}\n")).into_bytes();
+            let (body, _, _) = wire::pipeline(vec![wire::Action::Data(first), wire::Action::Data(later)], "", wire::limits(), &budget);
+            let mut delivery = Delivery { sink: &mut sink, cancel: &cancel, budget: &budget, last: None, in_flight: None, next: 1 };
+            let mut limits = limits();
+            limits.max_output_bytes = max_bytes;
+            let result = stream(body, &mut delivery, limits).await;
+            let outcome = delivery.settle(result);
+            assert_eq!(outcome.last_accepted.as_ref().map(|snapshot| snapshot.sequence), complete.then_some(1));
+            assert!(outcome.in_flight.is_none());
+            let expected = if complete {
+                assert!(matches!(outcome.settlement, Settlement::Normal));
+                "abcd"
+            } else {
+                if last.is_none() {
+                    assert!(matches!(outcome.settlement, Settlement::Failed(Failure::Sdk { message, .. })
+                        if message.as_unicode() == Some("Did not receive done or success response in stream.")));
+                } else {
+                    assert!(matches!(outcome.settlement, Settlement::Failed(Failure::Sdk { .. } | Failure::Limit("formatted-output-bytes"))));
+                }
+                "ab"
+            };
+            assert_eq!(sink.snapshots, vec![(1, false, "a".into()), (1, complete, expected.into())]);
+        }
+    }
+
     #[test]
     fn context_construction_ties_cpu_and_io_cancellation_to_one_owner_handle() {
         let cancel = Cancellation::new();

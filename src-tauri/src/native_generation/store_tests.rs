@@ -2037,6 +2037,11 @@ fn same_runtime_resolution_before_lww_reservation_preserves_owner_without_output
 }
 
 fn checkpoint_with_lagging_journal(store: &mut PersistentStore, owner: &Owner) -> Status {
+    checkpoint_with_lagging_journal_and_info(store, owner, &checkpoint(1, "committed"), None)
+}
+
+fn checkpoint_with_lagging_journal_and_info(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint,
+    info: Option<&OutputInfo>) -> Status {
     let captured = Arc::new(Mutex::new(None));
     let captured_at_commit = Arc::clone(&captured);
     let observer = store.open_native_job_store().unwrap();
@@ -2044,7 +2049,7 @@ fn checkpoint_with_lagging_journal(store: &mut PersistentStore, owner: &Owner) -
     lww::BEFORE_HELD_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
         *captured_at_commit.lock().unwrap() = Some(observer.generation_record(&ticket).unwrap());
     })));
-    let committed = store.generation_checkpoint(owner, &checkpoint(1, "committed")).unwrap();
+    let committed = store.generation_checkpoint_with(owner, checkpoint, info).unwrap();
     let issued = captured.lock().unwrap().take().unwrap();
     let settled = store.generation_record(&owner.ticket).unwrap();
     store.generation_replace_record(&owner.ticket, &settled, &issued).unwrap();
@@ -2730,6 +2735,196 @@ fn owned_cancel_and_output_linearize_at_segment_admission() {
     assert_eq!(store.generation_resolve_output(&owner, 1, &text_hash("after cancel")).unwrap(), OutputResolution::Uncommitted);
     assert_eq!(store.generation_settle_owned(&owner, normal(1, "after cancel")).unwrap().phase, Phase::Cancelled);
     assert_eq!(effects_conversation(&store), saved);
+}
+
+#[test]
+fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
+    use crate::native_generation::preparation_effects::buffered_response_variables;
+    use risunest_ir::{stage::Effect, Text, Value as Ir};
+    use risunest_prompt::response::ResponseEffect;
+
+    type Hold = (mpsc::Sender<()>, mpsc::Receiver<()>);
+    for cancel_first in [true, false] {
+        let (directory, mut store, intents) = owned_fixture(1);
+        let (owner, _) = issued(&mut store, &intents[0]);
+        let current = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
+        let budget = plan_budget();
+        let plan = buffered_response_variables(&current, vec![ResponseEffect::Conversation(Effect::ChatVariable {
+            name: Text::from_str("streamCompleted", &budget).unwrap(),
+            value: Ir::Text(Text::from_str("yes", &budget).unwrap()),
+        })]).unwrap();
+        let revision = store.revision().unwrap();
+        let before = effects_conversation(&store);
+        let same_text = "Same visible text.";
+        let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+            max_context: 200.into(), stage3: 0, stage4_started: None };
+        let closing = StreamClosing { output: Some(ClosingOutput { text: same_text.into(), info: info.clone() }) };
+        let first_store = store.open_native_job_store().unwrap();
+        let second_store = store.open_native_job_store().unwrap();
+        let contender = {
+            let owner = owner.clone();
+            Arc::new(move |mut store: PersistentStore, cancel: bool, hold: Option<Hold>| {
+                if let Some((entered, release)) = hold {
+                    BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+                        entered.send(()).unwrap();
+                        release.recv_timeout(Duration::from_secs(10)).unwrap();
+                    })));
+                }
+                if cancel {
+                    let status = store.generation_cancel_with_output(&owner.ticket, CancelReason::Plugin,
+                        Some(&(owner.clone(), closing.clone()))).unwrap();
+                    assert_eq!(status.checkpoint.0, 1);
+                    None
+                } else {
+                    let checkpoint = checkpoint(1, same_text);
+                    let terminal = OutputInfo { stage3: 7, ..info.clone() };
+                    store.generation_offer_stream_output(&owner, &checkpoint, &text_hash(same_text), &plan, &terminal).unwrap()
+                }
+            })
+        };
+        let (entered, waiting) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let first = {
+            let contender = contender.clone();
+            thread::spawn(move || contender(first_store, cancel_first, Some((entered, released))))
+        };
+        waiting.recv_timeout(Duration::from_secs(10)).expect("first contender did not enter its output write");
+        let (started, ready) = mpsc::channel();
+        let second = thread::spawn(move || {
+            started.send(()).unwrap();
+            contender(second_store, !cancel_first, None)
+        });
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(store.revision().unwrap(), revision);
+        release.send(()).unwrap();
+        let first = first.join().unwrap();
+        let second = second.join().unwrap();
+        if cancel_first {
+            assert!(first.is_none() && second.is_none(), "a closing receipt is not a terminal receipt");
+        } else {
+            assert!(matches!(first, Some(OutputResolution::Committed(_))));
+            assert!(second.is_none());
+        }
+        let status = store.generation_settle_stream_owned(&owner, normal(1, same_text), None).unwrap();
+        assert_eq!((status.phase, status.checkpoint.0, status.committed_revision), (Phase::Cancelled, 1, Some(revision + 1)));
+        let reopened = PersistentStore::open(directory.path()).unwrap();
+        let evidence = execution(&reopened, &owner.ticket);
+        assert_eq!((evidence.dispatch_attempts, evidence.cancel, evidence.terminal),
+            (1, Some(CancelReason::Plugin), Some(TerminalDecision::Cancelled { reason: CancelReason::Plugin })));
+        let conversation = effects_conversation(&reopened);
+        let rows = conversation["message"].as_array().unwrap();
+        let earlier = before["message"].as_array().unwrap();
+        assert_eq!(rows.len(), earlier.len() + 1);
+        assert_eq!(&rows[..earlier.len()], earlier);
+        assert_eq!(rows.last().unwrap()["data"], same_text);
+        assert_eq!(rows.last().unwrap()["generationInfo"]["stageTiming"]["stage3"], if cancel_first { 0 } else { 7 });
+        assert_eq!(conversation["scriptstate"]["$streamCompleted"].as_str(), (!cancel_first).then_some("yes"));
+        assert_eq!(reopened.revision().unwrap(), revision + 1);
+    }
+}
+
+#[test]
+fn streamed_closing_partial_receipt_alone_closes_the_late_terminal_offer() {
+    for lost_acknowledgement in [false, true] {
+        let (_directory, mut store, intents) = owned_fixture(1);
+        let (owner, _) = issued(&mut store, &intents[0]);
+        let revision = store.revision().unwrap();
+        let same_text = "Same visible text.";
+        let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+            max_context: 200.into(), stage3: 0, stage4_started: None };
+        let closing = ClosingOutput { text: same_text.into(), info: info.clone() };
+        let checkpoint = checkpoint(1, same_text);
+        if lost_acknowledgement {
+            checkpoint_with_lagging_journal_and_info(&mut store, &owner, &checkpoint, Some(&info));
+            let pending = store.generation_status(&owner.ticket).unwrap();
+            assert_eq!((pending.checkpoint.0, pending.pending_commit), (0, true));
+        } else {
+            // The preview record is durable and the cancel decision has not reached the journal.
+            let gate = segment_gate(&owner.ticket).unwrap();
+            let _segment = gate.lock().unwrap();
+            let previous = store.generation_record(&owner.ticket).unwrap();
+            assert_eq!(store.generation_close_output_held(&owner, previous, &closing).unwrap().checkpoint, 1);
+        }
+        assert_eq!(execution(&store, &owner.ticket).cancel, None);
+        let terminal = OutputInfo { stage3: 7, ..info };
+        assert!(store.generation_offer_stream_output(&owner, &checkpoint, &text_hash(same_text),
+            &PreparedVariablePlan::default(), &terminal).unwrap().is_none(), "lost acknowledgement: {lost_acknowledgement}");
+        let status = store.generation_settle_stream_owned(&owner, TerminalDecision::Cancelled { reason: CancelReason::User }, Some(&closing)).unwrap();
+        assert_eq!((status.phase, status.checkpoint.0, status.committed_revision), (Phase::Cancelled, 1, Some(revision + 1)));
+        let conversation = effects_conversation(&store);
+        let reply = conversation["message"].as_array().unwrap().last().unwrap();
+        assert_eq!((&reply["data"], &reply["generationInfo"]["stageTiming"]["stage3"]), (&json!(same_text), &json!(0)));
+        assert_eq!(store.revision().unwrap(), revision + 1);
+    }
+}
+
+#[test]
+fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
+    let (_directory, mut store, intents) = owned_fixture(1);
+    let (owner, _) = issued(&mut store, &intents[0]);
+    let previous = store.generation_record(&owner.ticket).unwrap();
+    let revision = store.revision().unwrap();
+    let mut pending = previous.clone();
+    let request_id = uuid::Uuid::new_v4().to_string();
+    pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
+        expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted.") },
+        edited_count: None, settles_memory: false });
+    store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
+
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+        max_context: 200.into(), stage3: 0, stage4_started: None };
+    let preview = "Last published text.";
+    let status = store.generation_cancel_with_output(&owner.ticket, CancelReason::Edit, Some(&(owner.clone(),
+        StreamClosing { output: Some(ClosingOutput { text: preview.into(), info }) }))).unwrap();
+    assert_eq!((status.checkpoint.0, status.pending_commit, status.committed_revision), (1, false, Some(revision + 1)));
+    let final_status = store.generation_settle_stream_owned(&owner, normal(1, "Never submitted."), None).unwrap();
+    assert_eq!((final_status.phase, final_status.checkpoint.0), (Phase::Cancelled, 1));
+    let evidence = execution(&store, &owner.ticket);
+    let receipt = evidence.output_receipt.unwrap();
+    assert_ne!(receipt.request_id, request_id);
+    assert_eq!((receipt.output_hash, evidence.dispatch_attempts), (text_hash(preview), 1));
+    assert_eq!(effects_conversation(&store)["message"].as_array().unwrap().last().unwrap()["data"], preview);
+    assert_eq!(store.revision().unwrap(), revision + 1);
+}
+
+#[test]
+fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
+    const TEST: &str = "streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process";
+    if let Some(root) = restart_root(TEST) {
+        let mut store = PersistentStore::open(&root).unwrap();
+        let revision = store.revision().unwrap();
+        let journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
+        assert_eq!(journal.records.len(), 2);
+        let with_output = effects_conversation(&store);
+        assert_eq!(with_output["message"].as_array().unwrap().last().unwrap()["data"], "Saved before restart.");
+        for (index, (sequence, record)) in journal.records.into_iter().enumerate() {
+            let ticket = Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() };
+            assert_ne!(record.session.as_deref(), Some(runtime_session_id()));
+            let issued = record.execution.unwrap().dispatch_id.expect("the provider request was already issued");
+            let status = store.generation_recover(&ticket).unwrap();
+            assert_eq!((status.phase, status.checkpoint.0), (Phase::Cancelled, u64::from(index == 0)));
+            let recovered = execution(&store, &ticket);
+            assert_eq!((recovered.dispatch_id, recovered.dispatch_attempts, recovered.cancel),
+                (Some(issued), 1, Some(CancelReason::User)));
+            assert_eq!(recovered.output_receipt.is_some(), index == 0);
+        }
+        assert_eq!(store.revision().unwrap(), revision);
+        return;
+    }
+    let (directory, mut store, intents) = owned_fixture(2);
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+        max_context: 200.into(), stage3: 0, stage4_started: None };
+    for (index, intent) in intents.iter().enumerate() {
+        let (owner, _) = issued(&mut store, intent);
+        let revision = store.revision().unwrap();
+        let output = (index == 0).then(|| ClosingOutput { text: "Saved before restart.".into(), info: info.clone() });
+        let status = store.generation_cancel_with_output(&owner.ticket, CancelReason::User,
+            Some(&(owner.clone(), StreamClosing { output }))).unwrap();
+        assert_eq!((status.phase, status.checkpoint.0), (Phase::Running, u64::from(index == 0)));
+        assert_eq!(store.revision().unwrap(), revision + i64::from(index == 0));
+    }
+    drop(store);
+    run_in_restarted_process(TEST, directory.path());
 }
 
 #[test]

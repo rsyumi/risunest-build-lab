@@ -59,6 +59,8 @@ impl<'a> ObservedSink<'a> {
 }
 #[async_trait]
 impl OutputSink for ObservedSink<'_> {
+    fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.inner.stream_ready_at() }
+
     async fn credit(&mut self) -> Result<(), ConsumerStop> {
         let mut call = Call::new(self.session.clone(), Kind::CreditEntered, Kind::CreditDropped);
         if let Some(session) = &self.session { session.wait(Gate::Credit).await; }
@@ -77,6 +79,7 @@ impl OutputSink for ObservedSink<'_> {
         call.record(Kind::OfferDelegated, None);
         let result = self.inner.offer(snapshot).await;
         call.returned(Kind::OfferForwarded, match result {
+            OfferResult::Observed => ResultKind::Ok,
             OfferResult::Accepted => ResultKind::Accepted,
             OfferResult::Rejected(ConsumerStop::Cancelled) => ResultKind::RejectedCancelled,
             OfferResult::Rejected(ConsumerStop::Failed) => ResultKind::RejectedFailed,

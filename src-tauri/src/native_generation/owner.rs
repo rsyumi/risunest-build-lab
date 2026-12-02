@@ -1,16 +1,17 @@
 use super::{
     anthropic_transport::{self, AnthropicConfig},
     host_port::{HostAnswer, HostCall, HostPort},
+    live_output::LiveOutput,
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
     operation::{Checkpoint, Owner, Phase, Status, Ticket},
-    owner_response::{self, descriptor, Refusal},
+    owner_response::{self, descriptor, Refusal, StreamPreview},
     preparation_effects::{saved_text, PreparedVariablePlan},
     prepare::{lower_messages, unescape_text, PreparedOllamaTurn},
 };
 use crate::persistent_store::{
-    generation::{CancelReason, DispatchClaim, FailureDescriptor, OutputInfo, OutputReceipt, OutputResolution, TerminalDecision},
+    generation::{CancelReason, DispatchClaim, FailureDescriptor, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
     PersistentStore, StoreError, StoreResult,
 };
 use async_trait::async_trait;
@@ -19,7 +20,7 @@ use risunest_providers::common::attempts::{AttemptRule, Next};
 use std::{sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
 use tokio::task::JoinHandle;
 
-// Production bounds for the buffered local route. There is no timeout, as in the local TS route.
+// Production bounds for the local route. There is no timeout, as in the local TS route.
 pub(crate) const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_REQUEST_BYTES: usize = 9 * 1024 * 1024;
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -40,6 +41,7 @@ const MAX_RESPONSE_OWNED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LIFECYCLES: usize = 64;
 const MAX_RECONCILED: usize = 16;
 const MAX_DIAGNOSTIC_UNITS: usize = 4096;
+const STREAM_IDLE_INTERVAL: Duration = Duration::from_secs(2);
 
 fn invalid(code: &str) -> StoreError {
     StoreError::Validation { message: format!("native-generation:{code}") }
@@ -92,6 +94,7 @@ impl OwnerHost {
 pub(crate) struct ReadyOllamaConfig {
     host: String,
     model: String,
+    streaming: bool,
     think: Option<Think>,
     model_label: String,
     user_agent: Arc<str>,
@@ -99,12 +102,11 @@ pub(crate) struct ReadyOllamaConfig {
 
 impl ReadyOllamaConfig {
     pub(super) fn new(host: String, model: String, think: Option<Think>, model_label: String, owner: &OwnerHost) -> Self {
-        Self { host, model, think, model_label, user_agent: owner.user_agent.clone() }
+        Self { host, model, streaming: false, think, model_label, user_agent: owner.user_agent.clone() }
     }
     pub(crate) fn model_label(&self) -> &str { &self.model_label }
-    // Effective streaming is refused at capture, so the admitted wire is always buffered.
     pub(crate) fn captured(&self) -> CapturedOllamaConfig<'_> {
-        CapturedOllamaConfig { host: &self.host, model: &self.model, streaming: false, think: self.think, browser_user_agent: &self.user_agent }
+        CapturedOllamaConfig { host: &self.host, model: &self.model, streaming: self.streaming, think: self.think, browser_user_agent: &self.user_agent }
     }
 }
 
@@ -115,24 +117,36 @@ pub(crate) trait OwnerStore: Send + Sync + 'static {
 
 pub(super) fn segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T> + Send + 'static) -> JoinHandle<StoreResult<T>> {
     let access = Arc::clone(access);
-    tokio::task::spawn_blocking(move || {
-        let mut work = Some(work);
-        let mut output = None;
-        access.segment(&mut |store| if let Some(work) = work.take() { output = Some(work(store)); })?;
-        output.unwrap_or_else(|| Err(invalid("segment-skipped")))
-    })
+    tokio::task::spawn_blocking(move || run_segment(&*access, work))
+}
+
+fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
+    let mut work = Some(work);
+    let mut output = None;
+    access.segment(&mut |store| if let Some(work) = work.take() { output = Some(work(store)); })?;
+    output.unwrap_or_else(|| Err(invalid("segment-skipped")))
 }
 
 pub(super) async fn joined<T>(handle: JoinHandle<StoreResult<T>>) -> StoreResult<T> {
     handle.await.unwrap_or_else(|_| Err(invalid("segment-failed")))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Pending {
     PreparingHard,
     Decision(TerminalDecision),
+    StreamDecision { decision: TerminalDecision, closing: StreamClosing },
     // An offered output whose commit is unknown; recovery resolves it before choosing the decision.
-    Offer { sequence: u64, output_hash: String, committed: TerminalDecision, uncommitted: TerminalDecision },
+    Offer { sequence: u64, output_hash: String, committed: TerminalDecision, uncommitted: TerminalDecision, stream: Option<StreamClosing> },
+}
+
+impl Pending {
+    fn stream_closing(&self) -> Option<&StreamClosing> {
+        match self {
+            Self::StreamDecision { closing, .. } | Self::Offer { stream: Some(closing), .. } => Some(closing),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -150,6 +164,7 @@ struct Entry {
     cancel: Cancellation,
     reason: Option<CancelReason>,
     phase: LifecyclePhase,
+    stream: Option<Arc<LiveOutput>>,
     requested_hard: Option<CancelReason>,
     pending: Option<Pending>,
 }
@@ -243,7 +258,7 @@ impl Lifecycle {
         let cancel = Cancellation::new();
         let id = uuid::Uuid::new_v4().to_string();
         registry.entries.push(Entry { scope: scope.clone(), owner: owner.clone(), lifecycle_id: id.clone(), live: Arc::downgrade(&live),
-            cancel: cancel.clone(), reason: None, phase, requested_hard: None, pending: None });
+            cancel: cancel.clone(), reason: None, phase, stream: None, requested_hard: None, pending: None });
         Ok(Self { scope, ticket: owner.ticket.clone(), id, live: Some(live), cancel })
     }
     pub(super) fn observe_execution(&self, store: &PersistentStore) -> StoreResult<bool> {
@@ -260,6 +275,13 @@ impl Lifecycle {
     pub(super) fn preparing_cancel(&self) -> Cancellation { self.cancel.clone() }
     pub(super) fn id(&self) -> &str { &self.id }
     fn owns(&self, entry: &Entry) -> bool { entry.scope == self.scope && entry.owner.ticket == self.ticket && entry.lifecycle_id == self.id }
+    fn start_stream(&self, info: OutputInfo) -> Arc<LiveOutput> {
+        let mut registry = registry();
+        let entry = registry.entries.iter_mut().find(|entry| self.owns(entry)).expect("live owner registered");
+        let output = entry.stream.get_or_insert_with(|| Arc::new(LiveOutput::new(info)));
+        if entry.cancel.is_cancelled() { output.freeze(); }
+        output.clone()
+    }
     fn reason(&self) -> CancelReason {
         registry().entries.iter().find(|entry| self.owns(entry)).and_then(|entry| entry.reason)
             .unwrap_or(match self.cancel.origin() { CancelOrigin::Owner => CancelReason::Lifecycle, CancelOrigin::Caller => CancelReason::User })
@@ -282,7 +304,10 @@ impl Lifecycle {
     pub(super) fn defer_preparing_hard(self) { self.defer(Pending::PreparingHard); }
     pub(super) fn defer_decision(self, decision: TerminalDecision) { self.defer(Pending::Decision(decision)); }
     fn defer(mut self, pending: Pending) {
-        if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) { entry.pending = Some(pending); }
+        if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
+            entry.pending = Some(pending);
+            entry.stream = None;
+        }
         self.live = None;
     }
 }
@@ -291,10 +316,11 @@ impl Drop for Lifecycle {
     // Losing the capability only marks it abandoned; recovery settles it later without HTTP.
     fn drop(&mut self) {
         if self.live.take().is_some() {
-            self.cancel.cancel_as(CancelOrigin::Owner);
             if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
+                if let Some(stream) = &entry.stream { stream.freeze(); }
                 if let LifecyclePhase::Preparing { hard, .. } = &entry.phase { hard.cancel_as(CancelOrigin::Owner); }
             }
+            self.cancel.cancel_as(CancelOrigin::Owner);
         }
     }
 }
@@ -303,16 +329,28 @@ impl Drop for Lifecycle {
 pub(crate) enum Presence { Live, Abandoned, Absent }
 
 // Signals the live transport first; the store decision and settlement follow.
-pub(crate) fn signal(scope: &str, ticket: &Ticket, reason: CancelReason) -> Presence { signal_from(scope, ticket, reason, false) }
+pub(crate) fn signal(scope: &str, ticket: &Ticket, reason: CancelReason) -> Presence {
+    signal_with_output(scope, ticket, reason).0
+}
+
+pub(super) fn signal_with_output(scope: &str, ticket: &Ticket, reason: CancelReason) -> (Presence, Option<(Owner, StreamClosing)>) {
+    signal_from(scope, ticket, reason, false)
+}
 
 // Signals only a lifecycle its driver still holds. A dropped one is left to its recovery, which a stop it never heard
 // does not decide.
-pub(crate) fn signal_live(scope: &str, ticket: &Ticket, reason: CancelReason) -> Presence { signal_from(scope, ticket, reason, true) }
+pub(crate) fn signal_live(scope: &str, ticket: &Ticket, reason: CancelReason) -> Presence {
+    signal_from(scope, ticket, reason, true).0
+}
 
-fn signal_from(scope: &str, ticket: &Ticket, reason: CancelReason, live_only: bool) -> Presence {
+fn signal_from(scope: &str, ticket: &Ticket, reason: CancelReason, live_only: bool) -> (Presence, Option<(Owner, StreamClosing)>) {
     let mut registry = registry();
-    let Some(entry) = registry.entries.iter_mut().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket) else { return Presence::Absent };
-    if live_only && entry.live.strong_count() == 0 { return Presence::Abandoned; }
+    let Some(entry) = registry.entries.iter_mut().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket) else { return (Presence::Absent, None) };
+    let live = entry.live.strong_count() != 0;
+    if live_only && !live { return (Presence::Abandoned, None); }
+    let closing = entry.stream.as_ref().map(|stream| StreamClosing { output: stream.freeze() })
+        .or_else(|| entry.pending.as_ref().and_then(Pending::stream_closing).cloned())
+        .map(|stream| (entry.owner.clone(), stream));
     entry.reason.get_or_insert(reason);
     let origin = if reason == CancelReason::Lifecycle { CancelOrigin::Owner } else { CancelOrigin::Caller };
     match &mut entry.phase {
@@ -324,7 +362,7 @@ fn signal_from(scope: &str, ticket: &Ticket, reason: CancelReason, live_only: bo
         LifecyclePhase::Preparing { .. } => {}
         LifecyclePhase::Ready => entry.cancel.cancel_as(origin),
     }
-    if entry.live.strong_count() > 0 { Presence::Live } else { Presence::Abandoned }
+    (if live { Presence::Live } else { Presence::Abandoned }, closing)
 }
 
 fn flush_preparing(store: &mut PersistentStore, scope: &str, ticket: &Ticket, id: &str)
@@ -370,11 +408,17 @@ pub(super) enum ReadyConfig {
 
 pub(super) enum BufferedProvider {
     OpenAiCompatible(Box<OpenAiConfig>),
-    #[cfg_attr(not(test), allow(dead_code))]
     Anthropic(Box<AnthropicConfig>),
 }
 
 impl BufferedProvider {
+    pub(super) fn dry_check(&self, messages: Vec<PromptMessage>) -> Result<(), super::inputs::PreparationError> {
+        match self {
+            Self::OpenAiCompatible(config) => openai_transport::dry_check(messages, config),
+            Self::Anthropic(config) => anthropic_transport::dry_check(messages, config),
+        }
+    }
+
     fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
@@ -480,6 +524,20 @@ impl ReadyOllama {
             ReadyConfig::Buffered { .. } => panic!("expected Ollama configuration"),
         }
     }
+    #[cfg(test)]
+    pub(super) fn set_anthropic_test_url(&mut self, url: String) {
+        let ReadyConfig::Buffered { provider: BufferedProvider::Anthropic(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select Anthropic");
+        };
+        config.set_direct_test_url(url);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_streaming(&mut self) {
+        let ReadyConfig::Ollama(config) = &mut self.config else { panic!("expected Ollama configuration"); };
+        config.streaming = true;
+    }
+
     #[cfg(test)]
     pub(super) fn set_openai_config(&mut self, config: OpenAiConfig, messages: Vec<ir::chat::PromptMessage>) {
         self.set_buffered_config(BufferedProvider::OpenAiCompatible(Box::new(config)), messages);
@@ -594,10 +652,19 @@ enum OfferState {
 }
 
 // One segment admits the checkpoint and resolves its exact receipt; the store gate is its linearization point.
-fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str, effects: &PreparedVariablePlan, info: &OutputInfo) -> StoreResult<Offered> {
-    let written = store.generation_output_commit(owner, checkpoint, effects, info);
-    let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
-    Ok(match store.generation_resolve_output(owner, checkpoint.sequence, output_hash)? {
+fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str,
+    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool) -> StoreResult<Offered> {
+    let (resolution, closed) = if streaming {
+        let Some(resolution) = store.generation_offer_stream_output(owner, checkpoint, output_hash, effects, info)? else {
+            return Ok(Offered::Uncommitted { closed: true });
+        };
+        (resolution, false)
+    } else {
+        let written = store.generation_output_commit(owner, checkpoint, effects, info);
+        let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
+        (store.generation_resolve_output(owner, checkpoint.sequence, output_hash)?, closed)
+    };
+    Ok(match resolution {
         OutputResolution::Committed(receipt) => Offered::Committed(receipt),
         OutputResolution::Uncommitted => Offered::Uncommitted { closed },
         OutputResolution::Unresolved => Offered::Unresolved,
@@ -610,7 +677,8 @@ struct CheckpointSink {
     owner: Owner,
     budget: Budget,
     cancel: Cancellation,
-    response: Option<owner_response::Response>,
+    response: Option<Arc<owner_response::Response>>,
+    stream: Option<StreamingOutput>,
     max_output_bytes: usize,
     state: OfferState,
     refusal: Option<Diagnostic>,
@@ -621,7 +689,88 @@ struct CheckpointSink {
     dispatched: Instant,
 }
 
+struct StreamingOutput {
+    latest: Arc<LiveOutput>,
+    preview: Option<StreamPreview>,
+    ready_at: tokio::time::Instant,
+    live: Arc<()>,
+    worker_done: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+#[cfg(test)]
+pub(super) fn stream_output(scope: &str, ticket: &Ticket) -> Option<Arc<LiveOutput>> {
+    registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket)?.stream.clone()
+}
+
+fn response_context(result: StoreResult<Option<(super::inputs::PreparationSnapshot, u64)>>)
+    -> Result<(super::inputs::PreparationSnapshot, u64), Refusal> {
+    match result {
+        Ok(Some(context)) => Ok(context),
+        // The store read uses the same owner and target fences as the terminal segment.
+        Ok(None) => Err(Refusal::Cancelled),
+        Err(_) => Err(Refusal::Failed(descriptor("store", Some("response-context"), Some("output")))),
+    }
+}
+
 impl CheckpointSink {
+    // The regex and CBS passes can recurse independently of the async transport stack.
+    async fn response_worker<T: Send + 'static>(&mut self, work: impl FnOnce() -> Result<T, Refusal> + Send + 'static)
+        -> Result<T, Refusal> {
+        let fault = || Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output")));
+        let (sender, result) = tokio::sync::oneshot::channel();
+        let stream_guard = self.stream.as_mut().map(|stream| {
+            let (done, wait) = tokio::sync::oneshot::channel::<()>();
+            stream.worker_done = Some(wait);
+            // A dropped driver keeps its slot until the streamed worker releases this witness.
+            (stream.live.clone(), done)
+        });
+        std::thread::Builder::new().name("risunest-response".into()).stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let _ = sender.send(work());
+                drop(stream_guard);
+            }).map_err(|_| fault())?;
+        result.await.map_err(|_| fault())?
+    }
+
+    fn refuse(&mut self, error: Refusal) -> OfferResult {
+        match error {
+            Refusal::Cancelled => OfferResult::Rejected(ConsumerStop::Cancelled),
+            Refusal::Failed(failure) => {
+                self.refusal = Some(Diagnostic { failure, message: None, prefix: None });
+                OfferResult::Rejected(ConsumerStop::Failed)
+            }
+        }
+    }
+
+    async fn observe(&mut self, snapshot: Arc<Snapshot>) -> Result<(), Refusal> {
+        let start = tokio::time::Instant::now();
+        let stream = self.stream.as_mut().expect("stream pacing requires live output");
+        let preview = stream.preview.take();
+        let (cancel, limits, maximum) = (self.cancel.clone(), *self.budget.limits(), self.max_output_bytes);
+        let setup = preview.is_none().then(|| {
+            let response = self.response.as_ref().expect("stream owner retains its response context").clone();
+            (response, self.access.clone(), self.owner.clone())
+        });
+        let (preview, text) = self.response_worker(move || {
+            let mut preview = match setup {
+                Some((response, access, owner)) => {
+                    let (current, _) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
+                    response.preview(current, limits, &cancel)?
+                }
+                None => preview.expect("initialized preview"),
+            };
+            let text = preview.process(&snapshot.value, maximum)?;
+            Ok((preview, text))
+        }).await?;
+        if self.cancel.is_cancelled() { return Err(Refusal::Cancelled); }
+        let stream = self.stream.as_mut().expect("stream remained live during its preview");
+        if !stream.latest.publish(text) { return Err(Refusal::Cancelled); }
+        stream.preview = Some(preview);
+        // Use the idle interval while there is no display demand.
+        stream.ready_at = start + STREAM_IDLE_INTERVAL.max(start.elapsed().saturating_mul(2));
+        Ok(())
+    }
+
     async fn resolve_pending(&mut self) -> OfferResult {
         let OfferState::Pending(pending) = &mut self.state else { return OfferResult::Unknown };
         let joined = joined_ref(&mut pending.handle).await;
@@ -646,15 +795,19 @@ impl CheckpointSink {
 
     // Joins a segment left by a dropped offer, then retries an unknown outcome once by exact resolution.
     async fn join(&mut self) {
+        if let Some(done) = self.stream.as_mut().and_then(|stream| stream.worker_done.take()) {
+            let _ = done.await;
+        }
         if matches!(self.state, OfferState::Pending(_)) { self.resolve_pending().await; }
         let OfferState::Unresolved { sequence, output_hash, .. } = &self.state else { return };
         let (owner, sequence, hash) = (self.owner.clone(), *sequence, output_hash.clone());
-        let resolved = joined(segment(&self.access, move |store| store.generation_resolve_output(&owner, sequence, &hash))).await;
+        let streaming = self.stream.is_some();
+        let resolved = joined(segment(&self.access, move |store| resolve_offer(store, &owner, sequence, &hash, streaming))).await;
         let OfferState::Unresolved { sequence, output_hash, failure } = std::mem::replace(&mut self.state, OfferState::Idle) else { return };
         self.state = match resolved {
-            Ok(OutputResolution::Committed(receipt)) => OfferState::Committed { sequence, output_hash, receipt, failure },
-            Ok(OutputResolution::Uncommitted) => OfferState::Uncommitted,
-            Ok(OutputResolution::Unresolved) | Err(_) => OfferState::Unresolved { sequence, output_hash, failure },
+            Ok(Some(OutputResolution::Committed(receipt))) => OfferState::Committed { sequence, output_hash, receipt, failure },
+            Ok(Some(OutputResolution::Uncommitted) | None) => OfferState::Uncommitted,
+            Ok(Some(OutputResolution::Unresolved)) | Err(_) => OfferState::Unresolved { sequence, output_hash, failure },
         };
     }
 }
@@ -665,6 +818,8 @@ async fn joined_ref<T>(handle: &mut JoinHandle<StoreResult<T>>) -> StoreResult<T
 
 #[async_trait]
 impl OutputSink for CheckpointSink {
+    fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.stream.as_ref().map(|stream| stream.ready_at) }
+
     async fn credit(&mut self) -> Result<(), ConsumerStop> {
         if self.refusal.is_some() || matches!(self.state, OfferState::Pending(_) | OfferState::Unresolved { .. }) { return Err(ConsumerStop::Failed); }
         Ok(())
@@ -672,6 +827,12 @@ impl OutputSink for CheckpointSink {
 
     async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
         if matches!(self.state, OfferState::Pending(_) | OfferState::Unresolved { .. }) { return OfferResult::Unknown; }
+        if !snapshot.terminal {
+            return match self.observe(snapshot).await {
+                Ok(()) => OfferResult::Observed,
+                Err(error) => self.refuse(error),
+            };
+        }
         let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };
         let replacement = if snapshot.buffered && self.after_request {
             match replace_after_request(&snapshot.value, self.host_port.as_deref(), &self.cancel, &self.budget).await {
@@ -683,43 +844,32 @@ impl OutputSink for CheckpointSink {
                 }
             }
         } else { AfterRequest::Unchanged };
-        let owner = self.owner.clone();
-        let context = joined(segment(&self.access, move |store| store.generation_owned_response_snapshot(&owner))).await;
         let sequence = snapshot.sequence;
-        let storage = match context {
-            Ok(Some((current, time))) => {
-                let budget = self.budget.clone();
-                let cancel = self.cancel.clone();
-                let maximum = self.max_output_bytes;
-                let (sender, result) = tokio::sync::oneshot::channel();
-                // The regex and CBS response passes can recurse. The transport keeps its own async stack.
-                let worker = std::thread::Builder::new().name("risunest-response".into()).stack_size(8 * 1024 * 1024)
-                    .spawn(move || {
-                        let storage = match replacement {
-                            AfterRequest::Unchanged => response.apply(current, time, &snapshot.value, &budget, &cancel, maximum),
-                            AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum),
-                            AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
-                        };
-                        let _ = sender.send(storage);
-                    });
-                if worker.is_err() {
-                    Err(Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output"))))
-                } else {
-                    result.await.unwrap_or_else(|_| Err(Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output")))))
-                }
+        let (budget, cancel, maximum) = (self.budget.clone(), self.cancel.clone(), self.max_output_bytes);
+        let stream_previous = self.stream.as_mut().map(|stream| {
+            // Final processing starts from the current fenced store snapshot and its own CBS state.
+            stream.preview = None;
+            stream.latest.newest()
+        });
+        let (access, owner) = (self.access.clone(), self.owner.clone());
+        let storage = self.response_worker(move || {
+            let (current, time) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
+            if let Some(previous) = stream_previous {
+                return response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum);
             }
-            // The read keeps the same owner/target fences and settles a changed target as stale.
-            Ok(None) => return OfferResult::Rejected(ConsumerStop::Cancelled),
-            Err(_) => Err(Refusal::Failed(descriptor("store", Some("response-context"), Some("output")))),
-        };
+            match replacement {
+                AfterRequest::Unchanged => response.apply(current, time, &snapshot.value, &budget, &cancel, maximum),
+                AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum),
+                AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
+            }
+        }).await;
         let storage = match storage {
             Ok(storage) => storage,
-            Err(Refusal::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
-            Err(Refusal::Failed(failure)) => {
-                self.refusal = Some(Diagnostic { failure, message: None, prefix: None });
-                return OfferResult::Rejected(ConsumerStop::Failed);
-            }
+            Err(error) => return self.refuse(error),
         };
+        if self.stream.is_some() && self.cancel.is_cancelled() {
+            return OfferResult::Rejected(ConsumerStop::Cancelled);
+        }
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
         let output_hash = risunest_sync_wire::hash(storage.text.as_bytes());
@@ -730,15 +880,16 @@ impl OutputSink for CheckpointSink {
         let info = OutputInfo { stage3: if storage.failure.is_none() { u64::try_from(self.dispatched.elapsed().as_millis()).unwrap_or(u64::MAX) } else { 0 },
             stage4_started: storage.failure.is_none().then(Instant::now), ..self.info.clone() };
         let sequence = checkpoint.sequence;
+        let streaming = self.stream.is_some();
         #[cfg(not(all(test, target_os = "windows")))]
-        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info));
+        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming));
         #[cfg(all(test, target_os = "windows"))]
         let handle = {
             use crate::ollama_ui_verification::{adapters, controller::{Kind, ResultKind}};
             let observation = adapters::current();
             let access = adapters::output_store(Arc::clone(&self.access), observation.as_ref());
             segment(&access, move |store| {
-                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info);
+                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming);
                 if let Some(session) = observation {
                     session.record(Kind::OutputResolved, Some(match &result {
                         Ok(Offered::Committed(_)) => ResultKind::Committed,
@@ -756,6 +907,12 @@ impl OutputSink for CheckpointSink {
 }
 
 // The persisted caller reason names a cancellation over the provisional one.
+fn resolve_offer(store: &mut PersistentStore, owner: &Owner, sequence: u64, output_hash: &str, streaming: bool)
+    -> StoreResult<Option<OutputResolution>> {
+    if streaming { store.generation_resolve_stream_output(owner, sequence, output_hash) }
+    else { store.generation_resolve_output(owner, sequence, output_hash).map(Some) }
+}
+
 fn settle(store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision) -> StoreResult<Status> {
     let decision = match decision {
         TerminalDecision::Cancelled { reason } => TerminalDecision::Cancelled {
@@ -771,6 +928,28 @@ async fn settle_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Life
     match &result {
         Ok(_) => lifecycle.release(),
         Err(_) => lifecycle.defer(Pending::Decision(retained)),
+    }
+    result
+}
+
+impl StreamClosing {
+    fn settle(&self, store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision) -> StoreResult<Status> {
+        store.generation_settle_stream_owned(owner, decision, self.output.as_ref())
+    }
+}
+
+async fn settle_stream_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Lifecycle, decision: TerminalDecision,
+    closing: StreamClosing) -> StoreResult<(Status, Option<OutputReceipt>)> {
+    let (owner, proposed, candidate) = (owner.clone(), decision.clone(), closing.clone());
+    let result = joined(segment(access, move |store| {
+        let status = candidate.settle(store, &owner, proposed)?;
+        let output = if status.pending_commit { None }
+            else { store.generation_execution(&owner.ticket)?.and_then(|execution| execution.output_receipt) };
+        Ok((status, output))
+    })).await;
+    match &result {
+        Ok(_) => lifecycle.release(),
+        Err(_) => lifecycle.defer(Pending::StreamDecision { decision, closing }),
     }
     result
 }
@@ -1006,6 +1185,13 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
     }
     let data = data.expect("successful variables task returned its actual data");
+    let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
+        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None };
+    // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
+    let live_output = match &data.config {
+        ReadyConfig::Ollama(config) if config.streaming => Some(lifecycle.start_stream(info.clone())),
+        _ => None,
+    };
     let (data, claim) = {
         let (owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
         // A renderer command may hold device admission for a moment; one try would end the send as interrupted.
@@ -1050,10 +1236,12 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let _preparation_retention = data.retention.take();
     let PreparedData { variables, mut prepared, config, response, .. } = data;
     drop(variables);
-    let info = OutputInfo { model: config.label(), input_tokens: prepared.input_tokens.clone(),
-        output_tokens: prepared.output_tokens.clone(), max_context: prepared.max_context.clone(), stage3: 0, stage4_started: None };
+    let stream = live_output.map(|latest| StreamingOutput {
+        latest, preview: None, ready_at: tokio::time::Instant::now(),
+        live: lifecycle.live.as_ref().expect("streaming runs on a live owner").clone(), worker_done: None,
+    });
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
-        cancel: lifecycle.cancel.clone(), response: Some(response), max_output_bytes: limits.transport.max_output_bytes,
+        cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, refusal: None, after_request, host_port: if after_request { host_port.clone() } else { None }, info, dispatched };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
@@ -1152,7 +1340,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     drop(context);
     drop(prepared);
     sink.join().await;
-    let interrupted = matches!(outcome.settlement, Settlement::Cancelled(_) | Settlement::ConsumerCancelled);
+    let stream = sink.stream.as_ref().map(|stream| StreamClosing { output: stream.latest.freeze() });
+    let interrupted = matches!(outcome.settlement, Settlement::Cancelled(_) | Settlement::ConsumerCancelled)
+        || (stream.is_some() && lifecycle.cancel.is_cancelled());
     let cancelled = TerminalDecision::Cancelled { reason: lifecycle.reason() };
     let mut diagnostic = None;
     let mut fail = |value: Diagnostic| {
@@ -1177,6 +1367,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 },
             }
         }
+        OfferState::Unresolved { .. } if stream.is_some() && interrupted => cancelled,
         OfferState::Unresolved { sequence, output_hash, failure } => {
             let committed = match failure {
                 Some(failure) => TerminalDecision::Failed { failure },
@@ -1184,7 +1375,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 None => TerminalDecision::Normal { sequence, output_hash: output_hash.clone() },
             };
             let uncommitted = if interrupted { cancelled } else { fail(transport_failure(&Failure::DeliveryUnknown)) };
-            lifecycle.defer(Pending::Offer { sequence, output_hash, committed, uncommitted });
+            lifecycle.defer(Pending::Offer { sequence, output_hash, committed, uncommitted, stream });
             execution.diagnostic = diagnostic;
             execution.result = Err(invalid("output-unresolved"));
             return execution;
@@ -1197,26 +1388,48 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     };
     execution.diagnostic = diagnostic;
     drop(sink);
-    execution.result = settle_now(&access, &owner, lifecycle, decision).await;
+    execution.result = if let Some(closing) = stream {
+        settle_stream_now(&access, &owner, lifecycle, decision, closing).await.map(|(status, output)| {
+            execution.output = output;
+            status
+        })
+    } else { settle_now(&access, &owner, lifecycle, decision).await };
     execution
 }
 
-fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<CancelReason>, pending: Option<Pending>) -> StoreResult<Status> {
+fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<CancelReason>, pending: Option<Pending>,
+    live_output: Option<Arc<LiveOutput>>) -> StoreResult<Status> {
+    // A closing receipt could have the same text as an unacknowledged terminal offer. Once Stop
+    // was heard, settle that request with the durable record instead of guessing from its text hash.
+    if let (Some(reason), Some(closing)) = (reason, pending.as_ref().and_then(Pending::stream_closing)) {
+        return closing.settle(store, owner, TerminalDecision::Cancelled { reason });
+    }
     let decision = match pending {
         // A hard stop the preparing lifecycle heard before its promotion was observed settles as that cancellation.
         Some(Pending::PreparingHard) => TerminalDecision::Cancelled { reason: reason.unwrap_or(CancelReason::Lifecycle) },
         Some(Pending::Decision(decision)) => decision,
-        Some(Pending::Offer { sequence, output_hash, committed, uncommitted }) => match store.generation_resolve_output(owner, sequence, &output_hash)? {
-            OutputResolution::Committed(_) => committed,
-            OutputResolution::Uncommitted => uncommitted,
-            OutputResolution::Unresolved => {
-                let status = store.generation_status(&owner.ticket)?;
-                if status.phase.terminal() { return Ok(status); }
-                return Err(StoreError::CommitBusy);
-            },
+        Some(Pending::StreamDecision { decision, closing }) => return closing.settle(store, owner, decision),
+        Some(Pending::Offer { sequence, output_hash, committed, uncommitted, stream }) => {
+            let decision = match resolve_offer(store, owner, sequence, &output_hash, stream.is_some())? {
+                Some(OutputResolution::Committed(_)) => committed,
+                Some(OutputResolution::Uncommitted) | None => uncommitted,
+                Some(OutputResolution::Unresolved) => {
+                    let status = store.generation_status(&owner.ticket)?;
+                    if status.phase.terminal() { return Ok(status); }
+                    return Err(StoreError::CommitBusy);
+                },
+            };
+            if let Some(closing) = stream { return closing.settle(store, owner, decision); }
+            decision
         },
         None => match (reason, store.generation_execution(&owner.ticket)?) {
-            (Some(reason), _) => TerminalDecision::Cancelled { reason },
+            (Some(reason), _) => {
+                let decision = TerminalDecision::Cancelled { reason };
+                if let Some(output) = live_output {
+                    return StreamClosing { output: output.freeze() }.settle(store, owner, decision);
+                }
+                decision
+            },
             // Without a caller's signal an issued request is uncertain, as it is for a foreign owner.
             (None, Some(execution)) if execution.dispatch_id.is_some() && execution.cancel.is_none() => return store.generation_settle_lost(owner),
             (None, _) => TerminalDecision::Cancelled { reason: CancelReason::Lifecycle },
@@ -1229,8 +1442,9 @@ fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<C
 pub(crate) fn resolve_owner(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<Status> {
     let scope = scope(store)?;
     let entry = registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket)
-        .map(|entry| (entry.owner.clone(), entry.lifecycle_id.clone(), entry.live.strong_count() > 0, entry.reason, entry.pending.clone()));
-    let Some((owner, id, live, reason, pending)) = entry else { return store.generation_recover(ticket) };
+        .map(|entry| (entry.owner.clone(), entry.lifecycle_id.clone(), entry.live.strong_count() > 0,
+            entry.reason, entry.pending.clone(), entry.stream.clone()));
+    let Some((owner, id, live, reason, pending, stream)) = entry else { return store.generation_recover(ticket) };
     let remove = || registry().entries.retain(|entry| !(entry.scope == scope && &entry.owner.ticket == ticket && entry.lifecycle_id == id));
     let preparing_entry = registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket && entry.lifecycle_id == id)
         .is_some_and(|entry| matches!(entry.phase, LifecyclePhase::Preparing { .. }));
@@ -1254,7 +1468,7 @@ pub(crate) fn resolve_owner(store: &mut PersistentStore, ticket: &Ticket) -> Sto
         }
     }
     if live { return store.generation_status(ticket); }
-    match settle_abandoned(store, &owner, reason, pending) {
+    match settle_abandoned(store, &owner, reason, pending, stream) {
         Ok(status) => { remove(); Ok(status) }
         // Without execution evidence, or with a record this owner no longer holds, the lifecycle has nothing
         // left to settle; recovery answers for the record.

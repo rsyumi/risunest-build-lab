@@ -12,7 +12,7 @@ use serde_json::{json, Value as Json};
 use std::sync::Arc;
 
 pub(in crate::native_generation) const KEY: &str = "synthetic-an3-key-claude";
-const PROXY_KEY: &str = "synthetic-an3-key-proxy";
+pub(in crate::native_generation) const PROXY_KEY: &str = "synthetic-an3-key-proxy";
 const PATH: &str = "/v1/messages";
 
 struct TestSource(Value);
@@ -41,7 +41,7 @@ pub(in crate::native_generation) fn config(url: String, extra: Json, budget: &Bu
     let source = TestSource(json::parse_json(&settings.to_string(), budget).unwrap());
     let projected = project(&source, budget).unwrap();
     let direct = !projected.ai_model.equals_ascii(b"reverse_proxy");
-    let config = AnthropicConfig::new(projected);
+    let config = AnthropicConfig::new(projected, None);
     if direct {
         assert!(url.starts_with("http://127.0.0.1:"));
         config.at_direct_test_url(url)
@@ -67,6 +67,21 @@ pub(in crate::native_generation) fn oracle_file(bytes: &str, id: &str) -> Json {
 }
 
 const SEND: &str = include_str!("../../../tests/fixtures/rust-core/native-generation/anthropic/send.expected.json");
+// The capture records the shipped template's digest. Read the cards from the shipped preset.
+pub(in crate::native_generation) fn shipped_oai2_template(recorded: &Json) -> Json {
+    use sha2::{Digest, Sha256};
+    let source = include_str!("../../../src/ts/process/templates/templates.ts");
+    let oai2 = source.split_once(r#""OAI2":"#).unwrap().1;
+    let template = oai2.split_once(r#""promptTemplate":"#).unwrap().1;
+    let array = regex::Regex::new(r"(?s)^\s*(\[.*?\r?\n    \])").unwrap().captures(template).unwrap();
+    let stripped = regex::Regex::new(r",(\r?\n\s*[}\]])").unwrap().replace_all(&array[1], "$1");
+    let template: Json = serde_json::from_str(&stripped).unwrap();
+    let bytes = serde_json::to_vec(&template).unwrap();
+    assert_eq!(Some(bytes.len() as u64), recorded["bytes"].as_u64());
+    assert_eq!(hex::encode(Sha256::digest(&bytes)), recorded["sha256"]);
+    template
+}
+
 pub(in crate::native_generation) const OWNER: &str = include_str!("../../../tests/fixtures/rust-core/native-generation/anthropic/owner-response.expected.json");
 pub(in crate::native_generation) const OWNER_CASES: &str = include_str!("../../../tests/fixtures/rust-core/native-generation/anthropic/owner-response.cases.json");
 
@@ -166,7 +181,7 @@ async fn anthropic_missing_and_null_keys_use_tauri_fetch_header_coercion() {
         settings["maxResponse"] = json!(1000);
         settings["thinkingType"] = json!("off");
         let source = TestSource(json::parse_json(&settings.to_string(), &context.budget).unwrap());
-        let config = AnthropicConfig::new(project(&source, &context.budget).unwrap()).at_direct_test_url(url.clone());
+        let config = AnthropicConfig::new(project(&source, &context.budget).unwrap(), None).at_direct_test_url(url.clone());
         let mut sink = Sink::default();
         let (outcome, _) = generate(messages(&context.budget), &config, limits.transport, &context, &mut sink).await;
         assert_eq!(failure(&outcome), ("http", Some(401), None, r#"{"error":"Missing key."}"#.into()));

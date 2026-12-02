@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
+import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
 import type { NativeGenerationFailure, NativeGenerationStatus, NativeGenerationTicket, NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
@@ -19,6 +20,7 @@ vi.mock('../platform', async () => (await import('../platform.testSupport')).pla
 vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), invoke: boundary.invoke,
 }))
+vi.mock('@tauri-apps/plugin-http', async () => (await import('../globalApi.testSupport')).tauriHttpModule())
 const diagnostics = vi.hoisted(() => ({ events: [] as Record<string, unknown>[] }))
 vi.mock('../generationDiagnostics', async (importOriginal) =>
     (await import('./tests/sendChatTestHarness')).generationDiagnosticsModule(
@@ -51,7 +53,13 @@ beforeAll(async () => {
     await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
     warm.restore()
 }, 180_000)
-beforeEach(() => { boundary.native = false; boundary.mobile = false; boundary.invoke.mockReset(); diagnostics.events.length = 0 })
+beforeEach(() => {
+    boundary.native = false
+    boundary.mobile = false
+    boundary.invoke.mockReset()
+    vi.mocked(tauriFetch).mockReset()
+    diagnostics.events.length = 0
+})
 afterEach(async () => {
     for (const remove of removeOutputListeners.splice(0)) remove()
     const generation = await import('./generationState')
@@ -365,7 +373,13 @@ async function storedEditedRow(h: Awaited<ReturnType<typeof fixture>>) {
         startIndex: 4999, limit: 1 }))!.value.messages[0].data
 }
 
-describe('ordinary native Ollama Send', () => {
+function stubClaudeProvider(content = 'Synthetic TS reply') {
+    return vi.mocked(tauriFetch).mockImplementation(async () => Response.json({
+        content: [{ type: 'text', text: content }],
+    }))
+}
+
+describe('ordinary native Send', () => {
     it.each([
         { name: 'native, windowed selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false },
         { name: 'native, complete selection', complete: true, historyLimit: false, nativeReply: true, triesNative: true, cbs: false },
@@ -373,13 +387,16 @@ describe('ordinary native Ollama Send', () => {
         { name: 'refusal with the history option off', complete: false, historyLimit: false, nativeReply: false, triesNative: true, cbs: false },
         { name: 'native with the history option on', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false },
         { name: 'TypeScript after native declines the history option', complete: false, historyLimit: true, nativeReply: false, triesNative: true, cbs: false },
+        { name: 'native, direct Claude', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, claude: true },
         { name: 'native, OpenAI-compatible Custom API', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false, openAi: true },
         { name: 'native, supported binding with different root mirrors', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'openai' },
+        { name: 'native, Anthropic Messages Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'anthropic' },
         { name: 'TypeScript, unsupported binding with supported root mirrors', complete: false, historyLimit: false, nativeReply: false, triesNative: false, cbs: false, boundFormat: 'mistral' },
-    ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, cbs, openAi, boundFormat }) => {
+    ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, cbs, openAi, claude, boundFormat }) => {
         const messageCount = 96
         const h = await fixture({ messageCount, hypaV3: cbs })
         let bound: string | undefined
+        if (claude) h.database.aiModel = 'claude-sonnet-4-6'
         if (openAi || boundFormat === 'mistral') {
             h.database.aiModel = 'reverse_proxy'
             h.database.customAPIFormat = LLMFormat.OpenAICompatible
@@ -388,11 +405,12 @@ describe('ordinary native Ollama Send', () => {
             const selected = h.database.botPresets[h.database.botPresetsId]
             bound = await h.current.database.addPresetFrom(selected.id, preset => {
                 preset.aiModel = 'reverse_proxy'
-                preset.customAPIFormat = boundFormat === 'openai' ? LLMFormat.OpenAICompatible : LLMFormat.Mistral
+                preset.customAPIFormat = boundFormat === 'anthropic' ? LLMFormat.Anthropic
+                    : boundFormat === 'openai' ? LLMFormat.OpenAICompatible : LLMFormat.Mistral
                 preset.forceReplaceUrl = 'https://synthetic-openai.invalid/v1/chat/completions'
                 preset.customProxyRequestModel = 'synthetic-model'
             })
-            if (boundFormat === 'openai') h.database.aiModel = 'gpt4o'
+            if (boundFormat !== 'mistral') h.database.aiModel = 'gpt4o'
             h.current.selected().chats[0].promptPresetId = bound
             expect(h.current.database.getEffectivePresetId()).toBe(selected.id)
             h.database.usePlainFetch = true
@@ -405,9 +423,12 @@ describe('ordinary native Ollama Send', () => {
             expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
         }
         h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'syncBinding'
-        const provider = boundFormat ? vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
-            choices: [{ message: { role: 'assistant', content: 'Synthetic TS reply' } }],
-        })) : h.stubProvider()
+        const provider = claude ? stubClaudeProvider() : boundFormat === 'anthropic'
+            ? vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ content: [{ type: 'text', text: 'Unexpected TypeScript reply' }] }))
+            : boundFormat
+            ? vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+                choices: [{ message: { role: 'assistant', content: 'Synthetic TS reply' } }],
+            })) : h.stubProvider()
         const selectedChat = () => h.current.selected().chats[0]
         const target = h.runtime.captureSelectedConversationTarget()!
         const completeLease = complete ? await h.runtime.acquireCompleteConversation('test-complete-selection', target) : null
@@ -439,6 +460,8 @@ describe('ordinary native Ollama Send', () => {
             }
             await vi.waitFor(() => expect(get(doingChat)).toBe(false))
             expect(h.reserveRequests.map(request => request.intent)).toEqual(triesNative ? [{ kind: 'ordinary' }] : [])
+            expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(nativeReply ? 1 : 0)
+            expect(provider).toHaveBeenCalledTimes(nativeReply ? 0 : 1)
             expect(h.reserveRequests.map(request => request.historyWindow)).toEqual(triesNative ? [historyLimit ? { multiplier: 1.5 } : undefined] : [])
             expect(windowedAtReserve).toBe(triesNative ? !complete && !cbs : undefined)
             if (bound && triesNative) expect(h.reserveRequests[0].effectivePresetId).toBe(bound)
@@ -457,6 +480,21 @@ describe('ordinary native Ollama Send', () => {
             completeLease?.release()
         }
     }, 15_000)
+    it.each([
+        { model: 'claude-2.1', format: LLMFormat.Anthropic },
+        { model: 'anthropic.claude-opus-4-6-v1', format: LLMFormat.Anthropic },
+        { model: 'reverse_proxy', format: LLMFormat.AnthropicLegacy },
+        { model: 'reverse_proxy', format: '2' },
+    ])('uses the existing input path for $model with unsupported format $format', async ({ model, format }) => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.aiModel = model
+        h.database.customAPIFormat = format as LLMFormat
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const chat = h.current.selected().chats[0]
+
+        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, chat))
+            .resolves.toBe('unavailable')
+    })
     it('saves the screen message editor during native generation started by its Send button', async () => {
         const h = await fixture({ realChat: true })
         h.options.holdCancellation = true
@@ -1077,20 +1115,26 @@ describe('ordinary native Ollama Send', () => {
         expect((await h.lastStoredMessage()).data).toBe(native ? 'Synthetic native reply' : 'Synthetic Custom API reply')
     }, 30_000)
 
-    it('presents an OpenAI-compatible native HTTP failure with the localized provider prefix', async () => {
+    it.each([
+        { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const },
+        { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null },
+    ])('presents the native HTTP failure for $name without sending again', async ({ model, prefix }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
-        h.database.aiModel = 'reverse_proxy'
-        h.database.customAPIFormat = LLMFormat.OpenAICompatible
+        h.database.aiModel = model
+        const claude = model === 'claude-sonnet-4-6'
+        if (!claude) h.database.customAPIFormat = LLMFormat.OpenAICompatible
         h.options.failure = { category: 'http', stage: 'status', field: null, httpStatus: 503,
-            prefix: 'httpError', sdkMessage: ' Synthetic provider unavailable.\n' }
-        const provider = h.stubProvider()
+            prefix, sdkMessage: ' Synthetic provider unavailable.\n' }
+        const provider = claude ? stubClaudeProvider() : h.stubProvider()
 
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        const failed = expect(sending).rejects.toMatchObject({ message: `${language.errors.httpError} Synthetic provider unavailable.` })
+        const message = prefix ? `${language.errors[prefix]} Synthetic provider unavailable.` : 'Synthetic provider unavailable.'
+        const failed = expect(sending).rejects.toMatchObject({ message })
         await h.pending()
         await h.finish(true, false)
         await failed
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
         expect(provider).not.toHaveBeenCalled()
         expect(await h.storedReply()).toBeUndefined()
     })
@@ -1240,16 +1284,28 @@ describe('ordinary native Ollama Send', () => {
         expect(h.commands).toEqual([])
     })
 
-    it('stores escaped output on the TypeScript route when native reservation declines the character setting', async () => {
+    it.each([
+        { name: 'Ollama', model: 'ollama-hosted' },
+        { name: 'direct Claude', model: 'claude-sonnet-4-6' },
+    ])('stores escaped output on the TypeScript route for $name after native refusal', async ({ model }) => {
         const h = await fixture({ escapeOutput: true, messageCount: 2 })
+        h.database.aiModel = model
         h.options.unsupported = 'escapeOutput'
-        const provider = h.stubProvider('Synthetic {reply} (escaped).')
+        const reply = 'Synthetic {reply} (escaped).'
+        const claudeProvider = model === 'claude-sonnet-4-6' ? stubClaudeProvider(reply) : null
+        const provider = claudeProvider ?? h.stubProvider(reply)
         const events = await observeChatOutput('current')
 
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
         expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_reserve_ollama'])
         expect(h.reserveRequests[0].host.plugins.chatOutput).toBe(1)
         expect(provider).toHaveBeenCalledTimes(1)
+        if (claudeProvider) {
+            const [destination, request] = claudeProvider.mock.calls[0]
+            expect(String(destination)).toBe('https://api.anthropic.com/v1/messages')
+            expect(request?.method).toBe('POST')
+            expect(JSON.parse(request?.dataText ?? '')).toMatchObject({ model, stream: false })
+        }
         const stored = await h.lastStoredMessage()
         expect(stored.data).toBe('Synthetic \uE9B8reply\uE9B9 \uE9BAescaped\uE9BB.')
         expect(events).toHaveLength(1)

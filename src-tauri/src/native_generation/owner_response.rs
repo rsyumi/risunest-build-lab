@@ -1,7 +1,7 @@
 use super::{cbs::Draws, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, preparation_effects::{self, PreparedVariablePlan}, prepare};
-use risunest_ir::{clock::Fixed, Budget, Error as CompatError, Text, Value};
-use risunest_ir::stage::{HostReply, StageError, Step};
-use risunest_prompt::response::{PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
+use risunest_ir::{chat::MessageRole, clock::Fixed, Budget, Error as CompatError, Limits, Text, Value};
+use risunest_ir::stage::{Effect, HostReply, MessageEdit, StageError, Step, TextProcessor};
+use risunest_prompt::response::{self, PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
 use crate::persistent_store::generation::FailureDescriptor;
 
 // Text admitted for storage. A failure means ordinary append wrote this fallback and then rethrew.
@@ -74,7 +74,7 @@ impl Response {
     #[cfg(test)]
     pub(super) fn pin_entropy(&mut self, entropy: super::cbs::Entropy) { self.entropy = Some(entropy); }
 
-    pub(super) fn apply(self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
+    pub(super) fn apply(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let fallback = |failure| raw_fallback(value, failure, budget, cancel, max_bytes);
@@ -87,24 +87,49 @@ impl Response {
             Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
             Err(error) => return Err(stage_error(error)),
         };
-        match self.run(&snapshot, evaluation, message_time, reply, budget, max_bytes) {
+        match self.run(&snapshot, evaluation, message_time, reply, None, budget, max_bytes) {
             Err(Refusal::Failed(failure)) if failure.category == "limit" => fallback(failure),
             result => result,
         }
     }
 
-    pub(super) fn apply_after_request_fallback(self, mut snapshot: PreparationSnapshot, text: Text,
+    pub(super) fn apply_after_request_fallback(&self, mut snapshot: PreparationSnapshot, text: Text,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let failure = descriptor("plugin", Some("result"), Some("replacer-after"));
         raw_fallback(&Value::Text(text), failure, budget, cancel, max_bytes)
     }
 
-    fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: &Text,
-        budget: &Budget, max_bytes: usize) -> Result<StorageText, Refusal> {
-        let draws = Draws::Fresh;
+    fn draws(&self) -> Draws<'_> {
         #[cfg(test)]
-        let draws = self.entropy.as_ref().map_or(draws, Draws::Replay);
+        if let Some(entropy) = &self.entropy { return Draws::Replay(entropy); }
+        Draws::Fresh
+    }
+
+    pub(super) fn preview(&self, mut snapshot: PreparationSnapshot, limits: Limits, cancel: &Cancellation)
+        -> Result<StreamPreview, Refusal> {
+        self.refresh_host(&mut snapshot)?;
+        let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
+        let evaluation = prepare::admit_response(&snapshot).map_err(stage_error)?;
+        let (mut text, scripts) = prepare::output_scripts(&snapshot, &evaluation, &budget, &self.draws())
+            .map_err(stage_error)?.for_stream_preview();
+        let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(output_text("", &budget)?),
+            chat_id: output_text(&self.message_id, &budget)? });
+        text.apply(&slot, &budget).map_err(stage_error)?;
+        Ok(StreamPreview { text, scripts, budget, index: snapshot.history.total() })
+    }
+
+    pub(super) fn apply_stream(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value, previous: &str,
+        budget: &Budget, max_bytes: usize) -> Result<StorageText, Refusal> {
+        self.refresh_host(&mut snapshot)?;
+        let Value::Text(reply) = value else { return Err(missing_output()); };
+        let evaluation = prepare::admit_response(&snapshot).map_err(stage_error)?;
+        self.run(&snapshot, evaluation, message_time, reply, Some(previous), budget, max_bytes)
+    }
+
+    fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: &Text, previous: Option<&str>,
+        budget: &Budget, max_bytes: usize) -> Result<StorageText, Refusal> {
+        let draws = self.draws();
         let (text, scripts) = prepare::output_scripts(snapshot, &evaluation, budget, &draws)
             .map_err(stage_error)?.for_response();
         let mut character = evaluation.input.character;
@@ -115,12 +140,17 @@ impl Response {
         // Only the ordinary output commit is admitted. Reroll tracking waits for native reroll placement.
         conversation.define(output_text("rerollRecovery", budget)?, Value::Undefined, budget)
             .map_err(|error| compat(error, "output"))?;
+        let cumulative = reply.copy(budget).map_err(|error| compat(error, "output"))?;
+        let reply = match previous {
+            Some(previous) => Reply::Streamed { cumulative, previous: output_text(previous, budget)? },
+            None => Reply::Success(cumulative),
+        };
         let mut stage = ResponseStage::new(ResponseInput {
             character,
             conversation,
             history_start: snapshot.history.offset(),
             module_triggers: Vec::new(),
-            reply: Reply::Success(reply.copy(budget).map_err(|error| compat(error, "output"))?),
+            reply,
             continue_generation: false,
             generation_id: output_text(&self.message_id, budget)?,
             saying: output_text(snapshot.history.character["chaId"].as_str().unwrap_or_default(), budget)?,
@@ -143,6 +173,7 @@ impl Response {
         let (output, effects, failure) = match step {
             Ok(Step::Done(ResponseOutcome::Applied(applied))) => (applied.output, applied.effects, None),
             Ok(Step::Done(ResponseOutcome::Stale { .. })) => return Err(missing_output()),
+            Err(error) if previous.is_some() => return Err(stage_error(error)),
             Err(error) => match stage_error(error) {
                 Refusal::Cancelled => return Err(Refusal::Cancelled),
                 Refusal::Failed(failure) => (appended_at, stage.take_effects(), Some(failure)),
@@ -163,6 +194,26 @@ impl Response {
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
         Ok(StorageText { text, effects, failure })
+    }
+}
+
+pub(super) struct StreamPreview {
+    text: super::scripts::SharedText,
+    scripts: super::scripts::ResponseScripts,
+    budget: Budget,
+    index: usize,
+}
+
+impl StreamPreview {
+    pub(super) fn process(&mut self, value: &Value, max_bytes: usize) -> Result<String, Refusal> {
+        let budget = &mut self.budget;
+        budget.restart_work_interval().map_err(|error| compat(error, "output"))?;
+        let Value::Text(cumulative) = value else { return Err(missing_output()); };
+        let processed = response::stream_snapshot(&mut self.scripts, cumulative, self.index, false, budget).map_err(stage_error)?;
+        let display = bounded_text(&processed, budget, max_bytes, "output")?;
+        let slot = Effect::Message(MessageEdit::SetData { index: self.index as f64, data: Value::Text(output_text(&display, budget)?) });
+        self.text.apply(&slot, budget).map_err(stage_error)?;
+        Ok(display)
     }
 }
 

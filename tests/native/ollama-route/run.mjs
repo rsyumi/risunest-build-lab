@@ -9,8 +9,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { startOpenAiFixture } from '../openaiFixture.mjs'
+import { startAnthropicFixture } from '../anthropicFixture.mjs'
 import { UiDriver, runScenario, startScenario, scenarios, uncovered,
-    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isClaudeCounterScenario } from './driver.mjs'
+    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isClaudeCounterScenario, isAnthropicScenario } from './driver.mjs'
 import { measureHistorySend, startRendererHeapObservation } from './historyMeasurement.mjs'
 import { launchSpecification, ownedCommandLinePattern, ownedProcessScript } from './launch.mjs'
 import { nativeEntryScenarios, nativeGateCases, createNativeControlState, cleanupNativeControls } from './nativeControls.mjs'
@@ -72,7 +73,7 @@ if (selected.includes('PLUGIN-NATIVE')) {
     assert.ok(selected.includes('PLUGIN-JS') && selected.indexOf('PLUGIN-JS') < selected.indexOf('PLUGIN-NATIVE'),
         'Run PLUGIN-JS before PLUGIN-NATIVE to capture the real TypeScript oracle')
 }
-for (const [native, oracle] of [['OPENAI-NATIVE', 'OPENAI-JS'], ['OPENAI-CLAUDE', 'OPENAI-CLAUDE-JS']]) {
+for (const [native, oracle] of [['OPENAI-NATIVE', 'OPENAI-JS'], ['OPENAI-CLAUDE', 'OPENAI-CLAUDE-JS'], ['ANTHROPIC-NATIVE', 'ANTHROPIC-JS']]) {
     if (selected.includes(native)) {
         assert.ok(selected.includes(oracle) && selected.indexOf(oracle) < selected.indexOf(native),
             `Run ${oracle} before ${native} to capture the real TypeScript wire and reply`)
@@ -101,12 +102,13 @@ if (measuring) run.historyMeasurement = {
         'tests/native/ollamaFixture.mjs', 'benchmarks/phase3/tauri-cdp.mjs',
     ].map(file => [file, sha256(join(root, file))])),
 }
-const openAiFixtureKeys = new Set()
+const providerFixtureKeys = new Set()
 let activeDriver
 const redactFixtureKeys = value => {
     if (typeof value !== 'string') return value
-    if (activeDriver?.openAi?.key) openAiFixtureKeys.add(activeDriver.openAi.key)
-    for (const key of openAiFixtureKeys) value = value.replaceAll(key, '[redacted]')
+    const key = activeDriver?.openAi?.key ?? activeDriver?.anthropic?.key
+    if (key) providerFixtureKeys.add(key)
+    for (const known of providerFixtureKeys) value = value.replaceAll(known, '[redacted]')
     return value
 }
 const report = () => writeFileSync(join(output, 'report.json'), JSON.stringify(run, (_, value) => redactFixtureKeys(value), 2))
@@ -300,8 +302,8 @@ for (const name of selected) {
         const attached = await attach()
         activeDriver = attached.driver
         let requestAt = null
-        fixture = isOpenAiScenario(name)
-            ? await startOpenAiFixture({ corsOrigin: attached.origin })
+        fixture = isAnthropicScenario(name) ? await startAnthropicFixture({ corsOrigin: attached.origin })
+            : isOpenAiScenario(name) ? await startOpenAiFixture({ corsOrigin: attached.origin })
             : await startOllamaFixture({ corsOrigin: attached.origin,
                 onChatRequest: measuring ? at => { requestAt ??= at } : undefined })
         if (measuring) {
@@ -335,6 +337,7 @@ for (const name of selected) {
         } else {
             const pluginOracle = results.find(result => result.name === 'PLUGIN-JS')?.observation
             const openAiOracle = results.find(result => result.name === (isClaudeCounterScenario(name) ? 'OPENAI-CLAUDE-JS' : 'OPENAI-JS'))?.observation
+            const anthropicOracle = results.find(result => result.name === 'ANTHROPIC-JS')?.observation
             const historyOracle = name === 'NATIVE-HISTORY' ? results.find(result => result.name === 'JS-HISTORY') : undefined
             const observeHeap = ['SUCC', 'PLUG-REPL'].every(scenario => selected.includes(scenario))
                 && ['SUCC', 'PLUG-REPL'].includes(name)
@@ -346,7 +349,7 @@ for (const name of selected) {
                 },
             } : undefined
             const observation = await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
-                nativeControl, pluginOracle, heap, openAiOracle, historyOracle })
+                nativeControl, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle })
             results.push({ ...observation, ...(observeHeap ? { rendererHeap } : {}) })
             run.acceptedControls.push(name)
             report()

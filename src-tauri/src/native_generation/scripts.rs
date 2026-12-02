@@ -102,8 +102,18 @@ impl RouteScripts {
         Ok(Self(Runner::new(config, text, ResultLimits::NORMAL)))
     }
 
-    pub(super) fn for_response(mut self) -> (SharedText, ResponseScripts) {
-        self.0.config_mut().expect("response script runner has not started").preserve_unserved_output = true;
+    pub(super) fn for_response(self) -> (SharedText, ResponseScripts) {
+        self.response_runner(true)
+    }
+
+    pub(super) fn for_stream_preview(self) -> (SharedText, ResponseScripts) {
+        self.response_runner(false)
+    }
+
+    fn response_runner(mut self, cache: bool) -> (SharedText, ResponseScripts) {
+        let config = self.0.config_mut().expect("response script runner has not started");
+        config.preserve_unserved_output = true;
+        config.result_cache = cache;
         (self.0.processor().clone(), ResponseScripts(self.0))
     }
 

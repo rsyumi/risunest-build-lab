@@ -3,7 +3,7 @@
 use super::BuildError;
 use crate::common::js::{self, J};
 use crate::common::jsprop::{nullish, read, to_text, truthy, Failed, Thrown};
-use crate::common::schema::extract_json;
+use crate::common::schema::{extract_json, is_inherited_json_member};
 use crate::common::wire;
 use risunest_ir::{Budget, Text, Value};
 
@@ -135,6 +135,11 @@ pub fn parse_buffered(ok: bool, data: &Value, context: &ParseContext<'_>, budget
         Buffered::Fail { text, .. } if context.bedrock => Buffered::Fail { text, server_error: false },
         other => other,
     })
+}
+
+/// Whether the buffered parser supports an already evaluated literal key for all normal JSON object replies.
+pub fn supports_literal_json_extraction(key: &Text) -> bool {
+    !key.units().any(|unit| unit == u16::from(b'.')) && !is_inherited_json_member(key)
 }
 
 fn parse_inner(ok: bool, data: &Value, context: &ParseContext<'_>, budget: &Budget) -> Result<Buffered, BuildError> {

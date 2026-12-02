@@ -64,6 +64,14 @@ impl Budget {
         Ok(())
     }
 
+    /// Starts another work interval on a budget dedicated to sequential calls. Every previous call,
+    /// including its metering leases, must have returned. Owned memory and cancellation still apply.
+    pub fn restart_work_interval(&mut self) -> Result<(), Error> {
+        self.check()?;
+        self.0.work.store(0, Ordering::Relaxed);
+        Ok(())
+    }
+
     // The reference parser's per-value charge, which `Meter::value` makes in blocks.
     #[cfg(test)]
     pub(crate) fn value(&self) -> Result<(), Error> {
@@ -301,4 +309,26 @@ impl Budget {
     /// The `work` and `json-values` counters, which nothing outside tests reads.
     #[cfg(test)]
     pub(crate) fn counters(&self) -> (usize, usize) { (self.0.work.load(Ordering::Relaxed), self.0.values.load(Ordering::Relaxed)) }
+}
+
+#[cfg(test)]
+#[test]
+fn restarting_work_intervals_keeps_allocations_and_cancellation() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let baseline = Budget::context_bytes();
+    let mut budget = Budget::new(Limits { max_owned_bytes: baseline + 16, max_json_bytes: 16, max_text_units: 16,
+        max_values: 2, max_depth: 2, max_work: 3 }, cancel.clone()).unwrap();
+    let retained = budget.reserve_owned(12).unwrap();
+    for _ in 0..4 {
+        budget.work(3).unwrap();
+        assert_eq!(budget.work(1), Err(Error::Limit("work")));
+        assert_eq!(budget.owned_bytes(), baseline + 12);
+        assert_eq!(budget.reserve_owned(5).unwrap_err(), Error::Limit("owned-bytes"));
+        budget.restart_work_interval().unwrap();
+    }
+    drop(retained);
+    assert_eq!(budget.owned_bytes(), baseline);
+    assert_eq!(budget.peak_bytes(), baseline + 12);
+    cancel.store(true, Ordering::Relaxed);
+    assert_eq!(budget.restart_work_interval(), Err(Error::Cancelled));
 }

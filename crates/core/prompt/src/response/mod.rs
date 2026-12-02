@@ -21,11 +21,10 @@
 //! host request, or after an error), and the outcome carries the rest. The owner applies them in order with
 //! [`apply_effect`] before it answers a request, as TS commits each change before the next call.
 //!
-//! When `processOutput` throws (a plugin hook that throws, a failed host call, a limit), TS commits the trimmed raw text
-//! as the output (`fallbackData`) and rethrows: the stage records that commit and returns the error. Once cancelled it
-//! commits nothing more. This includes a script run's `Unsupported` after a host request or an effect: the trimmed raw
-//! text is stored as the output before the stage returns `Invalid("<name>-after-host")`, so the owner has stored a
-//! message when it gets that error. A misuse of the stage or of its adapters is returned without that commit.
+//! When buffered `processOutput` throws (a plugin hook that throws, a failed host call, a limit), the stage records the
+//! trimmed raw text (`fallbackData`) and returns the error. This includes a script run's `Unsupported` after a host
+//! request or effect, which becomes `Invalid("<name>-after-host")`. Cancellation and adapter misuse have no fallback.
+//! For a streamed script failure the owner retains its last processed publication.
 //!
 //! Declines, checked over the stored data before the first host request and the first effect: `multilineEmpty` (zero
 //! outputs, where TS keeps the tail message as the output target), `groupChat`, `ttsAutoSpeech` (TS speaks each output
@@ -54,7 +53,7 @@ use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::root::is_text;
 use std::borrow::Cow;
 
-/// A buffered provider reply (`requestDataResponse`).
+/// A provider reply (`requestDataResponse`).
 #[derive(Debug)]
 pub enum Reply {
     /// `{ type: 'success', result }`: one output with the role `char`. Only a string `result` is a reply: the owner
@@ -64,6 +63,9 @@ pub enum Reply {
     /// `{ type: 'multiline', result }`: `[role, text]` pairs. Only the first is stored, and with two or more each one
     /// becomes a response variant.
     Multiline(Vec<(MessageRole, Text)>),
+    /// A completed ordinary stream. `previous` is the latest text published to the transient output row,
+    /// or empty before the first publication. It is visible to script CBS but only the final output is stored.
+    Streamed { cumulative: Text, previous: Text },
 }
 
 /// What the stage reads from the settings and the plugin registry.
@@ -115,8 +117,33 @@ pub trait OutputScripts: ScriptRunner {
     fn set_message_count(&mut self, count: usize) -> bool;
     /// The `@@emo` matches of the run that finished last, in order.
     fn take_emotions(&mut self, budget: &Budget) -> Result<Vec<Emotion>, StageError>;
-    /// Feeds an output commit, which the runs did not make, to the CBS the scripts parse.
+    /// Feeds an output commit or transient stream row to the CBS the scripts parse.
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError>;
+}
+
+/// Runs an ordinary stream's semantic preview with a reusable, independent, cache-disabled script runtime.
+/// Its CBS context includes the caller's transient output row at `absolute_index`. Admission must restrict it to
+/// host-free, non-mutating scripts. The caller discards the runtime if it requests a host or returns effects.
+pub fn stream_snapshot(scripts: &mut dyn OutputScripts, cumulative: &Text, absolute_index: usize,
+    remove_incomplete_response: bool, budget: &Budget) -> Result<Text, StageError> {
+    let snapshot;
+    let input = if remove_incomplete_response {
+        snapshot = trim_until_punctuation(cumulative, budget)?;
+        &snapshot
+    } else { cumulative };
+    let input = input.trim(budget)?;
+    let request = output_script_request(scripts, input, absolute_index as i64, absolute_index + 1)?;
+    match scripts.run(request, budget)? {
+        Step::Done(output) if output.effects.is_empty() => Ok(output.text),
+        Step::Done(_) => Err(invalid("stream-snapshot-effects")),
+        Step::NeedsHost(_) => Err(invalid("stream-snapshot-host")),
+    }
+}
+
+fn output_script_request(scripts: &mut dyn OutputScripts, input: Text, chat_index: i64, message_count: usize)
+    -> Result<ScriptRequest, StageError> {
+    if !scripts.set_message_count(message_count) { return Err(invalid("response-scripts-busy")); }
+    Ok(ScriptRequest { mode: ScriptMode::EditOutput, input, chat_index, conditions: CbsConditions::default() })
 }
 
 /// The output trigger (`runTrigger(char, 'output', { chat })`, `src/ts/process/triggers.ts:1153-1184`): the seam for
@@ -174,7 +201,8 @@ pub enum ResponseEffect {
 
 #[derive(Debug)]
 pub struct ResponseApplied {
-    /// `result`: the last output after the incomplete-sentence removal and the inlay.
+    /// `result`: the last buffered output after incomplete-sentence removal and inlay, or the last streamed snapshot
+    /// after incomplete-sentence removal and before scripts.
     pub result: Text,
     /// `emoChanged` of the last output's script run.
     pub emotion_changed: bool,
@@ -221,6 +249,8 @@ pub struct ResponseStage {
     history_start: usize,
     outputs: Vec<(MessageRole, Text)>,
     multiline: bool,
+    streamed: bool,
+    stream_previous: Option<Text>,
     continue_generation: bool,
     generation_id: Text,
     saying: Text,
@@ -262,12 +292,14 @@ impl ResponseStage {
     pub fn new(input: ResponseInput, stages: ResponseStages) -> Self {
         let ResponseInput { character, module_triggers, conversation, history_start, reply, continue_generation, generation_id, saying,
             generation_info, prompt_info, settings } = input;
-        let (outputs, multiline) = match reply {
-            Reply::Success(text) => (vec![(MessageRole::Char, text)], false),
-            Reply::Multiline(outputs) => (outputs, true),
+        let (outputs, multiline, stream_previous) = match reply {
+            Reply::Success(text) => (vec![(MessageRole::Char, text)], false, None),
+            Reply::Multiline(outputs) => (outputs, true, None),
+            Reply::Streamed { cumulative, previous } => (vec![(MessageRole::Char, cumulative)], false, Some(previous)),
         };
+        let streamed = stream_previous.is_some();
         Self { character, module_triggers, conversation, history_start, outputs, multiline, continue_generation, generation_id, saying,
-            generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
+            streamed, stream_previous, generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
             progressed: false, next: 0, target: None, base: None, variants: Vec::new(), result: None, emotion_changed: false,
             resend_chat: false, deferred: None }
     }
@@ -310,6 +342,7 @@ impl ResponseStage {
                 Some(triggers) => triggers.admit(&self.character, &self.module_triggers, budget)?,
             }
         }
+        if self.streamed && self.continue_generation { return Err(invalid("streamed-continue")); }
         // `captureGenerationConversationOperation({ continueLast: true })` throws before any script runs.
         if self.continue_generation && length == 0 { return Err(invalid("continue-empty-conversation")); }
         Ok(())
@@ -384,6 +417,16 @@ impl ResponseStage {
     fn begin_output(&mut self, budget: &Budget) -> Result<Event, StageError> {
         let output = self.next;
         let length = messages(&self.conversation, budget)?.len();
+        if let Some(previous) = self.stream_previous.take() {
+            let raw = &self.outputs[0].1;
+            let snapshot = if self.settings.remove_incomplete_response { trim_until_punctuation(raw, budget)? } else { raw.copy(budget)? };
+            let input = snapshot.trim(budget)?;
+            self.result = Some(snapshot);
+            let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(previous),
+                chat_id: self.generation_id.copy(budget)? });
+            self.share(&slot, budget)?;
+            return self.run_script(output, false, input, (self.history_start + length) as i64, budget);
+        }
         if output == 0 && self.continue_generation {
             let index = length - 1;
             let message = &messages(&self.conversation, budget)?[index];
@@ -400,9 +443,9 @@ impl ResponseStage {
     /// Only the run's own errors are `processOutput` throws: the stage's are returned without the fallback commit.
     fn run_script(&mut self, output: usize, second: bool, input: Text, chat_index: i64, budget: &Budget) -> Result<Event, StageError> {
         let count = messages(&self.conversation, budget)?.len();
-        if !self.stages.scripts.set_message_count(self.history_start + count) { return Err(invalid("response-scripts-busy")); }
+        let request = output_script_request(self.stages.scripts.as_mut(), input, chat_index,
+            self.history_start + count + usize::from(self.streamed))?;
         self.phase = Phase::Script { output, second };
-        let request = ScriptRequest { mode: ScriptMode::EditOutput, input, chat_index, conditions: CbsConditions::default() };
         Ok(Event::Script(self.stages.scripts.run(request, budget)))
     }
 
@@ -425,25 +468,30 @@ impl ResponseStage {
             return self.run_script(0, true, input, (self.history_start + target) as i64, budget);
         }
         let mut data = text;
-        if self.settings.remove_incomplete_response { data = trim_until_punctuation(&data, budget)?; }
-        let result = if self.inlay(budget)? == Some(true) { inlay_emotion(&data, budget)? } else { data };
+        if !self.streamed {
+            if self.settings.remove_incomplete_response { data = trim_until_punctuation(&data, budget)?; }
+            if self.inlay(budget)? == Some(true) { data = inlay_emotion(&data, budget)?; }
+        }
         self.emotion_changed = emotion_changed;
         if continuing {
             if !self.owned(budget)? { return Ok(Event::Stale); }
-            let message = self.commit_fields().continued(self.target_message(budget)?, &result, budget)?;
+            let message = self.commit_fields().continued(self.target_message(budget)?, &data, budget)?;
             self.commit_target(message, budget)?;
         } else if index == 0 {
             let role = self.outputs[0].0;
-            self.append_output(role, &result, budget)?;
+            self.append_output(role, &data, budget)?;
         }
-        self.variants.push(result.copy(budget)?);
-        self.result = Some(result);
+        if !self.streamed {
+            self.variants.push(data.copy(budget)?);
+            self.result = Some(data);
+        }
         self.next = index + 1;
         Ok(Event::Output)
     }
 
-    /// `processOutput` threw: TS commits the trimmed raw text and rethrows, or returns `null` once aborted.
+    /// A buffered failure records the trimmed raw text. The stream owner already holds the last processed snapshot.
     fn script_failed(&mut self, error: StageError, budget: &Budget) -> StageError {
+        if self.streamed { return error; }
         let Phase::Script { output, .. } = self.phase else { return error };
         match error {
             StageError::Cancelled => error,
@@ -549,6 +597,15 @@ impl ResponseStage {
             if message_id(message, budget)?.is_some_and(|id| id.equals(&self.generation_id)) { output = Some(index); break; }
         }
         let Some(output) = output else { return Ok(Step::Done(ResponseOutcome::Stale { effects: self.take_effects() })) };
+        if self.streamed && self.inlay(budget)? == Some(true) {
+            let row = &messages(&self.conversation, budget)?[output];
+            let data = conversation::stored_text(row.get(b"data", budget)?, budget)?;
+            let inlay = inlay_emotion(&data, budget)?;
+            if !inlay.equals(&data) {
+                let edit = Effect::Message(MessageEdit::SetData { index: (self.history_start + output) as f64, data: Value::Text(inlay) });
+                self.record(ResponseEffect::Conversation(edit), budget)?;
+            }
+        }
         let result = match self.result.take() { Some(result) => result, None => Text::from_str("", budget)? };
         Ok(Step::Done(ResponseOutcome::Applied(ResponseApplied {
             result, emotion_changed: self.emotion_changed, resend_chat: self.resend_chat, output, effects: self.take_effects(),
@@ -593,7 +650,12 @@ impl ResponseStage {
         let message = self.commit_fields().appended(role, data, budget)?;
         let index = messages(&self.conversation, budget)?.len();
         self.track_reroll(&message, index, budget)?;
-        let edit = Effect::Message(MessageEdit::Append { role, data: Value::Text(data.copy(budget)?), chat_id: self.generation_id.copy(budget)? });
+        let data = Value::Text(data.copy(budget)?);
+        let edit = Effect::Message(if self.streamed {
+            MessageEdit::SetData { index: (self.history_start + index) as f64, data }
+        } else {
+            MessageEdit::Append { role, data, chat_id: self.generation_id.copy(budget)? }
+        });
         self.share(&edit, budget)?;
         self.record(ResponseEffect::AppendMessage(message), budget)?;
         self.target = Some(Target { index, id: Some(self.generation_id.copy(budget)?) });

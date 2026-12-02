@@ -233,3 +233,58 @@ test('body controls reject invalid holds, fence reset until release, and clean p
         assert.equal(fixture.heldCount, 0)
     } finally { if (!closed) await fixture.close() }
 })
+
+
+test('a streaming chat writes NDJSON and split bytes through two independent control gates', { timeout: 5_000 }, async () => {
+    const fixture = await startOllamaFixture({ control: true })
+    const control = async (action, body) => {
+        const response = await fetch(fixture.origin + '/__fixture/' + action, body === undefined ? {} : {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        })
+        return { status: response.status, body: await response.json() }
+    }
+    const first = [{ message: { content: 'prefix ' } }, { message: { content: 'and ' } }]
+    const tail = Buffer.from(JSON.stringify({ message: { content: '🦊' }, done: true }) + '\n')
+    const split = tail.indexOf(Buffer.from('🦊')) + 1
+    const received = []
+    const readBytes = async (reader, length) => {
+        let total = 0
+        while (total < length) {
+            const part = await reader.read()
+            assert.equal(part.done, false)
+            received.push(Buffer.from(part.value))
+            total += part.value.length
+        }
+        assert.equal(total, length)
+    }
+    try {
+        fixture.setReply({ content: 'buffered control' })
+        assert.equal((await control('stream', { steps: [
+            { lines: first },
+            { bytes: [...tail.subarray(0, split)], hold: true },
+            { bytes: [...tail.subarray(split)], hold: true },
+        ] })).status, 200)
+        assert.equal((await (await post(fixture, { stream: false })).json()).message.content, 'buffered control')
+
+        const response = await post(fixture, { stream: true })
+        assert.equal(response.headers.get('content-type'), 'application/x-ndjson')
+        const reader = response.body.getReader()
+        const firstBytes = Buffer.from(first.map(line => JSON.stringify(line) + '\n').join(''))
+        await readBytes(reader, firstBytes.length)
+        assert.deepEqual((await control('stream')).body, { heldSteps: [1] })
+        assert.equal((await control('reset', {})).status, 409)
+        assert.equal((await control('release-step', { index: 2 })).status, 409)
+
+        assert.equal((await control('release-step', { index: 1 })).status, 200)
+        await readBytes(reader, split)
+        assert.deepEqual((await control('stream')).body, { heldSteps: [2] })
+        fixture.releaseStep(2)
+        await readBytes(reader, tail.length - split)
+        assert.equal((await reader.read()).done, true)
+        assert.deepEqual(Buffer.concat(received), Buffer.concat([firstBytes, tail]))
+        assert.equal(fixture.heldCount, 0)
+        assert.equal(fixture.requestCount, 2)
+        assert.equal((await control('reset', {})).status, 200)
+        assert.equal((await (await post(fixture, { stream: true })).json()).message.content, 'Hello.')
+    } finally { await fixture.close() }
+})

@@ -2,6 +2,8 @@ import { createServer } from 'node:http'
 import { performance } from 'node:perf_hooks'
 
 const CONTROL_PREFIX = '/__fixture/'
+/** @typedef {({ lines: object[] } | { bytes: number[] }) & { hold?: boolean }} StreamStep */
+
 const DEFAULT_REPLY = { status: 200, headers: {}, body: undefined, content: 'Hello.' }
 const CONTROL_HEADERS = {
     'content-type': 'application/json',
@@ -11,12 +13,11 @@ const CONTROL_HEADERS = {
 }
 
 /**
- * A synthetic Ollama endpoint on the loopback interface. It answers buffered
- * `/api/chat` requests only, counts what reaches it, and can keep a reply back
- * until the test releases it. It never contacts another host.
+ * A synthetic Ollama endpoint on the loopback interface. It counts chat requests
+ * and serves buffered replies or a scripted sequence of NDJSON writes.
  *
  * With `control`, a page that cannot reach the test process drives it over
- * `/__fixture/` (`state`, `hold`, `hold-body`, `release`, `reply`, `reset`), which is not counted.
+ * `/__fixture/`, which is not counted.
  * @param {{ host?: string, control?: boolean, corsOrigin?: string, onChatRequest?: (time: number) => void }} [options]
  */
 export async function startOllamaFixture({ host = '127.0.0.1', control = false, corsOrigin, onChatRequest } = {}) {
@@ -31,6 +32,9 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
     const held = []
     const heldBodies = new Map()
     const bodyWaiters = []
+    const heldStreamSteps = new Map()
+    /** @type {{ payload: Buffer, hold: boolean }[] | undefined} */
+    let stream
     let reply = { ...DEFAULT_REPLY }
     let holding = false
     let aborted = 0
@@ -78,7 +82,50 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
         for (const waiter of bodyWaiters.splice(0)) waiter.reject(new Error(reason))
     }
 
-    const state = () => ({ requestCount: requests.length, heldCount: held.length + heldBodies.size,
+    /** @param {StreamStep[]} steps */
+    const setStream = steps => {
+        if (!Array.isArray(steps) || !steps.length) throw new Error('Stream requires at least one step')
+        stream = Array.from(steps, step => {
+            if (step && Array.isArray(step.lines) && step.lines.length
+                && step.lines.every(line => line && typeof line === 'object' && !Array.isArray(line))) {
+                return { payload: Buffer.from(step.lines.map(line => JSON.stringify(line) + '\n').join('')), hold: step.hold === true }
+            }
+            if (step && Array.isArray(step.bytes) && step.bytes.length
+                && step.bytes.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+                return { payload: Buffer.from(step.bytes), hold: step.hold === true }
+            }
+            throw new Error('Each stream step requires NDJSON lines or raw bytes')
+        })
+    }
+    const sendStream = (response, steps) => {
+        response.writeHead(200, { 'content-type': 'application/x-ndjson' })
+        response.flushHeaders()
+        const next = index => {
+            if (response.destroyed || response.writableEnded) return
+            if (index === steps.length) { response.end(); return }
+            const { payload, hold } = steps[index]
+            const write = () => response.write(payload, error => {
+                if (!error) next(index + 1)
+            })
+            if (!hold) write()
+            else heldStreamSteps.set(response, { index, write })
+        }
+        next(0)
+    }
+    const releaseStep = index => {
+        if (![...heldStreamSteps.values()].some(step => step.index === index)) {
+            throw new Error('No stream step is held at that index')
+        }
+        for (const [response, step] of heldStreamSteps) {
+            if (step.index !== index) continue
+            heldStreamSteps.delete(response)
+            step.write()
+        }
+    }
+    const pendingStreamSteps = () => [...heldStreamSteps.values()].map(step => step.index)
+
+    const heldCount = () => held.length + heldBodies.size + heldStreamSteps.size
+    const state = () => ({ requestCount: requests.length, heldCount: heldCount(),
         abortedCount: aborted, bodyStartedCount: bodyStarted })
     const hold = () => { holding = true; bodyHold = null }
     const holdBody = (prefixBytes = 1) => {
@@ -106,6 +153,7 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
         }
         if (request.method === 'OPTIONS') return answer(204)
         if (request.method === 'GET' && action === 'state') return answer(200, state())
+        if (request.method === 'GET' && action === 'stream') return answer(200, { heldSteps: pendingStreamSteps() })
         if (request.method !== 'POST') return answer(404, { error: 'not found' })
         if (action === 'hold') hold()
         else if (action === 'hold-body') {
@@ -113,10 +161,17 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
             catch (error) { return answer(400, { error: error.message }) }
         }
         else if (action === 'release') release()
+        else if (action === 'stream') {
+            try { setStream(json?.steps) }
+            catch (error) { return answer(400, { error: error.message }) }
+        } else if (action === 'release-step') {
+            try { releaseStep(json?.index) }
+            catch (error) { return answer(409, { error: error.message }) }
+        }
         else if (action === 'reply' && json && typeof json === 'object') reply = { ...reply, ...json }
         else if (action === 'reset') {
             // A held reply would count as dropped after the reset, so the page releases it first.
-            if (held.length || heldBodies.size) return answer(409, { error: 'replies are held' })
+            if (heldCount()) return answer(409, { error: 'replies are held' })
             requests.length = 0
             aborted = 0
             bodyStarted = 0
@@ -124,6 +179,7 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
             clearBodyWaiters('Fixture reset')
             holding = false
             reply = { ...DEFAULT_REPLY }
+            stream = undefined
         } else return answer(404, { error: 'not found' })
         answer(200, state())
     }
@@ -173,6 +229,7 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
                 response.end(JSON.stringify({ error: 'not found' }))
                 return
             }
+            if (stream && json?.stream === true) return sendStream(response, stream)
             if (!holding) return send(response)
             held.push(response)
         })
@@ -181,6 +238,7 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
             const index = held.indexOf(response)
             if (index >= 0) held.splice(index, 1)
             heldBodies.delete(response)
+            heldStreamSteps.delete(response)
             if (!response.writableEnded) aborted += 1
         })
     })
@@ -198,18 +256,24 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
         requests,
         get requestCount() { return requests.length },
         /** Requests whose reply is held back right now. */
-        get heldCount() { return held.length + heldBodies.size },
+        get heldCount() { return heldCount() },
         /** Requests the client dropped before the reply finished. */
         get abortedCount() { return aborted },
         /** Replies whose nonempty body prefix has been written to the socket. */
         get bodyStartedCount() { return bodyStarted },
         /** Sets what buffered `/api/chat` replies carry: status, headers, a body (object, string or bytes) or the assistant text. */
         setReply(next) { reply = { ...reply, ...next } },
-        /** Replies to later requests wait until `release`. */
+        /** Scripts the reply to later requests whose body has stream: true. */
+        setStream,
+        /** Zero-based indices of the stream writes currently held. */
+        get heldStreamSteps() { return pendingStreamSteps() },
+        /** Performs the held write at this zero-based index. */
+        releaseStep,
+        /** Buffered replies to later requests wait until `release`. */
         hold,
         /** Snapshots the configured reply and sends only its first `prefixBytes` bytes until release. */
         holdBody,
-        /** Sends every held reply and stops holding. */
+        /** Sends the held buffered replies and stops holding them. */
         release,
         /** Resolves once at least `count` requests have arrived. */
         async waitForRequests(count = 1, timeoutMs = 10_000) {
@@ -241,6 +305,7 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
             for (const response of held.splice(0)) response.destroy()
             for (const response of heldBodies.keys()) response.destroy()
             heldBodies.clear()
+            heldStreamSteps.clear()
             server.closeAllConnections()
             await new Promise((resolve) => server.close(resolve))
         },
