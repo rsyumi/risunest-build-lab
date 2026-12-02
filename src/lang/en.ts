@@ -2827,7 +2827,7 @@ export const languageEnglish = {
                 "When a response is generated, plugins receive only the current chat without this character's other chats, which reduces memory use. Plugins that read other chats may not work correctly.",
             nativeOllamaGeneration: 'Generate replies in the app',
             nativeOllamaGenerationHelp:
-                'Applies to supported settings for Ollama and OpenAI-compatible Custom API.',
+                'Applies to supported settings for Ollama, direct Claude, and Custom API in OpenAI-compatible or Anthropic Messages format.',
         },
         ui: {
             title: 'UI',

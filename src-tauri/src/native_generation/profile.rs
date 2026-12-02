@@ -1,12 +1,15 @@
 use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot},
+    anthropic_transport::AnthropicConfig,
     openai_transport::OpenAiConfig,
+    owner::BufferedProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
 };
 use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
+    anthropic::{project as anthropic, response::supports_literal_json_extraction},
     catalog::{self, Source},
-    openai_compatible::{project, BuildError},
+    openai_compatible::{project as openai, BuildError},
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
 use risunest_tokenizer::id::{self, ModelTokenizer, TokenizerId, TokenizerSettings};
@@ -14,15 +17,20 @@ use serde_json::Value;
 use std::sync::{atomic::AtomicBool, Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Profile { Ollama, OpenAiCompatible }
+pub(super) enum Profile { Ollama, OpenAiCompatible, Anthropic }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
         // A bound preset resets the root's unprotected model and format mirrors before applying its values.
         match preset["aiModel"].as_str() {
             Some("ollama-hosted") => Ok(Self::Ollama),
-            Some("reverse_proxy") if preset["customAPIFormat"].is_null() || preset["customAPIFormat"].as_f64() == Some(0.0) =>
-                Ok(Self::OpenAiCompatible),
+            Some("reverse_proxy") => match preset["customAPIFormat"].as_f64() {
+                Some(2.0) => Ok(Self::Anthropic),
+                Some(0.0) => Ok(Self::OpenAiCompatible),
+                None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
+                _ => Err(unsupported("model")),
+            },
+            Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             _ => Err(unsupported("model")),
         }
     }
@@ -34,6 +42,15 @@ impl Profile {
     }
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+        if self == Self::Anthropic {
+            if truth(&db["claudeRetrivalCaching"]) { return Err(unsupported("claudeRetrivalCaching")); }
+            if truth(&db["claudeBatching"]) { return Err(unsupported("claudeBatching")); }
+            if truth(&db["claude1HourCaching"]) { return Err(unsupported("promptCache")); }
+            if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
+                return Err(unsupported("logitBias"));
+            }
+            return Ok(());
+        }
         if self != Self::OpenAiCompatible { return Ok(()); }
         if truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
         if truth(&snapshot.preset["seperateParametersEnabled"]) && truth(&db["seperateParametersByModel"]) {
@@ -46,6 +63,32 @@ impl Profile {
         Ok(())
     }
 
+    pub(super) fn capture_buffered(self, snapshot: &PreparationSnapshot) -> Result<Option<BufferedProvider>, PreparationError> {
+        let anthropic_fields;
+        let fields = match self {
+            Self::Ollama => return Ok(None),
+            Self::OpenAiCompatible => openai::FIELDS,
+            Self::Anthropic => {
+                anthropic_fields = [anthropic::FIELDS, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
+                &anthropic_fields
+            }
+        };
+        let capture_error = |_| unsupported("requestBudget");
+        let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
+        let root = provider_record(&snapshot.root, false, fields, &budget).map_err(capture_error)?;
+        let preset = provider_record(&snapshot.preset, true, fields, &budget).map_err(capture_error)?;
+        let root = Root::new(&root).map_err(|_| unsupported("requestBudget"))?;
+        let preset = Preset::new(&preset).map_err(|_| unsupported("requestBudget"))?;
+        let settings = Settings::derive(root, Some(preset), &budget).map_err(|_| unsupported("requestBudget"))?;
+        let source = ProviderSource::new(&settings, fields, &budget).map_err(|_| unsupported("requestBudget"))?
+            .with_defaults(&budget).map_err(capture_error)?;
+        let provider = match self {
+            Self::Ollama => unreachable!("Ollama has its own transport"),
+            Self::OpenAiCompatible => BufferedProvider::OpenAiCompatible(Box::new(openai_config(&source, &snapshot.root, &budget)?)),
+            Self::Anthropic => BufferedProvider::Anthropic(Box::new(anthropic_config(&source, &budget)?)),
+        };
+        Ok(Some(provider))
+    }
 }
 
 pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<TokenizerId, PreparationError> {
@@ -73,11 +116,20 @@ pub(super) fn route_counter(model: &Value, custom_tokenizer: Option<&str>, budge
 
 #[cfg(test)]
 #[test]
-fn direct_sonnet_has_a_counter_while_provider_admission_stays_closed() {
+fn the_anthropic_catalog_capture_selects_only_direct_messages_models() {
+    let catalog: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/providers/anthropic/catalog.expected.json")).unwrap();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
-    let preset = serde_json::json!({"aiModel":"claude-sonnet-4-6"});
-    assert_eq!(route_tokenizer(&preset["aiModel"], None, &budget).unwrap(), TokenizerId::Claude);
-    assert!(matches!(Profile::select(&preset), Err(PreparationError::Unsupported(name)) if name == "model"));
+    let entries = catalog["cases"][0]["result"]["entries"].as_array().unwrap();
+    for entry in entries {
+        let record = &entry["record"];
+        let preset = serde_json::json!({"aiModel":record["id"]});
+        if record["provider"] == 1 && record["format"] == 2 {
+            assert!(matches!(Profile::select(&preset), Ok(Profile::Anthropic)), "{}", record["id"]);
+            assert_eq!(route_tokenizer(&preset["aiModel"], None, &budget).unwrap(), TokenizerId::Claude);
+        } else {
+            assert!(!matches!(Profile::select(&preset), Ok(Profile::Anthropic)), "{}", record["id"]);
+        }
+    }
 }
 
 // The catalog and projector read only a small list of resolved settings. Keep failures budgeted while
@@ -129,27 +181,43 @@ pub(super) fn build_error(error: BuildError) -> PreparationError {
     }
 }
 
-pub(super) fn openai_config(root: &Ir, preset: Option<&Ir>, raw_root: &Value, budget: &Budget)
-    -> Result<OpenAiConfig, PreparationError>
-{
-    let capture_error = |_| unsupported("requestBudget");
-    let root = Root::new(root).map_err(capture_error)?;
-    let preset = preset.map(Preset::new).transpose().map_err(capture_error)?;
-    let settings = Settings::derive(root, preset, budget).map_err(capture_error)?;
-    let source = ProviderSource::new(&settings, project::FIELDS, budget).map_err(capture_error)?
-        .with_defaults(budget).map_err(|_| unsupported("requestBudget"))?;
+fn openai_config(source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
     let id = Text::from_str("reverse_proxy", budget).map_err(|_| unsupported("requestBudget"))?;
     let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
-    let model = catalog::describe(&id, &source, budget).map_err(build_error)?;
-    let projected = project::project(&source, model, &mode, budget).map_err(build_error)?;
+    let model = catalog::describe(&id, source, budget).map_err(build_error)?;
+    let projected = openai::project(source, model, &mode, budget).map_err(build_error)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
     Ok(OpenAiConfig::new(projected, retry_count))
 }
 
-fn provider_record(record: &Value, preset: bool, budget: &Budget) -> Result<Ir, Error> {
+fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<AnthropicConfig, PreparationError> {
+    if source.get("seperateParametersEnabled").is_some_and(Ir::truthy)
+        && source.get("seperateParametersByModel").is_some_and(Ir::truthy) {
+        return Err(unsupported("seperateParameters"));
+    }
+    let projected = anthropic::project(source, budget).map_err(build_error)?;
+    if !projected.ai_model.equals_ascii(b"reverse_proxy") && !projected.settings.additional_params.is_empty() {
+        return Err(unsupported("additionalParams"));
+    }
+    // The Anthropic reply parser tests extractJson but reads the format from jsonSchema.
+    let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
+        && source.get("extractJson").is_some_and(Ir::truthy) {
+        let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
+            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))
+            .map_err(|_| unsupported("requestBudget"))?;
+        let units: Vec<_> = format.units().collect();
+        if !supports_literal_json_extraction(&format) || risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
+            return Err(unsupported("jsonSchema"));
+        }
+        Some(format)
+    } else { None };
+    Ok(AnthropicConfig::new(projected, format))
+}
+
+fn provider_record(record: &Value, preset: bool, fields: &[&str], budget: &Budget) -> Result<Ir, Error> {
     let mut result = Ir::Object(OwnedVec::new(budget)?);
     let protection = ["disableSeperateParameterChangeOnPresetChange", "protectedPresetValues"];
-    for &name in project::FIELDS.iter().chain(protection.iter().take(if preset { 0 } else { protection.len() })) {
+    for &name in fields.iter().chain(protection.iter().take(if preset { 0 } else { protection.len() })) {
         let key = if preset {
             MIRRORS.iter().find(|(field, _)| *field == name).map(|(_, key)| *key).unwrap_or(name)
         } else { name };
@@ -158,11 +226,4 @@ fn provider_record(record: &Value, preset: bool, budget: &Budget) -> Result<Ir, 
         }
     }
     Ok(result)
-}
-
-pub(super) fn capture_openai(snapshot: &PreparationSnapshot) -> Result<OpenAiConfig, PreparationError> {
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(|_| unsupported("requestBudget"))?;
-    let root = provider_record(&snapshot.root, false, &budget).map_err(|_| unsupported("requestBudget"))?;
-    let preset = provider_record(&snapshot.preset, true, &budget).map_err(|_| unsupported("requestBudget"))?;
-    openai_config(&root, Some(&preset), &snapshot.root, &budget)
 }

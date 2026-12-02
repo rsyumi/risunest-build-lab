@@ -2647,7 +2647,7 @@ export const languageKorean = {
                 '응답이 생성될 때 플러그인에 이 캐릭터의 다른 채팅 기록을 빼고 현재 채팅만 전달해 메모리 사용량을 줄이며, 다른 채팅 기록을 읽는 플러그인이 제대로 동작하지 않을 수 있습니다.',
             nativeOllamaGeneration: '응답을 앱에서 생성',
             nativeOllamaGenerationHelp:
-                '지원되는 설정으로 Ollama와 OpenAI 호환 Custom API 응답을 앱에서 생성합니다.',
+                'Ollama, Claude 직접 연결, OpenAI 호환 또는 Anthropic Messages 형식의 Custom API에서 지원되는 설정으로 응답을 앱에서 생성합니다.',
         },
         ui: {
             title: 'UI',

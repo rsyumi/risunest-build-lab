@@ -310,6 +310,17 @@ pub(crate) struct OutputInfo {
     pub(crate) stage4_started: Option<std::time::Instant>,
 }
 
+#[derive(Clone)]
+pub(crate) struct ClosingOutput {
+    pub(crate) text: Arc<str>,
+    pub(crate) info: OutputInfo,
+}
+
+#[derive(Clone)]
+pub(crate) struct StreamClosing {
+    pub(crate) output: Option<ClosingOutput>,
+}
+
 fn now_millis() -> StoreResult<u64> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| invalid("invalid-clock"))?.as_millis();
     u64::try_from(now).map_err(|_| invalid("invalid-clock"))
@@ -2170,8 +2181,13 @@ impl PersistentStore {
         self.generation_cancel_for(ticket, CancelReason::User)
     }
 
-    // An owned operation only records the decision; its owner or recovery settles the phase.
     pub(crate) fn generation_cancel_for(&mut self, ticket: &Ticket, reason: CancelReason) -> StoreResult<Status> {
+        self.generation_cancel_with_output(ticket, reason, None)
+    }
+
+    // An owned operation records the decision; its owner or recovery settles the phase.
+    pub(crate) fn generation_cancel_with_output(&mut self, ticket: &Ticket, reason: CancelReason,
+        closing: Option<&(Owner, StreamClosing)>) -> StoreResult<Status> {
         let gate = segment_gate(ticket)?;
         #[cfg(test)]
         if matches!(gate.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
@@ -2198,8 +2214,21 @@ impl PersistentStore {
         }
         if let Some(execution) = &previous.execution {
             if !previous.phase.terminal() && execution.cancel.is_none() && execution.terminal.is_none() {
+                if let Some((owner, stream)) = closing {
+                    if &owner.ticket != ticket { return Err(invalid("stale-owner")); }
+                    require_owner(&previous, owner)?;
+                    if let Some(output) = &stream.output {
+                        previous = self.generation_close_output_held(owner, previous, output)?;
+                    }
+                }
+                if previous.phase.terminal() { return Ok(status(ticket, &previous)); }
                 let mut next = previous.clone();
-                if let Some(execution) = next.execution.as_mut() { execution.cancel = Some(reason); }
+                if let Some(execution) = next.execution.as_mut() {
+                    execution.cancel = Some(reason);
+                    // An acknowledged streamed Stop must keep its decision if this process exits
+                    // before the owner can finish settling the phase.
+                    if closing.is_some() { execution.terminal = Some(TerminalDecision::Cancelled { reason }); }
+                }
                 self.generation_replace_record(ticket, &previous, &next)?;
                 previous = next;
             }
@@ -2422,10 +2451,15 @@ impl PersistentStore {
     }
 
     fn generation_write_checkpoint(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>) -> StoreResult<Status> {
-        if checkpoint.text.len() > MAX_OUTPUT_BYTES || checkpoint.sequence == 0 { return Err(invalid("checkpoint-limit")); }
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
+        self.generation_write_checkpoint_held(owner, previous, checkpoint, effects, info, false)
+    }
+
+    fn generation_write_checkpoint_held(&mut self, owner: &Owner, previous: Record, checkpoint: &Checkpoint,
+        effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>, closing: bool) -> StoreResult<Status> {
+        if checkpoint.text.len() > MAX_OUTPUT_BYTES || checkpoint.sequence == 0 { return Err(invalid("checkpoint-limit")); }
         require_owner(&previous, owner)?;
         let mut previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
         if !preparation_ready(&previous) { return Err(invalid("preparation-pending")); }
@@ -2446,10 +2480,10 @@ impl PersistentStore {
         loop {
             let (snapshot, fence) = match self.generation_snapshot(&previous.target, false) {
                 Ok(snapshot) => snapshot,
-                Err(StoreError::Validation { .. }) => return self.generation_stale(&owner.ticket, &previous),
+                Err(StoreError::Validation { .. }) => return self.checkpoint_stale(owner, &previous, closing),
                 Err(error) => return Err(error),
             };
-            if fence != previous.fence { return self.generation_stale(&owner.ticket, &previous); }
+            if fence != previous.fence { return self.checkpoint_stale(owner, &previous, closing); }
             if previous.output_hash.as_deref() == Some(output_hash.as_str()) {
                 let mut next = previous.clone();
                 next.checkpoint = checkpoint.sequence;
@@ -2530,7 +2564,7 @@ impl PersistentStore {
             if matches!(result, Err(StoreError::RevisionConflict { .. })) && resolved.phase == Phase::Running {
                 match self.generation_snapshot(&resolved.target, false) {
                     Ok((_, fence)) if fence == resolved.fence => {}
-                    Ok(_) | Err(StoreError::Validation { .. }) => return self.generation_stale(&owner.ticket, &resolved),
+                    Ok(_) | Err(StoreError::Validation { .. }) => return self.checkpoint_stale(owner, &resolved, closing),
                     Err(error) => return Err(error),
                 }
                 if retries < MAX_REVISION_RETRIES {
@@ -2542,6 +2576,35 @@ impl PersistentStore {
             result?;
             return Err(invalid("receipt-missing"));
         }
+    }
+
+    fn checkpoint_stale(&mut self, owner: &Owner, previous: &Record, closing: bool) -> StoreResult<Status> {
+        if closing { return Err(invalid("stale-target")); }
+        self.generation_stale(&owner.ticket, previous)
+    }
+
+    // The per-ticket gate stays held across the partial write and the caller's decision.
+    fn generation_close_output_held(&mut self, owner: &Owner, previous: Record, output: &ClosingOutput) -> StoreResult<Record> {
+        require_owner(&previous, owner)?;
+        let open = previous.execution.as_ref().is_some_and(|execution| {
+            execution.dispatch_id.is_some() && execution.cancel.is_none() && execution.terminal.is_none()
+        });
+        if !open || previous.phase != Phase::Running || previous.checkpoint != 0 {
+            return Ok(previous);
+        }
+        let previous = if previous.attempt.is_some() {
+            self.generation_resolve_attempt(&owner.ticket, &previous)
+                .or_else(|_| self.generation_record(&owner.ticket))?
+        } else { previous };
+        if previous.phase != Phase::Running || previous.checkpoint != 0 || previous.attempt.is_some() {
+            return Ok(previous);
+        }
+        let checkpoint = Checkpoint { sequence: 1, text: output.text.to_string() };
+        // On an unavailable write, retain any issued attempt and still record the requested end.
+        let _ = self.generation_write_checkpoint_held(owner, previous, &checkpoint, None, Some(&output.info), true);
+        let resolved = self.generation_record(&owner.ticket)?;
+        require_owner(&resolved, owner)?;
+        Ok(resolved)
     }
 
     pub(crate) fn generation_finish(&mut self, owner: &Owner, cancelled: bool) -> StoreResult<Status> {
@@ -2713,6 +2776,44 @@ impl PersistentStore {
     pub(crate) fn generation_resolve_output(&mut self, owner: &Owner, sequence: u64, output_hash: &str) -> StoreResult<OutputResolution> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        self.generation_resolve_output_held(owner, sequence, output_hash)
+    }
+
+    pub(crate) fn generation_offer_stream_output(&mut self, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str,
+        effects: &PreparedVariablePlan, info: &OutputInfo) -> StoreResult<Option<OutputResolution>> {
+        if checkpoint.sequence != 1 { return Err(invalid("checkpoint-sequence")); }
+        let gate = segment_gate(&owner.ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let previous = self.generation_record(&owner.ticket)?;
+        require_owner(&previous, owner)?;
+        let previous = match self.generation_resolve_attempt(&owner.ticket, &previous) {
+            Ok(record) => record,
+            Err(StoreError::CommitBusy) => return Ok(Some(OutputResolution::Unresolved)),
+            Err(error) => return Err(error),
+        };
+        // The live owner offers its terminal frame once. An earlier checkpoint can be a closing
+        // preview whose decision write did not land, even when its text matches the terminal frame.
+        if previous.checkpoint != 0 || previous.execution.as_ref().is_some_and(|execution| execution.cancel.is_some() || execution.terminal.is_some()) {
+            return Ok(None);
+        }
+        let _ = self.generation_write_checkpoint_held(owner, previous, checkpoint, Some(effects), Some(info), false);
+        self.generation_resolve_output_held(owner, checkpoint.sequence, output_hash).map(Some)
+    }
+
+    pub(crate) fn generation_resolve_stream_output(&mut self, owner: &Owner, sequence: u64, output_hash: &str)
+        -> StoreResult<Option<OutputResolution>> {
+        let gate = segment_gate(&owner.ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let previous = self.generation_record(&owner.ticket)?;
+        require_owner(&previous, owner)?;
+        // A lost acknowledgement may race the closing write, including a closing row with the same hash.
+        if previous.execution.as_ref().is_some_and(|execution| execution.cancel.is_some()) {
+            return Ok(None);
+        }
+        self.generation_resolve_output_held(owner, sequence, output_hash).map(Some)
+    }
+
+    fn generation_resolve_output_held(&mut self, owner: &Owner, sequence: u64, output_hash: &str) -> StoreResult<OutputResolution> {
         let previous = self.generation_record(&owner.ticket)?;
         require_owner(&previous, owner)?;
         let execution = previous.execution.as_ref().ok_or_else(|| invalid("execution-evidence-lost"))?;
@@ -2739,6 +2840,16 @@ impl PersistentStore {
     // The first persisted decision is final. It is durable before attempt resolution so recovery can finish it.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_settle_owned(&mut self, owner: &Owner, decision: TerminalDecision) -> StoreResult<Status> {
+        self.generation_settle_owned_with_output(owner, decision, false, None)
+    }
+
+    pub(crate) fn generation_settle_stream_owned(&mut self, owner: &Owner, decision: TerminalDecision,
+        closing: Option<&ClosingOutput>) -> StoreResult<Status> {
+        self.generation_settle_owned_with_output(owner, decision, true, closing)
+    }
+
+    fn generation_settle_owned_with_output(&mut self, owner: &Owner, decision: TerminalDecision,
+        streaming: bool, closing: Option<&ClosingOutput>) -> StoreResult<Status> {
         if !valid_decision(&decision) { return Err(invalid("invalid-decision")); }
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
@@ -2748,6 +2859,7 @@ impl PersistentStore {
         if previous.phase.terminal() { return Ok(status(&owner.ticket, &previous)); }
         if execution.terminal.is_none() {
             let decision = match (decision, execution.cancel) {
+                (_, Some(reason)) if streaming => TerminalDecision::Cancelled { reason },
                 (TerminalDecision::Normal { .. }, Some(reason)) => TerminalDecision::Cancelled { reason },
                 (decision, _) => decision,
             };
@@ -2759,8 +2871,17 @@ impl PersistentStore {
                     return Err(invalid("output-evidence-unavailable"));
                 }
             }
+            if let Some(output) = closing.filter(|_| !matches!(decision, TerminalDecision::Normal { .. })) {
+                previous = self.generation_close_output_held(owner, previous, output)?;
+                if previous.phase.terminal() { return Ok(status(&owner.ticket, &previous)); }
+            }
             let mut next = previous.clone();
-            if let Some(execution) = next.execution.as_mut() { execution.terminal = Some(decision); }
+            if let Some(execution) = next.execution.as_mut() {
+                if let TerminalDecision::Cancelled { reason } = &decision {
+                    if streaming { execution.cancel.get_or_insert(*reason); }
+                }
+                execution.terminal = Some(decision);
+            }
             self.generation_replace_record(&owner.ticket, &previous, &next)?;
             previous = next;
         }

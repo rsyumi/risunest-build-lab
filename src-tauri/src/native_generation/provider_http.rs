@@ -64,9 +64,7 @@ fn headers_for(values: Vec<(String, String)>, maximum: usize, budget: &Budget) -
     Ok(headers)
 }
 
-pub(super) async fn exchange(request: HttpRequestSpec, limits: TransportLimits, context: &TransportContext, source: &str) -> Result<OpenResponse, Failure> {
-    let budget = &context.budget;
-    let cancel = &context.cancel;
+pub(super) fn prepare_request(request: HttpRequestSpec, limits: TransportLimits, budget: &Budget) -> Result<(reqwest::Request, Charge), Failure> {
     limits.validate()?;
     budget.check().map_err(|error| transport::at(Stage::Request, error))?;
     if request.response != ResponseKind::Buffered { return Err(Failure::Type { stage: Stage::Request, operation: "response-kind" }); }
@@ -84,6 +82,13 @@ pub(super) async fn exchange(request: HttpRequestSpec, limits: TransportLimits, 
     let mut wire = reqwest::Request::new(method, url);
     *wire.headers_mut() = headers;
     *wire.body_mut() = Some(request.body.into());
+    Ok((wire, body_charge))
+}
+
+pub(super) async fn exchange(request: HttpRequestSpec, limits: TransportLimits, context: &TransportContext, source: &str) -> Result<OpenResponse, Failure> {
+    let budget = &context.budget;
+    let cancel = &context.cancel;
+    let (wire, body_charge) = prepare_request(request, limits, budget)?;
     let client = plugin_client().map_err(|_| network_failure(Stage::Request))?;
     let response = tokio::select! { biased;
         _ = cancel.cancelled() => return Err(Failure::Cancelled),

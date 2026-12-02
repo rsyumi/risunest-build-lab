@@ -92,6 +92,11 @@ pub(crate) fn format_of(number: f64) -> Option<LlmFormat> {
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> { ENTRIES.iter().chain(anthropic::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes())) }
 
+/// Whether the static catalog entry uses the direct Anthropic Messages API.
+pub fn is_direct_anthropic(id: &str) -> bool {
+    anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Anthropic && entry.format == LlmFormat::Anthropic)
+}
+
 /// The static model's `LLMTokenizer` number.
 pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }
 

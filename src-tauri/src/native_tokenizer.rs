@@ -504,6 +504,9 @@ impl GenerationCounter {
         if let Some(models) = APP_MODELS.get() {
             return Self::with_models(id, models);
         }
+        #[cfg(test)]
+        return tests::generation_counter_from_public_assets(id);
+        #[cfg(not(test))]
         Self::with_models(id, &NO_MODELS)
     }
 
@@ -709,6 +712,11 @@ pub(crate) mod tests {
         });
         let _clear = Clear;
         run()
+    }
+
+    // A mock app or a store-backed owner test has no embedded frontend assets.
+    pub(super) fn generation_counter_from_public_assets(id: TokenizerId) -> Result<GenerationCounter, &'static str> {
+        GenerationCounter::with_models(id, &PUBLIC_MODELS)
     }
 
     pub(crate) fn public_asset(path: &str) -> Option<Vec<u8>> { PublicAssets.read(path) }

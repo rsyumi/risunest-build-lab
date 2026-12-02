@@ -707,23 +707,29 @@ fn buffered_openai_default_counts_with_o200k_and_exposes_catalog_model_info() {
     let actual = prepare(text);
     let expected = control.input_tokens.as_u64().unwrap() + counts[0] as u64 - Encoding::O200kBase.count(short).unwrap() as u64;
     assert_eq!(actual.input_tokens.as_u64(), Some(expected));
-    let system = &actual.openai_messages().unwrap()[0];
+    let system = &actual.buffered_messages().unwrap()[0];
     assert_eq!(system.role, risunest_ir::chat::Role::System);
     assert_eq!(system.content.as_unicode(), Some("Prefill 0.\n\nSynthetic description.\n\nSynthetic persona."));
 }
 
 #[test]
 fn claude_model_availability_is_checked_before_reverse_proxy_reservation() {
+    for format in [0, 2] {
+        let data = database(&json!({
+            "root": {"customTokenizer": "claude"},
+            "preset": {"aiModel":"reverse_proxy","customAPIFormat":format,"forceReplaceUrl":"http://127.0.0.1:1/fixture"},
+        }));
+        assert_claude_model_availability(&data);
+    }
+}
+
+fn assert_claude_model_availability(data: &Value) {
     use crate::native_generation::service::{self, GenerationError};
     use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
 
-    let data = database(&json!({
-        "root": {"customTokenizer": "claude"},
-        "preset": {"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"},
-    }));
     for assets in [(|_| None) as fn(&str) -> Option<Vec<u8>>, |_| Some(b"not a Claude model".to_vec())] {
         with_generation_assets(assets, || {
-            let (_directory, mut store, intent) = stored(&data);
+            let (_directory, mut store, intent) = stored(data);
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
             let (probe, requests) = crate::native_generation::prepare::route_admission_host_requests(&snapshot);
             let expected = PreparationError::Unsupported("tokenizerModel".into());
@@ -734,7 +740,7 @@ fn claude_model_availability_is_checked_before_reverse_proxy_reservation() {
         });
     }
     with_generation_assets(public_asset, || {
-        let (_directory, mut store, intent) = stored(&data);
+        let (_directory, mut store, intent) = stored(data);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let (probe, requests) = crate::native_generation::prepare::route_admission_host_requests(&snapshot);
         assert_eq!(probe, Ok(()));
@@ -788,6 +794,83 @@ fn buffered_openai_refuses_unserved_settings_and_request_builds_before_reservati
     let (_directory, mut store, intent) = stored(&card);
     assert!(matches!(service::reserve_ollama(&mut store, &intent),
         Err(GenerationError::Preparation(PreparationError::Unsupported(ref field))) if field == "model"));
+}
+
+#[test]
+fn buffered_anthropic_refuses_unserved_features_before_reservation() {
+    use crate::native_generation::{cbs::PluginCapture, prepare::route_admission_host_requests, service::{self, GenerationError}};
+
+    let cases = [
+        ("model", json!({"preset":{"aiModel":"claude-2.1"}})),
+        ("model", json!({"preset":{"aiModel":"anthropic.claude-3-opus-20240229-v1:0"}})),
+        ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
+        ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
+        ("useStreaming", json!({"root":{"useStreaming":true}})),
+        ("thinking", json!({"preset":{"aiModel":"claude-opus-4-7","thinkingType":"budget"}})),
+        ("thinking", json!({"preset":{"thinkingTokens":128,"thinkingType":"budget"}})),
+        ("promptCache", json!({"root":{"claude1HourCaching":true}})),
+        ("promptCache", json!({"preset":{"promptTemplate":[{"type":"chat","rangeStart":0,"rangeEnd":"end"},
+            {"type":"cache","role":"user","depth":1}]}})),
+        ("claudeRetrivalCaching", json!({"root":{"claudeRetrivalCaching":true}})),
+        ("claudeBatching", json!({"root":{"claudeBatching":true}})),
+        ("toolCallHistory", json!({"messages":[{"role":"char","chatId":"m","data":"<tool_call>synthetic</tool_call>"},
+            {"role":"user","chatId":"u","data":"What happened?"}]})),
+        ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
+        ("tools", json!({"preset":{"modelTools":["synthetic"]}})),
+        ("additionalParams", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["max_tokens","100"]]}})),
+        ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
+        ("escapeOutput", json!({"character":{"escapeOutput":true}})),
+        ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
+        ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),
+        ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"__proto__"}})),
+        ("plugins", json!({})),
+    ];
+    for (name, patch) in cases {
+        let mut data = database(&patch);
+        if patch["preset"]["aiModel"].is_null() { data["botPresets"][0]["aiModel"] = json!("claude-sonnet-4-6"); }
+        let (_directory, mut store, mut intent) = stored(&data);
+        let mut host = lore_host();
+        host.plugins = Some(PluginCapture { settled: true, body_intercepters: u32::from(name == "plugins"), ..Default::default() });
+        intent.host = Some(host);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let expected = PreparationError::Unsupported(name.into());
+        assert_eq!(route_admission_host_requests(&snapshot), (Err(expected.clone()), 0), "{name}: {patch}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == expected),
+            "{name}: {patch}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{name}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{name}");
+    }
+}
+
+#[test]
+fn buffered_anthropic_custom_api_screens_the_final_request_before_reserving() {
+    use crate::native_generation::{prepare::route_admission_host_requests, service::{self, GenerationError}};
+    for (field, extra) in [
+        ("additional-parameter-prototype-key", json!([["constructor.flag","true"]])),
+        ("additional-parameter-receiver", json!([["model.label","true"]])),
+        ("header-name-non-ascii", json!([["header::x-é","text"]])),
+        ("requestBuild", json!([["header::x invalid","text"]])),
+        ("requestBuild", json!([["header::x-trace","first\nsecond"]])),
+        ("requestBudget", json!([["header::x-trace", "a".repeat(64 * 1024)]])),
+        ("max-tokens-form", json!([["max_tokens", "json::{}"]])),
+        ("thinking", json!([["thinking.type","adaptive"]])),
+        ("useStreaming", json!([["stream","true"]])),
+        ("tools", json!([["tools", r#"json::[{"name":"synthetic"}]"#]])),
+        ("url-form", json!([])),
+    ] {
+        let url = if field == "url-form" { "http://user:password@127.0.0.1:1/" } else { "http://127.0.0.1:1/fixture" };
+        let data = database(&json!({
+            "root":{"aiModel":"ollama-hosted","customAPIFormat":0,"additionalParams":extra},
+            "preset":{"aiModel":"reverse_proxy","customAPIFormat":2,"forceReplaceUrl":url},
+        }));
+        let (_directory, mut store, intent) = stored(&data);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let expected = PreparationError::Unsupported(field.into());
+        assert_eq!(route_admission_host_requests(&snapshot), (Err(expected.clone()), 0), "{field}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == expected), "{field}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{field}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{field}");
+    }
 }
 
 #[test]
@@ -1011,9 +1094,10 @@ fn every_admission_refusal_is_in_the_ledger() {
     // Names built at run time include boolean options, host refusals and pattern-engine limits.
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
-    const BUILT: [&str; 15] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
+    // The Anthropic dry build also forwards reachable core errors for Custom API parameter overrides.
+    const BUILT: [&str; 17] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
-        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std"];
+        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();

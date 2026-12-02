@@ -129,11 +129,15 @@ fn setup_character(origin: &str, root: Value, messages: Option<Value>, character
     let mut character = fixture["character"].clone();
     for (key, value) in character_fields.as_object().unwrap() { character[key] = value.clone(); }
     character["chats"] = json!([conversation]);
+    setup_database(database, fixture["preset"].clone(), character)
+}
+
+fn setup_database(database: Value, preset: Value, character: Value) -> Harness {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
     let stage = store.replace_begin().unwrap();
     store.replace_put_root(&stage.staging_id, &database).unwrap();
-    store.replace_put_presets(&stage.staging_id, &[fixture["preset"].clone()]).unwrap();
+    store.replace_put_presets(&stage.staging_id, &[preset]).unwrap();
     store.replace_add_characters(&stage.staging_id, &[character]).unwrap();
     store.replace_commit(&stage.staging_id, Some(0)).unwrap();
     let app = crate::test_app::mock_app();
@@ -318,6 +322,83 @@ async fn reservation_refusal_names_the_unsupported_setting() {
         assert_eq!(harness.revision(), revision);
         assert!(with_store(harness.state(), |store| store.generation_active()).unwrap().is_empty());
         assert_eq!(server.requests(), 0);
+    }
+}
+
+#[tokio::test]
+async fn reserve_command_uses_the_bound_claude_preset_and_declines_batching_before_writes() {
+    let captures: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/native-generation/anthropic/send.expected.json")).unwrap();
+    let database = &captures["cases"][0]["result"]["database"];
+    assert_eq!(database["preset"]["aiModel"], "claude-sonnet-4-6");
+    let mut preset = database["preset"].clone();
+    preset["promptTemplate"] = super::anthropic_transport::tests::shipped_oai2_template(&preset["promptTemplate"]);
+    for batching in [false, true] {
+        let mut root = database["root"].clone();
+        root["aiModel"] = json!("ollama-hosted");
+        root["claudeBatching"] = json!(batching);
+        root["promptTemplate"] = preset["promptTemplate"].clone();
+        let harness = setup_database(root, preset.clone(), database["character"].clone());
+        let revision = harness.revision();
+        let before = harness.messages();
+        let reservation = harness.reservation().await;
+        if batching {
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "claudeBatching".into() });
+            assert!(harness.active().await.is_empty());
+        } else {
+            let Reservation::Ticket { ticket } = reservation else { panic!("default Sonnet did not reserve: {reservation:?}") };
+            let status = harness.status(&ticket).await;
+            assert_eq!((status.phase, status.dispatch), (Phase::Reserved, RouteDispatch::None));
+            let status = commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
+            assert_eq!((status.phase, status.dispatch), (Phase::Cancelled, RouteDispatch::None));
+        }
+        assert_eq!(harness.revision(), revision);
+        assert_eq!(harness.messages(), before);
+    }
+}
+
+#[tokio::test]
+async fn custom_api_command_uses_the_bound_numeric_format_and_persists_the_reply() {
+    use super::anthropic_transport::tests::completion;
+    let server = serve("200 OK", &completion("Synthetic proxy reply.").to_string(), false).await;
+    let database = fixture();
+    let mut character = database["character"].clone();
+    let mut conversation = database["conversation"].clone();
+    conversation["message"] = database["messages"].clone();
+    character["chats"] = json!([conversation]);
+    for format in [json!("2"), json!(22), json!(2)] {
+        let mut root = database["root"].clone();
+        root["aiModel"] = json!("ollama-hosted");
+        root["customAPIFormat"] = json!(0);
+        root["customTokenizer"] = json!("claude");
+        let mut preset = database["preset"].clone();
+        preset["aiModel"] = json!("reverse_proxy");
+        preset["customAPIFormat"] = format.clone();
+        preset["customProxyRequestModel"] = json!("synthetic-proxy");
+        preset["forceReplaceUrl"] = json!(format!("{}/fixture", server.origin));
+        let harness = setup_database(root, preset, character.clone());
+        let before = harness.messages().len();
+        let revision = harness.revision();
+        let reservation = harness.reservation().await;
+        assert_eq!(server.requests(), 0, "{format}");
+        if format != 2 {
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "model".into() });
+            assert!(harness.active().await.is_empty());
+            assert_eq!(harness.revision(), revision);
+            continue;
+        }
+        let Reservation::Ticket { ticket } = reservation else { panic!("numeric Anthropic format did not reserve: {reservation:?}") };
+        let _ = harness.execute(&ticket).await;
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
+        let messages = harness.messages();
+        assert_eq!(messages.len(), before + 1);
+        let row = messages.last().unwrap();
+        assert_eq!(row["data"], "Synthetic proxy reply.");
+        assert_eq!(row["generationInfo"]["model"], "custom-synthetic-proxy");
+        assert_eq!(server.requests(), 1);
+        let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        assert_eq!(body["model"], "synthetic-proxy");
+        assert!(body["messages"][0]["content"].is_string());
     }
 }
 

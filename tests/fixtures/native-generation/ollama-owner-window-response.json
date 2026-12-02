@@ -10,14 +10,15 @@
     "customscript":[{"type":"editoutput","in":"^","out":"{"}],
     "triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
       {"type":"modifychat","index":"0","value":"Hidden edit."},
+      {"type":"modifychat","index":"2","value":"{{getvar::delayed}}"},
       {"type":"modifychat","index":"3","value":"Ordinary edited question."}
     ]}]
   },
-  "conversation": {"scriptstate":{"$mood":"old"}},
+  "conversation": {"scriptstate":{"$mood":"old","$delayed":"Visible {{getvar::mood}}."}},
   "messages": [
     {"role":"user","data":"Prefix {{getvar::mood}}.","chatId":"prefix","future":{"kept":true}},
     {"role":"user","data":"Reset.","chatId":"reset","disabled":"allBefore"},
-    {"role":"char","data":"Visible {{getvar::mood}}.","chatId":"visible","future":{"kept":true}},
+    {"role":"char","data":"Visible seed.","chatId":"visible","future":{"kept":true}},
     {"role":"user","data":"Ordinary question.","chatId":"question"}
   ]
 }

@@ -121,11 +121,26 @@ export const isClaudeCounterScenario = name => name === 'OPENAI-CLAUDE' || name 
 const isOpenAiJs = name => name === 'OPENAI-JS' || name === 'OPENAI-CLAUDE-JS'
 const openAiHeader = 'x-synthetic-header'
 const openAiHeaderValue = 'a5-loopback'
+const anthropicScenarios = {
+    'ANTHROPIC-JS': {},
+    'ANTHROPIC-NATIVE': {},
+    'ANTHROPIC-DEFAULT-RESERVE': {},
+    'ANTHROPIC-HTTP': { ownerCase: 'http-400' },
+    'ANTHROPIC-INVALID-JSON': { ownerCase: 'http-500-non-json' },
+    'ANTHROPIC-OVERLOAD': { ownerCase: 'overload-default' },
+    'ANTHROPIC-STOP': { ownerCase: 'stop-while-response-held' },
+    'ANTHROPIC-STREAM': { refusal: 'useStreaming' },
+    'ANTHROPIC-THINKING': { sendCase: 'budget-thinking', refusal: 'thinking' },
+    'ANTHROPIC-CACHE': { sendCase: 'cache-card', refusal: 'promptCache' },
+}
+export const isAnthropicScenario = name => Object.hasOwn(anthropicScenarios, name)
+const anthropicHeader = 'x-synthetic-header'
+const anthropicHeaderValue = 'an9-loopback'
 
 const viewportBudget = 64
 const noPromotionHistoryRows = 96
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'UNSUPPORTED-CONTINUE', 'LORE', 'MODULE', 'LORE-MODULE',
-    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON and numeric content',
@@ -817,7 +832,7 @@ function verifyIssued(proof) {
     for (const key of [['root', 'statics'], ['character', characterId, 'lastInteraction'],
         ['conversation', characterId, conversationId, 'lastMemory']]) assert.ok(proof.affectedUnitKeys.includes(JSON.stringify(key)))
 }
-export function verifyJsControl(snapshot, manifest, { historyLimit = false, openAi = false } = {}) {
+export function verifyJsControl(snapshot, manifest, { historyLimit = false, requestOllama = true } = {}) {
     // Reuse all observer identity/shape checks with a copy whose processing entries are zero.
     const zero = structuredClone(snapshot)
     for (const counts of Object.values(zero.counts)) {
@@ -834,7 +849,7 @@ export function verifyJsControl(snapshot, manifest, { historyLimit = false, open
     for (const id of ['send.preparation', 'request.wrapper', 'request.main', 'response.application']) {
         assert.ok(snapshot.counts[id]['must-be-native'] > 0, `JS positive control: ${id}`)
     }
-    if (openAi) assert.equal(snapshot.counts['request.ollama']['must-be-native'], 0, 'OpenAI Send never uses the Ollama request')
+    if (!requestOllama) assert.equal(snapshot.counts['request.ollama']['must-be-native'], 0, 'This Custom API Send never uses the Ollama request')
     else assert.ok(snapshot.counts['request.ollama']['must-be-native'] > 0, 'JS positive control: request.ollama')
     assert.ok(['tokenizer.encode', 'tokenizer.explicit', 'tokenizer.chat', 'tokenizer.chats']
         .some(id => snapshot.counts[id]['must-be-native'] > 0), 'JS tokenizer positive control')
@@ -980,7 +995,7 @@ function openAiSetup(name, origin) {
         seed.root.customTokenizer = 'claude'
         const claude = JSON.parse(readFileSync(new URL('../../fixtures/rust-core/native-generation/anthropic/send.cases.json', import.meta.url), 'utf8'))
         const { oldQuestion, repetitions } = claude.cases.find(value => value.id === 'claude-token-budget').history
-        seed.messages.at(-1).data = 'Claude counter: ' + oldQuestion.repeat(repetitions)
+        seed.messages.at(-1).data = 'Claude counter: ' + oldQuestion.repeat(repetitions).trimEnd()
     }
     const expected = JSON.parse(readFileSync(new URL(folder + 'owner-response.expected.json', import.meta.url), 'utf8'))
         .cases.find(value => value.id === caseId).result
@@ -990,9 +1005,62 @@ function openAiSetup(name, origin) {
     }
 }
 
+const readAnthropicFixture = file => JSON.parse(readFileSync(
+    new URL('../../fixtures/rust-core/native-generation/anthropic/' + file, import.meta.url), 'utf8'))
+
+function anthropicSetup(name, origin) {
+    const read = readAnthropicFixture
+    const address = new URL(origin)
+    assert.equal(address.origin, origin)
+    assert.equal(address.protocol, 'http:')
+    assert.equal(address.hostname, '127.0.0.1')
+    assert.ok(address.port, 'Use only the owned loopback fixture')
+
+    const scenario = anthropicScenarios[name]
+    const { base: seed, cases } = read('send.cases.json')
+    const proxy = cases.find(value => value.id === 'reverse-proxy-autofill')
+    const sendCase = scenario.sendCase && cases.find(value => value.id === scenario.sendCase)
+    const ownerCase = scenario.ownerCase && read('owner-response.cases.json').cases.find(value => value.id === scenario.ownerCase)
+    if (scenario.sendCase) assert.ok(sendCase, 'Anthropic Send fixture case exists')
+    if (scenario.ownerCase) assert.ok(ownerCase, 'Anthropic owner fixture case exists')
+    const success = read('send.expected.json').cases.find(value => value.id === proxy.id).result
+    const owner = ownerCase && read('owner-response.expected.json').cases.find(value => value.id === ownerCase.id).result
+    const key = 'synthetic-anthropic-proxy-key'
+    Object.assign(seed.preset, proxy.preset, sendCase?.preset, {
+        forceReplaceUrl: proxy.preset.forceReplaceUrl.replace('{origin}', origin), proxyKey: key,
+    })
+    const streaming = scenario.refusal === 'useStreaming'
+    const additionalParams = [['header::X-Synthetic-Header', anthropicHeaderValue], ['metadata', 'json::{"user_id":"synthetic"}']]
+    if (scenario.refusal === 'thinking') {
+        additionalParams.push(['thinking', 'json::' + q({ type: 'enabled', budget_tokens: sendCase.preset.thinkingTokens })])
+    }
+    Object.assign(seed.root, ownerCase?.root, sendCase?.root, {
+        useStreaming: streaming, usePlainFetch: false, customTokenizer: 'claude', additionalParams,
+    })
+    const expectedReply = success.stored.outputs[0]
+    return {
+        seed, ownerCase, owner, origin, streaming, refusal: scenario.refusal, path: proxy.expectPath,
+        input: seed.messages.at(-1).data, model: seed.preset.customProxyRequestModel, key, expectedReply,
+    }
+}
+
 export async function startScenario(driver, name, origin) {
     assert.ok(scenarios.includes(name))
-    if (isOpenAiScenario(name)) {
+    if (name === 'ANTHROPIC-DEFAULT-RESERVE') {
+        const { prebuiltPresets: { OAI2 } } = await import('../../../src/ts/process/templates/templates.ts')
+        assert.equal(OAI2.aiModel, 'claude-sonnet-4-6')
+        assert.ok(OAI2.promptTemplate.some(card => card.text?.includes('{{prefill_supported}}')))
+        const { base: seed } = readAnthropicFixture('send.cases.json')
+        seed.preset = { ...OAI2, id: seed.preset.id }
+        driver.directAnthropicPresetId = seed.preset.id
+        await driver.seed(origin, true, false, false, null, null, 2, null, 0, null, seed)
+        // Keep the startup gate closed: this case only uses reserve, status and cancellation.
+        return
+    }
+    if (isAnthropicScenario(name)) {
+        driver.anthropic = anthropicSetup(name, origin)
+        await driver.seed(origin, name !== 'ANTHROPIC-JS', false, false, null, null, 2, null, 0, null, driver.anthropic.seed)
+    } else if (isOpenAiScenario(name)) {
         driver.openAi = openAiSetup(name, origin)
         await driver.seed(origin, !isOpenAiJs(name), false, false, null, null, 2, null, 0, null, driver.openAi.seed)
         if (isClaudeCounterScenario(name)) {
@@ -1640,7 +1708,7 @@ async function runOpenAiScenario({ name, driver, fixture, manifest, restart, ope
         verifyTerminalWitness(witness, ticket, status.phase)
         assertNoJsProcessing(snapshot, manifest)
     } else {
-        verifyJsControl(snapshot, manifest, { openAi: true })
+        verifyJsControl(snapshot, manifest, { requestOllama: false })
         if (streaming) {
             verifyUnsupportedReservation(witness, 'useStreaming', name)
             verifyNativeEvents(witness, { execute: false })
@@ -1682,11 +1750,173 @@ async function runOpenAiScenario({ name, driver, fixture, manifest, restart, ope
         bodyCancellation, restartEvidence, restartVerified: restartEvidence !== null }
 }
 
-export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle, heap, openAiOracle, historyOracle }) {
+async function runAnthropicDefaultReservation({ name, driver, fixture, manifest }) {
+    const before = await driver.messages()
+    await driver.begin()
+    const result = await driver.evaluate(`(async () => {
+        const { invoke } = globalThis.__risunestOllamaUi.witness
+        const [expectedRevision, libraryIdentity, binding] = await Promise.all([
+            invoke('pds_read_revision', {}),
+            invoke('pds_read_library_identity', {}),
+            invoke('pds_lww_binding_state', {}),
+        ])
+        await invoke('native_generation_host_init', { userAgent: navigator.userAgent })
+        const reservation = await invoke('native_generation_reserve_ollama', { request: {
+            characterId: ${q(characterId)}, conversationId: ${q(conversationId)}, expectedRevision,
+            libraryIdentity, bindingAuthority: binding.targetAuthority, effectivePresetId: ${q(driver.directAnthropicPresetId)},
+            intent: { kind: 'ordinary' },
+        } })
+        if (!reservation.ticket) return { reservation }
+        const { ticket } = reservation
+        let initial
+        let cancelled
+        try {
+            initial = await invoke('native_generation_status', { ticket, waitMs: 0 })
+        } finally {
+            cancelled = await invoke('native_generation_cancel', { ticket, reason: 'lifecycle' })
+        }
+        return { reservation, initial, cancelled }
+    })()`)
+    assert.ok(result.reservation.ticket, 'Shipped OAI2 Claude preset reserves: ' + (result.reservation.unsupported ?? 'no ticket'))
+    assert.deepEqual([result.initial.phase, result.initial.dispatch, result.initial.output], ['reserved', 'none', 'none'])
+    assert.deepEqual([result.cancelled.phase, result.cancelled.dispatch, result.cancelled.output], ['cancelled', 'none', 'none'])
+    assert.deepEqual(await driver.messages(), before, 'Unclaimed direct reservation leaves the stored chat untouched')
+    assert.equal(fixture.requestCount, 0)
+    const witness = await driver.witness()
+    verifyNativeEvents(witness, { execute: false })
+    const snapshot = await driver.profile(true)
+    const idleCounts = Object.fromEntries(manifest.entries.map(({ id }) => [id,
+        { 'must-be-native': 0, 'allowed-webview': 0, 'web-only': 0 }]))
+    assert.deepEqual(snapshot.counts, idleCounts, 'Reserve-only case never enters the WebView Send path')
+    return { name, passed: true, requests: 0, status: result.cancelled, witness, snapshot }
+}
+
+function captureAnthropicWire(request, settings) {
+    const { input, key, model, origin, path, streaming } = settings
+    assert.ok(key && !request.path.includes(key) && !request.text.includes(key), 'Proxy key stays out of the path and body')
+    assert.deepEqual({ origin: request.origin, method: request.method, path: request.path },
+        { origin: 'primary', method: 'POST', path }, 'Owned proxy URL uses the AN3 autofill rule')
+    assert.deepEqual({ model: request.json.model, stream: request.json.stream, composer: request.json.messages.at(-1) },
+        { model, stream: streaming, composer: { role: 'user', content: input } }, 'Custom API sends the Anthropic string message shape')
+    assert.deepEqual(request.json.metadata, { user_id: 'synthetic' }, 'Anthropic JSON parameter reaches the provider')
+    if (settings.refusal === 'thinking') {
+        assert.deepEqual(request.json.thinking, { type: 'enabled', budget_tokens: settings.seed.preset.thinkingTokens })
+    }
+    const values = {
+        host: new URL(origin).host, 'content-type': 'application/json', 'x-api-key': key,
+        'anthropic-version': '2023-06-01', accept: 'application/json', [anthropicHeader]: anthropicHeaderValue,
+    }
+    for (const [name, expected] of Object.entries(values)) {
+        const actual = request.rawHeaders.filter(([header]) => header.toLowerCase() === name).map(([, value]) => value)
+        assert.ok(actual.length === 1 && actual[0] === expected, 'Exactly one expected ' + name + ' header')
+    }
+    assert.ok(request.rawHeaders.every(([name, value]) =>
+        !name.includes(key) && (name.toLowerCase() === 'x-api-key' || !value.includes(key))), 'Proxy key stays in x-api-key')
+    const { host, 'x-api-key': credential, ...headers } = request.headers
+    return { method: request.method, path: request.path, headers, body: request.text }
+}
+
+async function runAnthropicScenario({ name, driver, fixture, manifest, restart, anthropicOracle }) {
+    const settings = driver.anthropic
+    const { owner, ownerCase, expectedReply, refusal, streaming } = settings
+    const native = name !== 'ANTHROPIC-JS' && !refusal
+    const cancel = ownerCase?.action === 'stop-held'
+    const failure = ownerCase && !cancel
+    const expectedRequests = owner?.requests.count ?? 1
+    const before = await driver.messages()
+    if (streaming) {
+        fixture.setReply({ kind: 'text', status: 200, contentType: 'text/event-stream',
+            body: 'data: ' + q({ type: 'content_block_delta', delta: { type: 'text_delta', text: expectedReply.text } }) + '\n\n' })
+    } else if (failure) {
+        fixture.setReply({ kind: 'text', status: 418, body: 'Unexpected extra Anthropic request.' })
+        fixture.script(ownerCase.repeatReply ? Array(expectedRequests).fill(ownerCase.replies[0]) : ownerCase.replies)
+    } else if (cancel) fixture.holdBody(32)
+    else if (native) fixture.hold()
+
+    await driver.begin()
+    await driver.send(false, settings.input)
+    const ticket = native ? await driver.ticket() : null
+    let bodyCancellation = null
+    let status = null
+    if (ticket && !failure) {
+        await fixture.waitForRequests(1)
+        await until(() => driver.witness(), hasStatusAfterIssuedProof, 'Anthropic Issued proof adopted')
+        if (cancel) bodyCancellation = await cancelHeldBody(driver, fixture, ticket)
+        else fixture.release()
+    }
+    if (ticket) {
+        status = await driver.settled(ticket)
+        const phase = failure ? 'failed' : cancel ? 'cancelled' : 'completed'
+        assert.equal(status.phase, phase)
+        assert.equal(status.output, phase === 'completed' ? 'committed' : 'none')
+        if (failure) {
+            const reply = ownerCase.replies.at(-1)
+            const invalid = reply.kind === 'text'
+            const text = invalid ? 'HTTP ' + reply.status + ' returned invalid JSON' : owner.alerts[0].text
+            const { category, httpStatus, prefix, sdkMessage } = status.failure
+            assert.deepEqual({ category, httpStatus, prefix, sdkMessage },
+                { category: invalid ? 'decode' : 'http', httpStatus: reply.status, prefix: undefined, sdkMessage: text })
+            await driver.error(text, { exact: true })
+        }
+    }
+
+    await driver.idle()
+    if (cancel) assert.deepEqual(await driver.errorDialogs(), [], 'Anthropic Stop ends without an error dialog')
+    assert.equal(fixture.requestCount, expectedRequests)
+    assert.equal(fixture.scriptLength, 0, 'Every scripted attempt is consumed')
+    const requests = fixture.requests.map(request => captureAnthropicWire(request, settings))
+    assert.ok(requests.every(request => isDeepStrictEqual(request, requests[0])), 'Anthropic retries preserve the body and provider headers')
+    const witness = await driver.witness()
+    const snapshot = await driver.profile(true)
+    if (ticket) {
+        verifyNativeEvents(witness)
+        verifyTerminalWitness(witness, ticket, status.phase)
+        assertNoJsProcessing(snapshot, manifest)
+    } else {
+        verifyJsControl(snapshot, manifest, { requestOllama: false })
+        if (refusal) {
+            verifyUnsupportedReservation(witness, refusal, name)
+            verifyNativeEvents(witness, { execute: false })
+            assert.ok(!witness.events.some(event => ['native_generation_capture_witness', 'native_generation_proof'].includes(event.command)))
+            assert.equal(witness.pluginCalls.count, 0, 'No native host work precedes the Anthropic fallback')
+        } else assert.deepEqual(witness.events, [], 'Anthropic opt-out uses no native generation commands')
+    }
+
+    const hasOutput = !failure && !cancel
+    const rows = await until(() => driver.messages(), value => value.length === before.length + (hasOutput ? 2 : 1)
+        && (!hasOutput || value.at(-1)?.data === expectedReply.text), 'Anthropic composer and reply persisted')
+    assert.deepEqual(rows.slice(0, before.length), before, 'Anthropic Send keeps existing history')
+    const { role, data } = rows[before.length]
+    assert.deepEqual({ role, data }, { role: 'user', data: settings.input })
+    const observation = { wire: requests[0], output: null }
+    let restartEvidence = null
+    if (hasOutput) {
+        const output = rows.at(-1)
+        observation.output = { role: output.role, text: output.data, model: output.generationInfo.model }
+        assert.deepEqual(observation.output,
+            { role: 'char', text: expectedReply.text, model: expectedReply.generationInfo.model })
+        await driver.shown(output.chatId, expectedReply.text, { exactBody: true })
+        if (native) {
+            assert.equal(output.chatId, status.messageId)
+            assert.deepEqual(observation, anthropicOracle, 'Native and real TypeScript Send agree on Anthropic body, provider headers and reply')
+            restartEvidence = await verifyRestart(await restart(driver), manifest, snapshot, async current => {
+                assert.deepEqual(await current.messages(), rows, 'Anthropic Send rows survive process restart')
+                await current.shown(output.chatId, expectedReply.text, { exactBody: true })
+            })
+            assert.equal(fixture.requestCount, 1, 'Anthropic restart never redispatches')
+        }
+    }
+    return { name, passed: true, requests: fixture.requestCount, status, observation, witness, snapshot,
+        bodyCancellation, restartEvidence, restartVerified: restartEvidence !== null }
+}
+
+export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle }) {
     assert.ok(scenarios.includes(name))
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
     else assert.ok(!Object.hasOwn(nativeGateCases, name), 'Native gates require the explicit test executable')
     if (isOpenAiScenario(name)) return runOpenAiScenario({ name, driver, fixture, manifest, restart, openAiOracle })
+    if (name === 'ANTHROPIC-DEFAULT-RESERVE') return runAnthropicDefaultReservation({ name, driver, fixture, manifest })
+    if (isAnthropicScenario(name)) return runAnthropicScenario({ name, driver, fixture, manifest, restart, anthropicOracle })
     if (hasHistoryLimit(name)) return runHistoryComparison({
         name, driver, fixture, manifest, native: !isJsControl(name), historyLimit: true, restart, historyOracle,
     })

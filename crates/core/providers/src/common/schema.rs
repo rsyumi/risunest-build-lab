@@ -119,6 +119,12 @@ pub(crate) fn json_output_trimmer(data: &Text, budget: &Budget) -> Result<Text, 
     value.trim(budget)
 }
 
+pub(crate) fn is_inherited_json_member(name: &Text) -> bool {
+    const INHERITED: [&str; 12] = ["constructor", "toString", "toLocaleString", "valueOf", "hasOwnProperty", "isPrototypeOf",
+        "propertyIsEnumerable", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"];
+    INHERITED.iter().any(|key| name.equals_ascii(key.as_bytes()))
+}
+
 /// `extractJSON(data, format)` with `format` already run through `risuChatParser` by the owner. A dotted format that
 /// reaches an object returns the object in TS (a non-text result), which the native path declines.
 pub(crate) fn extract_json(data: &Text, format: &Text, budget: &Budget) -> Result<Text, BuildError> {
@@ -135,12 +141,10 @@ pub(crate) fn extract_json(data: &Text, format: &Text, budget: &Budget) -> Resul
     let mut segments = format_units.split(|&unit| unit == 46);
     let first = js::from_units(segments.next().unwrap_or(&[]), budget)?;
     let multiple = format_units.contains(&46);
-    const INHERITED: [&str; 12] = ["constructor", "toString", "toLocaleString", "valueOf", "hasOwnProperty", "isPrototypeOf",
-        "propertyIsEnumerable", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"];
     let Value::Object(entries) = &parsed else { return Err(BuildError::Unsupported("extract-json-not-object")) };
     let current = entries.as_slice().iter().find(|(name, _)| name.equals(&first)).map(|(_, value)| value);
     let Some(current) = current else {
-        if INHERITED.iter().any(|name| first.equals_ascii(name.as_bytes())) { return Err(BuildError::Unsupported("extract-json-inherited-member")); }
+        if is_inherited_json_member(&first) { return Err(BuildError::Unsupported("extract-json-inherited-member")); }
         return Ok(js::text("", budget)?);
     };
     if matches!(current, Value::Undefined) { return Ok(js::text("", budget)?); }

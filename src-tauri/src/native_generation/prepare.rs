@@ -53,7 +53,7 @@ pub(crate) struct PreparedOllamaTurn {
     #[serde(skip)]
     pub(super) before_request: Option<Vec<PromptMessage>>,
     #[serde(skip)]
-    pub(super) openai_messages: Option<Vec<PromptMessage>>,
+    pub(super) buffered_messages: Option<Vec<PromptMessage>>,
     pub input_tokens: Number,
     pub output_tokens: Number,
     pub max_context: Number,
@@ -65,7 +65,7 @@ pub(crate) struct PreparedOllamaTurn {
 
 #[cfg(test)]
 impl PreparedOllamaTurn {
-    pub(crate) fn openai_messages(&self) -> Option<&[PromptMessage]> { self.openai_messages.as_deref() }
+    pub(crate) fn buffered_messages(&self) -> Option<&[PromptMessage]> { self.buffered_messages.as_deref() }
 }
 
 /// What a preparation that did not fail sends: the request, or nothing when the start trigger set `stopSending`, after
@@ -108,13 +108,13 @@ fn active_triggers(value: &Value) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>, openai: bool) -> Result<(), PreparationError> {
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, buffered_provider: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
         Some(report) if report.edit_process != 0 => Err(unsupported("plugins.editProcess")),
         Some(report) if report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
-        // The OpenAI fetch uses the openai_basic label, which invokes the sampled body interceptor registry.
-        Some(report) if openai && report.body_intercepters != 0 => Err(unsupported("plugins")),
+        // The OpenAI and Anthropic fetch labels invoke the sampled body interceptor registry.
+        Some(report) if buffered_provider && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
             Err(unsupported("plugins")),
         _ => Ok(()),
@@ -151,7 +151,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if active_triggers(&chara["triggerscript"]) { return Err(unsupported("triggers")); }
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref(), profile == Profile::OpenAiCompatible)?;
+    plugin_participation(db, snapshot.host.as_ref(), profile != Profile::Ollama)?;
     // The load sets a nullish `supaModelType` to `none`, and any other value is a memory model.
     if truth(&chara["supaMemory"]) && ((!db["supaModelType"].is_null() && db["supaModelType"] != "none")
         || truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) || truth(&db["hypaV3"])) { return Err(unsupported("memory")); }
@@ -590,7 +590,9 @@ fn build_machine(snapshot: &PreparationSnapshot, scripts: &[&Value], evaluation:
         let capture = super::lore::capture(&input, &modules, budget)?;
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
-        trace.exact_counts = capture.bearing() || trigger_counts
+        // The Anthropic dry build screens the same trimmed messages as the owned send.
+        trace.exact_counts = (admission && Profile::select(&snapshot.preset).map_err(to_stage)? == Profile::Anthropic)
+            || capture.bearing() || trigger_counts
             || (admission && super::lua_admission::has_edit_triggers(&snapshot.history.character));
         let runtime = super::rng::RunEntropy::new(draws);
         let text = SharedText::new(super::cbs::processor_with_runtime(&input, budget, runtime.rng.clone(), runtime.clock.clone(),
@@ -733,12 +735,12 @@ pub(super) fn lower_messages(messages: &[PromptMessage], content: impl Fn(&Text)
 fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: Names, profile: Profile, before_request: bool)
     -> Result<PreparedOllamaTurn, PreparationError>
 {
-    let (messages, before_request, openai_messages) = match profile {
-        Profile::OpenAiCompatible => (Vec::new(), None, Some(output.messages)),
+    let (messages, before_request, buffered_messages) = match profile {
+        Profile::OpenAiCompatible | Profile::Anthropic => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama if before_request => (Vec::new(), Some(output.messages), None),
         Profile::Ollama => (lower_messages(&output.messages, unescape), None, None),
     };
-    Ok(PreparedOllamaTurn { messages, before_request, openai_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
+    Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
         character_name: names.character_name, user_name: names.user_name })
@@ -767,9 +769,7 @@ fn admit_with_probe(snapshot: &PreparationSnapshot, observe: impl FnOnce(usize))
     super::lua_admission::require_thread(&snapshot.history.character)?;
     let (budget, evaluation) = evaluation(snapshot)?;
     let profile = Profile::select(&snapshot.preset)?;
-    let config = if profile == Profile::OpenAiCompatible {
-        Some(profile::openai_config(&evaluation.input.root, evaluation.input.preset.as_ref(), &snapshot.root, &budget)?)
-    } else { None };
+    let config = profile.capture_buffered(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     let recorder = Recorder::new();
@@ -779,7 +779,7 @@ fn admit_with_probe(snapshot: &PreparationSnapshot, observe: impl FnOnce(usize))
     let (exact_counts, stops) = (machine.exact_counts, machine.probe == ProbeDisposition::Stop || machine.lua_reached);
     let output = probe_result(machine)?;
     if let (Some(config), Some(output)) = (config, output) {
-        super::openai_transport::dry_check(output.messages, &config)?;
+        config.dry_check(output.messages)?;
     }
     let entropy = snapshot.entropy.clone().unwrap_or_else(|| recorder.entropy());
     if !exact_counts && entropy.drew() && memory_card_repeats(snapshot, &db) { return Err(unsupported("cbs.random-draws")); }
