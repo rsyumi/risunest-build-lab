@@ -175,8 +175,8 @@ jobs:
             $allowed = @(
               'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED', 'ERR_DLOPEN_FAILED',
               'ERR_REQUIRE_ESM', 'ERR_UNKNOWN_FILE_EXTENSION', 'ERR_WORKER_INIT_FAILED', 'ERR_OUT_OF_MEMORY',
-              'ENOENT', 'EACCES', 'EPERM', 'ENOSPC', 'EINVAL', 'EPIPE',
-              'SyntaxError', 'TypeError', 'ReferenceError', 'CommandNotFoundException',
+              'ENOENT', 'EACCES', 'EPERM', 'ENOSPC', 'EINVAL', 'EPIPE', 'ENAMETOOLONG',
+              'SyntaxError', 'TypeError', 'ReferenceError', 'require is not defined', 'CommandNotFoundException',
               'Startup Error', 'failed to load config', 'Cannot find native binding',
               'No test files found', 'JavaScript heap out of memory'
             )
@@ -187,6 +187,18 @@ jobs:
                 $pattern = '\b(?:' + ($allowed -join '|') + ')\b'
                 $diagnostics = Select-String -LiteralPath $logPath -Pattern $pattern -CaseSensitive -AllMatches -ErrorAction Stop |
                   ForEach-Object { $_.Matches.Value } | Sort-Object -Unique
+                $contextPatterns = [ordered]@{
+                  'realpath permission' = '\b(?:EPERM|EACCES)\b.*\brealpath(?:Sync)?\b|\brealpath(?:Sync)?\b.*\b(?:EPERM|EACCES)\b'
+                  'mentions picomatch' = '(?:[/\\]|[''"])picomatch(?=[/\\@''"])'
+                  'mentions Windows Rolldown binding' = '@rolldown[/\\+]binding-win32-x64-msvc(?=$|[/\\@'':)"\s])'
+                  'mentions vitestShared.ts' = '(?:[/\\]vitestShared\.ts|\.[/\\]tests[/\\]vitestShared)(?=$|[:)''"\s])'
+                  'mentions suiteOwnership.mjs' = '[/\\]suiteOwnership\.mjs(?=$|[:)''"\s])'
+                  'mentions responsesInternals.ts' = '(?:[/\\]responsesInternals\.ts|\.[/\\]support[/\\]responsesInternals)(?=$|[:)''"\s])'
+                }
+                $context = foreach ($entry in $contextPatterns.GetEnumerator()) {
+                  if (Select-String -LiteralPath $logPath -Pattern $entry.Value -CaseSensitive -Quiet -ErrorAction Stop) { $entry.Key }
+                }
+                $diagnostics = @($diagnostics) + @($context) | Where-Object { $_ }
                 if (!$diagnostics) { $diagnostics = 'no allowlisted diagnostic' }
               }
             } catch {
