@@ -49,6 +49,7 @@ pub(crate) struct PreparedVariablePlan {
     pub note: Option<PreparedNote>,
     pub last_memory: Option<PreparedMemory>,
     pub supa_memory_data: Option<PreparedMemory>,
+    pub hypa_v2_data: Option<PreparedMemory>,
     pub hypa_v3_data: Option<PreparedMemory>,
     /// The message edits, which TS stores with the variables (`ScriptConversationAccess.commit`).
     pub messages: Option<PreparedMessages>,
@@ -59,7 +60,8 @@ pub(crate) struct PreparedVariablePlan {
 impl PreparedVariablePlan {
     pub(crate) fn is_empty(&self) -> bool {
         self.assignments.is_empty() && self.note.is_none() && self.last_memory.is_none()
-            && self.supa_memory_data.is_none() && self.hypa_v3_data.is_none() && self.messages.is_none()
+            && self.supa_memory_data.is_none() && self.hypa_v2_data.is_none() && self.hypa_v3_data.is_none()
+            && self.messages.is_none()
     }
 }
 
@@ -226,6 +228,7 @@ fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) ->
                     let (field, write) = match field.as_unicode() {
                         Some("lastMemory") => ("lastMemory", &mut plan.last_memory),
                         Some("supaMemoryData") => ("supaMemoryData", &mut plan.supa_memory_data),
+                        Some("hypaV2Data") => ("hypaV2Data", &mut plan.hypa_v2_data),
                         Some("hypaV3Data") => ("hypaV3Data", &mut plan.hypa_v3_data),
                         _ => return Err(PreparationError::Invalid("effect".into())),
                     };

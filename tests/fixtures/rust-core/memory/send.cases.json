@@ -565,7 +565,7 @@
     {
       "id": "hanurai-remote-embedding",
       "mode": "hanurai",
-      "nativeDecline": "hanurai-memory",
+      "nativeDecline": null,
       "root": {
         "hanuraiEnable": true,
         "hypaModel": "custom",
@@ -660,7 +660,7 @@
     {
       "id": "hypav2-remote-embedding",
       "mode": "hypav2",
-      "nativeDecline": "hypa-v2-memory",
+      "nativeDecline": null,
       "root": {
         "hypav2": true,
         "hypaModel": "openai3small",

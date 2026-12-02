@@ -8,6 +8,7 @@ use super::{
     prepare::{self, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion},
     sub_request::{self, MemoryRequestConfig},
 };
+use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use risunest_ir::{stage::{HostReply, HostRequest, StageError}, Budget, Charge, Text};
 use risunest_providers::embeddings::Failure;
 use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}};
@@ -49,7 +50,7 @@ impl From<StageError> for OwnerError { fn from(error: StageError) -> Self { Self
 impl From<risunest_ir::Error> for OwnerError { fn from(error: risunest_ir::Error) -> Self { Self::Http(error.into()) } }
 
 pub(super) enum Work {
-    Build(PreparationSnapshot),
+    Build(PreparationSnapshot, Option<NativeCache>),
     Start(MachineCore),
     Resume { core: MachineCore, reply: HostReply },
     ResumeHttp { core: MachineCore, executor: Executor, reply: ReplyEnvelope },
@@ -91,8 +92,8 @@ impl StepTask {
         let value = match operation.check() {
             Err(error) => TaskValue::Rejected { work, error },
             Ok(()) => match work {
-                Work::Build(snapshot) => {
-                    let start = prepare::start_owned(&snapshot, operation.budget());
+                Work::Build(snapshot, cache) => {
+                    let start = prepare::start_owned(&snapshot, &operation, cache);
                     TaskValue::Built { snapshot, start }
                 }
                 Work::Start(core) => TaskValue::Core(core.start(operation.budget())),
@@ -161,6 +162,7 @@ pub(super) async fn settle_step(handle: JoinHandle<StepOutput>, operation: &Oper
 pub(super) struct Resources {
     executor: Option<Executor>,
     memory: Option<MemoryConfig>,
+    cache: Option<NativeCache>,
     host: Option<OwnerHost>,
     transport: TransportLimits,
     stop: Option<Cancellation>,
@@ -175,19 +177,21 @@ impl Resources {
         stop: Option<Cancellation>) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
         let executor = Executor::new(operation.clone(), limits)?;
-        Ok(Self { executor: Some(executor), memory, host: None, transport, stop, lua: LuaRecords::default(), charge, operation })
+        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, lua: LuaRecords::default(), charge, operation })
     }
     pub(super) fn no_memory(operation: Operation, transport: TransportLimits) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
-        Ok(Self { executor: None, memory: None, host: None, transport, stop: None, lua: LuaRecords::default(), charge, operation })
+        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, lua: LuaRecords::default(), charge, operation })
     }
-    pub(super) fn for_snapshot(operation: Operation, transport: TransportLimits, host: &OwnerHost, stop: Option<Cancellation>) -> Result<Self, Failure> {
+    pub(super) fn for_snapshot(operation: Operation, transport: TransportLimits, host: &OwnerHost, stop: Option<Cancellation>,
+        cache: Option<NativeCache>) -> Result<Self, Failure> {
         let mut resources = Self::no_memory(operation, transport)?;
         resources.host = Some(host.clone());
         resources.stop = stop;
+        resources.cache = cache;
         Ok(resources)
     }
-    fn summary_http(&mut self) -> Result<Executor, Failure> {
+    fn memory_http(&mut self) -> Result<Executor, Failure> {
         if let Some(executor) = self.executor.take() { return Ok(executor); }
         let transport = self.transport;
         Executor::new(self.operation.clone(), http::Limits {
@@ -302,8 +306,9 @@ async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &MemoryCo
     }
 }
 
-pub(super) async fn prepare(snapshot: PreparationSnapshot, resources: Resources) -> Completion {
-    drive(Work::Build(snapshot), resources).await
+pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
+    let cache = resources.cache.take();
+    drive(Work::Build(snapshot, cache), resources).await
 }
 
 pub(super) async fn run_core(core: MachineCore, resources: Resources) -> Completion {
@@ -371,8 +376,8 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 }
                 match request {
                     HostRequest::Http(request) if resources.host.is_none() && resources.executor.is_some()
-                        || resources.host.is_some() && core.waiting_on_summary() => {
-                        let mut executor = match resources.summary_http() {
+                        || resources.host.is_some() && core.waiting_on_memory_http() => {
+                        let mut executor = match resources.memory_http() {
                             Ok(executor) => executor,
                             Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),
                         };

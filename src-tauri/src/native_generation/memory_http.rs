@@ -463,14 +463,14 @@ pub(super) fn plugin_client() -> Result<reqwest::Client, reqwest::Error> {
 
 #[cfg(test)]
 tokio::task_local! {
-    pub(super) static COMPLETIONS_LOOPBACK: url::Url;
+    pub(super) static OPENAI_MEMORY_LOOPBACK: url::Url;
 }
 
 #[cfg(test)]
 fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Error> {
-    let loopback = COMPLETIONS_LOOPBACK.try_with(Clone::clone).ok();
+    let loopback = OPENAI_MEMORY_LOOPBACK.try_with(Clone::clone).ok();
     if let Some(mut loopback) = loopback {
-        assert_eq!(url.as_str(), "https://api.openai.com/v1/completions");
+        assert!(matches!(url.as_str(), "https://api.openai.com/v1/completions" | "https://api.openai.com/v1/embeddings"));
         assert_eq!((loopback.scheme(), loopback.host_str()), ("http", Some("127.0.0.1")));
         loopback.set_path(url.path());
         return reqwest::Client::builder().no_proxy()

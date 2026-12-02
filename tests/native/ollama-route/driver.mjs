@@ -159,12 +159,22 @@ const memoryScenarios = {
     'HYPA-V3-STOP-JS': { caseId: 'hypav3-abort-during-summary' },
     'HYPA-V3-STOP': { caseId: 'hypav3-abort-during-summary', control: 'HYPA-V3-STOP-JS' },
 }
-export const memoryControlFor = name => memoryScenarios[name]?.control
+const embeddingMemoryScenarios = {
+    'HANURAI-JS': { native: false, outcome: 'completed' },
+    'HANURAI-NATIVE': { native: true, outcome: 'completed', control: 'HANURAI-JS' },
+    'HANURAI-FAILURE': { native: true, outcome: 'failed' },
+    'HANURAI-STOP': { native: true, outcome: 'cancelled' },
+    'HYPA-V2-JS': { native: false, outcome: 'completed', caseId: 'hypav2-remote-embedding' },
+    'HYPA-V2-NATIVE': { native: true, outcome: 'completed', caseId: 'hypav2-remote-embedding', control: 'HYPA-V2-JS' },
+    'HYPA-V2-STOP': { native: true, outcome: 'cancelled', caseId: 'hypav2-remote-embedding' },
+}
+export const isEmbeddingMemoryScenario = name => Object.hasOwn(embeddingMemoryScenarios, name)
+export const memoryControlFor = name => memoryScenarios[name]?.control ?? embeddingMemoryScenarios[name]?.control
 
 const viewportBudget = 64
 const noPromotionHistoryRows = 96
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'UNSUPPORTED-CONTINUE', 'LORE', 'MODULE', 'LORE-MODULE',
-    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON, numeric content and a streamed error line',
@@ -502,7 +512,8 @@ export class UiDriver {
                 { role: 'char', data: 'Synthetic earlier answer.', chatId: 'message-b' },
             ] },
             { ...base.conversation, id: 'conversation-other', name: 'Synthetic other',
-                message: [{ role: 'user', data: otherText, chatId: 'message-other' }] },
+                message: seedFixture?.duplicateHistory ? base.messages.slice(0, -1)
+                    : [{ role: 'user', data: otherText, chatId: 'message-other' }] },
         ] }
         const seededHistoryBytes = historyCharacters ? Buffer.byteLength(q(character.chats[0].message)) : null
         const { stagingId } = await this.invoke('pds_replace_begin')
@@ -876,13 +887,15 @@ export function verifyUnheldCompletion(witness, status) {
     assert.equal(status.phase, 'completed', 'An unheld native reply completes')
 }
 
-function verifyIssued(proof) {
+function verifyIssued(proof, { requireLastMemory = true } = {}) {
     assert.equal(proof.at, 'issued')
     assert.equal(proof.receipts.output, null)
     assert.equal(proof.outputMessageId, null)
     assert.ok(proof.receipts.effects.length > 0, 'Verified pre-dispatch effect receipts')
-    for (const key of [['root', 'statics'], ['character', characterId, 'lastInteraction'],
-        ['conversation', characterId, conversationId, 'lastMemory']]) assert.ok(proof.affectedUnitKeys.includes(JSON.stringify(key)))
+    for (const key of [['root', 'statics'], ['character', characterId, 'lastInteraction']]) {
+        assert.ok(proof.affectedUnitKeys.includes(JSON.stringify(key)))
+    }
+    if (requireLastMemory) assert.ok(proof.affectedUnitKeys.includes(conversationUnit('lastMemory')))
 }
 export function verifyJsControl(snapshot, manifest, { historyLimit = false, requestOllama = true, appliesResponse = true } = {}) {
     // Reuse all observer identity/shape checks with a copy whose processing entries are zero.
@@ -1097,7 +1110,7 @@ function anthropicSetup(name, origin) {
     }
 }
 
-function memorySetup({ caseId }) {
+function memorySetup({ caseId }, origin) {
     const read = name => readFileSync(new URL('../../fixtures/rust-core/memory/' + name, import.meta.url), 'utf8')
     const source = read('send.cases.json')
     const corpus = JSON.parse(source)
@@ -1107,13 +1120,26 @@ function memorySetup({ caseId }) {
     const observation = expected.cases.find(captured => captured.id === caseId).result
     assert.equal(entry.nativeDecline, null)
     assert.deepEqual(entry.steps.map(step => step.phase), observation.trace.map(step => step.phase))
-    assert.equal(entry.steps[0].phase, 'summary')
+    assert.equal(entry.steps[0].phase, entry.mode === 'hanurai' ? 'embedding' : 'summary')
     const seed = corpus.base
     Object.assign(seed.root, entry.root)
     Object.assign(seed.preset, entry.preset)
     Object.assign(seed.conversation, entry.conversation)
-    seed.messages.push({ role: 'user', data: input })
-    return { seed, entry, observation, fixtureSha256: expected.fixtureSha256 }
+    // The real composer adds a turn. Keep enough context after the captured first batch to send the primary request.
+    if (caseId === 'hypav3-summary-success') seed.preset.maxContext = 290
+    let composer = input
+    if (entry.mode === 'hanurai' || entry.mode === 'hypav2') {
+        if (entry.mode === 'hypav2') {
+            const embedding = observation.trace.find(step => step.phase === 'embedding')
+            seed.root.hypaCustomSettings = { key: seed.root.supaMemoryKey, model: JSON.parse(embedding.body).model }
+            seed.root.hypaModel = 'custom'
+        }
+        seed.root.hypaCustomSettings.url = origin + '/v1'
+        seed.duplicateHistory = entry.mode === 'hanurai'
+        // Submit the captured last turn so the live run preserves the exact auxiliary input.
+        composer = seed.messages.at(-1).data
+    } else seed.messages.push({ role: 'user', data: input })
+    return { seed, entry, observation, composer, fixtureSha256: expected.fixtureSha256 }
 }
 
 export async function startScenario(driver, name, origin) {
@@ -1129,7 +1155,11 @@ export async function startScenario(driver, name, origin) {
         // Keep the startup gate closed: this case only uses reserve, status and cancellation.
         return
     }
-    if (Object.hasOwn(memoryScenarios, name)) {
+    if (isEmbeddingMemoryScenario(name)) {
+        const { native, caseId = 'hanurai-remote-embedding' } = embeddingMemoryScenarios[name]
+        driver.memory = memorySetup({ caseId }, origin)
+        await driver.seed(origin, native, false, false, null, null, 2, null, 0, null, driver.memory.seed)
+    } else if (Object.hasOwn(memoryScenarios, name)) {
         driver.memory = memorySetup(memoryScenarios[name])
         await driver.seed(origin, Boolean(memoryControlFor(name)), false, false, null, null, 2, null, 0, null, driver.memory.seed)
     } else if (isAnthropicScenario(name)) {
@@ -2135,6 +2165,202 @@ async function runMemoryScenario({ name, driver, fixture, manifest, restart, mem
         witness, snapshot, restartEvidence, restartVerified: true }
 }
 
+const hanuraiQueryFailure = { error: 'Synthetic Hanurai query failure.' }
+
+async function sendWarmHanurai(driver, text, history) {
+    const expected = { index: '1', name: 'Synthetic other', rowIds: history.map(message => message.chatId).sort() }
+    const selectedConversation = `(() => {
+        const selected = [...document.querySelectorAll('button[data-risu-chat-idx].bg-selected')]
+            .filter(button => button.getClientRects().length)
+        const rowIds = [...document.querySelectorAll('[data-chat-id]')].filter(row => row.getClientRects().length)
+            .map(row => row.getAttribute('data-chat-id')).filter(Boolean).sort()
+        return {
+            index: selected.length === 1 ? selected[0].getAttribute('data-risu-chat-idx') : null,
+            name: selected.length === 1 ? selected[0].querySelector(':scope > span')?.textContent.trim() : null,
+            rowIds,
+        }
+    })()`
+    await until(() => driver.evaluate(selectedConversation), value => isDeepStrictEqual(value, expected),
+        'Warm conversation selected and original rows shown')
+    await driver.fill('textarea.text-input-area', text)
+    return until(() => driver.evaluate(`(() => {
+        const selection = ${selectedConversation}
+        const buttons = [...document.querySelectorAll('.button-icon-send')].filter(button =>
+            button.getClientRects().length && !button.disabled)
+        if (buttons.length !== 1 || JSON.stringify(selection) !== ${q(q(expected))}) return null
+        buttons[0].click()
+        return selection
+    })()`), Boolean, 'Send submits in the selected warm conversation')
+}
+
+async function runEmbeddingMemoryAttempt({ driver, fixture, manifest, settings, native, outcome, warm = false }) {
+    const { entry, observation, composer } = settings
+    const chatId = warm ? 'conversation-other' : conversationId
+    const document = entry.steps.findIndex(step => step.phase === 'embedding')
+    const firstQuery = document + 1
+    const first = warm ? firstQuery : 0
+    const completed = outcome === 'completed'
+    const steps = entry.steps.slice(first, outcome === 'failed' ? firstQuery + 1 : completed ? undefined : -1)
+    const expectedCache = { count: observation.embeddingCache.length, bytes: entry.steps[document].vectors.flat().length * 4 }
+    const cache = () => driver.invoke('pds_hypa_embedding_usage')
+    const readMemory = chat => Object.fromEntries(Object.keys(observation.before).map(field => [field,
+        Object.hasOwn(chat, field) ? { present: true, value: chat[field] } : { present: false },
+    ]))
+    const holdReply = (step, position) => {
+        const fails = outcome === 'failed' && position === firstQuery
+        const body = fails ? hanuraiQueryFailure : step.vectors && {
+            object: 'list',
+            data: step.vectors.map((embedding, index) => ({ object: 'embedding', index, embedding })),
+        }
+        fixture.setReply({ content: step.content, status: fails ? 503 : 200, body })
+        fixture.hold()
+    }
+    const before = await driver.conversation(chatId)
+    if (entry.mode === 'hypav2') {
+        assert.deepEqual(before.message.map(message => message.chatId), observation.historyTextTokens.slice(0, -1).map(row => row.id))
+        const tail = before.message.at(-1)
+        await driver.shown(tail.chatId, tail.data, { exactBody: true })
+    }
+    assert.deepEqual(readMemory(before), observation.before)
+    assert.deepEqual(await cache(), warm ? expectedCache : { count: 0, bytes: 0 })
+    const offset = fixture.requestCount
+    holdReply(steps[0], first)
+    await driver.begin()
+    const warmSelection = warm ? await sendWarmHanurai(driver, composer, before.message) : null
+    if (!warm) await driver.send(false, composer)
+    const ticket = native ? await driver.ticket() : null
+    for (const [index, step] of steps.entries()) {
+        await fixture.waitForRequests(offset + index + 1)
+        assert.equal(fixture.heldCount, 1, 'The owned loopback holds the expected reply')
+        const position = first + index
+        const { method, url, text, headers } = fixture.requests[offset + index]
+        assert.equal(method, 'POST')
+        assert.equal(url, step.phase === 'embedding' ? '/v1/embeddings' : '/api/chat')
+        if (step.phase !== 'main') {
+            assert.equal(text, observation.trace[position].body, 'Memory sends the captured auxiliary input')
+            assert.deepEqual(readMemory(await driver.conversation(chatId)), observation.trace[position].jsonMemory,
+                'Conversation memory stays uncommitted during auxiliary requests')
+            if (native) assert.equal((await driver.status(ticket)).dispatch, 'none', 'Auxiliary calls run during preparation')
+        }
+        if (step.phase === 'embedding') {
+            assert.ok(headers.authorization === observation.trace[position].headers.find(([name]) => name === 'Authorization')[1],
+                'Embedding requests use the captured authorization header')
+            assert.equal(headers['content-type'], 'application/json')
+        } else assert.ok(headers.authorization === undefined, 'The embedding credential stays out of Ollama requests')
+        if (position === firstQuery) {
+            assert.deepEqual(await cache(), expectedCache, 'Documents are durable before the first query reply')
+            if (outcome === 'cancelled') {
+                await driver.stop()
+                await until(() => driver.witness(), value => value.events.some(event => event.command === 'native_generation_cancel'
+                    && event.state === 'resolved' && sameTicket(event.result?.ticket, ticket) && event.result.cancelDecision === 'user'
+                    && event.result.phase === 'running'), 'Stop is recorded while the query is held')
+                assert.equal(fixture.heldCount, 1, 'The memory stage finishes its queries after Stop')
+            }
+        }
+        if (step.phase === 'main' && native) {
+            await until(() => driver.witness(), hasStatusAfterIssuedProof, 'Primary Issued proof adopted')
+            const proof = await driver.invoke('native_generation_proof', { ticket, normalization: null })
+            verifyIssued(proof, { requireLastMemory: false })
+            if (entry.mode === 'hypav2') {
+                assert.ok(proof.affectedUnitKeys.includes(conversationUnit('hypaV2Data')), 'Issued proof includes the V2 memory')
+            }
+            assert.deepEqual(readMemory(await driver.conversation(chatId)), observation.trace[position].jsonMemory,
+                'The primary request sees the captured committed memory')
+        }
+        fixture.release()
+        if (steps[index + 1]) holdReply(steps[index + 1], position + 1)
+    }
+
+    const status = native ? await driver.settled(ticket) : null
+    if (native) {
+        assert.equal(status.phase, outcome)
+        assert.equal(status.dispatch, completed ? 'issued' : 'none')
+        assert.equal(status.output, completed ? 'committed' : 'none')
+        if (outcome === 'failed') assert.equal(status.failure?.category, 'memory')
+    }
+    if (outcome === 'failed') await driver.error(q(hanuraiQueryFailure), { exact: true })
+    await driver.idle()
+    if (outcome !== 'failed') assert.deepEqual(await driver.errorDialogs(), [])
+    const after = await settledRead(() => driver.conversation(chatId), value =>
+        value.message.length === before.message.length + (completed ? 2 : 1), 'Send stores the composer and any primary reply')
+    assert.deepEqual(after.message.slice(0, before.message.length), before.message)
+    const submitted = after.message[before.message.length]
+    assert.deepEqual({ role: submitted.role, data: submitted.data }, { role: 'user', data: composer })
+    assert.deepEqual(after.futureConversation, before.futureConversation)
+    const memory = readMemory(after)
+    assert.deepEqual(memory, outcome === 'failed' ? observation.before : observation.afterReloadStored,
+        'Persisted conversation memory matches the Send outcome')
+    assert.deepEqual(await cache(), expectedCache, 'Queries do not enter the device cache')
+    const wire = fixture.requests.slice(offset).map(({ method, url, text }) => ({ method, url, text }))
+    assert.equal(wire.length, steps.length, 'Only the expected embedding and primary requests were sent')
+    assert.equal(fixture.abortedCount, 0, 'The memory stage finishes held queries after Stop')
+    const row = completed ? after.message.at(-1) : null
+    const output = row ? { role: row.role, data: row.data, inputTokens: row.generationInfo.inputTokens,
+        outputTokens: row.generationInfo.outputTokens } : null
+    if (row) {
+        assert.equal(row.data, entry.steps.at(-1).content)
+        await driver.shown(row.chatId, row.data, { exactBody: true })
+        if (native) assert.equal(row.chatId, status.messageId)
+    }
+    const witness = await driver.witness()
+    const snapshot = await driver.profile(true)
+    if (native) {
+        verifyNativeEvents(witness)
+        verifyTerminalWitness(witness, ticket, outcome, { requireStatus: completed })
+        assertNoJsProcessing(snapshot, manifest)
+    } else {
+        assert.deepEqual(witness.events, [])
+        verifyJsControl(snapshot, manifest)
+    }
+    return { observation: { wire, output, memory }, status, snapshot, witness, cache: expectedCache, conversation: after, warmSelection }
+}
+
+async function runEmbeddingMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle }) {
+    const { native, outcome, control } = embeddingMemoryScenarios[name]
+    if (control) assert.ok(memoryOracle, `Run ${control} before ${name}`)
+    const settings = driver.memory
+    const cold = await runEmbeddingMemoryAttempt({ driver, fixture, manifest, settings, native, outcome })
+    const requests = fixture.requestCount
+    const checkRestart = async (current, result, id) => {
+        assert.deepEqual(await current.conversation(id), result.conversation)
+        assert.deepEqual(await current.invoke('pds_hypa_embedding_usage'), result.cache)
+    }
+    const reopened = await restart(driver)
+    let coldRestart = null
+    if (native) coldRestart = await verifyRestart(reopened, manifest, cold.snapshot, current => checkRestart(current, cold, conversationId))
+    else {
+        await reopened.startApp()
+        await checkRestart(reopened, cold, conversationId)
+    }
+    assert.equal(fixture.requestCount, requests, 'Restart makes no embedding or primary request')
+    const { conversation: _coldConversation, ...coldResult } = cold
+    if (outcome !== 'completed') return { name, passed: true, cold: coldResult, coldRestart }
+    if (settings.entry.mode === 'hypav2') {
+        if (native) assert.deepEqual(cold.observation, memoryOracle, 'Native and TypeScript HypaV2 agree on wire, memory and output')
+        return { name, passed: true, observation: cold.observation, cold: coldResult, coldRestart }
+    }
+
+    if (native) await reopened.evaluate('globalThis.__risunestOllamaUi.witness.end()')
+    assert.deepEqual(await reopened.messages('conversation-other'), cold.conversation.message.slice(0, -2), 'Warm Send starts with the same history')
+    await reopened.navigateSidebar('Synthetic other')
+    const warm = await runEmbeddingMemoryAttempt({ driver: reopened, fixture, manifest, settings, native, outcome, warm: true })
+    assert.deepEqual(await reopened.conversation(conversationId), cold.conversation, 'Warm Send leaves the original cold conversation intact')
+    assert.deepEqual(warm.observation, { ...cold.observation, wire: cold.observation.wire.slice(1) },
+        'Warm Send repeats the queries and primary over the original history with cached documents')
+    const observation = { cold: cold.observation, warm: warm.observation }
+    if (native) assert.deepEqual(observation, memoryOracle, 'Native and TypeScript Hanurai send the same requests and store the same outputs')
+    const warmRequests = fixture.requestCount
+    const warmRestart = native
+        ? await verifyRestart(await restart(reopened), manifest, warm.snapshot, async current => {
+            await checkRestart(current, warm, 'conversation-other')
+            assert.deepEqual(await current.conversation(conversationId), cold.conversation)
+        })
+        : null
+    assert.equal(fixture.requestCount, warmRequests, 'Warm restart never redispatches')
+    const { conversation: _warmConversation, ...warmResult } = warm
+    return { name, passed: true, observation, cold: coldResult, warm: warmResult, coldRestart, warmRestart }
+}
+
 const liveReplyRow = '[data-native-live-reply]'
 const liveRows = (driver, id) => driver.evaluate(
     `[...document.querySelectorAll(${q(liveReplyRow)})].filter(e => e.getClientRects().length).map(e => ({
@@ -2442,6 +2668,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
     else assert.ok(!Object.hasOwn(nativeGateCases, name), 'Native gates require the explicit test executable')
     if (Object.hasOwn(streamScenarios, name)) return runStreamScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, checkpoint })
+    if (isEmbeddingMemoryScenario(name)) return runEmbeddingMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle })
     if (Object.hasOwn(memoryScenarios, name)) return runMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle })
     if (isOpenAiScenario(name)) return runOpenAiScenario({ name, driver, fixture, manifest, restart, openAiOracle })
     if (name === 'ANTHROPIC-DEFAULT-RESERVE') return runAnthropicDefaultReservation({ name, driver, fixture, manifest })

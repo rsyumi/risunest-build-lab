@@ -4,7 +4,7 @@ use crate::native_generation::{
     operation::Phase,
     owner::{OwnerExecution, OwnerStore},
 };
-use crate::persistent_store::{generation, lww, PersistentStore, StoreResult};
+use crate::persistent_store::{commands::hypa::native_cache::NativeCache, generation, lww, PersistentStore, StoreResult};
 use async_trait::async_trait;
 use std::{future::Future, marker::PhantomData, rc::Rc, sync::Arc};
 
@@ -115,6 +115,10 @@ impl OwnerStore for ObservedStore {
             }));
             work(store);
         })
+    }
+
+    fn memory_cache(&self) -> StoreResult<NativeCache> {
+        self.inner.memory_cache()
     }
 }
 

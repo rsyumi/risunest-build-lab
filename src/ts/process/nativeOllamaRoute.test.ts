@@ -1155,8 +1155,13 @@ describe('ordinary native Send', () => {
         h.options.lostExecuteReply = lost
         const end = await import('./generationEnd')
         const run = end.beginGenerationEndRun({ characterId, conversationId })
+        const locale = await import('src/lang')
+        if (lost) locale.changeLanguage('ko')
+        const hanuraiContextLimitError = locale.language.errors.toomuchtoken
         const sending = run.capture(() => h.sendChat({ nativeIntent: 'ordinary' }))
-        await h.pending()
+        try { await h.pending() } finally {
+            if (lost) locale.changeLanguage('en')
+        }
         expect(h.current.database.getDatabase().statics.messages).toBe(73)
         expect(h.current.completeLeases).not.toHaveBeenCalled()
         expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
@@ -1166,6 +1171,7 @@ describe('ordinary native Send', () => {
         expect(host).toEqual({
             timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
+            hanuraiContextLimitError,
             plugins: {
                 settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,

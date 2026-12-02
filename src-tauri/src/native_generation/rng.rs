@@ -2,28 +2,26 @@ use super::cbs::{Continued, Draws, Recording, MAX_DRAWS};
 use risunest_ir::clock::{Clock, Fixed, System};
 use risunest_ir::rng::{OsEntropy, Rng, Tape};
 use risunest_ir::Error;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
+use std::sync::{atomic::{AtomicBool, AtomicU8, Ordering}, Arc, Mutex, PoisonError};
 
 #[derive(Clone, Default)]
 pub(super) struct DependencyCut(Arc<CutState>);
 
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub(super) enum Dependency { Summary = 1, HypaV3Summary, Embedding }
+
 #[derive(Default)]
-struct CutState { started: AtomicBool, drew: AtomicBool, pending: AtomicBool, hypa_v3: AtomicBool }
+struct CutState { started: AtomicBool, drew: AtomicBool, pending: AtomicU8 }
 
 impl DependencyCut {
-    pub(super) fn wait(&self) {
-        self.0.started.store(true, Ordering::Release);
-        self.0.pending.store(true, Ordering::Release);
+    pub(super) fn start(&self) { self.0.started.store(true, Ordering::Release); }
+    pub(super) fn wait(&self, dependency: Dependency) {
+        self.start();
+        self.0.pending.store(dependency as u8, Ordering::Release);
     }
-    pub(super) fn wait_hypa_v3(&self) {
-        self.0.hypa_v3.store(true, Ordering::Release);
-        self.wait();
-    }
-    pub(super) fn pending_hypa_v3(&self) -> bool {
-        self.pending() && self.0.hypa_v3.load(Ordering::Acquire)
-    }
-    pub(super) fn resumed(&self) { self.0.pending.store(false, Ordering::Release); }
-    pub(super) fn pending(&self) -> bool { self.0.pending.load(Ordering::Acquire) }
+    pub(super) fn resumed(&self) { self.0.pending.store(0, Ordering::Release); }
+    pub(super) fn pending(&self, dependency: Dependency) -> bool { self.0.pending.load(Ordering::Acquire) == dependency as u8 }
     pub(super) fn started(&self) -> bool { self.0.started.load(Ordering::Acquire) }
     pub(super) fn drew(&self) -> bool { self.0.drew.load(Ordering::Acquire) }
 }
@@ -36,10 +34,10 @@ pub(super) struct SharedRng(Arc<Mutex<Cursor>>);
 impl Rng for SharedRng {
     fn random(&mut self) -> Result<f64, Error> {
         let mut cursor = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let after_summary = cursor.cut.started();
-        if after_summary { cursor.cut.0.drew.store(true, Ordering::Release); }
+        let after_dependency = cursor.cut.started();
+        if after_dependency { cursor.cut.0.drew.store(true, Ordering::Release); }
         if cursor.draws == MAX_DRAWS { return Err(Error::Limit("cbs-draws")); }
-        let value = if after_summary {
+        let value = if after_dependency {
             // Any draw beyond the stand-in boundary declines admission, so it stays off the recorded tape.
             if cursor.probe { 0.5 } else { OsEntropy.random()? }
         } else { cursor.rng.random()? };

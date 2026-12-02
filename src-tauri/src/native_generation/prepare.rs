@@ -2,6 +2,8 @@ use super::cbs::{Draws, Entropy, HostCapture, Recorder};
 use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, PreparationError, PreparationSnapshot};
 use super::preparation_effects::{lua_preparation_variables, preparation_plan, preparation_variables, saved_text, PreparedVariablePlan};
 use super::modules::Evaluation;
+use super::{memory_http::Operation, rng::Dependency};
+use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use super::profile::{self, Profile};
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::scripts::{edit_output_scripts, edit_process_scripts, RouteScripts, SharedText};
@@ -502,8 +504,13 @@ pub(super) enum CoreYield {
 }
 
 impl MachineCore {
-    pub(super) fn waiting_on_summary(&self) -> bool { self.trace.memory_cut.pending() }
-    pub(super) fn waiting_on_hypa_v3_summary(&self) -> bool { self.trace.memory_cut.pending_hypa_v3() }
+    pub(super) fn waiting_on_summary(&self) -> bool {
+        self.trace.memory_cut.pending(Dependency::Summary) || self.waiting_on_hypa_v3_summary()
+    }
+    pub(super) fn waiting_on_hypa_v3_summary(&self) -> bool { self.trace.memory_cut.pending(Dependency::HypaV3Summary) }
+    pub(super) fn waiting_on_memory_http(&self) -> bool {
+        self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
+    }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
@@ -586,7 +593,8 @@ impl RawMachineCompletion {
 }
 
 fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
-    admission: bool, draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>) -> Result<MachineCore, RawMachineCompletion> {
+    admission: bool, draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>)
+    -> Result<MachineCore, RawMachineCompletion> {
     let mut trace = MachineTrace { lua_served: draws.lua_served(), ..MachineTrace::default() };
     let build = || -> Result<PromptMachine, StageError> {
         let to_stage = |error| match error {
@@ -620,7 +628,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
             Some(stage) => stage,
             None => {
                 let (stage, pending_refusal) = super::memory::stage(snapshot, db, tokens(), text.clone(),
-                    (runtime.cut, runtime.rng), admission, budget)?;
+                    (runtime.cut, runtime.rng), cache, admission, budget)?;
                 trace.pending_summary_refusal = pending_refusal;
                 stage
             }
@@ -636,8 +644,8 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
 }
 
 fn start_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
-    admission: bool, draws: &Draws) -> CoreYield {
-    match build_machine(snapshot, db, scripts, evaluation, budget, admission, draws, None) {
+    admission: bool, draws: &Draws, cache: Option<(&Operation, NativeCache)>) -> CoreYield {
+    match build_machine(snapshot, db, scripts, evaluation, budget, admission, draws, None, cache) {
         Ok(core) => core.start(budget), Err(raw) => CoreYield::Done(raw),
     }
 }
@@ -649,7 +657,7 @@ pub(super) fn lower_machine(snapshot: &PreparationSnapshot, budget: &Budget, mem
     let db = effective_settings(snapshot).map_err(|_| StageError::Invalid("lower-settings".into()))?;
     let scripts = edit_process_scripts(snapshot, &db).map_err(|_| StageError::Invalid("lower-scripts".into()))?;
     let draws = snapshot.entropy.as_ref().map_or(Draws::Fresh, Draws::Replay);
-    build_machine(snapshot, &db, &scripts, evaluation, budget, false, &draws, Some(memory)).map_err(|raw| raw.outcome.err().unwrap())
+    build_machine(snapshot, &db, &scripts, evaluation, budget, false, &draws, Some(memory), None).map_err(|raw| raw.outcome.err().unwrap())
 }
 
 // The probe never runs Lua: it answers each Lua request neutrally and refuses every other host request.
@@ -692,7 +700,7 @@ fn serve_to_completion(mut progress: CoreYield, snapshot: &PreparationSnapshot, 
 
 fn run_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
     draws: &Draws) -> Machine {
-    probe_to_completion(start_machine(snapshot, db, scripts, evaluation, budget, true, draws), budget).report(snapshot, true)
+    probe_to_completion(start_machine(snapshot, db, scripts, evaluation, budget, true, draws, None), budget).report(snapshot, true)
 }
 
 fn take_outcome_effects(outcome: &mut PromptOutcome) -> Vec<Effect> {
@@ -845,7 +853,7 @@ pub(crate) fn admission_host_requests(snapshot: &PreparationSnapshot) -> (Result
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
 
-fn start_owned_with(snapshot: &PreparationSnapshot, evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>)
+fn start_owned_with(snapshot: &PreparationSnapshot, cache: Option<(&Operation, NativeCache)>, evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>)
     -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let (scripts, _) = admit(snapshot, &db, false)?;
@@ -854,12 +862,13 @@ fn start_owned_with(snapshot: &PreparationSnapshot, evaluation: impl FnOnce() ->
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     let draws = snapshot.entropy.as_ref()
         .map_or(Draws::Fresh, |entropy| Draws::ReplayThenFresh { entropy, served: Arc::new(AtomicBool::new(false)) });
-    let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, false, &draws);
+    let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, false, &draws, cache);
     Ok(OwnedStart { names, budget, progress })
 }
 
-pub(super) fn start_owned(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<OwnedStart, PreparationError> {
-    start_owned_with(snapshot, || {
+pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation, cache: Option<NativeCache>) -> Result<OwnedStart, PreparationError> {
+    let budget = operation.budget();
+    start_owned_with(snapshot, cache.map(|cache| (operation, cache)), || {
         let evaluation = evaluation_with_budget(snapshot, budget).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
         Ok((budget.clone(), evaluation))
     })
@@ -867,7 +876,7 @@ pub(super) fn start_owned(snapshot: &PreparationSnapshot, budget: &Budget) -> Re
 
 #[cfg(test)]
 pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> PreparationAttempt {
-    match start_owned_with(snapshot, || evaluation(snapshot)) {
+    match start_owned_with(snapshot, None, || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names),
         Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default() },
     }

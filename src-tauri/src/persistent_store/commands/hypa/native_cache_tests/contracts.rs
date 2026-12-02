@@ -3,7 +3,7 @@ use super::super::tests::{frame_sets, fixture_text};
 use risunest_ir::Limits;
 use serde_json::{json, Value};
 use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}};
-use tauri::{Listener, test::MockRuntime};
+use tauri::{Listener, Manager, test::MockRuntime};
 
 pub(super) fn budget(owned: usize, work: usize, cancel: Arc<AtomicBool>) -> Budget {
     Budget::new(Limits { max_owned_bytes: owned, max_json_bytes: 1 << 20, max_text_units: 1 << 20,
@@ -163,6 +163,35 @@ fn read_budget_denial_precedes_blob_copy_and_releases_outputs_on_error() {
     fixture.raw(key(2), i64::MAX, &[1], false);
     assert!(matches!(fixture.cache().read_batch(&[key(1), key(2)], &b), Err(CacheError::Terminal(StageError::Limit(_)))));
     assert_eq!(b.owned_bytes(), Budget::context_bytes());
+}
+
+#[test]
+fn app_managed_native_cache_opens_each_batch_and_notifies_after_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = crate::test_app::mock_app();
+    let mut cache = ProductCache::for_app(app.handle().clone());
+    app.manage(PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap()));
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opened = opens.clone();
+    app.manage(native_cache::CacheOpened(Arc::new(move |_| { opened.fetch_add(1, Ordering::SeqCst); })));
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let notified = notifications.clone();
+    let handle = app.handle().clone();
+    app.listen(crate::server_sync::events::DEVICE_CHANGED_EVENT, move |_| {
+        let state = handle.state::<PersistentStoreState>();
+        assert_eq!(active_cache_segments(&state).unwrap(), 0);
+        notified.fetch_add(1, Ordering::SeqCst);
+    });
+    let b = ample();
+    let target = target(&b);
+    cache_ok(cache.write_batch(&target, &[], &b));
+    assert_eq!(opens.load(Ordering::SeqCst), 0);
+    let entries = writes(&[Some(key(1))], &b);
+    cache_ok(cache.write_batch(&target, &entries, &b));
+    let rows = cache_ok(cache.read_batch(&[key(1)], &b));
+    assert_eq!(rows.as_slice()[0].as_ref().unwrap().bits.as_slice(), entries[0].bits.as_slice());
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
 }
 
 #[test]

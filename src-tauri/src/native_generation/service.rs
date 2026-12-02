@@ -466,10 +466,10 @@ fn initialization_failure(value: &super::preparation_owner::CompletionValue) -> 
     use super::preparation_owner::{CompletionValue, FailureState, TaskValue, Work, OwnerError};
     use risunest_providers::embeddings::Failure;
     match value {
-        CompletionValue::Failed { error: OwnerError::Http(Failure::Limit(_) | Failure::Invalid(_) | Failure::Unsupported(_)), state: FailureState::Work(Work::Build(_)) } => true,
+        CompletionValue::Failed { error: OwnerError::Http(Failure::Limit(_) | Failure::Invalid(_) | Failure::Unsupported(_)), state: FailureState::Work(Work::Build(..)) } => true,
         CompletionValue::Failed { state: FailureState::Task(output), .. } => matches!(&output.value,
             TaskValue::Built { start: Err(_), .. }
-                | TaskValue::Rejected { work: Work::Build(_), error: Failure::Limit(_) | Failure::Invalid(_) | Failure::Unsupported(_) }),
+                | TaskValue::Rejected { work: Work::Build(..), error: Failure::Limit(_) | Failure::Invalid(_) | Failure::Unsupported(_) }),
         _ => false,
     }
 }
@@ -547,8 +547,8 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     let captured = if !outer_failed && matches!(&attempt.result, Ok(PreparedSend::Turn(_))) {
         Some(CapturedSettings::capture(snapshot))
     } else { None };
-    let hypa_v3_failure = matches!(&attempt.result, Err(PreparationError::Memory(_)))
-        && super::memory::hypa_v3_active(snapshot, &snapshot.root);
+    let stoppable_memory_failure = matches!(&attempt.result, Err(PreparationError::Memory(_)))
+        && (super::memory::hypa_v2_active(snapshot) || super::memory::hypa_v3_active(snapshot, &snapshot.root));
     let error = match (&attempt.result, outer_failed, &captured) {
         (Err(error), _, _) => Some(error.clone()),
         (Ok(PreparedSend::Stopped), _, _) => None,
@@ -558,7 +558,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     };
     if let Some(error) = &error { diagnostic.record(error); }
     let outcome = match &error {
-        Some(error) if hypa_v3_failure => PreparingOutcome::HypaV3MemoryFailure(error),
+        Some(error) if stoppable_memory_failure => PreparingOutcome::StoppableMemoryFailure(error),
         Some(error) => PreparingOutcome::Failed(error),
         None if matches!(&attempt.result, Ok(PreparedSend::Stopped)) => PreparingOutcome::Stopped,
         None => PreparingOutcome::Ready,
@@ -569,7 +569,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         Err(error) if admission_rejected(&error) => return rejected_preparing_admission(store, session).map(CompletedPreparation::Finished),
         Err(error) => return Err(error),
     };
-    if let Some(error) = error.filter(|_| !hypa_v3_failure || status.phase == Phase::Failed) {
+    if let Some(error) = error.filter(|_| !stoppable_memory_failure || status.phase == Phase::Failed) {
         if status.phase.terminal() && !status.pending_commit { session.lifecycle.release(); }
         let error = match (&status.preparation_error, &error) {
             (Some(PreparationError::MemoryFailed), PreparationError::Memory(_)) => error,
@@ -679,8 +679,11 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
         })
     }).await?;
     let (session, snapshot) = match captured { CapturedPreparation::Snapshot { session, snapshot } => (session, snapshot), CapturedPreparation::Finished(result) => return Ok(result) };
+    let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot) {
+        Some(access.memory_cache()?)
+    } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,
-        &host, session.lifecycle.preparing_user_stop()) {
+        &host, session.lifecycle.preparing_user_stop(), cache) {
         Ok(resources) => resources,
         Err(error) => {
             let error = owner_error(&super::preparation_owner::OwnerError::Http(error));

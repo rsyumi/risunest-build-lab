@@ -40,6 +40,7 @@ export interface NativeGenerationHost {
     /** Whether this start excludes regex, so a script run takes only the character's scripts. */
     regexExcluded: boolean
     displayRecovery?: boolean
+    hanuraiContextLimitError?: string
     plugins?: NativePluginParticipation
 }
 

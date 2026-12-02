@@ -408,6 +408,8 @@ describe('native generation guard in the save path', () => {
     it.each([
         { field: 'supaMemoryData', terminal: 'cancelled', windowed: false },
         { field: 'supaMemoryData', terminal: 'cancelled', windowed: true },
+        { field: 'hypaV2Data', terminal: 'cancelled', windowed: false },
+        { field: 'hypaV2Data', terminal: 'cancelled', windowed: true },
         { field: 'hypaV3Data', terminal: 'cancelled', windowed: false },
         { field: 'hypaV3Data', terminal: 'cancelled', windowed: true },
         { field: 'hypaV3Data', terminal: 'failed', windowed: false },
@@ -415,11 +417,20 @@ describe('native generation guard in the save path', () => {
     ] as const)('keeps Send $field through the next conversation save after $terminal (windowed=$windowed)', async ({ field, terminal, windowed }) => {
         const { store, runtime, native } = await nativeRuntime({ windowed })
         const key = JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, field])
-        const summary = field === 'hypaV3Data' ? {
-            summaries: [{ text: 'new summary', chatMemos: ['m1'], isImportant: true, tags: ['synthetic'] }],
-            extension: { enabled: true },
-        } : 'new summary'
-        if (field === 'hypaV3Data') liveConversation().hypaV3Data = { summaries: [] }
+        const summary = {
+            supaMemoryData: 'new summary',
+            hypaV2Data: {
+                lastMainChunkID: 1,
+                mainChunks: [{ id: 1, text: 'new summary', chatMemos: ['m1'], lastChatMemo: 'm1' }],
+                chunks: [{ mainChunkID: 1, text: 'new summary' }],
+            },
+            hypaV3Data: {
+                summaries: [{ text: 'new summary', chatMemos: ['m1'], isImportant: true, tags: ['synthetic'] }],
+                extension: { enabled: true },
+            },
+        }[field]
+        if (field === 'hypaV2Data') liveConversation().hypaV2Data = { lastMainChunkID: 0, mainChunks: [], chunks: [] }
+        else if (field === 'hypaV3Data') liveConversation().hypaV3Data = { summaries: [] }
         else liveConversation().supaMemoryData = 'old summary'
         liveConversation().lastMemory = 'old marker'
         runtime.markPersistentDataDirty(1)

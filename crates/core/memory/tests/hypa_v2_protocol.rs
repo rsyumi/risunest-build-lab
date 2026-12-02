@@ -123,6 +123,66 @@ fn complete(stage: &mut Stage, mut step: Result<Step<MemoryOutput>, StageError>,
 }
 
 #[test]
+fn summary_admission_keeps_the_wrapper_and_suffix_without_retrieval_or_effects() {
+    let b = budget();
+    let log: Log = Arc::default();
+    let mut owner = HypaV2::new(config(0.0, 0.0), None,
+        Tokens { log: log.clone(), suspend: false, cancel_on: None, calls: 0 },
+        Search { log: log.clone(), suspend: true, preparing: false },
+        Summaries { log: log.clone(), suspend: true });
+    assert!(matches!(owner.run(history(&b), &b), Ok(Step::NeedsHost(HostRequest::Llm(_)))));
+    let Step::Done(output) = owner.probe_at_summary(&b).unwrap() else { panic!("admission must not request retrieval") };
+    assert!(output.error.is_none() && output.effects.is_empty());
+    assert_eq!(output.chats[0].memo.as_ref().and_then(Text::as_unicode), Some("supaMemory"));
+    assert_eq!(output.chats[0].content.as_unicode(), Some("<Past Events Summary></Past Events Summary>\n<Past Events Details></Past Events Details>"));
+    assert_eq!(output.chats[1].content.as_unicode(), Some("b"));
+    assert!(log.lock().unwrap().iter().all(|call| !matches!(*call, "prepare" | "query" | "summary-resume")));
+}
+
+#[test]
+fn ordinary_history_retains_typed_memos_and_uses_them_to_resume() {
+    let b = budget();
+    let log: Log = Arc::default();
+    let typed = || {
+        let mut memos = OwnedVec::new(&b).unwrap();
+        memos.push((1, Value::Number(7.0))).unwrap();
+        memos
+    };
+    let input = || {
+        let mut input = history(&b);
+        input.chats[1].memo = Some(text("7", &b));
+        input.chats[2].memo = Some(text("7", &b));
+        input
+    };
+    let mut first = stage(None, false, &log);
+    let Step::Done(output) = first.run_with_memos(input(), typed(), &b).unwrap() else { panic!("inline dependencies") };
+    let [Effect::ChatField { field, value }] = output.effects.as_slice() else { panic!("summary record") };
+    assert!(field.equals_ascii(b"hypaV2Data"));
+    let main = &value.get(b"mainChunks", &b).unwrap().unwrap().array().unwrap()[0];
+    assert!(matches!(main.get(b"chatMemos", &b).unwrap().unwrap().array().unwrap(), [Value::Number(7.0)]));
+    assert!(matches!(main.get(b"lastChatMemo", &b).unwrap(), Some(Value::Number(7.0))));
+
+    let mut next = stage(Some(risunest_ir::chat::copy_value(value, 0, &b).unwrap()), false, &log);
+    let mut input = input();
+    input.current_tokens = 0.0;
+    let Step::Done(output) = next.run_with_memos(input, typed(), &b).unwrap() else { panic!("inline dependencies") };
+    assert_eq!(output.chats[1].content.as_unicode(), Some("b"));
+
+    let main = object(vec![("id", Value::Number(1.0)), ("text", Value::Text(text("S", &b))),
+        ("chatMemos", array(vec![Value::Number(7.0)], &b)), ("lastChatMemo", Value::Number(7.0))], &b);
+    let stored = object(vec![("mainChunks", array(vec![main], &b)), ("chunks", array(Vec::new(), &b))], &b);
+    let mut last_two = stage(Some(stored), false, &log);
+    let mut input = history(&b);
+    input.current_tokens = 0.0;
+    input.chats[4].memo = Some(text("7", &b));
+    input.chats[5].memo = Some(text("7", &b));
+    let mut memos = OwnedVec::new(&b).unwrap();
+    memos.push((5, Value::Number(7.0))).unwrap();
+    let Step::Done(output) = last_two.run_with_memos(input, memos, &b).unwrap() else { panic!("inline dependencies") };
+    assert_eq!(output.chats.iter().skip(1).map(|chat| chat.content.as_unicode()).collect::<Vec<_>>(), [Some("d"), Some("e")]);
+}
+
+#[test]
 fn stage_is_single_use_and_routes_each_reply_to_the_pending_dependency() {
     let b = budget();
     let log: Log = Arc::default();

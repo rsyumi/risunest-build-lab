@@ -136,7 +136,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (signal?.aborted) return
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            const host = { ...captureNativeHost(), displayRecovery: isDisplayRecoveryMarked(target) || undefined }
+            const host = {
+                ...captureNativeHost(),
+                displayRecovery: isDisplayRecoveryMarked(target) || undefined,
+                hanuraiContextLimitError: language.errors.toomuchtoken,
+            }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0

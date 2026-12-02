@@ -1,23 +1,28 @@
 use super::{
     cbs::HostCapture,
     inputs::{array, text, truth, PreparationError, PreparationSnapshot},
+    memory_http::Operation,
+    memory_retrieval::{self, PolicyRetrieval},
     ollama_transport::{CapturedOllamaConfig, Think, ThinkLevel},
     prepare::{ir_value, names, stored_scalar},
     provider_http::DiagnosticSecrets,
-    rng::{DependencyCut, SharedRng},
+    rng::{Dependency, DependencyCut, SharedRng},
     scripts::SharedText,
 };
 use risunest_ir::{
-    stage::{HostReply, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TokenCounter},
+    stage::{HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TokenCounter},
     Budget, OwnedVec, Text, Value as Ir,
 };
 use risunest_memory::{
-    hanurai::{Retrieval, RetrievalOutput},
-    hypa_v2::{SummaryOutput, SummaryService},
+    hanurai::{Hanurai, HanuraiConfig, Retrieval, RetrievalOutput},
+    hypa_v1::EmbeddingTarget,
+    hypa_v2::{HypaV2, HypaV2Config, SummaryOutput, SummaryService},
     hypa_v3::{HypaV3, HypaV3Config},
     summary::Summary,
     supa::{SupaMemory, SupaMemoryConfig},
 };
+use crate::persistent_store::commands::hypa::native_cache::NativeCache;
+use risunest_providers::embeddings::CapturedConfig;
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -26,14 +31,23 @@ pub(super) fn active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
         || truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) || truth(&db["hypaV3"]))
 }
 
+fn remote_embedding(db: &Value) -> Option<&str> {
+    db["hypaModel"].as_str().filter(|model| matches!(*model, "ada" | "openai3small" | "openai3large" | "custom"))
+}
+
 fn deferred_embedding(db: &Value, mode: &'static str) -> &'static str {
-    match db["hypaModel"].as_str() {
-        Some("ada" | "openai3small" | "openai3large" | "custom") => mode,
-        _ => "memory-local-embedding",
-    }
+    if remote_embedding(db).is_some() { mode } else { "memory-local-embedding" }
+}
+
+pub(super) fn hanurai_active(snapshot: &PreparationSnapshot) -> bool {
+    truth(&snapshot.history.character["supaMemory"]) && truth(&snapshot.root["hanuraiEnable"])
 }
 
 /// TS selects Hanurai, HypaV2 and HypaV3 before considering the SupaMemory mode.
+pub(super) fn hypa_v2_active(snapshot: &PreparationSnapshot) -> bool {
+    truth(&snapshot.history.character["supaMemory"]) && !hanurai_active(snapshot) && truth(&snapshot.root["hypav2"])
+}
+
 pub(super) fn hypa_v3_active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     active(snapshot, db) && !truth(&db["hanuraiEnable"]) && !truth(&db["hypav2"]) && truth(&db["hypaV3"])
 }
@@ -74,8 +88,11 @@ impl<'a> V3Preset<'a> {
 pub(super) fn eligibility(snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
     if !active(snapshot, db) { return Ok(()); }
     let reason = if !snapshot.mode.is_ordinary() { "memory" }
-    else if truth(&db["hanuraiEnable"]) { deferred_embedding(db, "hanurai-memory") }
-    else if truth(&db["hypav2"]) { deferred_embedding(db, "hypa-v2-memory") }
+    else if truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) {
+        if snapshot.history.window.is_some() { "memory" }
+        else if remote_embedding(db).is_none() { "memory-local-embedding" }
+        else { return Ok(()); }
+    }
     else if truth(&db["hypaV3"]) {
         let Some(preset) = V3Preset::selected(db) else { return Err(super::inputs::unsupported("memory")); };
         if snapshot.history.window.is_some() || preset.boolean("useExperimentalImpl") { "memory" }
@@ -203,7 +220,7 @@ impl<T: TokenCounter + Send> MemoryStage for SupaStage<T> {
         -> Result<Step<MemoryOutput>, StageError> {
         let step = self.policy.run_with_memos(input, raw_memos, budget).map_err(policy_error)?;
         if matches!(step, Step::NeedsHost(_)) {
-            self.cut.wait();
+            self.cut.wait(Dependency::Summary);
             if self.probe { return self.policy.probe_at_summary(budget); }
         }
         Ok(step)
@@ -211,14 +228,14 @@ impl<T: TokenCounter + Send> MemoryStage for SupaStage<T> {
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         self.cut.resumed();
         let step = self.policy.resume(reply, budget).map_err(policy_error)?;
-        if matches!(step, Step::NeedsHost(_)) { self.cut.wait(); }
+        if matches!(step, Step::NeedsHost(_)) { self.cut.wait(Dependency::Summary); }
         Ok(step)
     }
 }
 
 fn policy_error(error: StageError) -> StageError {
     match error {
-        StageError::Unsupported(name) if name.starts_with("supaMemoryData") || name.starts_with("hypaV3Data")
+        StageError::Unsupported(name) if name.starts_with("supaMemoryData") || name.starts_with("hypaV2Data") || name.starts_with("hypaV3Data")
             || name.starts_with("hypa-v3-") => decline("memory"),
         error => error,
     }
@@ -233,8 +250,8 @@ struct V3Stage<T> {
 impl<T: TokenCounter + Send> V3Stage<T> {
     fn step(&mut self, step: Result<Step<MemoryOutput>, StageError>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         let step = step.map_err(policy_error)?;
-        if matches!(&step, Step::NeedsHost(risunest_ir::stage::HostRequest::Llm(_))) {
-            self.cut.wait_hypa_v3();
+        if matches!(&step, Step::NeedsHost(HostRequest::Llm(_))) {
+            self.cut.wait(Dependency::HypaV3Summary);
             if self.probe { return self.policy.probe_at_summary(budget); }
         }
         Ok(step)
@@ -259,6 +276,137 @@ impl<T: TokenCounter + Send> MemoryStage for V3Stage<T> {
     }
 }
 
+struct RouteRetrieval<R> {
+    inner: Option<R>,
+    cut: DependencyCut,
+    credential: Option<Text>,
+}
+
+impl<R: Retrieval> RouteRetrieval<R> {
+    fn accept(&self, step: Result<Step<RetrievalOutput>, StageError>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
+        match step {
+            Ok(step @ Step::NeedsHost(HostRequest::Http(_))) => {
+                self.cut.wait(Dependency::Embedding);
+                Ok(step)
+            }
+            Err(StageError::Host(message)) => {
+                let key = self.credential.as_ref().and_then(Text::as_unicode);
+                let shown = DiagnosticSecrets::for_credential(key, budget).and_then(|secrets| secrets.shown_units(&message, budget))
+                    .unwrap_or_else(|_| "Memory embedding request failed.".encode_utf16().collect());
+                Err(StageError::Host(shown))
+            }
+            result => result,
+        }
+    }
+}
+
+impl<R: Retrieval> Retrieval for RouteRetrieval<R> {
+    fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
+        if !documents.is_empty() { self.cut.start(); }
+        // Admission observes this boundary without opening the synchronous device cache.
+        let Some(inner) = &mut self.inner else { return Ok(Step::Done(RetrievalOutput::Prepared)); };
+        let step = inner.prepare(documents, budget);
+        self.accept(step, budget)
+    }
+
+    fn query(&mut self, query: Text, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
+        self.cut.start();
+        let Some(inner) = &mut self.inner else { return Ok(Step::Done(RetrievalOutput::Scored(Vec::new()))); };
+        let step = inner.query(query, budget);
+        self.accept(step, budget)
+    }
+
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
+        self.cut.resumed();
+        let inner = self.inner.as_mut().ok_or_else(|| invalid("resume"))?;
+        let step = inner.resume(reply, budget);
+        self.accept(step, budget)
+    }
+}
+
+fn hanurai_stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnapshot, db: &Value, tokens: T, cut: DependencyCut,
+    cache: Option<(&Operation, NativeCache)>, probe: bool, budget: &Budget) -> Result<Stage, StageError>
+{
+    let context_limit_error = snapshot.host.as_ref().and_then(HostCapture::hanurai_context_limit_error)
+        .unwrap_or("Error: The minimum required token is greater than the Max Context Size.");
+    let config = HanuraiConfig {
+        split: truth(&db["hanuraiSplit"]),
+        reserve_tokens: if db["hanuraiTokens"].is_null() { 1000.0 } else {
+            stored_scalar(&db["hanuraiTokens"], budget)?.stored_number(budget)?.unwrap_or(f64::NAN)
+        },
+        context_limit_error: Text::from_str(context_limit_error, budget)?,
+    };
+    let retrieval = route_retrieval(db, cut, cache, probe, budget)?;
+    Ok(Box::new(Hanurai::new(config, tokens, retrieval)))
+}
+
+fn route_retrieval(db: &Value, cut: DependencyCut, cache: Option<(&Operation, NativeCache)>, probe: bool, budget: &Budget)
+    -> Result<impl Retrieval + Send + 'static, StageError>
+{
+    if probe { return Ok(RouteRetrieval { inner: None, cut, credential: None }); }
+    let (operation, cache) = cache.ok_or_else(|| invalid("memory-cache"))?;
+    let model = remote_embedding(db).ok_or_else(|| decline("memory-local-embedding"))?;
+    let custom = model == "custom";
+    let custom_settings = &db["hypaCustomSettings"];
+    let scalar = |value: &Value| stored_scalar(value, budget)?.stored_text(budget);
+    let model_name = if custom { scalar(&custom_settings["model"])? } else { None };
+    let endpoint = if custom { scalar(&custom_settings["url"])? } else { None };
+    let credential = scalar(if custom { &custom_settings["key"] } else { &db["supaMemoryKey"] })?
+        .map(|text| text.trim(budget)).transpose()?;
+    let request_key = credential.as_ref().map(|text| text.copy(budget)).transpose()?;
+    let empty = Text::from_str("", budget)?;
+    let target = EmbeddingTarget::capture(&Text::from_str(model, budget)?, None,
+        endpoint.as_ref().unwrap_or(&empty), model_name.as_ref().unwrap_or(&empty), budget)?;
+    let capture = move |budget: &Budget| {
+        let key = request_key.as_ref();
+        CapturedConfig::capture(model_name.as_ref(), if custom { key } else { None }, None, if custom { None } else { key }, budget)
+    };
+    // Use short cache segments for document batches on both desktop and mobile.
+    const CACHE_BATCH: usize = 64;
+    let inner = PolicyRetrieval::new(target, cache, capture, CACHE_BATCH, operation).map_err(policy_error)?;
+    Ok(RouteRetrieval { inner: Some(inner), cut, credential })
+}
+
+struct V2Stage<T, R> {
+    policy: HypaV2<T, R, QualifiedSummary>,
+    cut: DependencyCut,
+    probe: bool,
+}
+
+impl<T: TokenCounter + Send, R: Retrieval + Send> V2Stage<T, R> {
+    fn accept(&mut self, step: Result<Step<MemoryOutput>, StageError>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        let step = step.map_err(policy_error)?;
+        let summary = match &step {
+            Step::NeedsHost(HostRequest::Llm(_)) => true,
+            Step::NeedsHost(HostRequest::Http(_)) => !self.cut.pending(Dependency::Embedding),
+            _ => false,
+        };
+        if summary {
+            self.cut.wait(Dependency::Summary);
+            if self.probe { return self.policy.probe_at_summary(budget); }
+        }
+        Ok(step)
+    }
+}
+
+impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V2Stage<T, R> {
+    fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.run_with_memos(input, OwnedVec::new(budget)?, budget)
+    }
+
+    fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, budget: &Budget)
+        -> Result<Step<MemoryOutput>, StageError> {
+        let step = self.policy.run_with_memos(input, raw_memos, budget);
+        self.accept(step, budget)
+    }
+
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        if self.cut.pending(Dependency::Summary) { self.cut.resumed(); }
+        let step = self.policy.resume(reply, budget);
+        self.accept(step, budget)
+    }
+}
+
 struct NoMemory;
 impl MemoryStage for NoMemory {
     fn run(&mut self, _: MemoryInput, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { Err(decline("memory")) }
@@ -275,11 +423,14 @@ fn pending_refusal(summary: &Result<(Summary<SharedText>, Option<Text>), StageEr
 }
 
 pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnapshot, db: &Value,
-    tokens: T, processor: SharedText, runtime: (DependencyCut, SharedRng), probe: bool, budget: &Budget)
+    tokens: T, processor: SharedText, runtime: (DependencyCut, SharedRng), cache: Option<(&Operation, NativeCache)>, probe: bool, budget: &Budget)
     -> Result<(Stage, Option<Cow<'static, str>>), StageError>
 {
     if !active(snapshot, db) { return Ok((Box::new(NoMemory), None)); }
     let (cut, rng) = runtime;
+    if hanurai_active(snapshot) {
+        return Ok((hanurai_stage(snapshot, db, tokens, cut, cache, probe, budget)?, None));
+    }
     if hypa_v3_active(snapshot, db) {
         let preset = V3Preset::selected(db).ok_or_else(|| decline("memory"))?;
         let summary = (|| {
@@ -311,7 +462,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         let policy = HypaV3::new(config, stored, tokens, NoRetrieval, QualifiedSummary(summary), rng);
         return Ok((Box::new(V3Stage { policy, cut, probe }), pending_refusal));
     }
-    let names = names(snapshot, db, budget).map_err(|_| invalid("response-marker"))?;
+    let hypa_v2 = hypa_v2_active(snapshot);
     let scalar_text = |value: &Value| -> Result<Text, StageError> {
         let value = super::prepare::stored_scalar(value, budget)?;
         Ok(value.stored_text(budget)?.unwrap_or(Text::from_str("", budget)?))
@@ -321,7 +472,9 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         qualify(snapshot, db, &model)?;
         let prompt = scalar_text(&db["supaMemoryPrompt"])?;
         let key = scalar_text(&db["supaMemoryKey"])?;
-        let summary = Summary::supa(&model, &prompt, Some(&key), processor, budget).map_err(|error| match error {
+        let summary = if hypa_v2 { Summary::hypa_v2(&model, &prompt, Some(&key), processor, budget) }
+            else { Summary::supa(&model, &prompt, Some(&key), processor, budget) };
+        let summary = summary.map_err(|error| match error {
             StageError::Unsupported(_) => decline("memory"),
             error => error,
         })?;
@@ -329,6 +482,24 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         Ok((summary, credential))
     })();
     let pending_refusal = pending_refusal(&summary);
+    if hypa_v2 {
+        let setting = |name: &str, default| -> Result<f64, StageError> {
+            Ok(if db[name].is_null() { default } else {
+                stored_scalar(&db[name], budget)?.stored_number(budget)?.unwrap_or(f64::NAN)
+            })
+        };
+        let config = HypaV2Config {
+            max_response: stored_scalar(&db["maxResponse"], budget)?.stored_number(budget)?
+                .filter(|value| value.is_finite()).unwrap_or(500.0),
+            allocated_tokens: setting("hypaAllocatedTokens", 3000.0)?,
+            chunk_size: setting("hypaChunkSize", 3000.0)?,
+        };
+        let stored = snapshot.history.conversation.get("hypaV2Data").map(|value| ir_value(value, 0, budget)).transpose()?;
+        let retrieval = route_retrieval(db, cut.clone(), cache, probe, budget)?;
+        let policy = HypaV2::new(config, stored, tokens, retrieval, QualifiedSummary(summary));
+        return Ok((Box::new(V2Stage { policy, cut, probe }), pending_refusal));
+    }
+    let names = names(snapshot, db, budget).map_err(|_| invalid("response-marker"))?;
     let limit = if db["maxSupaChunkSize"].is_null() { 1200.0 } else {
         super::prepare::stored_scalar(&db["maxSupaChunkSize"], budget)?.stored_number(budget)?.unwrap_or(f64::NAN)
     };

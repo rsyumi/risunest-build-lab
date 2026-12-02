@@ -5,6 +5,7 @@ use super::{
     service::{self, GenerationError, ReadyPreparation},
 };
 use crate::persistent_store::{
+    commands::{hypa::native_cache::{CacheOpened, NativeCache}, PersistentStoreState},
     generation::{self, CancelReason, DispatchClaim, FailureDescriptor},
     lww, sync_selection::{BindingSelectionChange, SyncTarget}, ConversationMutation, PersistentStore, RootMutation, StoreError, StoreResult, WorkingSetCommit,
 };
@@ -12,7 +13,7 @@ use loopback::{serve, Reply};
 use risunest_ir::Budget;
 use risunest_sync_wire::unit::UnitKey;
 use serde_json::{json, value::RawValue, Value};
-use std::{collections::VecDeque, process::Command, sync::{mpsc, Arc, Mutex}};
+use std::{collections::VecDeque, process::Command, sync::{atomic::AtomicUsize, mpsc, Arc, Mutex}};
 use tokio::sync::{oneshot, Notify};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Synthetic) RisuNest-owner-test";
@@ -207,7 +208,11 @@ enum Fault {
     Race(Box<dyn FnOnce() + Send>),
 }
 
-struct TestAccess { store: Mutex<PersistentStore>, faults: Mutex<VecDeque<Option<Fault>>> }
+struct TestAccess {
+    store: Mutex<PersistentStore>,
+    faults: Mutex<VecDeque<Option<Fault>>>,
+    cache_opens: Arc<AtomicUsize>,
+}
 
 fn journal(store: &PersistentStore) -> String {
     store.device_store().unwrap().connection().query_row("SELECT value FROM device_settings WHERE key=?1", [JOURNAL_KEY], |row| row.get(0)).unwrap()
@@ -323,6 +328,15 @@ impl OwnerStore for TestAccess {
         }
         Ok(())
     }
+
+    fn memory_cache(&self) -> StoreResult<NativeCache> {
+        let store = self.store.lock().unwrap().open_native_job_store()?;
+        let cache_opens = self.cache_opens.clone();
+        let opened = CacheOpened(Arc::new(move |_| {
+            cache_opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        Ok(NativeCache::new(Arc::new(PersistentStoreState::with_test_store(store)), Arc::new(|| {})).observe_opens(opened))
+    }
 }
 
 struct Harness { directory: tempfile::TempDir, store: PersistentStore, intent: OllamaIntent, access: Arc<TestAccess>, host: OwnerHost, message_count: usize }
@@ -363,7 +377,9 @@ fn setup_database(mut database: Value) -> Harness {
     let intent = OllamaIntent { effective_preset_id: "preset-a".into(), mode: Default::default(), host: None, history_window: None, target: Target {
         character_id: "character".into(), conversation_id: "conversation".into(), expected_revision: store.revision().unwrap(),
         library_identity: store.library_identity().unwrap(), binding_authority: store.lww_binding_authority().unwrap() } };
-    let access = Arc::new(TestAccess { store: Mutex::new(store.open_native_job_store().unwrap()), faults: Mutex::new(VecDeque::new()) });
+    let access = Arc::new(TestAccess {
+        store: Mutex::new(store.open_native_job_store().unwrap()), faults: Mutex::new(VecDeque::new()), cache_opens: Arc::default(),
+    });
     Harness { directory, store, intent, access, host: OwnerHost::new(USER_AGENT).unwrap(), message_count }
 }
 
@@ -402,6 +418,7 @@ impl Harness {
     fn preparing(&self, ticket: &Ticket) -> tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>> {
         tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default()))
     }
+    fn cache_opens(&self) -> usize { self.access.cache_opens.load(std::sync::atomic::Ordering::SeqCst) }
     fn faults(&self, faults: Vec<Option<Fault>>) { *self.access.faults.lock().unwrap() = faults.into(); }
     // Output tapes name dispatch then output; Variables and the fenced context read precede those segments.
     fn output_faults(&self, mut faults: Vec<Option<Fault>>) { faults.insert(1, None); faults.insert(0, None); self.faults(faults); }

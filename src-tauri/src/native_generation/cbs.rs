@@ -61,9 +61,19 @@ pub(crate) struct HostCapture {
     pub(super) display_recovery: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plugins: Option<PluginCapture>,
+    #[serde(default, deserialize_with = "context_limit_error", skip_serializing_if = "Option::is_none")]
+    hanurai_context_limit_error: Option<String>,
+}
+
+fn context_limit_error<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.filter(|text| {
+        text.len() <= 512 && !text.trim().is_empty() && !text.chars().any(char::is_control)
+    }))
 }
 
 impl HostCapture {
+    pub(super) fn hanurai_context_limit_error(&self) -> Option<&str> { self.hanurai_context_limit_error.as_deref() }
+
     pub(super) fn has_before_request(&self) -> bool {
         self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_before_request != 0)
     }
@@ -102,7 +112,8 @@ pub(crate) struct Zone { transitions: Vec<(i64, i64)>, end: i64 }
 impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
-        Self { time_zone: Zone { transitions, end }, regex_excluded: false, display_recovery: false, plugins: None }
+        Self { time_zone: Zone { transitions, end }, regex_excluded: false, display_recovery: false, plugins: None,
+            hanurai_context_limit_error: None }
     }
 
     #[cfg(test)]

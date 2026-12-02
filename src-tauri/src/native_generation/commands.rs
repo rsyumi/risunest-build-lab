@@ -13,7 +13,7 @@ use super::{
 };
 use crate::native_log::logged;
 use crate::persistent_store::{
-    commands::with_store_if_ready,
+    commands::{hypa::native_cache::NativeCache, with_store_if_ready},
     generation::{CancelReason, Execution, FailureDescriptor, OutputReceipt, TerminalDecision},
     PersistentStore, PersistentStoreState, StoreError, StoreResult,
 };
@@ -450,6 +450,10 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
         #[cfg(test)]
         if cut.finish() && result.is_ok() { return Err(invalid("synthetic-lost-acknowledgement")); }
         result
+    }
+
+    fn memory_cache(&self) -> StoreResult<NativeCache> {
+        Ok(NativeCache::for_app(self.app.clone()))
     }
 }
 

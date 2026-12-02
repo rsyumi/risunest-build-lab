@@ -1089,10 +1089,10 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The Anthropic dry build also forwards reachable core errors for Custom API parameter overrides.
-    const BUILT: [&str; 22] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
+    const BUILT: [&str; 20] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
-        "hanurai-memory", "hypa-v2-memory", "legacy-hypa-memory", "memory-local-embedding", "hypaV3"];
+        "legacy-hypa-memory", "memory-local-embedding", "hypaV3"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1335,13 +1335,16 @@ fn supa_admission_checks_summary_capabilities_at_demand_without_serving_a_host()
 }
 
 #[test]
-fn admission_screens_memory_cards_without_serving_summary_requests() {
-    use crate::native_generation::prepare::route_admission_host_requests;
+fn admission_screens_memory_cards_without_serving_memory_requests() {
+    use crate::native_generation::{cbs::PluginCapture, prepare::route_admission_host_requests};
     let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
     let rows = fixture["cases"].as_array().unwrap();
     let cards = rows.iter().find(|row| row["id"] == "decline-memory-card-draws").unwrap();
     let hypa_v3 = rows.iter().find(|row| row["id"] == "hypav3-summary-success").unwrap();
-    for (mode, root, context) in [("SupaMemory", &Value::Null, 280), ("HypaV3", &hypa_v3["root"], 180)] {
+    let hanurai = rows.iter().find(|row| row["id"] == "hanurai-remote-embedding").unwrap();
+    let hypa_v2 = rows.iter().find(|row| row["id"] == "hypav2-remote-embedding").unwrap();
+    for (mode, root, context) in [("SupaMemory", &Value::Null, 280), ("HypaV3", &hypa_v3["root"], 180),
+        ("Hanurai", &hanurai["root"], 1220), ("HypaV2", &hypa_v2["root"], 340)] {
         let mut base = fixture["base"].clone();
         if root.is_object() { base["root"] = merge(&base["root"], root); }
         base["preset"] = merge(&base["preset"], &cards["preset"]);
@@ -1351,6 +1354,34 @@ fn admission_screens_memory_cards_without_serving_summary_requests() {
         assert_eq!(route_admission_host_requests(&snapshot), (Err(PreparationError::Unsupported("memory-draws".into())), 0), "{mode}");
         snapshot.preset["promptTemplate"][1]["innerFormat"] = json!("Memory: {{slot}}");
         assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0), "{mode}");
+        if mode == "HypaV2" {
+            // An unused summary model and its hooks cannot block the embedding-only chain.
+            snapshot.preset["maxContext"] = json!(280);
+            snapshot.preset["subModel"] = json!("gpt4om");
+            assert_eq!(route_admission_host_requests(&snapshot), (Err(PreparationError::Unsupported("memory-model".into())), 0));
+            snapshot.preset["maxContext"] = json!(4000);
+            assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
+            snapshot.preset["subModel"] = json!("ollama-hosted");
+            let stamp = i64::try_from(now()).unwrap();
+            let mut host = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
+            host.plugins = Some(PluginCapture { settled: true, replacer_after_request: 1, ..PluginCapture::default() });
+            snapshot.host = Some(host);
+            assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
+            snapshot.preset["maxContext"] = json!(280);
+            assert_eq!(route_admission_host_requests(&snapshot), (Err(PreparationError::Unsupported("memory-request-hooks".into())), 0));
+            snapshot.root["hypaModel"] = json!("MiniLM");
+            assert_eq!(route_admission_host_requests(&snapshot),
+                (Err(PreparationError::Unsupported("memory-local-embedding".into())), 0));
+        }
+        if mode == "Hanurai" {
+            for target in ["ada", "openai3small", "openai3large"] {
+                snapshot.root["hypaModel"] = json!(target);
+                assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0), "{target}");
+            }
+            snapshot.root["hypaModel"] = json!("MiniLM");
+            assert_eq!(route_admission_host_requests(&snapshot),
+                (Err(PreparationError::Unsupported("memory-local-embedding".into())), 0));
+        }
     }
 }
 

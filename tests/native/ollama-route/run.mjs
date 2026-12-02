@@ -12,7 +12,7 @@ import { startOpenAiFixture } from '../openaiFixture.mjs'
 import { startAnthropicFixture } from '../anthropicFixture.mjs'
 import { UiDriver, runScenario, startScenario, scenarios, uncovered,
     historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isClaudeCounterScenario, isAnthropicScenario,
-    memoryControlFor } from './driver.mjs'
+    isEmbeddingMemoryScenario, memoryControlFor } from './driver.mjs'
 import { measureHistorySend, startRendererHeapObservation } from './historyMeasurement.mjs'
 import { launchSpecification, ownedCommandLinePattern, ownedProcessScript, readOwnedStreamCheckpoint } from './launch.mjs'
 import { nativeEntryScenarios, nativeGateCases, createNativeControlState, cleanupNativeControls } from './nativeControls.mjs'
@@ -314,7 +314,7 @@ for (const name of selected) {
         let requestAt = null
         fixture = isAnthropicScenario(name) ? await startAnthropicFixture({ corsOrigin: attached.origin })
             : isOpenAiScenario(name) ? await startOpenAiFixture({ corsOrigin: attached.origin })
-            : await startOllamaFixture({ corsOrigin: attached.origin,
+            : await startOllamaFixture({ corsOrigin: attached.origin, embeddings: isEmbeddingMemoryScenario(name),
                 onChatRequest: measuring ? at => { requestAt ??= at } : undefined })
         if (measuring) {
             const native = name.startsWith('H8-NATIVE')

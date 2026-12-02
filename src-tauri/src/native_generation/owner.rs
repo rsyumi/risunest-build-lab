@@ -11,6 +11,7 @@ use super::{
     prepare::{lower_messages, unescape_text, PreparedOllamaTurn},
 };
 use crate::persistent_store::{
+    commands::hypa::native_cache::NativeCache,
     generation::{CancelReason, DispatchClaim, FailureDescriptor, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
     PersistentStore, StoreError, StoreResult,
 };
@@ -119,6 +120,7 @@ impl ReadyOllamaConfig {
 // The admitted store access. Each call runs on a blocking thread and holds nothing across HTTP.
 pub(crate) trait OwnerStore: Send + Sync + 'static {
     fn segment(&self, work: &mut dyn FnMut(&mut PersistentStore)) -> StoreResult<()>;
+    fn memory_cache(&self) -> StoreResult<NativeCache>;
 }
 
 pub(super) fn segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T> + Send + 'static) -> JoinHandle<StoreResult<T>> {

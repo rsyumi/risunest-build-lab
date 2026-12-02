@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/ollama-memory-send.oracle.test.ts",
-  "fixtureSha256": "f0b199c23a23a3a8bda3f0d5481f47771f02b6945669e85f6da4661da5216b5e",
+  "fixtureSha256": "11922b66aa328c5dc861744ec2ddd82bf41d37a54ac120cb5136e9ae32fb1005",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "3fdad048a21632a94ed65621417de0cbff55f9fbc78738e737ae92628a80281b",
     "src/ts/process/memory/supaMemory.ts": "6bb15d32e97c79bd61358143453702a058192685337baf32ea8d91bbd7329c5d",
