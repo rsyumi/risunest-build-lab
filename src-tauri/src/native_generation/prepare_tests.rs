@@ -2169,7 +2169,7 @@ fn variable_plan_rejects_unrepresentable_effects_without_losing_completed_prefix
         (note(Ir::Null), "effect.note"),
         (note(Ir::Bool(true)), "effect.note"),
         (note(Ir::Number(1.0)), "effect.note"),
-        (Effect::ChatField { field: Text::from_str("hypaV2Data", &budget).unwrap(), value: Ir::Null }, "effect"),
+        (Effect::ChatField { field: Text::from_str("unknownTestField", &budget).unwrap(), value: Ir::Null }, "effect"),
         (Effect::Message(MessageEdit::Replace { messages: Ir::Number(1.0) }), "effect.message"),
         (Effect::Message(MessageEdit::SetData { index: 0.0, data: Ir::Number(1.0) }), "effect.message"),
         (Effect::CharacterField { field: Text::from_str("name", &budget).unwrap(), value: Text::from_str("Renamed", &budget).unwrap() }, "effect"),
