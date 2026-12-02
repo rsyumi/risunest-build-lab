@@ -1,5 +1,5 @@
 use super::{
-    inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot},
+    inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     anthropic_transport::AnthropicConfig,
     openai_transport::OpenAiConfig,
     owner::BufferedProvider,
@@ -35,10 +35,13 @@ impl Profile {
         }
     }
 
-    // Ordinary Send requests streaming when the stored user setting enables it.
-    pub(super) fn check_streaming(root: &Value) -> Result<(), PreparationError> {
-        if truth(&root["useStreaming"]) { return Err(unsupported("useStreaming")); }
-        Ok(())
+    pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
+        let requested = || truth(&root["useStreaming"]);
+        if self == Self::Ollama && mode.is_ordinary() {
+            return Ok(reserved.unwrap_or_else(requested));
+        }
+        if reserved == Some(true) || requested() { return Err(unsupported("useStreaming")); }
+        Ok(false)
     }
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {

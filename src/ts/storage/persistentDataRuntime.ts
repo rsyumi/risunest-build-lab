@@ -16,7 +16,7 @@ import {
     type NativeGenerationGuardTicket,
     type NativeGenerationSettlement,
 } from './nativeGenerationGuard'
-import { NATIVE_GENERATION_STATUS_WAIT_MS, NativeGenerationUnknownTicketError, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
+import { NATIVE_GENERATION_STATUS_WAIT_MS, NativeGenerationUnknownTicketError, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
 import { translatePersistentRootUnitIntents } from './persistentIdentityHooks'
 import type { LwwStageReceive, LwwStoredReceive, LwwApplyReceive, LwwApplyResult, PersistentUnitMutation, ConversationMutation, WholeMessageIntent, GeneratingConversation } from './persistentDataStore'
@@ -376,6 +376,7 @@ export interface PersistentDataRuntimeDependencies {
     deletedCharacterAssets?: SaveCoordinatorDependencies['deletedCharacterAssets']
     /** The native generation commands, or null where the build has none. */
     getNativeGenerationPort?(): NativeGenerationPort | null
+    startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream']): () => void
     /** Reads of native generation state before giving up, and the first backoff delay. */
     nativeGenerationRetry?: { readonly attempts: number; readonly delayMs: number }
 }
@@ -609,6 +610,8 @@ export interface PersistentDataRuntime {
     assertNativeGenerationPreparationCurrent(token: PersistentMutationToken): void
     installNativeGenerationGuard(ticket: NativeGenerationGuardTicket, target: NativeGenerationGuardTarget, effectKeys?: readonly string[]): void
     setNativeGenerationEffectKeys(ticket: NativeGenerationGuardTicket, effectKeys: readonly string[]): boolean
+    /** Starts the display reader after the local route projects the Issued commit. */
+    followNativeGenerationStream(status: NativeGenerationRouteStatus): void
     /** Records a status; a settled one releases the ticket, after adopting its committed output. Never call it inside the save queue. */
     settleNativeGeneration(status: NativeGenerationRouteStatus): Promise<NativeGenerationSettlement>
     /** Projects a proof's units into the working set in the save queue, without flushing first. */
@@ -752,6 +755,7 @@ export function createPersistentDataRuntime(
         pin: Promise<PersistentRevisionLease | null> | null
         /** The windowed baseline revision `pin` leases, or null while the target is not the windowed selection. */
         pinRevision: DataRevision | null
+        releaseLiveReply?: () => void
     }
     const nativeTickets = new Map<string, NativeTicketRecord>()
     /**
@@ -832,11 +836,17 @@ export function createPersistentDataRuntime(
         const guarded = new Set(nativeGuard.snapshot().map((entry) => nativeTicketId(entry.ticket)))
         for (const [id, record] of nativeTickets) {
             if (guarded.has(id)) continue
+            record.releaseLiveReply?.()
             void record.pin?.then(releaseLease)
             record.pin = null
             record.pinRevision = null
             nativeTickets.delete(id)
             nativeRecoveries.delete(id)
+        }
+    }
+    const releaseStaleNativeLiveReplies = (currentAuthority?: number) => {
+        for (const record of nativeTickets.values()) {
+            if (record.authorityEpoch !== currentAuthority) record.releaseLiveReply?.()
         }
     }
     const trackNative = <T>(promise: Promise<T>): Promise<T> => {
@@ -1013,6 +1023,27 @@ export function createPersistentDataRuntime(
     }
     const settledNativeStatus = (status: NativeGenerationGuardStatus) =>
         status.phase !== 'reserved' && status.phase !== 'running' && !status.pendingCommit
+    const followNativeGenerationStream = (status: NativeGenerationRouteStatus) => {
+        const record = nativeTickets.get(nativeTicketId(status.ticket))
+        if (!record || activatedLibraryGuard || record.releaseLiveReply || !status.streaming || status.phase !== 'running'
+            || status.dispatch !== 'issued' || !status.messageId
+            || status.characterId !== record.target.characterId || status.conversationId !== record.target.conversationId
+            || coordinator.storageAuthorityEpoch !== record.authorityEpoch) return
+        const port = dependencies.getNativeGenerationPort?.()
+        if (!port) return
+        record.releaseLiveReply = dependencies.startNativeLiveReply?.({
+            ...record.target, ticket: status.ticket, messageId: status.messageId,
+            time: status.messageTime ?? dependencies.now?.() ?? Date.now(),
+            deferDisplay: status.deferStreamingDisplay === true,
+        },
+            (ticket, have, waitMs) => port.stream(ticket, have, waitMs))
+    }
+    const settleNativeGeneration = (status: NativeGenerationRouteStatus) => {
+        if (settledNativeStatus(status) && status.output === 'none') {
+            nativeTickets.get(nativeTicketId(status.ticket))?.releaseLiveReply?.()
+        }
+        return trackNative(nativeGuard.settle(status))
+    }
     /** The settled status that stops guarding a ticket whose output native cannot report. */
     const unavailableNativeStatus = (
         guarded: Pick<NativeGenerationRouteStatus, 'ticket' | 'characterId' | 'conversationId'>,
@@ -1129,7 +1160,8 @@ export function createPersistentDataRuntime(
             let status = initial
             let failures = 0
             while (nativeTickets.has(id)) {
-                const settled = await trackNative(nativeGuard.settle(status))
+                followNativeGenerationStream(status)
+                const settled = await settleNativeGeneration(status)
                 if (settled !== 'pending') {
                     if (settled === 'released' && newlyFollowed && status.phase === 'failed'
                         && coordinator.storageAuthorityEpoch === authorityEpoch) {
@@ -1221,6 +1253,7 @@ export function createPersistentDataRuntime(
             workingSet.captureSelectedConversationAuthority(),
         captureCharacter: dependencies.state.captureCharacter,
         replaceDatabase: (database) => {
+            releaseStaleNativeLiveReplies(coordinator.storageAuthorityEpoch)
             workingSet.invalidateActiveConversationSession()
             const activeCharacterIds = workingSet.reconcileActiveCharacterIds(
                 database,
@@ -1509,16 +1542,17 @@ export function createPersistentDataRuntime(
             coordinator.assertDestructiveReplacementFence(fenceOwner)
             const previousAuthority = coordinator.storageAuthorityEpoch
             const nativeRefreshTickets = activatedLibraryGuard ? [] : nativeGuard.snapshot()
-                .filter(entry => entry.state === 'holding')
                 .flatMap(entry => {
                     const id = nativeTicketId(entry.ticket)
                     const record = nativeTickets.get(id)
-                    return record?.authorityEpoch === previousAuthority ? [{ id, record, pin: record.pin }] : []
+                    return record?.authorityEpoch === previousAuthority && (entry.state === 'holding' || record.releaseLiveReply)
+                        ? [{ id, record, pin: record.pin, holding: entry.state === 'holding' }] : []
                 })
             const refreshLibrary = nativeRefreshTickets.length ? await dependencies.store.readLibraryIdentity?.() : undefined
-            const nativeRefreshCandidates = (await Promise.all(nativeRefreshTickets.map(async value => ({
+            const nativeRefreshEvidence = await Promise.all(nativeRefreshTickets.map(async value => ({
                 ...value, library: await value.record.library,
-            })))).filter(value => value.library !== undefined && value.library === refreshLibrary)
+            })))
+            const nativeRefreshCandidates = nativeRefreshEvidence.filter(value => value.holding && value.library !== undefined && value.library === refreshLibrary)
             const navigationGeneration = workingSet.navigationGenerationToken
             const selectedCharacterId =
                 dependencies.state.getSelectedCharacterId() ?? null
@@ -1545,6 +1579,10 @@ export function createPersistentDataRuntime(
                 throw new PersistentMutationFencedError()
             }
             const rootBefore = canonicalClone(dependencies.state.captureRoot())
+            releaseStaleNativeLiveReplies(activatedLibraryGuard ? undefined : previousAuthority)
+            for (const { record, library } of nativeRefreshEvidence) {
+                if (library !== undefined && refreshLibrary !== undefined && library !== refreshLibrary) record.releaseLiveReply?.()
+            }
             workingSet.invalidateNavigation()
             dependencies.state.replaceDatabase(
                 projected.database,
@@ -2082,6 +2120,7 @@ export function createPersistentDataRuntime(
             if (projected.deferred) throw new Error('Activated library projection is incomplete')
             coordinator.assertActivatedLibraryGuard(guard.owner, token)
             const rootBefore = canonicalClone(dependencies.state.captureRoot())
+            releaseStaleNativeLiveReplies()
             workingSet.invalidateNavigation()
             dependencies.state.replaceDatabase(projected.database, new Set(), true)
             dependencies.state.restoreSelection?.(null, null)
@@ -2772,7 +2811,8 @@ export function createPersistentDataRuntime(
             recordNativeTicket(ticket, target)
         },
         setNativeGenerationEffectKeys: (ticket, effectKeys) => nativeGuard.setEffectKeys(ticket, effectKeys),
-        settleNativeGeneration: (status) => trackNative(nativeGuard.settle(status)),
+        followNativeGenerationStream,
+        settleNativeGeneration,
         adoptNativeGenerationCommit: (proof) => coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, {})),
         async adoptNativeGenerationCommitInQueue(token, proof) {
             coordinator.assertPausedPersistentWrites(token)

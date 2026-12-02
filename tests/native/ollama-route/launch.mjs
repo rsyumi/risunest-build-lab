@@ -1,4 +1,25 @@
 import assert from 'node:assert/strict'
+import { realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+// Called only after the runner verifies a fresh owned agent profile against the attached app.
+export function readOwnedStreamCheckpoint(nativeData, ticket) {
+    assert.match(ticket.epoch, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+    assert.match(ticket.sequence, /^[1-9][0-9]*$/)
+    const file = join(realpathSync(nativeData), 'persistent', 'device.sqlite')
+    assert.equal(realpathSync(file), file, 'Device database resolves inside the verified synthetic profile')
+    const database = new DatabaseSync(file, { readOnly: true })
+    try {
+        const row = database.prepare(`
+            SELECT CAST(json_extract(value, '$.sequence') AS TEXT) AS sequence, json_extract(value, '$.text') AS text
+            FROM device_settings WHERE key = ?
+        `).get(`native-generation-stream-partial-v1:${ticket.epoch}:${ticket.sequence}`)
+        return row ? { sequence: row.sequence, text: row.text } : null
+    } finally {
+        database.close()
+    }
+}
 
 export const nativeTestEntry = 'ollama_ui_verification::run_app'
 export const nativeProfileEnvironment = 'RISUNEST_OLLAMA_UI_PROFILE'

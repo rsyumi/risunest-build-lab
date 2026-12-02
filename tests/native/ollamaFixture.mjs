@@ -18,9 +18,9 @@ const CONTROL_HEADERS = {
  *
  * With `control`, a page that cannot reach the test process drives it over
  * `/__fixture/`, which is not counted.
- * @param {{ host?: string, control?: boolean, corsOrigin?: string, onChatRequest?: (time: number) => void }} [options]
+ * @param {{ host?: string, control?: boolean, corsOrigin?: string, hanurai?: boolean, onChatRequest?: (time: number) => void }} [options]
  */
-export async function startOllamaFixture({ host = '127.0.0.1', control = false, corsOrigin, onChatRequest } = {}) {
+export async function startOllamaFixture({ host = '127.0.0.1', control = false, corsOrigin, hanurai = false, onChatRequest } = {}) {
     if (corsOrigin !== undefined) {
         const parsed = new URL(corsOrigin)
         if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== corsOrigin) {
@@ -185,7 +185,9 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
     }
 
     const server = createServer((request, response) => {
-        if (corsOrigin !== undefined && request.url === '/api/chat') {
+        const embedding = hanurai && request.url === '/v1/embeddings'
+        const supported = request.url === '/api/chat' || embedding
+        if (corsOrigin !== undefined && supported) {
             const origin = request.headers.origin
             const reject = () => {
                 request.resume()
@@ -195,8 +197,9 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
             if (request.method === 'OPTIONS') {
                 const headers = String(request.headers['access-control-request-headers'] ?? '')
                     .toLowerCase().split(',').map(value => value.trim()).filter(Boolean)
+                const permitted = ['content-type', 'accept', 'user-agent', ...(embedding ? ['authorization'] : [])]
                 if (origin !== corsOrigin || request.headers['access-control-request-method'] !== 'POST'
-                    || headers.length > 3 || headers.some(value => !['content-type', 'accept', 'user-agent'].includes(value))) return reject()
+                    || headers.length > permitted.length || headers.some(value => !permitted.includes(value))) return reject()
                 request.resume()
                 response.writeHead(204, {
                     'access-control-allow-origin': corsOrigin,
@@ -224,12 +227,12 @@ export async function startOllamaFixture({ host = '127.0.0.1', control = false, 
             if (control && request.url.startsWith(CONTROL_PREFIX)) return controlled(request, response, json)
             requests.push({ method: request.method, url: request.url, headers: request.headers, text, json })
             notify()
-            if (request.method !== 'POST' || request.url !== '/api/chat') {
+            if (request.method !== 'POST' || !supported) {
                 response.writeHead(404, { 'content-type': 'application/json' })
                 response.end(JSON.stringify({ error: 'not found' }))
                 return
             }
-            if (stream && json?.stream === true) return sendStream(response, stream)
+            if (!embedding && stream && json?.stream === true) return sendStream(response, stream)
             if (!holding) return send(response)
             held.push(response)
         })

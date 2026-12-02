@@ -156,6 +156,21 @@ fn reply(request: &HostRequest) -> HostReply {
         _ => panic!("unexpected host request"),
     }
 }
+#[test]
+fn summary_probe_keeps_only_the_pending_history_and_a_memory_marker() {
+    let b = budget();
+    let log = Log::default();
+    let mut stage = build(config(&b), stored(&b), true, &log);
+    let request = advance(&mut stage, history(&b), 7, &b);
+    assert_eq!(kind(&request), "summary");
+    let Step::Done(output) = stage.probe_at_summary(&b).unwrap() else { panic!("the probe yielded work") };
+    assert!(output.effects.is_empty());
+    assert!(output.error.is_none());
+    assert_eq!(output.chats[0].role, Role::System);
+    assert_eq!(memos(&output), ["supaMemory", "d", "e", "f"]);
+    assert_eq!(log.lock().unwrap().last(), Some(&"summary"));
+}
+
 fn kind(request: &HostRequest) -> &'static str {
     match request { HostRequest::PluginTokenizer { .. } => "token", HostRequest::Llm(_) => "summary", _ => "retrieval" }
 }
@@ -335,4 +350,33 @@ fn declines_and_early_returns_come_before_any_dependency_call() {
         let Ok(Step::Done(output)) = stage.run(input(&["a", "b", "c", "d", "e"], 25.0, 30.0, &b), &b) else { panic!() };
         assert_eq!((output.error.is_none(), fields(&output)[0].1.as_str()), (true, "d\nS"));
     }
+}
+
+#[test]
+fn summary_marker_preserves_a_raw_id_and_its_header_matches_only_a_string_id() {
+    let b = budget();
+    let log = Log::default();
+    let mut stage = build(config(&b), stored(&b), false, &log);
+    let mut history = history(&b);
+    history.chats[5].memo = Some(text("9009", &b));
+    let mut raw_memos = OwnedVec::new(&b).unwrap();
+    raw_memos.push((5, Value::Number(9009.0))).unwrap();
+    let Step::Done(output) = stage.run_with_memos(history, raw_memos, &b).unwrap() else { panic!("unexpected host request") };
+    let [Effect::ChatField { field, value: Value::Text(summary) },
+        Effect::ChatField { field: marker, value: Value::Number(id) }] = output.effects.as_slice()
+    else { panic!("expected a summary and numeric marker, got {:?}", output.effects) };
+    assert_eq!(field.as_unicode(), Some("supaMemoryData"));
+    assert_eq!(summary.as_unicode(), Some("9009\nS"));
+    assert_eq!(marker.as_unicode(), Some("lastMemory"));
+    assert_eq!(*id, 9009.0);
+
+    let mut stage = build(config(&b), Some(Value::Text(summary.copy(&b).unwrap())), false, &log);
+    log.lock().unwrap().clear();
+    let history = input(&["9009", "older-1", "older-2", "older-3", "older-4", "9009", "newest"], 29.0, 30.0, &b);
+    let mut raw_memos = OwnedVec::new(&b).unwrap();
+    raw_memos.push((0, Value::Number(9009.0))).unwrap();
+    let Step::Done(output) = stage.run_with_memos(history, raw_memos, &b).unwrap() else { panic!("unexpected host request") };
+    assert!(output.error.is_none());
+    assert_eq!(memos(&output), ["supaMemory", "9009", "newest"]);
+    assert!(!log.lock().unwrap().contains(&"summary"));
 }

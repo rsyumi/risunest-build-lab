@@ -1,4 +1,4 @@
-use super::{inputs::{text, OllamaIntent, PreparationError, PreparationSnapshot}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
+use super::{inputs::{text, OllamaIntent, PreparationError, PreparationSnapshot, SendMode}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{Think, ThinkLevel}, owner::{self, BufferedProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::Profile;
@@ -102,7 +102,7 @@ impl CapturedSettings {
     fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
         match Profile::select(&snapshot.preset)?.capture_buffered(snapshot)? {
             Some(provider) => Ok(Self::Buffered(provider)),
-            None => capture_ollama(&snapshot.root).map(Self::Ollama),
+            None => capture_snapshot_ollama(snapshot).map(Self::Ollama),
         }
     }
 
@@ -118,15 +118,20 @@ impl CapturedSettings {
     }
 }
 
-struct CapturedOllama { host: String, model: String, think: Option<Think>, model_label: String }
+struct CapturedOllama { host: String, model: String, streaming: bool, think: Option<Think>, model_label: String }
 
 impl CapturedOllama {
     fn ready(self, host: &OwnerHost) -> ReadyOllamaConfig {
-        ReadyOllamaConfig::new(self.host, self.model, self.think, self.model_label, host)
+        ReadyOllamaConfig::new(self.host, self.model, self.streaming, self.think, self.model_label, host)
     }
 }
 
-fn capture_ollama(settings: &Value) -> Result<CapturedOllama, PreparationError> {
+fn capture_snapshot_ollama(snapshot: &PreparationSnapshot) -> Result<CapturedOllama, PreparationError> {
+    let streaming = Profile::Ollama.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
+    capture_ollama(&snapshot.root, streaming)
+}
+
+fn capture_ollama(settings: &Value, streaming: bool) -> Result<CapturedOllama, PreparationError> {
     let host = text(settings, "ollamaURL", "")?.to_owned();
     let model = text(settings, "ollamaModel", "")?.to_owned();
     let think = match settings["ollamaThinkingMode"].as_str() {
@@ -138,10 +143,15 @@ fn capture_ollama(settings: &Value) -> Result<CapturedOllama, PreparationError> 
         _ => None,
     };
     let model_label = match settings["ollamaModelName"].as_str() { Some(name) if !name.is_empty() => name.to_owned(), _ => model.clone() };
-    Ok(CapturedOllama { host, model, think, model_label })
+    Ok(CapturedOllama { host, model, streaming, think, model_label })
 }
 
+#[cfg(test)]
 pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent) -> Result<Ticket, GenerationError> {
+    reserve_ollama_with_streaming(store, intent).map(|(ticket, _)| ticket)
+}
+
+pub(super) fn reserve_ollama_with_streaming(store: &mut PersistentStore, intent: &OllamaIntent) -> Result<(Ticket, bool), GenerationError> {
     owner::reconcile(store)?;
     // Decision O4: sync-bound devices stay on the TS route until native receive protection lands.
     if matches!(store.external_selection()?.target, SyncTarget::Server(_) | SyncTarget::External(_)) {
@@ -202,9 +212,10 @@ pub(crate) fn history_window_row(
     Ok(())
 }
 
-pub(crate) fn precheck_provider(root: &Value, preset: &Value) -> Result<(), GenerationError> {
-    Profile::check_streaming(root)?;
-    if Profile::select(preset)? == Profile::Ollama { capture_ollama(root)?; }
+pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode) -> Result<(), GenerationError> {
+    let profile = Profile::select(preset)?;
+    let streaming = profile.check_streaming(mode, root, None)?;
+    if profile == Profile::Ollama { capture_ollama(root, streaming)?; }
     Ok(())
 }
 
@@ -214,8 +225,12 @@ pub(crate) fn cancel_generation(store: &mut PersistentStore, ticket: &Ticket) ->
 
 // The live owner hears the signal first; without one, the recorded decision settles through recovery.
 pub(crate) fn cancel_generation_for(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Status> {
-    let (presence, closing) = owner::signal_with_output(&owner::scope(store)?, ticket, reason);
+    let scope = owner::scope(store)?;
+    let (presence, closing) = owner::signal_with_output(&scope, ticket, reason);
     let status = store.generation_cancel_with_output(ticket, reason, closing.as_ref())?;
+    if reason == CancelReason::User && presence == owner::Presence::Live {
+        owner::signal_preparing_user_stop(&scope, ticket);
+    }
     match presence {
         owner::Presence::Live => Ok(status),
         owner::Presence::Abandoned => owner::resolve_owner(store, ticket),
@@ -303,7 +318,7 @@ fn preparation_gate(ticket: &Ticket) -> StoreResult<Arc<Mutex<()>>> {
 // The request body the owner sends for `prepared`, configured from `snapshot` as `prepare_ready_ollama` configures it.
 #[cfg(test)]
 pub(crate) fn wire_body(snapshot: &PreparationSnapshot, prepared: &PreparedOllamaTurn) -> Vec<u8> {
-    let Ok(captured) = capture_ollama(&snapshot.root) else { panic!("settings") };
+    let Ok(captured) = capture_snapshot_ollama(snapshot) else { panic!("settings") };
     let config = captured.ready(&OwnerHost::new("synthetic").unwrap());
     let limits = owner::OwnerLimits::production();
     super::ollama_transport::request_bytes(prepared, &config.captured(), limits.transport, limits.compat)
@@ -451,10 +466,10 @@ fn initialization_failure(value: &super::preparation_owner::CompletionValue) -> 
     use super::preparation_owner::{CompletionValue, FailureState, TaskValue, Work, OwnerError};
     use risunest_providers::embeddings::Failure;
     match value {
-        CompletionValue::Failed { error: OwnerError::Http(Failure::Limit(_) | Failure::Invalid(_) | Failure::Unsupported(_)), state: FailureState::Work(Work::Build(_)) } => true,
+        CompletionValue::Failed { error: OwnerError::Http(Failure::Limit(_) | Failure::Invalid(_) | Failure::Unsupported(_)), state: FailureState::Work(Work::Build(..)) } => true,
         CompletionValue::Failed { state: FailureState::Task(output), .. } => matches!(&output.value,
             TaskValue::Built { start: Err(_), .. }
-                | TaskValue::Rejected { work: Work::Build(_), error: Failure::Limit(_) | Failure::Invalid(_) | Failure::Unsupported(_) }),
+                | TaskValue::Rejected { work: Work::Build(..), error: Failure::Limit(_) | Failure::Invalid(_) | Failure::Unsupported(_) }),
         _ => false,
     }
 }
@@ -517,8 +532,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     use crate::persistent_store::generation::PreparingOutcome;
     use super::preparation_owner::CompletionValue;
     // External requests are durable before any new prefix. Internal driver cleanup is not such a request.
-    let preparing = joined_preparing_control(store, &session)?;
-    if preparing.is_some_and(|preparing| preparing.hard_cancel) {
+    if joined_preparing_control(store, &session)?.is_some_and(|preparing| preparing.hard_cancel) {
         let status = settle_preparing_hard(store, session)?;
         return Ok(CompletedPreparation::Finished(ReadyPreparation::Existing(status)));
     }
@@ -533,6 +547,8 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     let captured = if !outer_failed && matches!(&attempt.result, Ok(PreparedSend::Turn(_))) {
         Some(CapturedSettings::capture(snapshot))
     } else { None };
+    let hypa_v3_failure = matches!(&attempt.result, Err(PreparationError::Memory(_)))
+        && super::memory::hypa_v3_active(snapshot, &snapshot.root);
     let error = match (&attempt.result, outer_failed, &captured) {
         (Err(error), _, _) => Some(error.clone()),
         (Ok(PreparedSend::Stopped), _, _) => None,
@@ -542,6 +558,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     };
     if let Some(error) = &error { diagnostic.record(error); }
     let outcome = match &error {
+        Some(error) if hypa_v3_failure => PreparingOutcome::HypaV3MemoryFailure(error),
         Some(error) => PreparingOutcome::Failed(error),
         None if matches!(&attempt.result, Ok(PreparedSend::Stopped)) => PreparingOutcome::Stopped,
         None => PreparingOutcome::Ready,
@@ -552,9 +569,14 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         Err(error) if admission_rejected(&error) => return rejected_preparing_admission(store, session).map(CompletedPreparation::Finished),
         Err(error) => return Err(error),
     };
-    if let Some(error) = error {
+    if let Some(error) = error.filter(|_| !hypa_v3_failure || status.phase == Phase::Failed) {
         if status.phase.terminal() && !status.pending_commit { session.lifecycle.release(); }
-        return Ok(CompletedPreparation::Finished(ReadyPreparation::Failed { error: status.preparation_error.clone().unwrap_or(error), status }));
+        let error = match (&status.preparation_error, &error) {
+            (Some(PreparationError::MemoryFailed), PreparationError::Memory(_)) => error,
+            (Some(stored), _) => stored.clone(),
+            _ => error,
+        };
+        return Ok(CompletedPreparation::Finished(ReadyPreparation::Failed { error, status }));
     }
     if status.phase.terminal() || status.pending_commit {
         if status.phase.terminal() && !status.pending_commit { session.lifecycle.release(); }
@@ -657,7 +679,9 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
         })
     }).await?;
     let (session, snapshot) = match captured { CapturedPreparation::Snapshot { session, snapshot } => (session, snapshot), CapturedPreparation::Finished(result) => return Ok(result) };
-    let resources = match super::preparation_owner::Resources::no_memory(session.operation.clone(), owner::OwnerLimits::production().transport) {
+    let cache = if super::memory::hanurai_active(&snapshot) { Some(access.memory_cache()?) } else { None };
+    let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,
+        &host, session.lifecycle.preparing_user_stop(), cache) {
         Ok(resources) => resources,
         Err(error) => {
             let error = owner_error(&super::preparation_owner::OwnerError::Http(error));

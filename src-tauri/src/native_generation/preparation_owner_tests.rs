@@ -175,7 +175,7 @@ async fn pending<T>(future: std::pin::Pin<&mut impl Future<Output = T>>) {
 async fn hard_stop_joins_running_step_and_held_output_before_releasing_owner() {
     for after in [false, true] {
         let (operation, slots, weak) = operation_fixture();
-        let task = StepTask::new(Work::Build(snapshot(&json!({}))), &operation).ok().unwrap();
+        let task = StepTask::new(Work::Build(snapshot(&json!({})), None), &operation).ok().unwrap();
         let (handle, started, release) = gated(task, after);
         started.await.unwrap();
         operation.cancel().cancel_as(CancelOrigin::Owner);
@@ -201,7 +201,7 @@ async fn hard_stop_joins_running_step_and_held_output_before_releasing_owner() {
 async fn abandoning_running_step_signals_hard_but_retains_actual_work_until_cleanup() {
     for after in [false, true] {
         let (operation, slots, weak) = operation_fixture();
-        let task = StepTask::new(Work::Build(snapshot(&json!({}))), &operation).ok().unwrap();
+        let task = StepTask::new(Work::Build(snapshot(&json!({})), None), &operation).ok().unwrap();
         let (handle, started, release) = gated(task, after);
         started.await.unwrap();
         let mut settled = Box::pin(settle_step(handle, &operation));
@@ -229,7 +229,7 @@ fn queued_step_cancellation_releases_only_the_aborted_job_and_never_starts_it() 
         let blocker = tokio::task::spawn_blocking(move || { started.send(()).unwrap(); wait.recv_timeout(Duration::from_secs(10)).unwrap(); });
         ready.await.unwrap();
         let (operation, slots, weak) = operation_fixture();
-        let task = StepTask::new(Work::Build(snapshot(&json!({}))), &operation).ok().unwrap();
+        let task = StepTask::new(Work::Build(snapshot(&json!({})), None), &operation).ok().unwrap();
         let ran = Arc::new(AtomicBool::new(false));
         let worker_ran = ran.clone();
         let handle = tokio::task::spawn_blocking(move || {
@@ -318,7 +318,7 @@ async fn whole_core_hanurai_stalled_http_releases_store_and_hard_stop_keeps_unre
     let server = serve(|_, _| vec![Reply::HoldHeaders]).await;
     let (operation, slots, weak) = operation_fixture();
     let snapshot = memory_snapshot(true);
-    assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory".into()));
+    assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory-local-embedding".into()));
     let core = hanurai_core(&snapshot, state.clone(), Arc::new(|| {}), &server.origin, &operation);
     let resources = Resources::new(operation.clone(), limits(), OwnerLimits::production().transport, None, None).unwrap();
     let mut owner = Box::pin(run_core(core, resources));
@@ -367,7 +367,7 @@ async fn whole_core_hanurai_real_http_completes_without_enabling_app_memory() {
     let server = serve(|_, _| (0..8).map(|_| embedding_reply()).collect()).await;
     let (operation, slots, weak) = operation_fixture();
     let snapshot = memory_snapshot(true);
-    assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory".into()));
+    assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory-local-embedding".into()));
     let core = hanurai_core(&snapshot, state, Arc::new(|| {}), &server.origin, &operation);
     let completion = run_core(core, Resources::new(operation.clone(), limits(), OwnerLimits::production().transport, None, None).unwrap()).await;
     let CompletionValue::Raw(raw) = &completion.value else { panic!("whole lower core failed") };
@@ -456,7 +456,7 @@ async fn whole_core_supa_uses_real_summary_subrequest_and_returns_actual_effects
             vec![serde_json::to_vec(&json!({"message":{"content":"OWNED_SUMMARY"}})).unwrap()], End::Finish)).collect()).await;
         let (operation, slots, weak) = operation_fixture();
         let snapshot = memory_snapshot(false);
-        assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory".into()));
+        assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory-model".into()));
         let (core, config) = supa_core(&snapshot, state, &server.origin, &operation);
         let user = Cancellation::new();
         user.cancel_as(CancelOrigin::Caller);
@@ -561,7 +561,7 @@ async fn exhausted_step_admission_keeps_unrun_snapshot_and_owner_without_fabrica
     let held = operation.budget().reserve_owned(remaining).unwrap();
     let completion = prepare(snapshot(&json!({})), resources).await;
     assert!(matches!(completion.value, CompletionValue::Failed { error: OwnerError::Http(Failure::Limit("owned-bytes")),
-        state: FailureState::Work(Work::Build(_)) }));
+        state: FailureState::Work(Work::Build(..)) }));
     drop(held); drop(operation);
     assert_eq!(slots.available_permits(), 0);
     assert!(weak.upgrade().is_some());
@@ -596,7 +596,7 @@ async fn exhausted_step_admission_keeps_unrun_snapshot_and_owner_without_fabrica
 async fn hard_stop_after_blocking_terminal_conversion_retains_real_prefix_until_output_drop() {
     let (operation, slots, weak) = operation_fixture();
     let snapshot = snapshot(&json!({}));
-    let prepare::OwnedStart { names, progress, .. } = prepare::start_owned(&snapshot, operation.budget()).unwrap();
+    let prepare::OwnedStart { names, progress, .. } = prepare::start_owned(&snapshot, &operation, None).unwrap();
     let CoreYield::Done(raw) = progress else { panic!("NoMemory preparation must finish without host requests") };
     let task = StepTask::new(Work::Finalize { raw, snapshot, names }, &operation).ok().unwrap();
     let (handle, started, release) = gated(task, true);
@@ -619,7 +619,7 @@ async fn hard_stop_after_blocking_terminal_conversion_retains_real_prefix_until_
 #[tokio::test]
 async fn panicked_real_step_is_a_join_failure_without_invented_terminal_result() {
     let (operation, slots, weak) = operation_fixture();
-    let task = StepTask::new(Work::Build(snapshot(&json!({}))), &operation).ok().unwrap();
+    let task = StepTask::new(Work::Build(snapshot(&json!({})), None), &operation).ok().unwrap();
     let handle = tokio::task::spawn_blocking(move || {
         let _output = task.run();
         panic!("synthetic owner task panic after actual preparation");

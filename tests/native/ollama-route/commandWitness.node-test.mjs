@@ -11,11 +11,17 @@ const boundary = handler => {
 test('the witness preserves a readonly native invoke and keeps setup/readback out of product evidence', async () => {
     const result = { phase: 'running', ticket: { epoch: '1', sequence: '2' } }
     const history = { value: { messages: [{ data: 'synthetic stored row' }] } }
-    const invoke = async command => command.startsWith('pds_read_conversation') ? history : result
+    const usage = { count: 6, bytes: 72 }
+    const invoke = async command => {
+        if (command === 'pds_hypa_embedding_usage') return usage
+        return command.startsWith('pds_read_conversation') ? history : result
+    }
     const { internals, witness } = boundary(invoke)
     witness.begin()
     assert.equal(await witness.inspect('native_generation_status', { ticket: result.ticket }), result)
     assert.equal(await witness.inspect('pds_read_conversation', {}), history)
+    assert.equal(await witness.inspect('pds_hypa_embedding_usage', {}), usage)
+    assert.throws(() => witness.inspect('pds_read_hypa_embeddings', { keys: ['synthetic'] }), /inspection-command-refused/)
     assert.deepEqual(witness.snapshot().events, [])
     assert.deepEqual(witness.snapshot().conversationReads, { complete: 0, windowed: 0, maxWindowRows: 0 })
     assert.equal(await witness.invoke('pds_read_conversation', {}), history)
@@ -42,6 +48,19 @@ test('reserve records the ordinary intent and history multiplier without retaini
     const { events } = witness.end()
     assert.deepEqual(events.map(event => [event.intentKind, event.historyWindowMultiplier]), [['ordinary', 2], ['ordinary', null]])
     assert.equal(JSON.stringify(events).includes('unobserved payload'), false)
+})
+
+test('the product stream read exposes its real cursor and delta without an inspection path', async () => {
+    const ticket = { epoch: '1', sequence: '2' }
+    const update = { sequence: '4', keep: 5, append: ' second', closed: false }
+    const { witness } = boundary(async () => update)
+    witness.begin()
+    assert.throws(() => witness.inspect('native_generation_stream', { ticket, have: '3' }), /inspection-command-refused/)
+    assert.equal(await witness.invoke('native_generation_stream', { ticket, have: '3' }), update)
+    const { events } = witness.end()
+    assert.equal(events.length, 1)
+    assert.deepEqual(events[0].streamRequest, { ticket, have: '3' })
+    assert.deepEqual(events[0].result, update)
 })
 
 test('a cold Send witness blocks the UI tokenizer before startup and keeps native Send available', async () => {

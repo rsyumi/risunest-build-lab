@@ -685,6 +685,24 @@ describe('selected conversation live parser projection', () => {
         expect(testHarness.boundedContextMessageCounts).toEqual([0])
     })
 
+    test('projects the transient tail into CBS history without adding it to the store or viewport', async () => {
+        const testHarness = await cachedHarness({ metadataOnly: true })
+        const live = { role: 'char', data: '{{lastmessage}}', chatId: 'stream-message', time: 42 } satisfies Message
+        const projection = await testHarness.resolver.resolveTransientTail!({
+            message: live, storedTotalMessages: 8, signal: new AbortController().signal, onStale: () => {},
+        })
+        const parser = projection.context.parserContext
+        expect(projection.chatID).toBe(8)
+        expect(projection.projectedChatID).toBe(0)
+        expect(parser.historyAccess?.length).toBe(9)
+        expect(parser.historyAccess?.row(8)).toEqual(live)
+        const extended = await parser.prepareHistory!('{{chat::0}}', 8, true)
+        expect(extended.all()).toEqual([...testHarness.messages, live])
+        expect(testHarness.source.snapshot().totalMessages).toBe(8)
+        expect(testHarness.source.snapshot().rowAt(8)).toBeUndefined()
+        expect(testHarness.forbiddenHistoryReads()).toBe(0)
+    })
+
     test('promotes unsafe display parsing and exposes an idempotent complete lease', async () => {
         const testHarness = harness({ unsafeDependencies: () => ['lua'] })
 

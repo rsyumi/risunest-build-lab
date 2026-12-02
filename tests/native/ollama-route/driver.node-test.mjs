@@ -5,11 +5,27 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyJsControl, verifyJsRestart, verifyUnsupportedReservation, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
-    captureOpenAiWire, qualifyResponseOracle, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix } from './driver.mjs'
+    captureOpenAiWire, qualifyResponseOracle, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopMemory, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix } from './driver.mjs'
 import { installCommandWitness } from './commandWitness.mjs'
 import { installExecutionProfile, assertNoJsProcessing } from '../execution-profile/profile.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { startOpenAiFixture, CHAT_COMPLETIONS_PATH } from '../openaiFixture.mjs'
+
+test('reopening the same accepted profile selects the chat through the UI without a store inspection', async () => {
+    const actions = []
+    const driver = new UiDriver({ async evaluate(expression) {
+        if (expression.includes('.release()')) actions.push('start')
+        else if (expression.includes('data-char-id')) actions.push('sidebar')
+        else {
+            assert.match(expression, /querySelectorAll\('\.z-modal'\)/, 'Only the terms dialog is observed before selection')
+            actions.push('dialog')
+        }
+        return true
+    } }, {})
+    driver.click = async selector => { actions.push(selector) }
+    await driver.startApp({ waitForIdle: false, termsPreviouslyAccepted: true })
+    assert.deepEqual(actions, ['start', 'sidebar', 'dialog', '[data-char-id="character"]'])
+})
 
 test('OpenAI scenarios seed the owned endpoint and qualify the live request without recording its bearer', async () => {
     const fixture = await startOpenAiFixture()
@@ -788,13 +804,13 @@ test('the refused-effect fallback shows the JS start trigger beside the ordinary
     assert.throws(() => verifyJsStartTrigger(jsSnapshot(false)), /ran the start trigger/)
 })
 
-test('a stopped native Send ends Cancelled without dispatch, output or error, with its trigger receipts and no Memory', () => {
+test('a stopped native Send ends Cancelled without dispatch, output or error, with trigger receipts and unchanged stored Memory', () => {
     const unit = name => JSON.stringify(['conversation', 'character', 'conversation', name])
     const stopped = { ticket, phase: 'cancelled', dispatch: 'none', output: 'none', pendingCommit: false, cancelDecision: null,
         failure: null, preparationError: null, stopped: true, messageId: 'reserved-output' }
     const stopProof = { ticket, at: 'cancelled', outputMessageId: null, failedWithOutput: false,
         affectedUnitKeys: [JSON.stringify(['root', 'statics']), JSON.stringify(['character', 'character', 'lastInteraction']),
-            unit('scriptstate'), unit('note')],
+            unit('scriptstate'), unit('note'), unit('lastMemory')],
         receipts: { normalization: null, output: null, effects: [{ requestId: 'variables', intentDigest: 'digest', receiptRevision: 4 }] } }
     verifyTriggerStopOutcome(stopped, stopProof, ['scriptstate'])
     for (const change of [{ phase: 'failed' }, { phase: 'completed' }, { dispatch: 'issued' }, { output: 'committed' }, { pendingCommit: true },
@@ -809,11 +825,26 @@ test('a stopped native Send ends Cancelled without dispatch, output or error, wi
         [{ outputMessageId: 'reserved-output' }, /attaches no output/],
         [{ receipts: { ...stopProof.receipts, output: { receiptRevision: 5 } } }, /attaches no output/],
         [{ receipts: { ...stopProof.receipts, effects: [] } }, /keeps its trigger write receipts/],
-        [{ affectedUnitKeys: stopProof.affectedUnitKeys.filter(key => key !== unit('scriptstate')) }, /conversation scriptstate unit/],
-        [{ affectedUnitKeys: [...stopProof.affectedUnitKeys, unit('lastMemory')] }, /writes no Memory/]]) {
+        [{ affectedUnitKeys: stopProof.affectedUnitKeys.filter(key => key !== unit('scriptstate')) }, /conversation scriptstate unit/]]) {
         assert.throws(() => verifyTriggerStopOutcome(stopped, { ...stopProof, ...change }, ['scriptstate']), expected, JSON.stringify(change))
     }
     assert.throws(() => verifyTriggerStopOutcome(stopped, stopProof, []), /keeps its trigger write receipts/)
+
+    const before = { lastMemory: 'message-a', supaMemoryData: 'message-a\nSynthetic retained Memory summary.' }
+    for (const phase of ['settlement', 'restart']) {
+        assert.deepEqual(verifyTriggerStopMemory({ ...before, scriptstate: { $stopped: 'true' } }, before, phase), before)
+        assert.deepEqual(verifyTriggerStopMemory({}, {}, phase), {})
+        for (const changed of [
+            { ...before, lastMemory: 'message-b' },
+            { ...before, supaMemoryData: 'Changed.' },
+            { lastMemory: before.lastMemory },
+            { supaMemoryData: before.supaMemoryData },
+        ]) assert.throws(() => verifyTriggerStopMemory(changed, before, phase), /preserves stored Memory/)
+        for (const field of Object.keys(before)) {
+            assert.throws(() => verifyTriggerStopMemory({ [field]: null }, {}, phase), /preserves stored Memory/)
+            assert.throws(() => verifyTriggerStopMemory({}, { [field]: null }, phase), /preserves stored Memory/)
+        }
+    }
 })
 
 test('the real product receives a stopped native Send Cancelled from its one execute and adopts its terminal proof', () => {

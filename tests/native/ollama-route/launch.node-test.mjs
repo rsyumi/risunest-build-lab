@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
-import { launchSpecification, nativeProfileEnvironment, nativeTestEntry, ownedCommandLinePattern, ownedProcessScript } from './launch.mjs'
+import { mkdirSync, mkdtempSync, rmdirSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { launchSpecification, nativeProfileEnvironment, nativeTestEntry, ownedCommandLinePattern, ownedProcessScript, readOwnedStreamCheckpoint } from './launch.mjs'
 
 const profile = 'agent-ollama-012345abcdef-0'
 const executable = 'C:\\Synthetic UI\\RisuNest-test.exe'
@@ -24,6 +28,34 @@ test('normal and ignored-test launches keep separate arguments and profile input
         assert.throws(() => launchSpecification('test-executable', value), /Owned synthetic profile/)
     }
     assert.throws(() => launchSpecification('unknown', profile), /Known native UI launch mode/)
+})
+
+test('stream checkpoint evidence observes only the selected ticket and only a committed device write', () => {
+    const nativeData = mkdtempSync(join(tmpdir(), 'risunest-stream-witness-'))
+    const persistent = join(nativeData, 'persistent')
+    mkdirSync(persistent)
+    const file = join(persistent, 'device.sqlite')
+    const writer = new DatabaseSync(file)
+    try {
+        writer.exec('PRAGMA journal_mode = WAL; CREATE TABLE device_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        const insert = writer.prepare('INSERT INTO device_settings (key, value) VALUES (?, ?)')
+        const epoch = '11111111-2222-3333-4444-555555555555'
+        const ticket = { epoch, sequence: '1' }
+        const key = 'native-generation-stream-partial-v1:' + epoch
+        insert.run(key + ':2', JSON.stringify({ text: 'Other synthetic ticket', sequence: 9 }))
+        writer.exec('BEGIN')
+        insert.run(key + ':1', JSON.stringify({ text: 'dog', sequence: 1, ignored: 'Synthetic metadata' }))
+        assert.equal(readOwnedStreamCheckpoint(nativeData, ticket), null)
+        writer.exec('COMMIT')
+        assert.deepEqual(readOwnedStreamCheckpoint(nativeData, ticket), { text: 'dog', sequence: '1' })
+        writer.prepare('DELETE FROM device_settings WHERE key = ?').run(key + ':1')
+        assert.equal(readOwnedStreamCheckpoint(nativeData, ticket), null)
+    } finally {
+        writer.close()
+        unlinkSync(file)
+        rmdirSync(persistent)
+        rmdirSync(nativeData)
+    }
 })
 
 test('test executable ownership requires the exact ignored test command line', () => {
@@ -89,5 +121,15 @@ test('owned process cleanup refuses wrong executable, argv, PID lifetime and mis
     assert.match(execute({ RISUNEST_UI_ACTION: 'close' }), /action:close/)
     const normal = { RISUNEST_UI_MODE: 'binary', TEST_COMMAND: `"${executable}" --profile=${profile}` }
     assert.equal(JSON.parse(execute(normal)).created, created)
-    assert.throws(() => execute({ ...normal, TEST_COMMAND: `"${executable}" --profile=personal` }))
+    assert.match(execute({ ...normal, RISUNEST_UI_ACTION: 'crash' }), /action:crash/)
+    for (const changes of [
+        { TEST_COMMAND: `"${executable}" --profile=personal` },
+        { TEST_EXE: 'C:\\Synthetic UI\\another.exe' },
+        { TEST_CREATED: '2026-01-02T00:00:00.0000000Z' },
+    ]) {
+        assert.throws(() => execute({ ...normal, ...changes, RISUNEST_UI_ACTION: 'crash' }), error => {
+            assert.doesNotMatch(String(error.stdout), /action:/)
+            return true
+        })
+    }
 })

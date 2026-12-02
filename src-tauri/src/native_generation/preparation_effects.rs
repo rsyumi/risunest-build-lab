@@ -29,7 +29,7 @@ impl PreparedMessages {
     pub(crate) fn count(&self) -> usize { self.base_count - self.delete_count + self.rows.len() }
 }
 
-/// The session metadata trimming writes, including removal for `undefined`, and the value preparation read.
+/// The memory field preparation writes, including removal for `undefined`, and the value it read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PreparedMemory {
     pub value: Option<Value>,
@@ -48,6 +48,8 @@ pub(crate) struct PreparedVariablePlan {
     pub malformed_scriptstate: Option<Value>,
     pub note: Option<PreparedNote>,
     pub last_memory: Option<PreparedMemory>,
+    pub supa_memory_data: Option<PreparedMemory>,
+    pub hypa_v3_data: Option<PreparedMemory>,
     /// The message edits, which TS stores with the variables (`ScriptConversationAccess.commit`).
     pub messages: Option<PreparedMessages>,
     /// Canonical GUI selection, independent of the effective send preset override.
@@ -55,7 +57,10 @@ pub(crate) struct PreparedVariablePlan {
 }
 
 impl PreparedVariablePlan {
-    pub(crate) fn is_empty(&self) -> bool { self.assignments.is_empty() && self.note.is_none() && self.last_memory.is_none() && self.messages.is_none() }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.assignments.is_empty() && self.note.is_none() && self.last_memory.is_none()
+            && self.supa_memory_data.is_none() && self.hypa_v3_data.is_none() && self.messages.is_none()
+    }
 }
 
 fn string(text: &Text) -> Option<String> { String::from_utf16(&text.units().collect::<Vec<_>>()).ok() }
@@ -217,14 +222,19 @@ fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) ->
                     edit_rows(edited.get_or_insert_with(|| snapshot.history.messages.clone()), snapshot.history.offset(), edit)?;
                     plan.selected_preset_id = snapshot.selected_preset_id.clone();
                 }
-                Effect::ChatField { field, value } if field.equals_ascii(b"lastMemory") => {
-                    let value = stored(value);
-                    let original = match plan.last_memory.take() {
+                Effect::ChatField { field, value } => {
+                    let (field, write) = match field.as_unicode() {
+                        Some("lastMemory") => ("lastMemory", &mut plan.last_memory),
+                        Some("supaMemoryData") => ("supaMemoryData", &mut plan.supa_memory_data),
+                        Some("hypaV3Data") => ("hypaV3Data", &mut plan.hypa_v3_data),
+                        _ => return Err(PreparationError::Invalid("effect".into())),
+                    };
+                    let original = match write.take() {
                         Some(memory) => memory.original,
-                        None => snapshot.history.conversation.get("lastMemory").cloned(),
+                        None => snapshot.history.conversation.get(field).cloned(),
                     };
                     plan.selected_preset_id = snapshot.selected_preset_id.clone();
-                    plan.last_memory = Some(PreparedMemory { value, original });
+                    *write = Some(PreparedMemory { value: stored(value), original });
                 }
                 _ => return Err(PreparationError::Invalid("effect".into())),
             }

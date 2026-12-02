@@ -213,6 +213,18 @@ fn caught_failures_return_memory_once_and_other_failures_end_the_run() {
     let log: Log = Arc::default();
     let mut limited_summary = failing(config(&b), None, false, &log, None, Some(StageError::Limit(Cow::Borrowed("probe"))));
     assert!(matches!(limited_summary.run(history(&b), &b), Err(StageError::Limit(name)) if name == "probe"));
+    // A count of newly generated memory can reach a capability that admission could not see.
+    let log: Log = Arc::default();
+    let mut config_for_owned = config(&b);
+    config_for_owned.similar_memory_ratio = 0.0;
+    config_for_owned.recent_memory_ratio = 1.0;
+    let mut owned = failing(config_for_owned, None, false, &log,
+        Some((6, StageError::Unsupported(Cow::Borrowed("tokenizer-unicode-version")))), None);
+    let Ok(Step::Done(output)) = owned.run(history(&b), &b) else { panic!("the owned run returns its partial memory") };
+    assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some("[HypaV3] Tokenizer could not count memory: tokenizer-unicode-version"));
+    let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!("completed summaries") };
+    assert_eq!(value.get(b"summaries", &b).unwrap().and_then(Value::array).map(<[Value]>::len), Some(2));
+
     // A tokenizer host failure outside the similarity `try` propagates as TS throws it; inside, it returns memory.
     let log: Log = Arc::default();
     let mut thrown = failing(config(&b), None, false, &log, Some((1, boom())), None);
@@ -321,4 +333,41 @@ fn a_stale_prepared_boundary_returns_its_error_before_any_dependency_call() {
         assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some("[HypaV3] Prepared history summary boundary became stale"));
         assert!(output.effects.is_empty() && log.lock().unwrap().is_empty());
     }
+}
+
+#[test]
+fn ordinary_history_keeps_typed_memos_in_summaries_and_boundary_lookup() {
+    let b = budget();
+    let log: Log = Arc::default();
+    let settings = || {
+        let mut settings = config(&b);
+        settings.similar_memory_ratio = 0.0;
+        settings.recent_memory_ratio = 1.0;
+        settings
+    };
+    let memos = || {
+        let mut memos = OwnedVec::new(&b).unwrap();
+        memos.push((0, Value::Number(7.0))).unwrap();
+        memos
+    };
+    let chats = || {
+        let mut input = history(&b);
+        input.chats[0].memo = Some(text("7", &b));
+        input.chats[1].memo = Some(text("7", &b));
+        input
+    };
+    let mut stage = build(settings(), None, false, &log);
+    let Step::Done(output) = stage.run_with_memos(chats(), memos(), &b).unwrap() else { panic!("inline summary") };
+    let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!("summary record") };
+    let first = &value.get(b"summaries", &b).unwrap().unwrap().array().unwrap()[0];
+    assert!(matches!(first.get(b"chatMemos", &b).unwrap().unwrap().array().unwrap(),
+        [Value::Number(7.0), Value::Text(memo)] if memo.equals_ascii(b"7")));
+
+    let existing = stored(vec![summary(vec![Value::Number(7.0)], &b)], &b);
+    let mut stage = build(settings(), Some(existing), false, &log);
+    let mut input = chats();
+    input.current_tokens = 0.0;
+    let Step::Done(output) = stage.run_with_memos(input, memos(), &b).unwrap() else { panic!("stored summary") };
+    assert!(output.error.is_none());
+    assert_eq!(output.chats[1].content.as_unicode(), Some("b"));
 }

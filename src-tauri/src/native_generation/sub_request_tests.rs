@@ -75,7 +75,7 @@ async fn memory_subrequest_replays_actual_typescript_contracts_at_the_product_en
         if lifecycle == "pre-abort" { cancel.cancel(); }
         let retained = budget.owned_bytes();
         let reply = tokio::time::timeout(Duration::from_secs(5), async {
-            let pending = execute(&request, &config, limits(), &budget, &cancel);
+            let pending = execute(&request, &config, limits(), &budget, &cancel, false);
             tokio::pin!(pending);
             if lifecycle == "before-headers" {
                 tokio::select! {
@@ -99,7 +99,7 @@ async fn memory_subrequest_replays_actual_typescript_contracts_at_the_product_en
                         PromptMessage::new(Role::User, output.texts[0].copy(&budget).unwrap()),
                         PromptMessage::new(Role::System, Text::from_str("Summarize again.", &budget).unwrap()),
                     ], options: Value::Undefined };
-                    let reused = tokio::time::timeout(Duration::from_secs(5), execute(&next, &config, limits(), &budget, &cancel)).await.unwrap().unwrap();
+                    let reused = tokio::time::timeout(Duration::from_secs(5), execute(&next, &config, limits(), &budget, &cancel, false)).await.unwrap().unwrap();
                     assert!(matches!(reused, HostReply::Llm(Ok(ref value)) if value.texts.len() == 1
                         && value.texts[0].as_unicode() == expected["reuseValue"]["result"].as_str()), "{id}: {reused:?}");
                 }
@@ -148,7 +148,7 @@ async fn memory_subrequest_declines_unowned_modes_and_models_before_precancel_or
     for (mode, model) in [("memory", "gpt35"), ("emotion", "ollama-hosted"), ("submodel", "ollama-hosted")] {
         request.mode = Text::from_str(mode, &budget).unwrap(); config.model_id = model;
         let retained = budget.owned_bytes();
-        let reply = tokio::time::timeout(Duration::from_secs(5), execute(&request, &config, limits(), &budget, &cancel)).await.unwrap().unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), execute(&request, &config, limits(), &budget, &cancel, false)).await.unwrap().unwrap();
         assert!(matches!(reply, HostReply::Unsupported(ref name) if name == "memory-model"), "{reply:?}");
         assert_eq!(budget.owned_bytes(), retained);
         assert!(server.requests().is_empty());
@@ -170,7 +170,7 @@ async fn memory_subrequest_enforces_request_decoding_and_formatted_reply_limits(
         match bound { "request" => limits.max_request_bytes = 1, "buffered" => limits.max_buffered_bytes = 1,
             "output-bytes" => limits.max_output_bytes = 1, _ => limits.max_output_value_units = 1 }
         let retained = budget.owned_bytes();
-        let result = tokio::time::timeout(Duration::from_secs(5), execute(&request, &config, limits, &budget, &cancel)).await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), execute(&request, &config, limits, &budget, &cancel, false)).await.unwrap();
         assert!(matches!(result, Err(StageError::Limit(_))), "{bound}: {result:?}");
         assert_eq!(server.requests().len(), usize::from(bound != "request"), "{bound}");
         assert_eq!(budget.owned_bytes(), retained, "{bound}: failed call retains no charges");
@@ -191,7 +191,7 @@ async fn memory_subrequest_uses_the_callers_owned_budget_before_copying_or_http(
     constrained.max_owned_bytes = maximum;
     let budget = Budget::new(constrained, Arc::new(AtomicBool::new(false))).unwrap();
     let cancel = Cancellation::new();
-    let result = tokio::time::timeout(Duration::from_secs(5), execute(&request, &config, limits(), &budget, &cancel)).await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), execute(&request, &config, limits(), &budget, &cancel, false)).await.unwrap();
     assert!(matches!(result, Err(StageError::Limit(_))), "{result:?}");
     assert!(server.requests().is_empty());
     assert_eq!(budget.owned_bytes(), Budget::context_bytes());
@@ -214,7 +214,7 @@ async fn memory_subrequest_returns_aborted_after_a_successful_provider_without_t
     assert!(matches!(&value, Value::Text(value) if value.as_unicode() == Some("completed summary")));
     // Cancel only after the real provider returned, then run the same completion mapper execute uses.
     cancel.cancel();
-    let reply = completed(value, &cancel, aborted).unwrap();
+    let reply = completed(value, &cancel, aborted, false, &budget).unwrap();
     assert!(matches!(reply, HostReply::Llm(Err(ref error)) if error.category == FailureCategory::Cancelled
         && error.stage == Some(FailureStage::Request) && error.http_status.is_none() && error.body_failure.is_none()
         && error.sdk_message.as_ref().and_then(Text::as_unicode) == Some("Aborted")), "{reply:?}");

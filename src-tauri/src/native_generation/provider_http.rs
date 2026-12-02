@@ -154,12 +154,31 @@ pub(super) struct DiagnosticSecrets {
 
 impl DiagnosticSecrets {
     pub(super) fn new<'a>(values: impl Iterator<Item = &'a str>, budget: &Budget) -> Result<Self, Failure> {
+        Self::collect(values, 8, budget)
+    }
+
+    pub(super) fn for_credential(value: Option<&str>, budget: &Budget) -> Result<Self, Failure> {
+        Self::collect(Self::credential_versions(value), 1, budget)
+    }
+
+    pub(super) fn for_output_credential(value: &str, budget: &Budget) -> Result<Self, Failure> {
+        Self::new(Self::credential_versions(Some(value)), budget)
+    }
+
+    fn credential_versions(value: Option<&str>) -> impl Iterator<Item = &str> {
+        value.into_iter().filter(|value| !header_value(value).is_empty()).flat_map(|value| {
+            let trimmed = header_value(value);
+            std::iter::once(value).chain((value != trimmed).then_some(trimmed))
+        })
+    }
+
+    fn collect<'a>(values: impl Iterator<Item = &'a str>, minimum_units: usize, budget: &Budget) -> Result<Self, Failure> {
         let at = |error| transport::at(Stage::Request, error);
         let mut needles = Vec::new();
         let mut storage = Vec::new();
         for value in values {
             budget.work(value.len()).map_err(at)?;
-            if value.encode_utf16().take(8).count() < 8 { continue; }
+            if value.encode_utf16().take(minimum_units).count() < minimum_units { continue; }
             // A failure can show either a provider string or a string escaped inside a JSON body dump.
             let _quote_storage = budget.reserve_owned(value.len() * 8 + 16).map_err(at)?;
             let quoted = serde_json::to_string(value).expect("a string serializes as JSON");
@@ -174,13 +193,13 @@ impl DiagnosticSecrets {
         Ok(Self { needles, _storage: storage })
     }
 
-    fn redact(&self, value: &Text, maximum: usize, budget: &Budget) -> Result<Vec<u16>, Failure> {
+    fn redact(&self, units: impl Iterator<Item = u16>, length: usize, maximum: usize, budget: &Budget) -> Result<Vec<u16>, Failure> {
         let at = |error| transport::at(Stage::BufferedJson, error);
         // Keep enough lookahead to redact a credential that crosses the display boundary.
         let lookahead = self.needles.first().map_or(1, |needle| needle.len());
-        let prefix = maximum.saturating_add(lookahead).min(value.len_units());
+        let prefix = maximum.saturating_add(lookahead).min(length);
         let _storage = budget.reserve_owned((prefix + maximum) * 2).map_err(at)?;
-        let input: Vec<u16> = value.units().take(prefix).collect();
+        let input: Vec<u16> = units.take(prefix).collect();
         let mut output = Vec::with_capacity(maximum.min(input.len()));
         let redacted: Vec<u16> = "[redacted]".encode_utf16().collect();
         let mut index = 0;
@@ -236,11 +255,15 @@ impl DiagnosticSecrets {
     }
 
     pub(super) fn shown(&self, value: &Text, budget: &Budget) -> Result<Vec<u16>, Failure> {
-        self.redact(value, MAX_DIAGNOSTIC_UNITS, budget)
+        self.redact(value.units(), value.len_units(), MAX_DIAGNOSTIC_UNITS, budget)
+    }
+
+    pub(super) fn shown_units(&self, units: &[u16], budget: &Budget) -> Result<Vec<u16>, Failure> {
+        self.redact(units.iter().copied(), units.len(), MAX_DIAGNOSTIC_UNITS, budget)
     }
 
     pub(super) fn invalid_json(&self, status: u16, body: &Text, budget: &Budget) -> Result<Failure, Failure> {
-        let sample = self.redact(body, MAX_BODY_SAMPLE_UNITS, budget)?;
+        let sample = self.redact(body.units(), body.len_units(), MAX_BODY_SAMPLE_UNITS, budget)?;
         let sample = String::from_utf16_lossy(&sample);
         let message = quoted(&format!("HTTP {status} returned invalid JSON: {sample}"));
         Ok(diagnostic("decode", Stage::BufferedJson, Some("invalid-json"), Some(status), Some(message)))

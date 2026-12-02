@@ -4,6 +4,7 @@ use risunest_ir::{Budget, Charge, Error, OwnedVec, Text};
 use risunest_ir::stage::StageError;
 use risunest_memory::hypa_v1::{CacheError, CacheKey, CacheRow, CacheWrite, EmbeddingTarget, ImmediateCache};
 use std::{mem::size_of, sync::Arc};
+use tauri::{AppHandle, Manager, Runtime};
 
 pub(super) enum Failure { Storage, Terminal(StageError) }
 impl From<StoreError> for Failure { fn from(_: StoreError) -> Self { Self::Storage } }
@@ -100,25 +101,61 @@ pub(super) struct Segment {
     pub(super) store: PersistentStore,
     _operation: super::super::RendererOperationGuard,
 }
+impl Segment {
+    fn open(state: &PersistentStoreState, budget: &Budget) -> Result<Self, Failure> {
+        budget.check()?;
+        let operation = state.admit_native_job_operation()?;
+        budget.check()?;
+        let store = state.open_admitted_native_job_store(&operation)?;
+        budget.check()?;
+        Ok(Self { store, _operation: operation })
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct CacheOpened(pub(crate) Arc<dyn Fn(&mut PersistentStore) + Send + Sync>);
+
 pub(crate) struct NativeCache {
-    state: Arc<PersistentStoreState>,
+    open: Box<dyn Fn(&Budget) -> Result<Segment, Failure> + Send + Sync>,
     notify: Arc<dyn Fn() + Send + Sync>,
     frame_limit: usize,
 }
 impl NativeCache {
+    pub(crate) fn for_app<R: Runtime>(app: AppHandle<R>) -> Self {
+        let notify_app = app.clone();
+        Self {
+            open: Box::new(move |budget| {
+                let segment = Segment::open(&app.state::<PersistentStoreState>(), budget)?;
+                #[cfg(test)]
+                let mut segment = segment;
+                #[cfg(test)]
+                if let Some(opened) = app.try_state::<CacheOpened>() { (opened.0)(&mut segment.store); }
+                Ok(segment)
+            }),
+            notify: Arc::new(move || crate::server_sync::events::notify_device_changed(&notify_app)),
+            frame_limit: MAX_FRAME_BYTES,
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn new(state: Arc<PersistentStoreState>, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self::with_frame_limit(state, notify, MAX_FRAME_BYTES)
     }
+    #[cfg(test)]
     pub(crate) fn with_frame_limit(state: Arc<PersistentStoreState>, notify: Arc<dyn Fn() + Send + Sync>, frame_limit: usize) -> Self {
-        Self { state, notify, frame_limit }
+        Self { open: Box::new(move |budget| Segment::open(&state, budget)), notify, frame_limit }
+    }
+    #[cfg(test)]
+    pub(crate) fn observe_opens(mut self, opened: CacheOpened) -> Self {
+        let open = self.open;
+        self.open = Box::new(move |budget| {
+            let mut segment = open(budget)?;
+            (opened.0)(&mut segment.store);
+            Ok(segment)
+        });
+        self
     }
     pub(super) fn segment(&self, budget: &Budget) -> Result<Segment, Failure> {
-        budget.check()?;
-        let operation = self.state.admit_native_job_operation()?;
-        budget.check()?;
-        let store = self.state.open_admitted_native_job_store(&operation)?;
-        budget.check()?;
-        Ok(Segment { store, _operation: operation })
+        (self.open)(budget)
     }
     pub(super) fn prepare_read(keys: &[CacheKey], budget: &Budget) -> Result<NativeBatch<String>, Failure> {
         budget.check()?;

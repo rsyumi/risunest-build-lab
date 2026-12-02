@@ -292,8 +292,8 @@ async fn assert_committed_reply_shape(windowed: bool) {
     let value = serde_json::to_value(&status).unwrap();
     assert_eq!(keys(&value), BTreeSet::from(["ticket", "characterId", "conversationId", "phase", "messageId", "checkpoint", "committedRevision",
         "pendingCommit", "preparationReady", "preparationError", "stopped", "dispatch", "output", "cancelDecision", "failure", "diagnosticsAvailable", "streaming"]));
+    assert_eq!(value["streaming"], false);
     assert!(value["ticket"]["epoch"].is_string() && value["ticket"]["sequence"].is_string() && value["checkpoint"] == "1");
-    assert_eq!(value["streaming"], json!(false));
     assert_eq!((&value["phase"], &value["dispatch"], &value["output"]), (&json!("completed"), &json!("issued"), &json!("committed")));
 
     let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
@@ -313,11 +313,11 @@ async fn assert_committed_reply_shape(windowed: bool) {
 async fn reservation_refusal_names_the_unsupported_setting() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let over_limit = json!(vec![json!({ "role": "user", "data": "Synthetic history." }); 4097]);
-    for (root, messages, name) in [
-        (json!({ "useStreaming": true }), None, "useStreaming"),
-        (json!({}), Some(over_limit), "historyReadLimit"),
+    for (root, messages, character, name) in [
+        (json!({ "useStreaming": true }), None, json!({ "escapeOutput": true }), "escapeOutput"),
+        (json!({}), Some(over_limit), json!({}), "historyReadLimit"),
     ] {
-        let harness = setup(&server.origin, root, messages);
+        let harness = setup_character(&server.origin, root, messages, character);
         let revision = harness.revision();
         let reservation = harness.reservation().await;
         assert_eq!(serde_json::to_value(&reservation).unwrap(), json!({ "unsupported": name }));
@@ -476,6 +476,66 @@ async fn the_reservation_host_carries_the_plugin_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_live_display_callbacks_decline_an_ordinary_stream() {
+    let body = reply(json!("Synthetic stream reply.")) + "\n";
+    for (streaming, deferred, recovered, plugin, lua, refusal) in [
+        (true, false, false, 1, None, Some("plugins.editDisplay")),
+        (true, false, false, 0, Some("listenEdit('editDisplay', function(id, value) return value end)"), Some("lua-display")),
+        (true, false, false, 0, Some("editDisplayFuncs[1] = function(id, value) return value end"), Some("lua-display")),
+        (true, false, false, 0, Some("listenEdit('editInput', function(id, value) return value end)"), None),
+        (false, false, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+        (true, false, true, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+        (true, true, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+    ] {
+        let server = serve("200 OK", &body, true).await;
+        let character = lua.map_or_else(|| json!({}), |code| json!({"triggerscript":[
+            {"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}
+        ]}));
+        let harness = setup_character(&server.origin, json!({"useStreaming":streaming,"streamingDeferDisplayProcessing":deferred}), None, character);
+        let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,"displayRecovery":recovered,
+            "plugins":{"settled":true,"editProcess":0,"editOutput":0,"editDisplay":plugin,"replacerBeforeRequest":0,
+                "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0}});
+        let revision = harness.revision();
+        let reserved = harness.reservation_with_host(host).await;
+        assert_eq!(harness.revision(), revision);
+        assert_eq!(server.requests(), 0);
+        if let Some(unsupported) = refusal {
+            assert_eq!(reserved, Reservation::Unsupported { unsupported: unsupported.into() });
+            assert!(harness.active().await.is_empty());
+            continue;
+        }
+        let Reservation::Ticket { ticket } = reserved else { panic!("expected reservation: {reserved:?}"); };
+        if !deferred {
+            commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
+            continue;
+        }
+        with_store_mut(harness.state(), |store| store.commit(&crate::persistent_store::WorkingSetCommit {
+            expected_revision: revision,
+            root_mutations: Some(vec![crate::persistent_store::RootMutation::Set {
+                key: "streamingDeferDisplayProcessing".into(), value: json!(false),
+            }]), ..Default::default()
+        })).unwrap();
+        harness.execute(&ticket).await;
+        let issued = harness.issued(&ticket).await;
+        assert_eq!((&issued.phase, issued.dispatch, issued.streaming, issued.defer_streaming_display),
+            (&Phase::Running, RouteDispatch::Issued, true, true));
+        let time = issued.message_time.expect("active stream has the reserved message time");
+        let wire = serde_json::to_value(&issued).unwrap();
+        assert_eq!((&wire["deferStreamingDisplay"], &wire["messageTime"]), (&json!(true), &json!(time)));
+        let status = harness.status(&ticket).await;
+        assert!(status.defer_streaming_display);
+        assert_eq!(status.message_time, Some(time));
+        server.requested(1).await;
+        server.release();
+        assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+        let messages = harness.messages();
+        assert_eq!(messages.last().unwrap()["data"], "Synthetic stream reply.");
+        assert_eq!(messages.last().unwrap()["time"], time);
+        assert_eq!(server.requests(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_hooks_use_the_claimed_ticket_and_keep_the_provider_attempt_count() {
     for (stage, capture_field, kind, paid) in [
         ("replacer-before", "replacerBeforeRequest", "replacerBeforeRequest", 0),
@@ -484,6 +544,45 @@ async fn request_hooks_use_the_claimed_ticket_and_keep_the_provider_attempt_coun
         for outcome in ["unchanged", "thrown", "lost", "result", "stop"] {
             assert_request_hook_outcome(stage, capture_field, kind, paid, outcome).await;
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streaming_uses_the_before_request_hook_and_has_no_after_request_exchange() {
+    use super::host_port::HostExchange;
+
+    for before_request in [false, true] {
+        let body = reply(json!("Synthetic stream reply.")) + "\n";
+        let server = serve("200 OK", &body, true).await;
+        let harness = setup(&server.origin, json!({ "useStreaming": true }), None);
+        let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
+            "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
+                "replacerBeforeRequest": u32::from(before_request), "replacerAfterRequest": 1, "chatOutput": 1, "bodyIntercepters": 0 } });
+        let Reservation::Ticket { ticket } = harness.reservation_with_host(host).await else { panic!("stream should reserve"); };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, wait);
+        if !before_request {
+            assert!(matches!(exchange(None).await.unwrap(), HostExchange::Closed));
+        }
+        harness.execute(&ticket).await;
+        let issued = harness.issued(&ticket).await;
+        assert_eq!((issued.phase, issued.dispatch, issued.streaming), (Phase::Running, RouteDispatch::Issued, true));
+        if before_request {
+            let call = exchange(Some(25_000)).await.unwrap();
+            let HostExchange::Call { id, .. } = call else { panic!("expected a before-request call: {call:?}"); };
+            assert_eq!(serde_json::to_value(&call).unwrap()["call"]["kind"], "replacerBeforeRequest");
+            assert_eq!(server.requests(), 0);
+            let answer = serde_json::from_value(json!({ "id": id, "index": 0, "last": true, "text": r#"{"ok":true}"# })).unwrap();
+            commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, Some(id), Some(answer), None).await.unwrap();
+        }
+        server.requested(1).await;
+        let request: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        assert_eq!(request["stream"], true);
+        server.release();
+        assert!(matches!(exchange(Some(25_000)).await.unwrap(), HostExchange::Closed));
+        assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+        assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic stream reply.");
+        assert_eq!(server.requests(), 1);
     }
 }
 
@@ -1021,11 +1120,21 @@ async fn command_restart_after_issued_reports_interrupted_and_never_redispatches
     const TICKET: &str = "RISUNEST_COMMAND_RESTART_TICKET";
     if let Some(root) = std::env::var_os(CHILD) {
         let store = PersistentStore::open(std::path::Path::new(&root)).unwrap();
-        let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let revision = store.revision().unwrap();
+        let app = crate::test_app::mock_app();
         app.manage(PersistentStoreState::with_test_store(store));
         commands::host_init(USER_AGENT).unwrap();
         let ticket: Ticket = serde_json::from_str(&std::env::var(TICKET).unwrap()).unwrap();
-        // A direct read must work even when startup reconciliation already made the ticket terminal.
+        // Restart can retry the active list before installing the guard and reading status.
+        for _ in 0..2 {
+            let active = commands::active(app.handle().clone()).await.unwrap();
+            assert_eq!(active.len(), 1);
+            let status = &active[0];
+            assert_eq!((&status.ticket, &status.phase, status.dispatch, status.output),
+                (&ticket, &Phase::Running, RouteDispatch::Issued, RouteOutput::None));
+            assert!(!status.streaming);
+            assert_eq!(with_store(app.state(), |store| store.revision()).unwrap(), revision);
+        }
         let status = commands::status(app.handle().clone(), ticket.clone(), None).await.unwrap();
         assert_eq!((status.phase, status.dispatch, status.character_id.as_str(), status.conversation_id.as_str()),
             (Phase::Interrupted, RouteDispatch::Uncertain, "character", "conversation"));
@@ -1612,6 +1721,54 @@ async fn a_terminal_preparation_is_readable_only_after_its_publication() {
     let status = bounded(execute).await.unwrap().unwrap();
     assert_eq!((status.phase, status.dispatch, status.failure.map(|failure| failure.category)), (Phase::Failed, RouteDispatch::None, Some("tokenizer".into())));
     assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_memory_failure_survives_a_lost_prefix_acknowledgement_without_repeating_the_request() {
+    let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
+    let base = &fixture["base"];
+    let message = "Synthetic summary provider failure.";
+    for lost_ack in [false, true] {
+        let server = serve("503 Service Unavailable", &json!({"error":message}).to_string(), false).await;
+        let mut root = base["root"].clone();
+        root["ollamaURL"] = json!(server.origin);
+        let mut preset = base["preset"].clone();
+        preset["maxContext"] = json!(280);
+        let mut character = base["character"].clone();
+        character["triggerscript"] = prefix_trigger()["triggerscript"].clone();
+        let mut conversation = base["conversation"].clone();
+        conversation["message"] = base["messages"].clone();
+        character["chats"] = json!([conversation]);
+        let harness = setup_database(root, preset, character);
+        let ticket = harness.reserve().await;
+        assert_eq!(server.requests(), 0);
+        let status = if lost_ack {
+            let cut = commands::hold_segment(&ticket, 2, true);
+            let execute = spawn_execute(&harness, &ticket);
+            bounded(cut.reached.notified()).await;
+            cut.release(true);
+            assert!(bounded(execute).await.unwrap().is_err());
+            harness.settled(&ticket).await
+        } else { harness.execute(&ticket).await };
+        assert_eq!((status.phase, status.dispatch), (Phase::Failed, RouteDispatch::None));
+        assert_eq!(status.preparation_error, Some(super::inputs::PreparationError::MemoryFailed));
+        let failure = status.failure.unwrap();
+        assert_eq!((failure.category.as_str(), failure.sdk_message.as_deref()), ("memory", Some(message)));
+        assert_eq!(harness.conversation()["scriptstate"]["$ownedPrefix"], "kept");
+        assert_eq!(harness.conversation()["lastMemory"], "prior-memory-marker");
+        assert!(harness.conversation().get("supaMemoryData").is_none());
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+        assert_eq!(proof.at, "failed");
+        bounded(async { while !commands::finished(&ticket) { tokio::task::yield_now().await; } }).await;
+        commands::forget_host(&ticket);
+        let reopened = harness.status(&ticket).await;
+        assert_eq!(reopened.phase, Phase::Failed);
+        let failure = reopened.failure.unwrap();
+        assert_eq!((failure.category.as_str(), failure.sdk_message), ("memory", None));
+        assert_eq!(harness.execute(&ticket).await.phase, Phase::Failed);
+        assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().receipts, proof.receipts);
+        assert_eq!(server.requests(), 1);
+    }
 }
 
 // The preparing owner hands back a failure also for a record it settled Interrupted; the reply is the stored phase.

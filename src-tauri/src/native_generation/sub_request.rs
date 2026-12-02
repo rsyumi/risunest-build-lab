@@ -47,17 +47,30 @@ fn returned_cancelled(message: Text) -> HostReply {
         sdk_message: Some(message), http_status: None, body_failure: None }))
 }
 
-pub(super) fn completed(value: Value, cancel: &Cancellation, aborted: Text) -> Result<HostReply, StageError> {
+pub(super) fn completed(value: Value, cancel: &Cancellation, aborted: Text, hypa_v3: bool, budget: &Budget)
+    -> Result<HostReply, StageError> {
     // requestChatData checks the signal again only after the provider has returned successfully.
     if cancel.is_cancelled() { return Ok(returned_cancelled(aborted)); }
-    let Value::Text(text) = value else { return Err(StageError::Invalid(Cow::Borrowed("memory-output"))) };
+    let text = match value {
+        Value::Text(text) => text,
+        // The transport can return an array after unstringlizing an Ollama response. HypaV3 must receive
+        // this as a failed dependency so the memory policy can publish earlier summaries.
+        _ if hypa_v3 => return Ok(HostReply::Failed {
+            message: Text::from_str("Invalid Ollama summary response (message.content must be text)", budget)?,
+        }),
+        _ => return Err(StageError::Invalid(Cow::Borrowed("memory-output"))),
+    };
     Ok(HostReply::Llm(Ok(ProviderOutput { texts: vec![text], shape: OutputShape::Text,
         thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None })))
 }
 
-fn failure(failure: Failure, aborted: Text, budget: &Budget) -> Result<HostReply, StageError> {
+fn failure(failure: Failure, aborted: Text, hypa_v3: bool, budget: &Budget) -> Result<HostReply, StageError> {
     let message = match failure {
         Failure::Cancelled => aborted,
+        Failure::Http { status_code, message, .. } if hypa_v3 => {
+            return Ok(HostReply::Llm(Err(ProviderFailure { category: FailureCategory::Http, stage: Some(FailureStage::Headers),
+                sdk_message: Some(message), http_status: Some(status_code), body_failure: None })));
+        }
         Failure::Http { message, .. } | Failure::Sdk { message, .. } => message,
         Failure::Compat { error: Error::Syntax { byte }, .. } => Text::from_str(&format!("Invalid JSON at byte {byte}"), budget)?,
         Failure::Compat { stage: Stage::Headers | Stage::Transform, error: Error::Type { operation: "object-to-primitive" } } =>
@@ -79,7 +92,7 @@ fn failure(failure: Failure, aborted: Text, budget: &Budget) -> Result<HostReply
 
 // The operation budget belongs to the host; caller cancellation is a separate dependency outcome.
 pub(crate) async fn execute(request: &SubRequest, config: &MemoryRequestConfig<'_>, limits: TransportLimits,
-    budget: &Budget, cancel: &Cancellation) -> Result<HostReply, StageError> {
+    budget: &Budget, cancel: &Cancellation, hypa_v3: bool) -> Result<HostReply, StageError> {
     if !request.mode.equals_ascii(b"memory") || config.model_id != "ollama-hosted" {
         return Ok(HostReply::Unsupported(Cow::Borrowed("memory-model")));
     }
@@ -89,7 +102,7 @@ pub(crate) async fn execute(request: &SubRequest, config: &MemoryRequestConfig<'
     let body = body(request, config, budget)?;
     let wire = BufferedOllamaRequest { body: &body, messages: &request.messages, user_name: &config.user_name };
     match transport::buffered(wire, &config.ollama, limits, budget, cancel).await {
-        Ok(value) => completed(value, cancel, returned_abort),
-        Err(error) => failure(error, thrown_abort, budget),
+        Ok(value) => completed(value, cancel, returned_abort, hypa_v3, budget),
+        Err(error) => failure(error, thrown_abort, hypa_v3, budget),
     }
 }

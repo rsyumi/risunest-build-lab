@@ -660,7 +660,7 @@
     {
       "id": "hypav2-remote-embedding",
       "mode": "hypav2",
-      "nativeDecline": null,
+      "nativeDecline": "hypa-v2-memory",
       "root": {
         "hypav2": true,
         "hypaModel": "openai3small",
@@ -820,7 +820,7 @@
     {
       "id": "decline-memory-model-separate",
       "mode": "supa",
-      "nativeDecline": "memory-model",
+      "nativeDecline": null,
       "preset": {
         "seperateModelsForAxModels": true,
         "seperateModels": {
@@ -842,7 +842,7 @@
     {
       "id": "decline-local-summary-distilbart",
       "mode": "supa",
-      "nativeDecline": "memory-local-summary",
+      "nativeDecline": null,
       "root": {
         "supaModelType": "distilbart"
       },
@@ -858,7 +858,7 @@
     {
       "id": "decline-local-summary-hypav3",
       "mode": "hypav3",
-      "nativeDecline": "memory-local-summary",
+      "nativeDecline": null,
       "root": {
         "hypaV3": true,
         "hypaV3PresetId": 0,

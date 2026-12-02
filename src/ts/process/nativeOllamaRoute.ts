@@ -1,4 +1,5 @@
 import { language } from 'src/lang'
+import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
@@ -91,7 +92,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let original: PersistentRevisionLease | undefined
     let witness: NativeGenerationWitness | undefined
     let cancellation: Promise<NativeGenerationStatus> | undefined
-    let servePlugins = false
+    let serveBeforeRequest = false
+    let serveAfterRequest = false
     let chatOutputSampled = false
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
     const cancel = (reason: 'user' | 'authority') => {
@@ -134,8 +136,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (signal?.aborted) return
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            const host = captureNativeHost()
-            servePlugins = !!host.plugins && (host.plugins.replacerBeforeRequest > 0 || host.plugins.replacerAfterRequest > 0)
+            const host = {
+                ...captureNativeHost(),
+                displayRecovery: isDisplayRecoveryMarked(target) || undefined,
+                hanuraiContextLimitError: language.errors.toomuchtoken,
+            }
+            serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
+            serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
@@ -153,6 +160,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             const effectKeys = [
                 ['root', 'statics'], ['character', target.characterId, 'lastInteraction'],
                 ['conversation', target.characterId, target.conversationId, 'lastMemory'],
+                ['conversation', target.characterId, target.conversationId, 'supaMemoryData'],
             ].map(key => JSON.stringify(key))
             runtime.installNativeGenerationGuard(ticket, target, effectKeys)
             guarded = true
@@ -177,7 +185,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
         if (!status) status = await readStatus()
-        if (servePlugins && !terminal(status) && !signal?.aborted) {
+        runtime.followNativeGenerationStream(status)
+        if ((serveBeforeRequest || (serveAfterRequest && !status.streaming)) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.
@@ -186,6 +195,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         prepared = options.onPrepared?.(ticket, status)
         while (!terminal(status)) {
             status = await readStatus()
+            runtime.followNativeGenerationStream(status)
             if (status.phase !== 'running' || status.dispatch !== 'issued' || status.pendingCommit || status.cancelDecision !== null) {
                 prepared?.releaseMessageEdit()
             }

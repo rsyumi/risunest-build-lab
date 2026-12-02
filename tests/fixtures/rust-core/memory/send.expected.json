@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/ollama-memory-send.oracle.test.ts",
-  "fixtureSha256": "f1af538153ae73c94fa006c4bb0f3b78ce02b8d009b40345117c3a4583959188",
+  "fixtureSha256": "81e6b78be8319de79eca35edf0cabde4bdd7108bc660a80cbc751818d06179e1",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "4266e824998bd77b64ab8e7265e273e147c0553ed9e8bf7314bc770258eadf1d",
+    "src/ts/process/index.svelte.ts": "3fdad048a21632a94ed65621417de0cbff55f9fbc78738e737ae92628a80281b",
     "src/ts/process/memory/supaMemory.ts": "6bb15d32e97c79bd61358143453702a058192685337baf32ea8d91bbd7329c5d",
     "src/ts/process/memory/hypav3.ts": "3da8b301346e469f064f963dd6b098083662faa338e29195152ebdc418fda8ce",
     "src/ts/process/memory/hypav2.ts": "b3b864cd7d119191d6385226cf38a1d976455cddd89a92403823bd3dc1809455",
@@ -15,9 +15,9 @@
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/generationState.ts": "074a54e2364e1cc4e9dcb70710ddcfa06e445d38d6d0957354f97629b57c162f",
     "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
-    "src/ts/storage/database.svelte.ts": "35b23859685495d633cf41a8e27f4c2fbd8ea799bbc0027c33a188abebcf9223",
+    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
-    "src/ts/storage/persistentDataRuntime.svelte.ts": "4418c2a59b6fbfe2555f873c13e0c5c7ff5fd55e9b5a4a4e8557293e6719eeb7",
+    "src/ts/storage/persistentDataRuntime.svelte.ts": "d484851ef584a95274db867482b51378dbcccc2060cbae6b211eba40e7b36b5b",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
     "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "a886fbc8a1c818ecb53303d0c429b4d8bf48448421ebf0dbebb695e512076068"
   },

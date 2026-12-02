@@ -566,6 +566,11 @@ pub struct MemoryOutput {
 /// the stage was built with.
 pub trait MemoryStage {
     fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError>;
+    /// Non-text stored message IDs, ordered by position in `input.chats`.
+    fn run_with_memos(&mut self, input: MemoryInput, _raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
+        -> Result<Step<MemoryOutput>, StageError> {
+        self.run(input, budget)
+    }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError>;
 }
 

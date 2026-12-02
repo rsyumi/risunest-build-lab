@@ -99,6 +99,7 @@ enum Phase {
 
 struct State {
     chats: Vec<PromptMessage>,
+    raw_memos: OwnedVec<(usize, Value)>,
     memory: Memory,
     tokens: f64,
     max_context: f64,
@@ -107,6 +108,7 @@ struct State {
     memory_tokens: f64,
     reserve_empty: bool,
     summarizing: bool,
+    has_new_summary: bool,
     target: f64,
     available: f64,
     batch: OwnedVec<usize>,
@@ -144,6 +146,7 @@ enum Finish {
     /// An error returned with the working memory, which the caller persists.
     Memory(Text),
     Early,
+    Probe,
     Complete(Value),
 }
 enum Next { Call(Call), Finish(Finish) }
@@ -188,6 +191,10 @@ fn messages(chats: &[PromptMessage], positions: &[usize], budget: &Budget) -> Re
     Ok(input)
 }
 
+fn raw_memo(memos: &[(usize, Value)], position: usize) -> Option<usize> {
+    memos.binary_search_by_key(&position, |(index, _)| *index).ok()
+}
+
 fn is(memo: &Option<Text>, value: &str) -> bool { memo.as_ref().is_some_and(|memo| memo.equals_ascii(value.as_bytes())) }
 
 /// `(previous || 0) + addend`: a zero or NaN total restarts from zero.
@@ -200,7 +207,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
     }
 
     /// Settings and stored-data checks before the first dependency call. `Err(output)` is a result decided here.
-    fn admit(&mut self, input: MemoryInput, budget: &Budget) -> Result<Result<Box<State>, MemoryOutput>, StageError> {
+    fn admit(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
+        -> Result<Result<Box<State>, MemoryOutput>, StageError> {
         budget.check()?;
         let config = &self.config;
         if config.use_experimental_impl { return Err(decline("hypa-v3-experimental")); }
@@ -218,7 +226,11 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
         let mut memory = Memory::decode(self.stored.take(), budget)?;
         let mut memos = KeyIndex::new();
         for (position, chat) in input.chats.iter().enumerate() {
-            memos.first(Key::memo(chat.memo.as_ref(), budget)?, position, budget)?;
+            let key = match raw_memo(raw_memos.as_slice(), position) {
+                Some(index) => Key::of(&raw_memos.as_slice()[index].1, budget)?,
+                None => Some(Key::memo(chat.memo.as_ref(), budget)?),
+            };
+            if let Some(key) = key { memos.first(key, position, budget)?; }
         }
         let effective: &[Text] = match &config.prepared {
             Some(HypaV3PreparedHistory::Window { effective_memos } | HypaV3PreparedHistory::Boundary { effective_memos, .. }) => effective_memos,
@@ -245,18 +257,18 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                 start = *history_start_index;
                 deducted = start.min(input.chats.len());
             } else {
-                // `chat.memo === lastSummaryMemo`: only a string or `undefined` can equal a chat memo.
-                let found = match last {
-                    Value::Text(_) | Value::Undefined => memos.get(&Key::of(last, budget)?.expect("primitive memo"), budget)?,
-                    _ => None,
-                };
-                if let Some(position) = found { start = position + 1; deducted = start; }
+                // Unlike the Set used for orphan cleanup, the boundary uses strict equality.
+                if !matches!(last, Value::Number(value) if value.is_nan()) {
+                    if let Some(key) = Key::of(last, budget)? {
+                        if let Some(position) = memos.get(&key, budget)? { start = position + 1; deducted = start; }
+                    }
+                }
             }
         }
         drop(memos);
         Ok(Ok(Box::new(State {
-            chats: input.chats, memory, tokens, max_context: input.max_context_tokens, start,
-            empty_tokens: 0.0, memory_tokens: 0.0, reserve_empty: false, summarizing: false, target: 0.0, available: 0.0,
+            chats: input.chats, raw_memos, memory, tokens, max_context: input.max_context_tokens, start,
+            empty_tokens: 0.0, memory_tokens: 0.0, reserve_empty: false, summarizing: false, has_new_summary: false, target: 0.0, available: 0.0,
             batch: OwnedVec::new(budget)?, batch_end: 0, batch_tokens: 0.0, candidate: None,
             selected: OwnedVec::new(budget)?, important: OwnedVec::new(budget)?, recent: OwnedVec::new(budget)?,
             similar: OwnedVec::new(budget)?, random: OwnedVec::new(budget)?,
@@ -555,7 +567,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                 let chat = &state.chats[next];
                 // Skipped messages are counted into the batch but not summarized (`:1129-1159`).
                 let skipped = chat.name.as_ref().is_some_and(|name| name.equals_ascii(b"example_user") || name.equals_ascii(b"example_assistant"))
-                    || is(&chat.memo, "NewChatExample") || is(&chat.memo, "NewChat") || whitespace_only(&chat.content, budget)?
+                    || (raw_memo(state.raw_memos.as_slice(), next).is_none() && (is(&chat.memo, "NewChatExample") || is(&chat.memo, "NewChat")))
+                    || whitespace_only(&chat.content, budget)?
                     || (config.do_not_summarize_user_message && matches!(chat.role, Role::User));
                 if !skipped { state.batch.push(next)?; }
                 state.phase = Phase::Batch { next: next + 1 };
@@ -563,10 +576,18 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             (Phase::Summary, Reply::Summary(SummaryOutput::Success(summary))) => {
                 let mut memos = OwnedVec::new(budget)?;
                 for &position in state.batch.as_slice() {
-                    memos.push(match &state.chats[position].memo { Some(memo) => Value::Text(memo.copy(budget)?), None => Value::Undefined })?;
+                    let memo = match raw_memo(state.raw_memos.as_slice(), position) {
+                        Some(index) => std::mem::replace(&mut state.raw_memos.as_mut_slice()[index].1, Value::Undefined),
+                        None => match &state.chats[position].memo {
+                            Some(memo) => Value::Text(memo.copy(budget)?),
+                            None => Value::Undefined,
+                        },
+                    };
+                    memos.push(memo)?;
                 }
                 let memos = unique(memos.as_mut_slice(), budget)?;
                 state.memory.append(summary, memos, budget)?;
+                state.has_new_summary = true;
                 state.tokens -= state.batch_tokens;
                 state.start = state.batch_end;
             }
@@ -659,6 +680,17 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             let section = if matches!(dependency, Dependency::Summary) { "[HypaV3] Summarization failed: " } else { "[HypaV3] Similarity search failed: " };
             return Ok(Finish::Memory(prefixed(section, &text(ABORTED, budget)?, budget)?));
         }
+        // A capability seen only after a new summary cannot fall back and repeat the request.
+        if state.has_new_summary {
+            if let StageError::Unsupported(name) = &error {
+                let reason = match dependency {
+                    Dependency::Summary => "[HypaV3] Summarization failed: ",
+                    Dependency::Retrieval => "[HypaV3] Similarity search failed: ",
+                    Dependency::Tokenizer => "[HypaV3] Tokenizer could not count memory: ",
+                };
+                return Ok(Finish::Memory(prefixed(reason, &text(name, budget)?, budget)?));
+            }
+        }
         let StageError::Host(message) = error else { return Err(error) };
         let message = Text::from_units(&message, budget)?;
         let section = match (dependency, &state.phase) {
@@ -672,6 +704,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
     fn finish(&self, state: Box<State>, finish: Finish, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         budget.check()?;
         let State { chats, memory, tokens, start, candidate, .. } = *state;
+        let probing = matches!(finish, Finish::Probe);
         let (message, metrics, error) = match finish {
             Finish::Error(error) => return Ok(Step::Done(MemoryOutput { chats, current_tokens: tokens, effects: Vec::new(), error: Some(error) })),
             Finish::Memory(error) => {
@@ -679,12 +712,11 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                 let effects = vec![Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value }];
                 return Ok(Step::Done(MemoryOutput { chats, current_tokens: tokens, effects, error: Some(error) }));
             }
-            Finish::Early => (system(concat(&[&text(OPEN, budget)?, &text(CLOSE, budget)?], budget)?), None, None),
+            Finish::Early | Finish::Probe => (system(concat(&[&text(OPEN, budget)?, &text(CLOSE, budget)?], budget)?), None, None),
             Finish::Complete(metrics) => (candidate.ok_or_else(|| invalid("hypa-v3-memory"))?, Some(metrics), None),
         };
         let mut message = message;
         message.memo = Some(text("supaMemory", budget)?);
-        let value = memory.encode(metrics, budget)?;
         let length = chats.len();
         let capacity = length.saturating_sub(start).checked_add(1).ok_or_else(limit)?;
         // Outer containers are charged while this policy owns them; the returned output is outside the budget.
@@ -697,7 +729,9 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             budget.work(1)?;
             if position >= start { output.push(chat); }
         }
-        let effects = vec![Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value }];
+        let effects = if probing { Vec::new() } else {
+            vec![Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value: memory.encode(metrics, budget)? }]
+        };
         Ok(Step::Done(MemoryOutput { chats: output, current_tokens: tokens, effects, error }))
     }
 
@@ -742,6 +776,17 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
         }
     }
 
+    /// Continue a dry prompt with the memory marker and the suffix after the pending batch.
+    pub fn probe_at_summary(&mut self, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("hypa-v3-not-suspended"))?;
+        if !matches!((dependency, &state.phase), (Dependency::Summary, Phase::Summary)) {
+            return Err(invalid("hypa-v3-probe-dependency"));
+        }
+        state.start = state.batch_end;
+        state.tokens -= state.batch_tokens;
+        self.finish(state, Finish::Probe, budget)
+    }
+
     fn suspend(&mut self, state: Box<State>, dependency: Dependency, request: HostRequest) -> Step<MemoryOutput> {
         self.suspended = Some((state, dependency));
         Step::NeedsHost(request)
@@ -766,9 +811,14 @@ fn shuffle<G: Rng>(order: &mut [usize], rng: &mut G, budget: &Budget) -> Result<
 
 impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: Rng + Send> MemoryStage for HypaV3<T, R, S, G> {
     fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.run_with_memos(input, OwnedVec::new(budget)?, budget)
+    }
+
+    fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
+        -> Result<Step<MemoryOutput>, StageError> {
         if self.started { return Err(invalid("hypa-v3-already-started")); }
         self.started = true;
-        match self.admit(input, budget)? {
+        match self.admit(input, raw_memos, budget)? {
             Ok(state) => self.drive(state, budget),
             Err(output) => Ok(Step::Done(output)),
         }

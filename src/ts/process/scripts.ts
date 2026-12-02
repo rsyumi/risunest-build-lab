@@ -85,6 +85,7 @@ export interface ProcessScriptInvocationContext {
 }
 
 export interface ProcessScriptCaptureContext {
+    transientReply?: true
     presetRegex: readonly customscript[]
     moduleRegexScripts: readonly customscript[]
     moduleAssets: readonly (readonly [string, string, string])[]
@@ -693,15 +694,17 @@ async function processScriptFullImpl(char:character|simpleCharacterArgument, dat
         options.signal?.throwIfAborted()
     }
 
-    if(mode === 'editdisplay' && !captureContext && !displayRecovery){
-        const currentChar = getCurrentCharacter()
+    if(mode === 'editdisplay' && (!captureContext || captureContext.transientReply) && !displayRecovery){
+        const preview = captureContext?.transientReply ? captureContext.parserContext : undefined
+        const currentChar = preview?.character ?? getCurrentCharacter()
         try{
             const perf = performance.now()
             const d = await runTrigger(currentChar, 'display', {
-                chat: getCurrentChat(),
+                chat: preview ? currentChar.chats[currentChar.chatPage] : getCurrentChat(),
                 displayMode: true,
                 displayData: data,
                 regexScope: options.regexScope,
+                transientDisplay: preview ? { parser: preview, signal: options.signal } : undefined,
             })
 
             data = d?.displayData ?? data
@@ -1026,6 +1029,10 @@ async function applyScriptRegex(
                         const replaced = await regex('replace', data, '')
                         if (invocation) {
                             invocation.inject(chatID, data)
+                        } else if (captureContext?.transientReply) {
+                            const character = captureContext.parserContext.character
+                            const row = character.chats[character.chatPage].message[options.projectedChatID ?? chatID]
+                            if (row) row.data = data
                         } else if (!captureContext) {
                             const selchar = operationDatabase.characters.find(
                                 (candidate) => candidate.chaId === conversationOwner?.selectedCharacterId,

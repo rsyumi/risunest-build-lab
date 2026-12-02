@@ -10,10 +10,11 @@ use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};
-use std::{collections::{BTreeMap, BTreeSet}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, OnceLock, Weak}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, OnceLock, Weak}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 // The stored envelope carries the version; a body of any other version or shape is refused, never rewritten.
 pub(super) const JOURNAL_KEY: &str = "native-generation-journal-v1";
+const STREAM_PARTIAL_PREFIX: &str = "native-generation-stream-partial-v1:";
 const JOURNAL_VERSION: u64 = 1;
 const MAX_DESCRIPTOR_BYTES: usize = 64;
 const MAX_RESERVED: usize = 64;
@@ -46,6 +47,11 @@ impl<'a> HistoryRead<'a> {
 }
 
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+// The Ollama label starts with a fixed prefix, then a setting already bounded by preparation.
+const MAX_STREAM_MODEL_UNITS: usize = crate::native_generation::prepare::PREPARATION_LIMITS.max_text_units
+    + crate::native_generation::owner::OLLAMA_MODEL_LABEL_PREFIX.len();
+// JSON can use six bytes to encode a single UTF-16 code unit.
+const MAX_STREAM_PARTIAL_BYTES: usize = 6 * (MAX_OUTPUT_BYTES + MAX_STREAM_MODEL_UNITS) + 512;
 const MAX_PROTECTION_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROJECTION_ROWS: usize = 128;
 // Definite revision conflicts that left the target unchanged; each retry is a new frozen request.
@@ -126,6 +132,11 @@ struct Attempt {
     // This Variables attempt also stores the prepared lastMemory marker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     settles_memory: bool,
+    // The receipt for this attempt will also prove which summary units were written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    supa_memory_written: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hypa_v3_written: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -135,7 +146,7 @@ enum AttemptKind {
     Effect { effect: SendEffect },
 }
 
-// The send settles interaction, the prepared chat variables and author note, and memory before dispatch.
+// The send settles interaction, the prepared chat variables, author note and memory before dispatch.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 enum SendEffect { Interaction, Variables, Memory }
 
@@ -160,10 +171,19 @@ fn effect_settled(record: &Record, effect: SendEffect) -> bool {
     record.preparation.as_ref().is_some_and(|value| matches!(value.effects.get(effect), EffectState::Settled { .. }))
 }
 
-// Each effect names only the units its receipt may have written; Variables also stores session metadata and, when
-// preparation edited the history, `messages`.
+// Each effect names the units its receipt may have written. A Variables receipt can also name message edits and the
+// memory summary units.
 #[derive(Debug)]
-pub(crate) struct SendEffectKeys { statics: UnitKey, interaction: UnitKey, variables: UnitKey, note: UnitKey, memory: UnitKey, messages: UnitKey }
+pub(crate) struct SendEffectKeys {
+    statics: UnitKey,
+    interaction: UnitKey,
+    variables: UnitKey,
+    note: UnitKey,
+    memory: UnitKey,
+    supa_memory_data: UnitKey,
+    hypa_v3_data: UnitKey,
+    messages: UnitKey,
+}
 
 impl SendEffectKeys {
     fn for_effect(&self, effect: SendEffect) -> Vec<&UnitKey> {
@@ -182,6 +202,8 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
         variables: key(&["conversation", &target.character_id, &target.conversation_id, "scriptstate"])?,
         note: key(&["conversation", &target.character_id, &target.conversation_id, "note"])?,
         memory: key(&["conversation", &target.character_id, &target.conversation_id, "lastMemory"])?,
+        supa_memory_data: key(&["conversation", &target.character_id, &target.conversation_id, "supaMemoryData"])?,
+        hypa_v3_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV3Data"])?,
         messages: key(&["messages", &target.character_id, &target.conversation_id])?,
     })
 }
@@ -198,16 +220,14 @@ fn effect_error(error: GenerationError) -> StoreError {
     match error { GenerationError::Store(error) => error, GenerationError::Preparation(_) => invalid("send-effects") }
 }
 
-// The chat variables, the author note and the message edits in one write, over only the values the preparation read. The
-// edits address the `count` rows the preparation read, which the effect's fence holds unchanged until this write.
+// The chat variables, author note, summaries and message edits share a write guarded by the values preparation read.
+// The effect's fence holds the `count` history rows unchanged until the write.
 fn variable_mutation(history: &StoredHistory, plan: &PreparedVariablePlan, keys: &SendEffectKeys, target: &Target, count: i64) -> StoreResult<EffectPlan> {
     if plan.is_empty() { return Ok(EffectPlan::Settled); }
     let written: BTreeSet<_> = plan.assignments.iter().map(|(name, _)| format!("${name}")).collect();
     if written.len() != plan.original.len() || written.iter().any(|key| !plan.original.contains_key(key)) { return Err(invalid("variable-plan")); }
     let note = history.conversation.get("note");
     if plan.note.as_ref().is_some_and(|planned| note != planned.original.as_ref()) { return Ok(EffectPlan::Stale); }
-    let memory = history.conversation.get("lastMemory");
-    if plan.last_memory.as_ref().is_some_and(|planned| memory != planned.original.as_ref()) { return Ok(EffectPlan::Stale); }
     let mut mutations = Vec::new();
     if !plan.assignments.is_empty() {
         let stored = history.conversation.get("scriptstate");
@@ -227,8 +247,15 @@ fn variable_mutation(history: &StoredHistory, plan: &PreparedVariablePlan, keys:
     if let Some(planned) = plan.note.as_ref().filter(|planned| note != Some(&planned.value)) {
         mutations.push(UnitMutation::Set { key: keys.note.clone(), value: planned.value.clone() });
     }
-    if let Some(planned) = &plan.last_memory {
-        if let Some(mutation) = memory_mutation(&keys.memory, memory, planned.value.as_ref()) { mutations.push(mutation); }
+    for (field, key, planned) in [
+        ("lastMemory", &keys.memory, &plan.last_memory),
+        ("supaMemoryData", &keys.supa_memory_data, &plan.supa_memory_data),
+        ("hypaV3Data", &keys.hypa_v3_data, &plan.hypa_v3_data),
+    ] {
+        let Some(planned) = planned else { continue };
+        let current = history.conversation.get(field);
+        if current != planned.original.as_ref() { return Ok(EffectPlan::Stale); }
+        if let Some(mutation) = memory_mutation(key, current, planned.value.as_ref()) { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
         let integer = |value: usize| i64::try_from(value).map_err(|_| invalid("variable-plan"));
@@ -255,6 +282,14 @@ enum PreparationEnd<'a> { Failed(&'a PreparationError), Stopped }
 
 impl PreparationEnd<'_> {
     fn phase(self) -> Phase { match self { Self::Failed(_) => Phase::Failed, Self::Stopped => Phase::Cancelled } }
+
+    fn durable_error(self) -> Option<PreparationError> {
+        match self {
+            Self::Failed(PreparationError::Memory(_)) => Some(PreparationError::MemoryFailed),
+            Self::Failed(error) => Some(error.clone()),
+            Self::Stopped => None,
+        }
+    }
 }
 
 impl Preparation {
@@ -266,15 +301,16 @@ impl Preparation {
 
 fn pin_preparation_end(record: &mut Record, end: PreparationEnd) -> StoreResult<()> {
     let preparation = record.preparation.as_mut().ok_or_else(|| invalid("preparation-required"))?;
-    let conflicting = match end {
-        PreparationEnd::Failed(error) => preparation.stopped || preparation.error.as_ref().is_some_and(|pinned| pinned != error),
-        PreparationEnd::Stopped => preparation.error.is_some(),
+    let error = end.durable_error();
+    let conflicting = match &error {
+        Some(error) => preparation.stopped || preparation.error.as_ref().is_some_and(|pinned| pinned != error),
+        None => preparation.error.is_some(),
     };
     if preparation.ready || record.execution.is_some() || record.preparing.as_ref().is_some_and(|value| value.completion.is_some()) || conflicting {
         return Err(invalid("preparation-error-pinned"));
     }
     match end {
-        PreparationEnd::Failed(error) => preparation.error = Some(error.clone()),
+        PreparationEnd::Failed(_) => preparation.error = error,
         // Only the stop the reservation's admission reached ends a send this way.
         PreparationEnd::Stopped if !preparation.admitted_stop => return Err(invalid("stop-unadmitted")),
         PreparationEnd::Stopped => preparation.stopped = true,
@@ -298,7 +334,7 @@ pub(crate) struct EffectsEvidence {
 }
 
 // The send metadata the first output row carries, as TS records it; the store adds the generation ID and stage 1.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct OutputInfo {
     pub(crate) model: String,
     pub(crate) input_tokens: serde_json::Number,
@@ -307,6 +343,7 @@ pub(crate) struct OutputInfo {
     // Whole milliseconds from the dispatch claim to the output offer.
     pub(crate) stage3: u64,
     // Completion starts after response application and ends at the final ownership check, before the row freezes.
+    #[serde(skip)]
     pub(crate) stage4_started: Option<std::time::Instant>,
 }
 
@@ -319,6 +356,24 @@ pub(crate) struct ClosingOutput {
 #[derive(Clone)]
 pub(crate) struct StreamClosing {
     pub(crate) output: Option<ClosingOutput>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StreamPartial<'a> {
+    sequence: u64,
+    text: Cow<'a, str>,
+    info: Cow<'a, OutputInfo>,
+}
+
+impl StreamPartial<'_> {
+    fn validate(&self) -> StoreResult<()> {
+        let model = &self.info.model;
+        if self.sequence == 0 || self.text.len() > MAX_OUTPUT_BYTES
+            || (model.len() > MAX_STREAM_MODEL_UNITS && model.encode_utf16().count() > MAX_STREAM_MODEL_UNITS) {
+            return Err(invalid("stream-partial-limit"));
+        }
+        Ok(())
+    }
 }
 
 fn now_millis() -> StoreResult<u64> {
@@ -342,6 +397,10 @@ struct Preparation {
     mode: SendMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<StoredWindow>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    streaming: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    defer_streaming_display: bool,
     normalization: Normalization,
     ready: bool,
     error: Option<PreparationError>,
@@ -363,6 +422,11 @@ struct Preparation {
     // row goes; a record without edits has none and keeps `initial_count`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     edited_count: Option<i64>,
+    // A Variables receipt includes each summary key its attempt wrote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    supa_memory_written: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hypa_v3_written: bool,
     // The reservation's admission stopped at a start trigger's `stopSending`, where the owned run must stop as well; a
     // record without it was admitted to send.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -452,7 +516,14 @@ pub(crate) struct PreparingOwnership {
 pub(crate) enum PreparingCompletion { Ready, Cancelled { reason: CancelReason } }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum PreparingOutcome<'a> { Ready, UserStopped, Failed(&'a PreparationError), Stopped }
+pub(crate) enum PreparingOutcome<'a> {
+    Ready,
+    #[cfg(test)]
+    UserStopped,
+    Failed(&'a PreparationError),
+    HypaV3MemoryFailure(&'a PreparationError),
+    Stopped,
+}
 
 fn require_preparing<'a>(record: &'a Record, owner: &Owner, lifecycle_id: &str) -> StoreResult<&'a PreparingOwnership> {
     require_owner(record, owner)?;
@@ -682,7 +753,8 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         } else if record.phase == Phase::Reserved { reserved += 1; } else { terminal += 1; }
         if let Some(attempt) = &record.attempt {
             if !canonical_uuid(&attempt.request_id) || !digest(&attempt.intent_digest) || attempt.expected_revision < 0
-                || (attempt.settles_memory && attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables })
+                || ((attempt.settles_memory || attempt.supa_memory_written || attempt.hypa_v3_written)
+                    && attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables })
                 || attempt.edited_count.is_some_and(|count| !within_history_limit(count)
                     || attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables }) {
                 return Err(invalid("protection-attempt"));
@@ -730,9 +802,10 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 && (preparation.ready || !matches!(preparation.normalization, Normalization::Pending { assignments: None })) {
                 return Err(invalid("protection-effects"));
             }
-            // Only a receipt-backed Variables write stores message edits.
-            if preparation.edited_count.is_some_and(|count| !within_history_limit(count)
-                || !matches!(preparation.effects.variables, EffectState::Settled { receipt: Some(_) })) {
+            // Edits and summary writes must be backed by a Variables receipt.
+            if preparation.edited_count.is_some_and(|count| !within_history_limit(count))
+                || ((preparation.edited_count.is_some() || preparation.supa_memory_written || preparation.hypa_v3_written)
+                    && !matches!(preparation.effects.variables, EffectState::Settled { receipt: Some(_) })) {
                 return Err(invalid("protection-effects"));
             }
             if preparation.pinned_phase().is_some() && (preparation.ready || record.execution.is_some() || record.phase == Phase::Reserved
@@ -846,12 +919,47 @@ fn write_journal(db: &Connection, journal: &Journal) -> StoreResult<()> {
     Ok(())
 }
 
+fn stream_partial_key(ticket: &Ticket) -> String {
+    format!("{STREAM_PARTIAL_PREFIX}{}:{}", ticket.epoch, ticket.sequence.0)
+}
+
+fn read_stream_partial(db: &Connection, key: &str) -> StoreResult<Option<StreamPartial<'static>>> {
+    let body: Option<Option<String>> = db.query_row(
+        "SELECT CASE WHEN length(CAST(value AS BLOB))<=?2 THEN value END FROM device_settings WHERE key=?1",
+        params![key, MAX_STREAM_PARTIAL_BYTES as i64], |row| row.get(0)).optional()?;
+    let Some(body) = body else { return Ok(None) };
+    let body = body.ok_or_else(|| invalid("stream-partial-limit"))?;
+    let partial: StreamPartial<'static> = serde_json::from_str(&body).map_err(|_| invalid("stream-partial-format"))?;
+    partial.validate()?;
+    Ok(Some(partial))
+}
+
+fn stream_partial_execution(record: &Record) -> Option<&Execution> {
+    record.execution.as_ref().filter(|execution| {
+        record.phase == Phase::Running && record.attempt.is_none() && record.checkpoint == 0
+            && record.preparation.as_ref().is_some_and(|preparation| preparation.streaming)
+            && execution.dispatch_id.is_some() && execution.cancel.is_none() && execution.terminal.is_none()
+            && execution.output_receipt.is_none()
+    })
+}
+
+fn prune_stream_partials(db: &Connection, journal: &Journal) -> StoreResult<()> {
+    let retained: Vec<_> = journal.records.iter().filter(|(_, record)| {
+        record.phase == Phase::Running || record.attempt.is_some()
+    }).map(|(sequence, _)| format!("{STREAM_PARTIAL_PREFIX}{}:{sequence}", journal.epoch)).collect();
+    db.execute("DELETE FROM device_settings WHERE key GLOB ?1 AND key NOT IN (SELECT value FROM json_each(?2))",
+        params![format!("{STREAM_PARTIAL_PREFIX}*"), serde_json::to_string(&retained)?])?;
+    Ok(())
+}
+
 fn status(ticket: &Ticket, record: &Record) -> Status {
     Status { ticket: ticket.clone(), phase: record.phase.clone(), message_id: record.message_id.clone(),
         checkpoint: record.checkpoint.into(), committed_revision: record.committed_revision, pending_commit: record.attempt.is_some(),
         preparation_ready: record.preparation.as_ref().is_some_and(|value| value.ready),
         preparation_error: record.preparation.as_ref().and_then(|value| value.error.clone()),
-        stopped: record.preparation.as_ref().is_some_and(|value| value.stopped) }
+        stopped: record.preparation.as_ref().is_some_and(|value| value.stopped),
+        defer_streaming_display: record.preparation.as_ref().is_some_and(|value| value.defer_streaming_display),
+        message_time: record.message_time }
 }
 
 // The output row follows the history the send stored before dispatch, its message edits included.
@@ -1253,6 +1361,7 @@ impl PersistentStore {
             if let Some(Preparation { normalization: Normalization::Pending { assignments }, .. }) = &mut stored.preparation {
                 *assignments = None;
             }
+            tx.execute("DELETE FROM device_settings WHERE key=?1", [stream_partial_key(ticket)])?;
         }
         journal.records.insert(ticket.sequence.0, stored);
         journal.prune();
@@ -1365,13 +1474,13 @@ impl PersistentStore {
         use crate::native_generation::service::{history_window_selector, precheck_provider};
 
         let Some(request) = intent.history_window else {
-            return self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes, precheck_provider);
+            return self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes, |root, preset| precheck_provider(root, preset, intent.mode));
         };
         if !request.multiplier.is_finite() || request.multiplier < 1.0 {
             return Err(invalid("history-window-multiplier").into());
         }
         self.generation_on_reservation_lease(intent, |store, lease, root, preset| {
-            precheck_provider(&root, &preset)?;
+            precheck_provider(&root, &preset, intent.mode)?;
             let (mut snapshot, fence) = store.generation_preparation_with_records(intent, lease, HistoryRead::Metadata, max_messages, max_bytes, root, preset)?;
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
             let Some((selector, counter)) = history_window_selector(&snapshot, total, request.multiplier)? else {
@@ -1439,7 +1548,7 @@ impl PersistentStore {
     {
         let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
-        Ok((PreparationSnapshot { history, root, preset, selected_preset_id, entropy: None, host: intent.host.clone(), admitted_stop: false }, fence))
+        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, entropy: None, host: intent.host.clone(), admitted_stop: false }, fence))
     }
 
     fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
@@ -1476,16 +1585,17 @@ impl PersistentStore {
             committed_revision: None, attempt: None, preparation, execution: None, preparing: None,
         });
         journal.prune();
+        prune_stream_partials(&tx, &journal)?;
         write_journal(&tx, &journal)?;
         tx.commit()?;
         Ok(ticket)
     }
 
-    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent) -> Result<Ticket, GenerationError> {
+    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent) -> Result<(Ticket, bool), GenerationError> {
         self.generation_reserve_ollama_limited(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
     }
 
-    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> Result<Ticket, GenerationError> {
+    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> Result<(Ticket, bool), GenerationError> {
         let (snapshot, fence) = self.generation_reservation_snapshot(intent, max_messages, max_bytes).map_err(|error| match error {
             GenerationError::Store(error) => history_read_decline(error),
             error => error,
@@ -1499,11 +1609,14 @@ impl PersistentStore {
             normalized_history_fits(&snapshot.history.messages, max_bytes).map_err(history_read_decline)?;
         }
         let admission = admit_ollama(&snapshot)?;
-        Ok(self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
-            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, window: snapshot.history.window, normalization: Normalization::Pending { assignments: None },
+        let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
+            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, window: snapshot.history.window, streaming: admission.streaming,
+            defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
+            normalization: Normalization::Pending { assignments: None },
             ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: Some(admission.entropy),
-            host: intent.host.clone(), edited_count: None, admitted_stop: admission.stops, stopped: false,
-        }))?)
+            host: intent.host.clone(), edited_count: None, supa_memory_written: false, hypa_v3_written: false, admitted_stop: admission.stops, stopped: false,
+        }))?;
+        Ok((ticket, admission.streaming))
     }
 
     // The service registers this exact owner/lifecycle before this Reserved-only acknowledgement.
@@ -1598,10 +1711,17 @@ impl PersistentStore {
         }
         let (end, completion) = match outcome {
             PreparingOutcome::Ready => (None, Some(PreparingCompletion::Ready)),
+            // Resolve a Stop under the same gate that records it. A previously pinned failure retains its outcome.
+            PreparingOutcome::HypaV3MemoryFailure(_) if preparing.cancel == Some(CancelReason::User)
+                && preparation.pinned_phase().is_none() =>
+                (None, Some(PreparingCompletion::Cancelled { reason: CancelReason::User })),
+            #[cfg(test)]
             PreparingOutcome::UserStopped if preparing.cancel == Some(CancelReason::User) =>
                 (None, Some(PreparingCompletion::Cancelled { reason: CancelReason::User })),
+            #[cfg(test)]
             PreparingOutcome::UserStopped => return Err(invalid("preparing-cancel")),
-            PreparingOutcome::Failed(error) => (Some(PreparationEnd::Failed(error)), None),
+            PreparingOutcome::Failed(error) | PreparingOutcome::HypaV3MemoryFailure(error) =>
+                (Some(PreparationEnd::Failed(error)), None),
             PreparingOutcome::Stopped => (Some(PreparationEnd::Stopped), None),
         };
         // Repeated acknowledgement must agree even when the prefix already committed.
@@ -1792,7 +1912,8 @@ impl PersistentStore {
         let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(), mode: preparation.mode, host: preparation.host.clone(), history_window: None };
         let lease = self.acquire_revision(self.revision()?)?.lease;
         let result = self.generation_preparation_with_fence(&intent, &lease, HistoryRead::recorded(record), MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
-            .map(|(snapshot, fence)| (PreparationSnapshot { entropy: preparation.entropy.clone(), admitted_stop: preparation.admitted_stop, ..snapshot }, fence));
+            .map(|(snapshot, fence)| (PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
+                entropy: preparation.entropy.clone(), admitted_stop: preparation.admitted_stop, ..snapshot }, fence));
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
     }
@@ -1888,12 +2009,18 @@ impl PersistentStore {
                 }
             };
             let (mutations, messages) = mutations;
+            let (supa_memory_written, hypa_v3_written) = if let Some(units) = mutations.as_ref().filter(|_| effect == SendEffect::Variables) {
+                let keys = send_effect_unit_keys(&previous.target)?;
+                let wrote = |key: &UnitKey| units.iter().any(|unit| unit.key() == key);
+                (wrote(&keys.supa_memory_data), wrote(&keys.hypa_v3_data))
+            } else { (false, false) };
             let request_id = uuid::Uuid::new_v4().to_string();
             let commit = WorkingSetCommit { expected_revision: history.revision, request_id: Some(request_id.clone()),
                 binding_authority: Some(previous.target.binding_authority), unit_mutations: mutations,
                 conversations: messages.as_ref().map(|(messages, _)| vec![messages.clone()]), ..Default::default() };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
-                expected_revision: commit.expected_revision, kind: AttemptKind::Effect { effect }, edited_count: messages.map(|(_, count)| count), settles_memory };
+                expected_revision: commit.expected_revision, kind: AttemptKind::Effect { effect }, edited_count: messages.map(|(_, count)| count),
+                settles_memory, supa_memory_written, hypa_v3_written };
             let mut issued = previous.clone();
             if let Some(end) = end { pin_preparation_end(&mut issued, end)?; }
             if let Some(completion) = completion { pin_preparing_completion(&mut issued, completion)?; }
@@ -2083,7 +2210,7 @@ impl PersistentStore {
         let request_id = uuid::Uuid::new_v4().to_string();
         let commit = normalization_commit(&previous.target, snapshot.history.offset(), &snapshot.history.messages, &assignments, snapshot.history.revision, &request_id)?;
         let attempt = Attempt { request_id, expected_revision: commit.expected_revision,
-            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false };
+            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v3_written: false };
         let mut issued = previous.clone();
         issued.attempt = Some(attempt.clone());
         self.generation_replace_record_checked(&owner.ticket, &previous, &issued, external_hard)?;
@@ -2168,7 +2295,7 @@ impl PersistentStore {
         preparation.entropy = None;
         preparation.host = None;
         if preparation.ready { preparation.ready_at = Some(now_millis()?); }
-        preparation.error = match end { Some(PreparationEnd::Failed(error)) => Some(error.clone()), _ => None };
+        preparation.error = end.and_then(PreparationEnd::durable_error);
         preparation.stopped = matches!(end, Some(PreparationEnd::Stopped));
         if let Some(end) = end { next.phase = end.phase(); }
         next.execution = lifecycle.map(|lifecycle_id| Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0,
@@ -2195,6 +2322,14 @@ impl PersistentStore {
         }
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let mut previous = self.generation_record(ticket)?;
+        // A new document may ask to cancel before reading the status of a dead stream.
+        // Settle its previous process's published output and decisions first.
+        if closing.is_none() && previous.phase == Phase::Running
+            && previous.session.as_deref() != Some(runtime_session_id())
+            && previous.preparation.as_ref().is_some_and(|preparation| preparation.streaming)
+            && previous.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_some()) {
+            return self.generation_recover_held(ticket, &previous);
+        }
         if previous.preparing.is_some() {
             if previous.phase.terminal() { return Ok(status(ticket, &previous)); }
             let mut next = previous.clone();
@@ -2394,6 +2529,8 @@ impl PersistentStore {
                     if attempt.settles_memory { preparation.effects.memory = EffectState::Settled { receipt: None }; }
                     // The receipt proves the rows were written, whatever the target holds now.
                     if attempt.edited_count.is_some() { preparation.edited_count = attempt.edited_count; }
+                    if attempt.supa_memory_written { preparation.supa_memory_written = true; }
+                    if attempt.hypa_v3_written { preparation.hypa_v3_written = true; }
                     attempt.edited_count.unwrap_or(previous.initial_count)
                 }
             };
@@ -2443,6 +2580,43 @@ impl PersistentStore {
     // target unchanged retries with a new frozen request, as the TS save path resends its commit.
     pub(crate) fn generation_checkpoint_with(&mut self, owner: &Owner, checkpoint: &Checkpoint, info: Option<&OutputInfo>) -> StoreResult<Status> {
         self.generation_write_checkpoint(owner, checkpoint, None, info)
+    }
+
+    pub(crate) fn generation_save_stream_partial(&mut self, owner: &Owner, lifecycle_id: &str, sequence: u64,
+        output: &ClosingOutput) -> StoreResult<bool> {
+        if owner.session != runtime_session_id() { return Ok(false); }
+        let partial = StreamPartial { sequence, text: Cow::Borrowed(&output.text), info: Cow::Borrowed(&output.info) };
+        partial.validate()?;
+        let ticket = &owner.ticket;
+        let gate = segment_gate(ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let library = &self.connection;
+        let tx = self.device_store.as_mut().map_err(|error| super::unavailable_device_store(error))?.transaction()?;
+        let Some(journal) = read_journal(&tx)? else { return Ok(false) };
+        if ticket.epoch != journal.epoch { return Ok(false); }
+        let Some(record) = journal.records.get(&ticket.sequence.0) else { return Ok(false) };
+        if require_owner(record, owner).is_err()
+            || !stream_partial_execution(record).is_some_and(|execution| execution.lifecycle_id == lifecycle_id)
+            || super::lww::authority(&tx)? != record.target.binding_authority
+            || super::active_generation(library)? != record.target.library_identity
+            || capture_fence(library, &record.target, record.fence.count)? != record.fence {
+            return Ok(false);
+        }
+        let key = stream_partial_key(ticket);
+        if read_stream_partial(&tx, &key)?.is_some_and(|stored| stored.sequence >= sequence || stored.text == partial.text) {
+            return Ok(false);
+        }
+        let body = serde_json::to_string(&partial)?;
+        tx.execute("INSERT INTO device_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, body])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn generation_stream_partial(&self, ticket: &Ticket) -> StoreResult<Option<(u64, String)>> {
+        Ok(read_stream_partial(self.device_store()?.connection(), &stream_partial_key(ticket))?
+            .map(|partial| (partial.sequence, partial.text.into_owned())))
     }
 
     pub(crate) fn generation_output_commit(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan, info: &OutputInfo) -> StoreResult<Status> {
@@ -2550,7 +2724,7 @@ impl PersistentStore {
             };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 kind: AttemptKind::Output { sequence: checkpoint.sequence, output_hash: output_hash.clone() }, expected_revision: snapshot.revision,
-                edited_count: None, settles_memory: false };
+                edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v3_written: false };
             let mut issued = previous.clone();
             issued.attempt = Some(attempt.clone());
             self.generation_replace_record(&owner.ticket, &previous, &issued)?;
@@ -2668,7 +2842,11 @@ impl PersistentStore {
             if stored.as_ref() != Some(&(digest.clone(), *revision)) { return Ok(None); }
             evidence.receipts.push(EffectReceipt { request_id: request_id.clone(), digest: digest.clone(), revision: *revision });
             let mut effect_keys = keys.for_effect(effect);
-            if effect == SendEffect::Variables && preparation.edited_count.is_some() { effect_keys.push(&keys.messages); }
+            if effect == SendEffect::Variables {
+                if preparation.edited_count.is_some() { effect_keys.push(&keys.messages); }
+                if preparation.supa_memory_written { effect_keys.push(&keys.supa_memory_data); }
+                if preparation.hypa_v3_written { effect_keys.push(&keys.hypa_v3_data); }
+            }
             evidence.affected_unit_keys.extend(effect_keys.iter().map(|key| key.as_str().to_owned()));
         }
         Ok(Some(evidence))
@@ -2696,12 +2874,19 @@ impl PersistentStore {
         let gate = segment_gate(ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(ticket)?;
-        let previous = self.generation_resolve_preparation(ticket, &previous)?;
+        self.generation_recover_held(ticket, &previous)
+    }
+
+    fn generation_recover_held(&mut self, ticket: &Ticket, previous: &Record) -> StoreResult<Status> {
+        let mut previous = self.generation_resolve_preparation(ticket, previous)?;
         let foreign = previous.session.as_deref() != Some(runtime_session_id());
         if previous.phase == Phase::Running && previous.preparing.is_some() && foreign {
             return Ok(status(ticket, &self.generation_finish_preparing_record(ticket, &previous, true)?));
         }
         if previous.phase == Phase::Running && previous.execution.is_some() {
+            if foreign && stream_partial_execution(&previous).is_some() {
+                previous = self.generation_recover_stream_partial(ticket, previous)?;
+            }
             return Ok(status(ticket, &self.generation_finalize_execution(ticket, &previous, Settlement::Recovery { foreign })?));
         }
         if previous.phase != Phase::Running || !foreign {
@@ -2711,6 +2896,21 @@ impl PersistentStore {
         next.phase = Phase::Interrupted;
         self.generation_replace_record(ticket, &previous, &next)?;
         Ok(status(ticket, &next))
+    }
+
+    // Replay only the saved semantic snapshot through the normal output commit. A pending attempt
+    // was resolved above, and a failed or unacknowledged write remains a recovery obligation.
+    fn generation_recover_stream_partial(&mut self, ticket: &Ticket, previous: Record) -> StoreResult<Record> {
+        let Some(partial) = read_stream_partial(self.device_store()?.connection(), &stream_partial_key(ticket))? else {
+            return Ok(previous);
+        };
+        let owner = Owner { ticket: ticket.clone(),
+            session: previous.session.clone().ok_or_else(|| invalid("stale-owner"))?,
+            token: previous.owner.clone().ok_or_else(|| invalid("stale-owner"))?,
+        };
+        let checkpoint = Checkpoint { sequence: 1, text: partial.text.into_owned() };
+        self.generation_write_checkpoint_held(&owner, previous, &checkpoint, None, Some(partial.info.as_ref()), false)?;
+        self.generation_record(ticket)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

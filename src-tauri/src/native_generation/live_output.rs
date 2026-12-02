@@ -85,6 +85,21 @@ impl LiveOutput {
 
     pub(super) fn newest(&self) -> Option<Arc<str>> { self.state.borrow().text.clone() }
 
+    pub(super) fn checkpoint_snapshot(&self) -> Option<(u64, ClosingOutput)> {
+        let state = self.state.borrow();
+        if state.frozen { return None; }
+        Some((state.sequence, ClosingOutput { text: state.text.clone()?, info: self.info.clone() }))
+    }
+
+    pub(super) async fn wait_for_publication(&self, after: u64) -> bool {
+        self.state.subscribe().wait_for(|state| state.frozen || state.sequence > after)
+            .await.is_ok_and(|state| !state.frozen)
+    }
+
+    pub(super) async fn wait_closed(&self) {
+        let _ = self.state.subscribe().wait_for(|state| state.frozen).await;
+    }
+
     pub(super) async fn read(&self, have: Option<u64>, wait: Duration) -> StreamUpdate {
         let until = tokio::time::Instant::now() + wait;
         let mut changes = self.state.subscribe();

@@ -86,15 +86,20 @@ struct Hyper {
     result: Text,
 }
 
+enum LastId {
+    Value(Value),
+    Raw(usize),
+}
+
 struct State {
     chats: Vec<PromptMessage>,
+    raw_memos: OwnedVec<(usize, Value)>,
     /// Messages before `front` have been spliced away.
     front: usize,
     tokens: f64,
     max_context: f64,
     supa: Text,
-    /// `lastId`: a memo string, or `undefined` from a memo-less message or record entry.
-    last_id: Value,
+    last_id: LastId,
     before: f64,
     max_chunk: f64,
     summarized: bool,
@@ -105,6 +110,10 @@ struct State {
     result_tokens: f64,
     hyper: Option<Hyper>,
     phase: Phase,
+}
+
+fn raw_memo(memos: &[(usize, Value)], position: usize) -> Option<usize> {
+    memos.binary_search_by_key(&position, |(position, _)| *position).ok()
 }
 
 enum Call { Count(usize), Text(Text), Message(PromptMessage), Prepare(Vec<Text>), Query(Text), Summarize(Text) }
@@ -245,7 +254,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         Self { config, stored, tokenizer, retrieval, summary, started: false, suspended: None }
     }
 
-    fn admit(&mut self, input: MemoryInput, budget: &Budget) -> Result<Result<Box<State>, MemoryOutput>, StageError> {
+    fn admit(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
+        -> Result<Result<Box<State>, MemoryOutput>, StageError> {
         budget.check()?;
         let tokens = input.current_tokens + 10.0;
         if !(tokens > input.max_context_tokens) {
@@ -253,11 +263,13 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         }
         // A record of another type is read through string methods TS does not have for it.
         if self.stored.as_ref().is_some_and(|stored| stored.truthy() && !matches!(stored, Value::Text(_))) { return Err(decline("supaMemoryData")); }
-        let end = input.chats.iter().position(|chat| chat.memo.as_ref().is_some_and(|memo| memo.equals_ascii(b"NewChat"))).unwrap_or(0);
+        let end = input.chats.iter().enumerate().position(|(position, chat)|
+            raw_memo(raw_memos.as_slice(), position).is_none() && chat.memo.as_ref().is_some_and(|memo| memo.equals_ascii(b"NewChat")))
+            .unwrap_or(0);
         let hyper = if self.config.as_hyper { Some(self.hyper(&input.chats[end..], budget)?) } else { None };
         Ok(Ok(Box::new(State {
-            chats: input.chats, front: 0, tokens, max_context: input.max_context_tokens, supa: text("", budget)?,
-            last_id: Value::Text(text("", budget)?), before: 0.0, max_chunk: 0.0, summarized: false, chunk: 0.0, batch: text("", budget)?,
+            chats: input.chats, raw_memos, front: 0, tokens, max_context: input.max_context_tokens, supa: text("", budget)?,
+            last_id: LastId::Value(Value::Text(text("", budget)?)), before: 0.0, max_chunk: 0.0, summarized: false, chunk: 0.0, batch: text("", budget)?,
             splice: 0, result: None, result_tokens: 0.0, hyper, phase: Phase::Trim { end },
         })))
     }
@@ -369,8 +381,9 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                 Phase::Seek { id } => {
                     let Some(chat) = state.chats.get(state.front) else { return Self::error("SupaMemory: chat ID not found", budget) };
                     budget.work(id.len_units())?;
-                    if chat.memo.as_ref().is_some_and(|memo| memo.equals(id)) {
-                        state.last_id = Value::Text(id.copy(budget)?);
+                    if raw_memo(state.raw_memos.as_slice(), state.front).is_none()
+                        && chat.memo.as_ref().is_some_and(|memo| memo.equals(id)) {
+                        state.last_id = LastId::Value(Value::Text(id.copy(budget)?));
                         state.phase = Phase::StoredCount;
                         return Ok(Next::Call(Call::Text(state.supa.copy(budget)?)));
                     }
@@ -383,7 +396,9 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                         let record = &hyper.record.as_slice()[selected];
                         state.tokens = *tokens;
                         state.front += at;
-                        state.last_id = match property(record, "id", budget)? { Value::Text(id) => Value::Text(id.copy(budget)?), _ => Value::Undefined };
+                        state.last_id = LastId::Value(match property(record, "id", budget)? {
+                            Value::Text(id) => Value::Text(id.copy(budget)?), _ => Value::Undefined,
+                        });
                         let Value::Text(supa) = property(record, "supa", budget)? else { return Err(invalid("supa-memory-record")) };
                         state.supa = supa.copy(budget)?;
                         let Value::Array(chunks) = property(record, "hypa", budget)? else { return Err(invalid("supa-memory-record")) };
@@ -516,7 +531,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
             }
             (Phase::WalkCount, Reply::Count(count)) => {
                 let count = f64::from(count);
-                let chat = &state.chats[state.front + state.splice];
+                let position = state.front + state.splice;
+                let chat = &state.chats[position];
                 let line = |batch: &mut Text| -> Result<(), StageError> {
                     batch.append(if matches!(chat.role, Role::Assistant) { &config.char_name } else { &config.user_name })?;
                     batch.append(&concat(&[&text(": ", budget)?, &chat.content, &text("\n\n", budget)?], budget)?)?;
@@ -530,7 +546,10 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                         state.tokens -= count;
                         state.chunk += count;
                     }
-                    state.last_id = memo_value(chat, budget)?;
+                    state.last_id = match raw_memo(state.raw_memos.as_slice(), position) {
+                        Some(index) => LastId::Raw(index),
+                        None => LastId::Value(memo_value(chat, budget)?),
+                    };
                     state.phase = Phase::AfterWalk;
                 } else {
                     line(&mut state.batch)?;
@@ -632,7 +651,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
 
     fn finish(&self, state: Box<State>, finish: Finish, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         budget.check()?;
-        let State { chats, front, tokens, supa, last_id, hyper, .. } = *state;
+        let State { chats, front, tokens, supa, last_id, mut raw_memos, hyper, .. } = *state;
         let length = chats.len();
         let capacity = length.saturating_sub(front).checked_add(2).ok_or_else(limit)?;
         // Outer containers are charged while this policy owns them; the returned output is outside the budget.
@@ -649,10 +668,14 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                 (None, Vec::new())
             }
             Finish::Complete => {
+                let last_id = match last_id {
+                    LastId::Value(value) => value,
+                    LastId::Raw(index) => std::mem::replace(&mut raw_memos.as_mut_slice()[index].1, Value::Undefined),
+                };
                 let memory = match hyper {
                     Some(hyper) => Self::record(hyper, &last_id, &supa, budget)?,
                     None => {
-                        let id = match &last_id { Value::Text(id) => id.copy(budget)?, _ => text("undefined", budget)? };
+                        let id = last_id.to_text(budget)?;
                         concat(&[&id, &text("\n", budget)?, &supa], budget)?
                     }
                 };
@@ -661,8 +684,10 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                 let mut effects = Vec::new();
                 effects.try_reserve_exact(2).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
                 effects.push(Effect::ChatField { field: text("supaMemoryData", budget)?, value: Value::Text(memory) });
-                // `sp.lastId ?? currentChat.lastMemory`: an undefined ID keeps the stored one.
-                if let Value::Text(id) = last_id { effects.push(Effect::ChatField { field: text("lastMemory", budget)?, value: Value::Text(id) }); }
+                // The summary header stringifies its ID. The chat field itself keeps the raw value.
+                if !matches!(last_id, Value::Undefined | Value::Null) {
+                    effects.push(Effect::ChatField { field: text("lastMemory", budget)?, value: last_id });
+                }
                 (None, effects)
             }
         };
@@ -704,6 +729,17 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         }
     }
 
+    /// Continue a dry prompt after the first summary request with the memory marker and
+    /// remaining messages, without resuming the summary service or producing storage effects.
+    pub fn probe_at_summary(&mut self, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("supa-memory-not-suspended"))?;
+        if self.config.as_hyper || !matches!(dependency, Dependency::Summary) {
+            return Err(invalid("supa-memory-probe-dependency"));
+        }
+        state.supa = text("Memory summary.", budget)?;
+        self.finish(state, Finish::Fit, budget)
+    }
+
     fn suspend(&mut self, state: Box<State>, dependency: Dependency, request: HostRequest) -> Step<MemoryOutput> {
         self.suspended = Some((state, dependency));
         Step::NeedsHost(request)
@@ -712,9 +748,14 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
 
 impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> MemoryStage for SupaMemory<T, R, S> {
     fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.run_with_memos(input, OwnedVec::new(budget)?, budget)
+    }
+
+    fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
+        -> Result<Step<MemoryOutput>, StageError> {
         if self.started { return Err(invalid("supa-memory-already-started")); }
         self.started = true;
-        match self.admit(input, budget)? {
+        match self.admit(input, raw_memos, budget)? {
             Ok(state) => self.drive(state, budget),
             Err(output) => Ok(Step::Done(output)),
         }
