@@ -108,8 +108,9 @@ import { reserveGeneration, isGenerationReserved } from '../../src/ts/process/ge
 import { NativeCommitTransport, encodeNativeCommit, type CommitEnvelope, type CommitTransportDependencies } from '../../src/ts/storage/nativeCommitTransport'
 import { setConversationChatVariable } from '../../src/ts/process/selectedChatVariables'
 import { resetScriptCache } from '../../src/ts/process/scripts'
-import { updateStartupExclusions } from '../../src/ts/storage/deviceSettings'
+import { getDeviceSettings, updateDeviceSettings, updateStartupExclusions } from '../../src/ts/storage/deviceSettings'
 import type { RecoveryExclusion } from '../../src/ts/storage/startupExclusions'
+import { isMetadataOnlySelectedConversation } from '../../src/ts/storage/selectedConversationLifecycle'
 import { prepareNativePersistenceValue } from '../../src/ts/storage/nativePersistenceValue'
 
 type Data = Record<string, unknown>
@@ -118,6 +119,7 @@ type ResponseCase = {
     content: unknown
     thinking?: string
     continue?: boolean
+    historyWindow?: boolean
     route: 'success' | 'fallback-error' | 'coercion-error' | 'adapter-error'
     adapterOutput?: string
     output: string | null
@@ -140,6 +142,7 @@ type Corpus = { schema: number; expectationStatus: string; continuePrefix: strin
 type Baseline = { root: Data; preset: Data; character: Data; conversation: Data; messages: Message[] }
 type Event = { stage: string; value: unknown }
 type CaseResult = { id: string; excludedFromNativeAdmission: boolean; events: Event[]; observations: Data }
+const windowResponsePath = "tests/fixtures/native-generation/ollama-owner-window-response.json"
 const sourcePaths = [
     'benchmarks/generation-send/ollama-owner-response-oracle.test.ts',
     'tests/fixtures/native-generation/ollama-owner-response.json',
@@ -151,17 +154,18 @@ const sourcePaths = [
     'src/ts/storage/persistentDataRuntime.ts', 'src/ts/storage/persistentDataRuntime.svelte.ts',
     'src/ts/storage/indexedDbPersistentDataStore.ts',
     'src/ts/storage/nativePersistenceValue.ts', 'src/ts/storage/nativeCommitTransport.ts',
-    'pnpm-lock.yaml', 'vitest.config.ts', 'tests/vitestShared.ts', 'vitest.setup.ts',
+    'pnpm-lock.yaml', 'vitest.config.ts', 'tests/vitestShared.ts', 'vitest.setup.ts', windowResponsePath,
 ]
 const corpusSource = readFileSync(resolve(sourcePaths[1]), 'utf8')
 const corpus = JSON.parse(corpusSource) as Corpus
+corpus.cases.push(JSON.parse(readFileSync(resolve(windowResponsePath), 'utf8')) as ResponseCase)
 const baseline = JSON.parse(readFileSync(resolve(sourcePaths[2]), 'utf8')) as Baseline
 const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text-low-unit',
     'array-coercion', 'array-marker', 'array-shadowed-tostring', 'thinking-coerces-number',
     'number-without-thinking', 'text-cbs', 'continue-array', 'continue-high-unit',
     'output-order-modes', 'output-excluded', 'output-index-cbs', 'output-random',
     'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-static-unsupported',
-    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults']
+    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults', 'output-windowed-history']
 
 // Traverse synthetic data without invoking Array/Object string coercion or JSON hooks.
 function copyValue(value: unknown, depth = 0, budget = { remaining: 20000 }): unknown {
@@ -361,7 +365,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             expect(effective.igpPrompt).toBe('')
             expect(effective.characters[0].name).toBe('Synthetic character')
             expect(effective.characters[0].customscript).toEqual(entry.character?.customscript ?? [])
-            expect(effective.characters[0].triggerscript).toEqual([])
+            expect(effective.characters[0].triggerscript).toEqual(entry.character?.triggerscript ?? [])
             result.observations.profile = { aiModel: effective.aiModel, useStreaming: effective.useStreaming,
                 requestRetrys: effective.requestRetrys, fallbackModels: copyValue(effective.fallbackModels),
                 historyLimit: false, continue: entry.continue === true }
@@ -393,10 +397,12 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             responseReleased = new Promise<void>(resolve => { releaseResponse = resolve })
             let sendError: unknown
             let returned: boolean | undefined
+            const historySettings = entry.historyWindow ? getDeviceSettings() : undefined
             try {
+                if (historySettings) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1 })
                 const assignments = entry.observeLore ? [] as { name: string; value: string }[] : undefined
                 observation.state.assignments = assignments ?? null
-                const pending = sendChat({ historyLimit: false, continue: entry.continue === true }, reservation)
+                const pending = sendChat({ historyLimit: entry.historyWindow === true, continue: entry.continue === true }, reservation)
                 const settledSend = pending.then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
                 let harnessFailure: { error: unknown } | undefined
                 try {
@@ -452,7 +458,9 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                 if (harnessFailure) throw harnessFailure.error
                 if (assignments) result.observations.loreAssignments = copyValue(assignments)
                 // The awaited Send has completed its own finally, before caller cleanup or manual flushing.
-                const memory = copyValue(getDatabase().characters[0].chats[0].message) as Message[]
+                const selected = getDatabase().characters[0].chats[0]
+                if (entry.historyWindow) expect(isMetadataOnlySelectedConversation(selected)).toBe(true)
+                const memory = entry.historyWindow ? null : copyValue(selected.message) as Message[]
                 const settled = (await store.readConversation('character', 'conversation'))!
                 result.observations.sendSettled = { returned, error: sendError === undefined ? null : errorObservation(sendError),
                     inMemory: memory, durable: copyValue(settled.value.message), revision: settled.revision,
@@ -477,7 +485,19 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expect(expectedHistory[0].data).toBe('{{getvar::same}}')
                     expectedHistory[0] = { ...expectedHistory[0], data: 'Rewritten earlier row.' }
                 }
-                for (const rows of [memory, settled.value.message, flushed.value.message]) {
+                if (entry.historyWindow) {
+                    expect(expectedHistory[2].data).toBe('Visible {{getvar::mood}}.')
+                    expectedHistory[2] = { ...expectedHistory[2], data: 'Visible old.' }
+                    expectedHistory[3] = { ...expectedHistory[3], data: 'Ordinary edited question.' }
+                    expect(flushed.value.scriptstate?.$mood).toBe('bright')
+                    expect((events('process-output:enter')[0].value as { index: number }).index).toBe(4)
+                    const loaded = events('current-chat:enter')[0].value as Message[]
+                    expect(loaded[0].chatId).toBe('reset')
+                    expect(loaded).toHaveLength(4)
+                }
+                const histories = [settled.value.message, flushed.value.message]
+                if (memory) histories.unshift(memory)
+                for (const rows of histories) {
                     expect(rows, entry.id).toHaveLength(expectedLength)
                     expect(rows.slice(0, historyLength), entry.id).toEqual(expectedHistory)
                     if (applied) {
@@ -497,7 +517,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     }
                 }
                 result.observations.texts = { input: typeof entry.content === 'string' ? textObservation(entry.content) : null,
-                    memory: memory.map(message => textObservation(message.data)),
+                    memory: memory?.map(message => textObservation(message.data)) ?? null,
                     durable: settled.value.message.map(message => textObservation(message.data)),
                     afterExplicitFlush: flushed.value.message.map(message => textObservation(message.data)) }
                 if (entry.route === 'adapter-error') {
@@ -565,6 +585,10 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                 responseReleased = undefined
                 randomSpy?.mockRestore()
                 updateStartupExclusions([])
+                if (historySettings) updateDeviceSettings({
+                    generationHistoryLimitEnabled: historySettings.generationHistoryLimitEnabled,
+                    generationHistoryLimitMultiplier: historySettings.generationHistoryLimitMultiplier,
+                })
                 active = undefined
                 observation.state.assignments = null
                 reservation.release()

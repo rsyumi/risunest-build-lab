@@ -4,7 +4,7 @@ use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
 };
 use reqwest::{header::{self, HeaderMap, HeaderName, HeaderValue}, Method, Url};
-use risunest_ir::{json, Budget, Charge, Error, Text, Value};
+use risunest_ir::{json, Budget, Charge, Error, Text, TextBuilder, Value};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 
 pub(super) const HTTP_ERROR_PREFIX: &str = "httpError";
@@ -123,7 +123,7 @@ pub(super) async fn deliver(result: Result<Text, Failure>, limits: TransportLimi
     sink: &mut dyn OutputSink) -> Outcome {
     let mut delivery = Delivery::new(context, sink);
     let result = match result {
-        Ok(text) => delivery.publish(Value::Text(text), limits).await,
+        Ok(text) => delivery.publish_buffered(Value::Text(text), limits).await,
         Err(failure) => Err(failure),
     };
     delivery.settle(result)
@@ -181,14 +181,7 @@ impl DiagnosticSecrets {
         let mut index = 0;
         while index < input.len() && output.len() < maximum {
             let rest = &input[index..];
-            let mut matched = None;
-            budget.work(1 + self.needles.len()).map_err(at)?;
-            for needle in &self.needles {
-                if rest.first() != needle.first() || rest.len() < needle.len() { continue; }
-                budget.work(needle.len()).map_err(at)?;
-                if rest.starts_with(needle) { matched = Some(needle.len()); break; }
-            }
-            let (next, skip) = if let Some(length) = matched { (redacted.as_slice(), length) }
+            let (next, skip) = if let Some(length) = self.match_at(rest, budget).map_err(at)? { (redacted.as_slice(), length) }
                 else if rest.len() >= 2 && (0xd800..=0xdbff).contains(&rest[0]) && (0xdc00..=0xdfff).contains(&rest[1]) { (&rest[..2], 2) }
                 else { (&rest[..1], 1) };
             if output.len() + next.len() > maximum { break; }
@@ -198,6 +191,43 @@ impl DiagnosticSecrets {
             if index >= maximum && !self.needles.is_empty() { break; }
         }
         Ok(output)
+    }
+
+    fn match_at(&self, rest: &[u16], budget: &Budget) -> Result<Option<usize>, Error> {
+        budget.work(1 + self.needles.len())?;
+        for needle in &self.needles {
+            if rest.first() != needle.first() || rest.len() < needle.len() { continue; }
+            budget.work(needle.len())?;
+            if rest.starts_with(needle) { return Ok(Some(needle.len())); }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn output(&self, value: Text, budget: &Budget) -> Result<Text, Failure> {
+        if self.needles.is_empty() { return Ok(value); }
+        let at = |error| transport::at(Stage::BufferedJson, error);
+        let _storage = budget.reserve_owned(value.len_units() * 2).map_err(at)?;
+        let input: Vec<u16> = value.units().collect();
+        let mut output = None;
+        let mut start = 0;
+        let mut index = 0;
+        while index < input.len() {
+            if let Some(length) = self.match_at(&input[index..], budget).map_err(at)? {
+                if output.is_none() { output = Some(TextBuilder::new(budget).map_err(at)?); }
+                let builder = output.as_mut().expect("redacted output started");
+                for unit in input[start..index].iter().copied().chain("[redacted]".encode_utf16()) {
+                    builder.unit(unit).map_err(at)?;
+                }
+                index += length;
+                start = index;
+            } else {
+                index += 1;
+            }
+        }
+        let Some(mut output) = output else { return Ok(value); };
+        drop(value);
+        for &unit in &input[start..] { output.unit(unit).map_err(at)?; }
+        output.finish().map_err(at)
     }
 
     pub(super) fn shown(&self, value: &Text, budget: &Budget) -> Result<Vec<u16>, Failure> {

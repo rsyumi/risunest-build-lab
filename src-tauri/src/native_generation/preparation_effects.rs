@@ -2,7 +2,7 @@ use super::inputs::{PreparationError, PreparationSnapshot};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, MessageEdit};
 use risunest_ir::{Budget, Text, Value as Ir};
-use risunest_records::edits::{at_index, relative_index};
+use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{atomic::AtomicBool, Arc};
@@ -116,36 +116,34 @@ fn role_name(role: &MessageRole) -> &'static str { match role { MessageRole::Use
 
 // One trigger or Lua edit of the stored rows under the index rules of `risunest_records::edits::edit_messages`, which the
 // prompt reads the same edits through. Message data is text; other values decline for now.
-fn edit_rows(rows: &mut Vec<Value>, edit: &MessageEdit) -> Result<(), PreparationError> {
+fn edit_rows(rows: &mut Vec<Value>, offset: usize, edit: &MessageEdit) -> Result<(), PreparationError> {
     let declined = || PreparationError::Invalid("effect.message".into());
     let text = |data: &Ir| match data { Ir::Text(text) => string(text).map(Value::String), _ => None }.ok_or_else(declined);
     match edit {
         MessageEdit::SetData { index, data } => {
-            if let Some(row) = at_index(*index, rows.len()).and_then(|at| rows[at].as_object_mut()) {
+            if let Some(row) = window_at_index(*index, offset, rows.len()).and_then(|at| rows[at].as_object_mut()) {
                 row.insert("data".into(), text(data)?);
             }
         }
         MessageEdit::Cut { start, end } => {
-            let length = rows.len();
-            let from = relative_index(*start, length);
-            let to = end.map_or(length, |end| relative_index(end, length)).max(from);
-            rows.truncate(to);
-            rows.drain(..from);
+            let range = window_slice(*start, *end, offset, rows.len());
+            rows.truncate(range.end);
+            rows.drain(..range.start);
         }
         MessageEdit::SetRole { index, role } => {
-            if let Some(row) = at_index(*index, rows.len()).and_then(|at| rows[at].as_object_mut()) {
+            if let Some(row) = window_at_index(*index, offset, rows.len()).and_then(|at| rows[at].as_object_mut()) {
                 row.insert("role".into(), role_name(role).into());
             }
         }
         MessageEdit::Remove { index } => {
-            let at = relative_index(*index, rows.len());
+            let Some(at) = window_splice_index(*index, offset, rows.len()) else { return Ok(()); };
             if at < rows.len() { rows.remove(at); }
         }
         MessageEdit::Append { role, data, chat_id } => {
             rows.push(json!({ "role": role_name(role), "data": text(data)?, "chatId": string(chat_id).ok_or_else(declined)? }));
         }
         MessageEdit::Insert { index, role, data, chat_id } => {
-            let at = relative_index(*index, rows.len());
+            let Some(at) = window_splice_index(*index, offset, rows.len()) else { return Ok(()); };
             rows.insert(at, json!({ "role": role_name(role), "data": text(data)?, "chatId": string(chat_id).ok_or_else(declined)? }));
         }
         MessageEdit::Replace { messages } => *rows = replaced(messages).ok_or_else(declined)?,
@@ -155,11 +153,11 @@ fn edit_rows(rows: &mut Vec<Value>, edit: &MessageEdit) -> Result<(), Preparatio
 }
 
 // The edited rows as one range of the stored ones: the rows between the unchanged prefix and suffix.
-fn replacement(stored: &[Value], rows: &[Value]) -> Option<PreparedMessages> {
+fn replacement(stored: &[Value], rows: &[Value], offset: usize) -> Option<PreparedMessages> {
     let start = stored.iter().zip(rows).take_while(|(stored, row)| stored == row).count();
     let end = stored[start..].iter().rev().zip(rows[start..].iter().rev()).take_while(|(stored, row)| stored == row).count();
     if start == stored.len() && start == rows.len() { return None; }
-    Some(PreparedMessages { base_count: stored.len(), start, delete_count: stored.len() - start - end,
+    Some(PreparedMessages { base_count: offset + stored.len(), start: offset + start, delete_count: stored.len() - start - end,
         rows: rows[start..rows.len() - end].to_vec() })
 }
 
@@ -216,7 +214,7 @@ fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) ->
                 }
                 Effect::Message(edit) => {
                     // An edit that declines leaves the rows as they were.
-                    edit_rows(edited.get_or_insert_with(|| snapshot.history.messages.clone()), edit)?;
+                    edit_rows(edited.get_or_insert_with(|| snapshot.history.messages.clone()), snapshot.history.offset(), edit)?;
                     plan.selected_preset_id = snapshot.selected_preset_id.clone();
                 }
                 Effect::ChatField { field, value } if field.equals_ascii(b"lastMemory") => {
@@ -237,7 +235,7 @@ fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) ->
     // A history the store cannot read back whole declines, as one too large to reserve does.
     if let Some(rows) = edited {
         if crate::persistent_store::generation::generation_history_fits(&rows) {
-            plan.messages = replacement(&snapshot.history.messages, &rows);
+            plan.messages = replacement(&snapshot.history.messages, &rows, snapshot.history.offset());
         } else if result.is_ok() {
             result = Err(PreparationError::Invalid("effect.message".into()));
         }
@@ -257,8 +255,8 @@ pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effect
             ResponseEffect::Conversation(effect @ Effect::ChatVariable { .. }) => variables.push(effect),
             ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index, data: Ir::Text(data) })) => {
                 // The reply is taken from the stage's final row. The earlier stored rows keep their existing fields.
-                if index == stored.len() as f64 { continue; }
-                let index = at_index(index, stored.len()).ok_or_else(|| PreparationError::Invalid("effect.message".into()))?;
+                if index == snapshot.history.total() as f64 { continue; }
+                let index = window_at_index(index, snapshot.history.offset(), stored.len()).ok_or_else(|| PreparationError::Invalid("effect.message".into()))?;
                 let rows = edited.get_or_insert_with(|| stored.clone());
                 let row = rows[index].as_object_mut().ok_or_else(|| PreparationError::Invalid("effect.message".into()))?;
                 row.insert("data".into(), Value::String(saved_text(&data)));
@@ -272,7 +270,7 @@ pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effect
     if let Some(rows) = edited {
         let start = stored.iter().zip(&rows).take_while(|(previous, current)| previous == current).count();
         if start < stored.len() {
-            plan.messages = Some(PreparedMessages { base_count: stored.len(), start,
+            plan.messages = Some(PreparedMessages { base_count: snapshot.history.total(), start: snapshot.history.offset() + start,
                 delete_count: stored.len() - start, rows: rows.into_iter().skip(start).collect() });
         }
     }

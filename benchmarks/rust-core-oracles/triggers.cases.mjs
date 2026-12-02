@@ -733,7 +733,7 @@ add('calculate-undefined-parses-output-twice', { random: [0.1, 0.9, 0.1], trigge
 // A substituted `$name` can leave a `$` before a digit, which the engine reads as a chat variable.
 add('calculate-substituted-dollar-declines', { triggers: [S([calc('$$missing', 'out')])], native: 'unsupported-calc-variable', admitted: true })
 add('calculate-global-variable-declines', { triggers: [S([calc('@g+1', 'out')])], native: 'unsupported-calc-variable', admitted: true })
-add('calculate-inexact-power-declines', { triggers: [S([set('a', '1'), calc('3^40', 'out')])], native: 'unsupported-pow-inexact', admitted: true })
+add('calculate-fractional-power', { triggers: [S([set('a', '1'), calc('4^0.5', 'out')])] })
 
 // Errors after earlier writes.
 add('error-keeps-variables-and-note', {

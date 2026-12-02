@@ -203,7 +203,7 @@ fn stored_number(value: Option<&Json>) -> Option<f64> {
 }
 
 // parseKeyValue: each line's text before the first '=' and up to the next one, kept when both are non-empty.
-fn parse_key_value(text: &[u16]) -> Vec<(Units, Units)> {
+pub(super) fn parse_key_value(text: &[u16]) -> Vec<(Units, Units)> {
     split(text, &[10])
         .into_iter()
         .filter_map(|line| {

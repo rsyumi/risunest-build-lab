@@ -182,7 +182,12 @@ fn run(invocation: &Invocation, case: &Json, lane: Lane) -> Outcome {
     let once = |source: &[u16], state: u32| -> Result<(Units, usize, u32), String> {
         if let Lane::Processor = lane {
             let budget = stage_budget();
-            let reads = Reads { chat_variables: variables.clone(), global_variables: invocation.globals.clone(), ..Reads::default() };
+            // This family recording runs arithmetic without a selected character or ambient globals.
+            let reads = if field(case, "hostlessRefusal").is_some() {
+                Reads::default()
+            } else {
+                Reads { chat_variables: variables.clone(), global_variables: invocation.globals.clone(), ..Reads::default() }
+            };
             let snapshot = Snapshot {
                 user: invocation.user.clone(),
                 source: Source::Reads(reads),
@@ -268,6 +273,15 @@ struct Counts {
     mismatch: usize,
 }
 
+fn adjacent_power(wanted: &Outcome, actual: &Outcome) -> bool {
+    let (Outcome::Text { output, draws, state }, Outcome::Text { output: got, draws: got_draws, state: got_state }) =
+        (wanted, actual) else { return false };
+    let parse = |value: &[u16]| String::from_utf16(value).ok()?.parse::<f64>().ok();
+    let (Some(wanted), Some(actual)) = (parse(output), parse(got)) else { return false };
+    (draws, state) == (got_draws, got_state) && wanted.is_finite() && actual.is_finite()
+        && wanted.is_sign_negative() == actual.is_sign_negative() && wanted.to_bits().abs_diff(actual.to_bits()) == 1
+}
+
 fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
     let file = document(bytes);
     let context = field(&file, "context").unwrap();
@@ -284,10 +298,12 @@ fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
     for case in list(field(&file, "cases").unwrap()) {
         let id = String::from_utf16_lossy(text(field(case, "id").unwrap()));
         let refusal = field(case, "refusal").map(|r| String::from_utf16(text(r)).unwrap());
+        let hostless = field(case, "hostlessRefusal").map(|r| String::from_utf16(text(r)).unwrap());
         let wanted = expected(case);
         let case_table = field(case, "expand").is_some();
         for &lane in lanes {
             let actual = run(&invocation, case, lane);
+            let refusal = refusal.as_ref().or_else(|| if let Lane::Processor = lane { None } else { hostless.as_ref() });
             // Exhaustive browser case-table hashes are observations. Ordinary cases still compare output exactly.
             if case_table && wanted.as_ref() != Some(&actual) && matches!((&wanted, &actual),
                 (Some(Outcome::Hash { draws, state, .. }), Outcome::Hash { draws: actual_draws, state: actual_state, .. })
@@ -296,12 +312,13 @@ fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
                 counts.case_table_differences += 1;
                 continue;
             }
-            let ok = match (&refusal, &wanted, &actual) {
+            let ok = match (refusal, &wanted, &actual) {
                 (Some(reason), _, Outcome::Refused(got)) => got == reason,
                 (Some(_), _, _) => false,
                 // The product threw, so the engine must hand the text back.
                 (None, None, Outcome::Refused(_)) => true,
-                (None, Some(wanted), actual) => wanted == actual,
+                (None, Some(wanted), actual) => wanted == actual ||
+                    (matches!(field(case, "powerRounding"), Some(Json::Bool(true))) && adjacent_power(wanted, actual)),
                 (None, None, _) => false,
             };
             match (ok, &refusal, &wanted) {
@@ -312,7 +329,7 @@ fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
                             Outcome::Text { output, draws, state } => format!("{:?} draws {draws} state {state}", shown(output)),
                             other => format!("{other:?}"),
                         };
-                        let wanted = refusal.clone().map(|r| format!("refusal {r}")).or(wanted.as_ref().map(describe));
+                        let wanted = refusal.map(|r| format!("refusal {r}")).or(wanted.as_ref().map(describe));
                         failures.push(format!("{id} {lane:?}\n  expected {}\n  actual   {}", wanted.unwrap_or("exception".into()), describe(&actual)));
                     }
                 }
@@ -350,6 +367,59 @@ fn processor_replays_the_oracle_fixtures() {
     assert_eq!((grammar.mismatch, families.mismatch), (0, 0));
     assert!(grammar.equal > 1100 && grammar.refused > 0, "{grammar:?}");
     assert!(families.equal > 4200 && families.refused > 50 && families.exceptions > 0, "{families:?}");
+}
+
+#[test]
+fn calculator_matches_main_and_hostless_display_paths() {
+    let cases = document(include_bytes!("../../../../tests/fixtures/rust-core/cbs/calculator.cases.json"));
+    let expected = document(include_bytes!("../../../../tests/fixtures/rust-core/cbs/calculator.expected.json"));
+    let entries = list(field(&cases, "cases").unwrap());
+    let recordings = list(field(&expected, "cases").unwrap());
+    assert_eq!(entries.len(), recordings.len());
+    for (entry, recording) in entries.iter().zip(recordings) {
+        assert_eq!(text(field(entry, "id").unwrap()), text(field(recording, "id").unwrap()));
+        let source = text(field(entry, "source").unwrap());
+        let result = field(recording, "result").unwrap();
+        let main = text(field(result, "main").unwrap());
+        let defaults = text(field(entry, "defaults").unwrap()).clone();
+        let chat = strings(field(entry, "chat"));
+        let globals = strings(field(entry, "globals"));
+        let local = strings(field(entry, "localGlobals"));
+        let database = Database {
+            character: Some(Character {
+                default_variables: defaults.clone(),
+                chat: Chat { variables: chat.clone(), local_variables: local.clone(), ..Chat::default() },
+                ..Character::default()
+            }),
+            global_variables: globals.clone(),
+            ..Database::default()
+        };
+        let mut merged_globals = globals;
+        merged_globals.extend(local);
+        let reads = Reads {
+            chat_variables: chat,
+            default_variables: super::host::parse_key_value(&defaults).into_iter().collect(),
+            global_variables: merged_globals,
+        };
+        let budget = stage_budget();
+        let input = Text::from_units(source, &budget).unwrap();
+        for source in [Source::Database(Box::new(database)), Source::Reads(reads)] {
+            let mut processor = Processor::new(Snapshot { source, ..Snapshot::default() }, Tape::new(Vec::new()));
+            let output = processor.process(&input, &TextContext::default(), &budget).unwrap();
+            assert_eq!(&text_units(&output.text), main, "{:?}", field(entry, "id"));
+        }
+
+        let display = field(result, "display").unwrap();
+        for fold in [false, true] {
+            let prepared = parser::prepare(source, fold, Options::default());
+            let output = parser::run(&prepared, &mut Context::default(), &HashMap::new(), &mut Budget::default());
+            if matches!(display, Json::Null) {
+                assert_eq!(output, Err("calc-variable".into()));
+            } else {
+                assert_eq!(&output.unwrap(), text(display));
+            }
+        }
+    }
 }
 
 fn optional_text(value: Option<&Json>) -> Option<Units> {

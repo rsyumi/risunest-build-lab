@@ -58,6 +58,43 @@ const OUTPUT_TRIGGER: &str = r#"{"chaId":"character","name":"Synthetic character
     "triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"setvar","operator":"=","var":"seen","value":"yes"}]}]}"#;
 
 #[test]
+fn windowed_response_uses_absolute_script_and_edit_indices_with_a_physical_output_slot() {
+    let budget = budget();
+    let fixture = entry(CHARACTER, ONE, PLAIN, 0, &budget);
+    let mut inputs = inputs(&fixture, &budget);
+    inputs.input.history_start = 1007;
+    inputs.input.conversation = parse(r#"{"message":[{"role":"user","data":"Question for {{char}}.","chatId":"message-a"}]}"#, &budget);
+    let make_processor = || Processor::new(Snapshot {
+        source: Source::Database(Box::new(Database {
+            character: Some(Character { name: units(&inputs.name), chat: Chat {
+                window_start: Some(inputs.input.history_start),
+                messages: values(field(&inputs.input.conversation, "message", &budget).unwrap())
+                    .iter().map(|row| copy(row, &budget)).collect(),
+                ..Chat::default()
+            }, ..Character::default() }),
+            ..Database::default()
+        })),
+        ..Snapshot::default()
+    }, Tape::new(Vec::new()));
+    let script = risunest_regex::script::CustomScript::from_value(
+        &parse(r#"{"comment":"","in":"Answer","out":"Index {{chatindex}}","type":"editoutput"}"#, &budget), &budget).unwrap();
+    let config = risunest_regex::runner::ScriptRunnerConfig::new(vec![script]);
+    let processor = make_processor();
+    let scripts = make_processor();
+    let mut stages = stages(&mut inputs, None, &budget);
+    stages.text = Box::new(processor);
+    stages.scripts = Box::new(Scripts(risunest_regex::runner::Runner::new(config, scripts, risunest_regex::cache::ResultLimits::NORMAL)));
+    let mut stage = ResponseStage::new(inputs.input, stages);
+    let Step::Done(ResponseOutcome::Applied(applied)) = stage.start(&budget).unwrap() else { panic!("response did not complete") };
+    assert_eq!(applied.output, 1);
+    assert_eq!(string(&applied.result), "Index 1008.");
+    assert!(applied.effects.iter().any(|effect| matches!(effect,
+        ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index: 1007.0, .. })))));
+    let rows = values(field(stage.conversation(), "message", &budget).unwrap());
+    assert_eq!(field(&rows[0], "data", &budget).unwrap().to_text(&budget).unwrap().as_unicode(), Some("Question for Synthetic character."));
+}
+
+#[test]
 fn declines_come_before_any_host_request_or_effect() {
     let budget = budget();
     let with = |settings: ResponseSettings| move |input: &mut ResponseInput| input.settings = settings;

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
-  "fixtureSha256": "2c189f660c00cd6f214f5b18e9aff051b332de239250dbeca209d0b48dd918c5",
+  "fixtureSha256": "de914c917da99dcc57cfe8e55a7bfd104cb43502d110606e470a8ce0c85a382d",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "3ce41931171a4d95bf423135ec659c397ddb91a47c2757942260a7f9bb6cfb32",
     "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
@@ -12,7 +12,7 @@
     "src/ts/process/modules.ts": "051cf9c1240709d03d5d47779be0fc11f745bca335a361cb38cd41a8682171b3",
     "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
     "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
-    "src/ts/storage/database.svelte.ts": "35b23859685495d633cf41a8e27f4c2fbd8ea799bbc0027c33a188abebcf9223",
+    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0"
   },
   "node": "v24.12.0",
@@ -20474,7 +20474,7 @@
       }
     },
     {
-      "id": "calculate-inexact-power-declines",
+      "id": "calculate-fractional-power",
       "result": {
         "returned": "result",
         "systemPrompt": {
@@ -20492,7 +20492,7 @@
           ],
           [
             "out",
-            "12157665459056929000"
+            "2"
           ]
         ],
         "messages": [
@@ -20549,7 +20549,7 @@
           ],
           [
             "$out",
-            "12157665459056929000"
+            "2"
           ]
         ],
         "triggerId": null,

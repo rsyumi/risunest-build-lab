@@ -7,6 +7,7 @@ import type { NativeGenerationFailure, NativeGenerationStatus, NativeGenerationT
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
+import type { OpenAIChat } from './index.svelte'
 import type { ChatOutputListenerArg } from '../plugins/pluginChatOutputListeners'
 import { nativeTokenizeAnswer } from '../tokenizer.testSupport'
 import { LLMFormat } from '../model/types'
@@ -239,13 +240,13 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         status: () => status,
         releaseCancellation: () => { for (const release of cancellationWaiters.splice(0)) release() },
         pending: () => vi.waitFor(() => expect(wake.length).toBeGreaterThan(0)),
-        async finish(failed = false, withOutput = true) {
+        async finish(failed = false, withOutput = true, content = 'Synthetic native reply') {
             if (withOutput) {
                 const metadata = await current.raw.readConversationMetadata(characterId, conversationId)
                 const { revision } = await current.raw.commit({ expectedRevision: (await current.raw.readRoot()).revision,
                     conversations: [{ type: 'replace-range', characterId, conversationId,
                         start: metadata!.value.totalMessages, deleteCount: 0,
-                        messages: [{ role: 'char', data: 'Synthetic native reply', chatId: status.messageId }] }] })
+                        messages: [{ role: 'char', data: content, chatId: status.messageId }] }] })
                 outputCommitted = true
                 status = { ...status, output: 'committed', committedRevision: revision }
             }
@@ -370,9 +371,10 @@ describe('ordinary native Ollama Send', () => {
         { name: 'native, complete selection', complete: true, historyLimit: false, nativeReply: true, triesNative: true, cbs: false },
         { name: 'native, CBS input from a bounded HypaV3 selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: true },
         { name: 'refusal with the history option off', complete: false, historyLimit: false, nativeReply: false, triesNative: true, cbs: false },
-        { name: 'TypeScript with the history option on', complete: false, historyLimit: true, nativeReply: false, triesNative: false, cbs: false },
+        { name: 'native with the history option on', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false },
+        { name: 'TypeScript after native declines the history option', complete: false, historyLimit: true, nativeReply: false, triesNative: true, cbs: false },
         { name: 'native, OpenAI-compatible Custom API', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false, openAi: true },
-        { name: 'native, supported binding with different root mirrors', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'openai' },
+        { name: 'native, supported binding with different root mirrors', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'openai' },
         { name: 'TypeScript, unsupported binding with supported root mirrors', complete: false, historyLimit: false, nativeReply: false, triesNative: false, cbs: false, boundFormat: 'mistral' },
     ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, cbs, openAi, boundFormat }) => {
         const messageCount = 96
@@ -397,12 +399,12 @@ describe('ordinary native Ollama Send', () => {
         }
         const device = await import('../storage/deviceSettings')
         const { isMetadataOnlySelectedConversation } = await import('../storage/selectedConversationLifecycle')
-        device.updateDeviceSettings({ generationHistoryLimitEnabled: historyLimit })
+        device.updateDeviceSettings({ generationHistoryLimitEnabled: historyLimit, generationHistoryLimitMultiplier: 1.5 })
         if (cbs) {
             const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
             expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
         }
-        h.options.unsupported = nativeReply ? '' : 'syncBinding'
+        h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'syncBinding'
         const provider = boundFormat ? vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
             choices: [{ message: { role: 'assistant', content: 'Synthetic TS reply' } }],
         })) : h.stubProvider()
@@ -437,6 +439,7 @@ describe('ordinary native Ollama Send', () => {
             }
             await vi.waitFor(() => expect(get(doingChat)).toBe(false))
             expect(h.reserveRequests.map(request => request.intent)).toEqual(triesNative ? [{ kind: 'ordinary' }] : [])
+            expect(h.reserveRequests.map(request => request.historyWindow)).toEqual(triesNative ? [historyLimit ? { multiplier: 1.5 } : undefined] : [])
             expect(windowedAtReserve).toBe(triesNative ? !complete && !cbs : undefined)
             if (bound && triesNative) expect(h.reserveRequests[0].effectivePresetId).toBe(bound)
             if (boundFormat === 'mistral') expect(h.current.fullReads.length).toBeGreaterThan(0)
@@ -879,21 +882,24 @@ describe('ordinary native Ollama Send', () => {
         } finally { complete?.release() }
     })
 
-    it('serves a sampled beforeRequest hook only after releasing the write pause', async () => {
+    it.each(['beforeRequest', 'afterRequest'] as const)('serves a sampled %s hook only after releasing the write pause', async kind => {
         const h = await fixture({ messageCount: 2 })
         const events = await observeChatOutput('current')
         const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
-        const replacer: Parameters<typeof api.addRisuReplacer>[1] = messages =>
-            h.runtime.withPausedPersistentWrites('synthetic-plugin-write', async () => [
+        const replacer = ((messages: OpenAIChat[] | string) =>
+            h.runtime.withPausedPersistentWrites('synthetic-plugin-write', async () => typeof messages === 'string'
+                ? `${messages} [replacement]` : [
                 { ...messages[0], content: 'synthetic replacement' },
-            ])
-        api.addRisuReplacer('beforeRequest', replacer)
+            ])) as Parameters<typeof api.addRisuReplacer>[1]
+        api.addRisuReplacer(kind, replacer)
         const answers: NativeHostAnswerPart[] = []
         h.options.onHostExchange = ({ serve, answer }) => {
             if (!serve) return new Promise(() => {})
             if (!answer) return {
                 state: 'call', id: '1',
-                call: { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic input' }] },
+                call: kind === 'beforeRequest'
+                    ? { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic input' }] }
+                    : { kind: 'replacerAfterRequest', mode: 'model', text: 'synthetic reply' },
             }
             answers.push(answer)
             return { state: 'closed' }
@@ -902,22 +908,27 @@ describe('ordinary native Ollama Send', () => {
             const sending = h.sendChat({ nativeIntent: 'ordinary' })
             await h.pending()
             await vi.waitFor(() => expect(answers).toHaveLength(1))
-            expect(h.reserveRequests[0].host.plugins.replacerBeforeRequest).toBe(1)
-            expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: [{ role: 'user', content: 'synthetic replacement' }] })
+            const sampled = kind === 'beforeRequest' ? 'replacerBeforeRequest' : 'replacerAfterRequest'
+            expect(h.reserveRequests[0].host.plugins[sampled]).toBe(1)
+            const value = kind === 'beforeRequest' ? [{ role: 'user', content: 'synthetic replacement' }] : 'synthetic reply [replacement]'
+            expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value })
             await h.finish()
             await expect(sending).resolves.toBe(true)
             expect(events).toHaveLength(1)
             expect(events[0].chat.message[events[0].messageIndex]).toMatchObject({ chatId: 'native-answer', data: await h.storedReply() })
         } finally {
-            api.removeRisuReplacer('beforeRequest', replacer)
+            api.removeRisuReplacer(kind, replacer)
         }
     })
 
-    it.each(['result', 'thrown'] as const)('surfaces a native beforeRequest %s without replaying a TypeScript request', async field => {
+    it.each([
+        ['beforeRequest', 'result'], ['beforeRequest', 'thrown'],
+        ['afterRequest', 'result'], ['afterRequest', 'thrown'],
+    ] as const)('surfaces a native %s %s without replaying a TypeScript request', async (kind, field) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
         const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
-        const sdkMessage = field === 'thrown' ? 'Synthetic beforeRequest failure.' : null
+        const sdkMessage = field === 'thrown' ? `Synthetic ${kind} failure.` : null
         const replacer: Parameters<typeof api.addRisuReplacer>[1] = () => {
             if (sdkMessage) throw new Error(sdkMessage)
             return undefined!
@@ -925,26 +936,34 @@ describe('ordinary native Ollama Send', () => {
         const provider = h.stubProvider()
         const events = await observeChatOutput()
         const answers: NativeHostAnswerPart[] = []
-        h.options.failure = { category: 'plugin', field, stage: 'replacer-before', httpStatus: null, sdkMessage }
+        h.options.failure = { category: 'plugin', field,
+            stage: kind === 'beforeRequest' ? 'replacer-before' : 'replacer-after', httpStatus: null, sdkMessage }
         h.options.onHostExchange = ({ serve, answer }) => {
             if (!serve) return new Promise(() => {})
             if (answer) { answers.push(answer); return { state: 'closed' } }
-            return { state: 'call', id: '1', call: { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic' }] } }
+            return { state: 'call', id: '1', call: kind === 'beforeRequest'
+                ? { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic' }] }
+                : { kind: 'replacerAfterRequest', mode: 'model', text: 'synthetic reply' } }
         }
-        api.addRisuReplacer('beforeRequest', replacer)
+        api.addRisuReplacer(kind, replacer)
         try {
             const sending = h.sendChat({ nativeIntent: 'ordinary' })
-            const failure = expect(sending).rejects.toThrow(sdkMessage ?? language.risuNest.plugins.generationPromptResult)
+            const invalidResult = kind === 'beforeRequest' ? language.risuNest.plugins.generationPromptResult : language.risuNest.plugins.generationTextResult
+            const failure = expect(sending).rejects.toMatchObject({ message: sdkMessage ?? invalidResult })
             await h.pending()
             await vi.waitFor(() => expect(answers).toHaveLength(1))
-            await h.finish(true, false)
+            const fallbackText = kind === 'afterRequest' && field === 'result' ? 'undefined' : undefined
+            await h.finish(true, fallbackText !== undefined, fallbackText)
             await failure
-            expect(JSON.parse(answers[0].text)).toEqual(sdkMessage ? { ok: false, message: sdkMessage } : { ok: true, value: null })
+            const answer = sdkMessage ? { ok: false, message: sdkMessage }
+                : fallbackText ? { ok: false, fallbackText } : { ok: true, value: null }
+            expect(JSON.parse(answers[0].text)).toEqual(answer)
             expect(provider).not.toHaveBeenCalled()
             expect(events).toEqual([])
-            expect(await h.storedReply()).toBeUndefined()
+            expect(await h.storedReply()).toBe(fallbackText)
+            expect(await h.visibleReply()).toBe(fallbackText)
         } finally {
-            api.removeRisuReplacer('beforeRequest', replacer)
+            api.removeRisuReplacer(kind, replacer)
         }
     })
 
@@ -1303,31 +1322,6 @@ describe('ordinary native Ollama Send', () => {
         expect(diagnostics.events.some(event => event.kind === 'admission' && event.fallback === 'native-preset-unavailable')).toBe(enabled)
     })
 
-    // The native route reads the whole stored conversation, so a send whose history window applies takes the TS route.
-    it.each([true, false])('sends on the TS route while the history window applies (window=%s)', async windowed => {
-        const h = await fixture()
-        const device = await import('../storage/deviceSettings')
-        device.updateDeviceSettings({ generationHistoryLimitEnabled: windowed })
-        const provider = h.stubProvider()
-        const sending = h.sendChat({ nativeIntent: 'ordinary', historyLimit: true })
-        if (windowed) {
-            await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(1))
-            await expect(sending).resolves.toBe(true)
-            expect(h.commands).toEqual([])
-            const source = h.runtime.getActiveConversationViewportSource()!
-            const index = source.snapshot().totalMessages - 1
-            await source.ensureRange({ startIndex: index, limit: 1, reason: 'viewport' })
-            expect(source.snapshot().rowAt(index)?.message.data).toBe('Synthetic TS reply')
-        } else {
-            await h.pending()
-            expect(h.commands).toContain('native_generation_reserve_ollama')
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            expect(provider).not.toHaveBeenCalled()
-            expect(await h.storedReply()).toBe('Synthetic native reply')
-        }
-    })
-
     it('cancels a reserved ticket after an edit and preserves the edit without executing', async () => {
         const h = await fixture()
         h.options.onReserve = () => {
@@ -1341,7 +1335,7 @@ describe('ordinary native Ollama Send', () => {
         expect((await h.current.raw.readRoot()).value.username).toBe('Edited during reserve')
     })
 
-    it('keeps the original reply owner through real conversation and character navigation', async () => {
+    it.each([false, true])('keeps the original reply owner through real conversation and character navigation (history window=%s)', async windowed => {
         const otherCharacter = 'synthetic-navigation-owner'
         const h = await fixture({ extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
         const navigation = await import('../globalApi.svelte')
@@ -1353,7 +1347,9 @@ describe('ordinary native Ollama Send', () => {
         await navigation.changeChatTo(conversationId)
         const full = await observeChatOutput()
         const current = await observeChatOutput('current')
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        const device = await import('../storage/deviceSettings')
+        device.updateDeviceSettings({ generationHistoryLimitEnabled: windowed })
+        const sending = h.sendChat({ nativeIntent: 'ordinary', historyLimit: true })
         await h.pending()
         await expect(navigation.changeChatTo(otherConversation)).resolves.toBe(true)
         const otherIndex = h.current.database.getDatabase().characters.findIndex(value => value.chaId === otherCharacter)
@@ -1366,6 +1362,7 @@ describe('ordinary native Ollama Send', () => {
         await expect(sending).resolves.toBe(true)
         expect(h.runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: selected!.characterId, conversationId: selected!.conversationId })
         expect(h.reserveRequests[0].host.plugins.chatOutput).toBe(2)
+        expect(h.reserveRequests[0].historyWindow !== undefined).toBe(windowed)
         const adopted = (await h.current.raw.readConversation(characterId, conversationId))!.value
         expect(adopted.message.at(-1)?.data).toBe('Synthetic native reply')
         for (const events of [full, current]) {

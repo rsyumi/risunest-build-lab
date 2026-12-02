@@ -53,8 +53,13 @@ pub(super) fn message_id<'a>(message: &'a Value, budget: &Budget) -> Result<Opti
 /// Applies one response effect to the stored conversation, in the order the stage returned them. An emotion changes
 /// the `CharEmotion` store, not the conversation.
 pub fn apply_effect(conversation: &mut Value, effect: &ResponseEffect, budget: &Budget) -> Result<(), StageError> {
+    apply_window_effect(conversation, 0, effect, budget)
+}
+
+pub(super) fn apply_window_effect(conversation: &mut Value, history_start: usize, effect: &ResponseEffect,
+    budget: &Budget) -> Result<(), StageError> {
     match effect {
-        ResponseEffect::Conversation(effect) => apply_conversation_effect(conversation, effect, budget),
+        ResponseEffect::Conversation(effect) => risunest_records::edits::apply_window_conversation_effect(conversation, history_start, effect, budget),
         ResponseEffect::AppendMessage(message) => {
             let message = copy(message, budget)?;
             Ok(messages_mut(conversation, budget)?.push(message)?)

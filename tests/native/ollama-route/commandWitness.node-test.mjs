@@ -32,6 +32,30 @@ test('the witness preserves a readonly native invoke and keeps setup/readback ou
     assert.equal(witness.end().events[0].result.phase, 'running')
 })
 
+test('reserve records the ordinary intent and history multiplier without retaining the request', async () => {
+    const { witness } = boundary(async () => ({}))
+    witness.begin()
+    await witness.invoke('native_generation_reserve_ollama', { request: {
+        intent: { kind: 'ordinary' }, historyWindow: { multiplier: 2 }, omitted: 'unobserved payload',
+    } })
+    await witness.invoke('native_generation_reserve_ollama', { request: { intent: { kind: 'ordinary' } } })
+    const { events } = witness.end()
+    assert.deepEqual(events.map(event => [event.intentKind, event.historyWindowMultiplier]), [['ordinary', 2], ['ordinary', null]])
+    assert.equal(JSON.stringify(events).includes('unobserved payload'), false)
+})
+
+test('a cold Send witness blocks the UI tokenizer before startup and keeps native Send available', async () => {
+    const calls = []
+    const { witness } = boundary(async command => { calls.push(command); return command })
+    witness.blockTokenizeBatch()
+    await assert.rejects(witness.invoke('tokenize_batch', {}), /Command tokenize_batch not found/)
+    witness.begin()
+    await assert.rejects(witness.invoke('tokenize_batch', {}), /Command tokenize_batch not found/)
+    assert.equal(await witness.invoke('native_generation_execute', {}), 'native_generation_execute')
+    assert.deepEqual(calls, ['native_generation_execute'])
+    assert.equal(witness.end().events[0].command, 'native_generation_execute')
+})
+
 test('plugin exchange reports only a bounded delivery summary and returns the original call to the product', async () => {
     const result = { state: 'call', id: '1', call: { kind: 'replacerBeforeRequest', mode: 'model', messages: ['synthetic prompt'] } }
     const { witness } = boundary(async () => result)

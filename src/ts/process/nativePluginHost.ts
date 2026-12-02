@@ -60,13 +60,32 @@ function waitWhileLive<T>(operation: Promise<T>, signal: AbortSignal): Promise<T
     })
 }
 
-async function runReplacers(call: NativeHostCall, signal: AbortSignal): Promise<string> {
-    if (pluginV2.replacerbeforeRequest.size === 0) return '{"ok":true}'
-    let messages = call.messages
+function replacerAnswer(value: unknown): string {
     try {
-        for (const replacer of pluginV2.replacerbeforeRequest) {
+        const json = JSON.stringify(value)
+        if (json !== undefined) return `{"ok":true,"value":${json}}`
+    } catch { /* The native owner rejects values that cannot cross JSON. */ }
+    return '{"ok":true,"value":null}'
+}
+
+function textReplacerAnswer(value: unknown): string {
+    if (typeof value === 'string') return replacerAnswer(value)
+    // A failed buffered Send stores the primitive text before surfacing its invalid-result error.
+    if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'number') {
+        return JSON.stringify({ ok: false, fallbackText: String(value) })
+    }
+    return '{"ok":true,"value":null}'
+}
+
+async function runReplacers<T>(
+    replacers: ReadonlySet<(input: T, mode: string) => T | Promise<T>>, value: T, mode: string, signal: AbortSignal,
+    answer: (value: T) => string,
+): Promise<string> {
+    if (replacers.size === 0) return '{"ok":true}'
+    try {
+        for (const replacer of replacers) {
             signal.throwIfAborted()
-            messages = await replacer(messages, call.mode)
+            value = await replacer(value, mode)
         }
     } catch (error) {
         let message: string
@@ -75,11 +94,13 @@ async function runReplacers(call: NativeHostCall, signal: AbortSignal): Promise<
         return failureAnswer(message)
     }
     signal.throwIfAborted()
-    try {
-        const value = JSON.stringify(messages)
-        if (value !== undefined) return `{"ok":true,"value":${value}}`
-    } catch { /* The native owner rejects values that cannot cross JSON. */ }
-    return '{"ok":true,"value":null}'
+    return answer(value)
+}
+
+function runHostCall(call: NativeHostCall, signal: AbortSignal): Promise<string> {
+    return call.kind === 'replacerBeforeRequest'
+        ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer)
+        : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)
 }
 
 async function pumpHost(ticket: NativeGenerationTicket, controller: AbortController): Promise<void> {
@@ -122,7 +143,7 @@ async function pumpHost(ticket: NativeGenerationTicket, controller: AbortControl
             }
             holding = reply.id
             void watchCancellation()
-            const json = await waitWhileLive(runReplacers(reply.call, signal), signal)
+            const json = await waitWhileLive(runHostCall(reply.call, signal), signal)
             const parts = encodeAnswer(holding, json)
             for (const part of parts) {
                 reply = await exchange(true, part)

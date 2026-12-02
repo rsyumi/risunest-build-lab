@@ -223,6 +223,14 @@ impl ModelAssets for NoAssets {
 static NO_MODELS: Models<NoAssets> = Models::new(NoAssets);
 static APP_MODELS: OnceLock<Models<AppAssets>> = OnceLock::new();
 
+fn app_models(app: &tauri::AppHandle) -> &'static Models<AppAssets> {
+    APP_MODELS.get_or_init(|| Models::new(AppAssets(app.clone())))
+}
+
+pub(crate) fn initialize_generation_models(app: &tauri::AppHandle) {
+    app_models(app);
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeTokenizeMode {
@@ -464,38 +472,83 @@ fn tokenize_batch_core<A: ModelAssets>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn count_generation_text(encoding: Encoding, text: &str) -> Result<u32, NativeTokenizerError> {
-    let tokenizer_id = match encoding {
-        Encoding::Cl100kBase => NativeTokenizerId::Cl100kBase,
-        Encoding::O200kBase => NativeTokenizerId::O200kBase,
-    };
-    let response = tokenize_batch_core(TokenizeBatchRequest {
-        tokenizer_id,
-        artifact_fingerprint: tokenizer_id.fingerprint().into_owned(),
-        mode: NativeTokenizeMode::Count,
-        texts: vec![text.to_owned()],
-    }, &NO_MODELS)?;
-    match response {
-        TokenizeBatchResponse::Count { counts, .. } => Ok(counts[0]),
-        TokenizeBatchResponse::Ids { .. } => unreachable!("count request returned token IDs"),
-    }
+    count_tiktoken(encoding, text)
 }
 
-/// Why `count_generation_text` fails for `text` before it encodes anything other than a special token.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GenerationDecline {
-    /// More than the command's 1 MiB of UTF-8 input (`aggregate_input_limit_exceeded`).
-    InputLimit,
-    /// Text the encoder cannot finish (`tokenizer_regex_limit`).
-    RegexLimit,
-}
-
-/// The failure `count_generation_text` returns for `text` other than a special token, checked in one pass without encoding.
-pub(crate) fn generation_declines(encoding: Encoding, text: &str) -> Option<GenerationDecline> {
+fn count_tiktoken(encoding: Encoding, text: &str) -> Result<u32, NativeTokenizerError> {
     if text.len() > MAX_AGGREGATE_INPUT_BYTES {
-        return Some(GenerationDecline::InputLimit);
+        return Err(NativeTokenizerError::new("aggregate_input_limit_exceeded", "Native tokenizer aggregate UTF-8 input limit exceeded."));
     }
-    encoding.screen(text).err().map(|_| GenerationDecline::RegexLimit)
+    encoding.check(text).map_err(|special| refused(0, Refusal::DisallowedSpecial(special)))?;
+    Ok(encoding.count(text).map_err(|refusal| refused(0, refusal))? as u32)
+}
+
+#[derive(Clone)]
+pub(crate) enum GenerationCounter {
+    Tiktoken(Encoding),
+    Model(Arc<OwnedModel>),
+}
+
+#[derive(Debug)]
+pub(crate) enum GenerationCountError {
+    Stage(StageError),
+    Tokenizer(String),
+}
+
+impl GenerationCounter {
+    pub(crate) fn resolve(id: TokenizerId) -> Result<Self, &'static str> {
+        #[cfg(test)]
+        if let Some(result) = tests::generation_models(id) { return result; }
+        if let Some(models) = APP_MODELS.get() {
+            return Self::with_models(id, models);
+        }
+        Self::with_models(id, &NO_MODELS)
+    }
+
+    pub(crate) fn with_models<A: ModelAssets>(id: TokenizerId, models: &Models<A>) -> Result<Self, &'static str> {
+        match id {
+            TokenizerId::Cl100kBase => Ok(Self::Tiktoken(Encoding::Cl100kBase)),
+            TokenizerId::O200kBase => Ok(Self::Tiktoken(Encoding::O200kBase)),
+            TokenizerId::Claude => models.ensure(id).map(Self::Model).map_err(|_| "tokenizerModel"),
+            _ => Err("tokenizer"),
+        }
+    }
+
+    pub(crate) fn evaluate(&self, text: &Text, budget: &Budget, count: bool, screen: bool) -> Result<u32, GenerationCountError> {
+        use GenerationCountError::{Stage, Tokenizer};
+        let too_long = || Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit")));
+        match self {
+            Self::Tiktoken(encoding) => {
+                let lossy;
+                let input = match text.as_unicode() {
+                    Some(text) => text,
+                    None => { lossy = String::from_utf16_lossy(&text.units().collect::<Vec<_>>()); &lossy }
+                };
+                if screen {
+                    if input.len() > MAX_AGGREGATE_INPUT_BYTES { return Err(too_long()); }
+                    if encoding.screen(input).is_err() {
+                        return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))));
+                    }
+                }
+                if !count { return Ok(0); }
+                count_tiktoken(*encoding, input).map_err(|error| Tokenizer(error.code))
+            }
+            Self::Model(model) => {
+                if !count && !screen { return Ok(0); }
+                if text.utf8_accounting_len(budget).map_err(|error| Stage(error.into()))? > MAX_AGGREGATE_INPUT_BYTES {
+                    return Err(too_long());
+                }
+                // The model's pre-tokenizer screens its input as it encodes. A probe still checks those rules.
+                let ids = model.encode(text, budget).map_err(|error| match error {
+                    StageError::Invalid(_) => Tokenizer("tokenizer_failed".into()),
+                    error => Stage(error),
+                })?;
+                Ok(if count { ids.len() as u32 } else { 0 })
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -503,7 +556,7 @@ pub async fn tokenize_batch(
     app: tauri::AppHandle,
     request: TokenizeBatchRequest,
 ) -> Result<TokenizeBatchResponse, NativeTokenizerError> {
-    tokenize_batch_with(request, APP_MODELS.get_or_init(|| Models::new(AppAssets(app)))).await
+    tokenize_batch_with(request, app_models(&app)).await
 }
 
 async fn tokenize_batch_with<A: ModelAssets + Send + Sync>(
@@ -523,7 +576,7 @@ async fn tokenize_batch_with<A: ModelAssets + Send + Sync>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::Instant;
 
@@ -633,6 +686,33 @@ mod tests {
         assert_eq!(seen, expected);
     }
 
+    type GenerationLookup = Box<dyn Fn(TokenizerId) -> Result<GenerationCounter, &'static str>>;
+    thread_local! {
+        static GENERATION_MODELS: std::cell::RefCell<Option<GenerationLookup>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn generation_models(id: TokenizerId) -> Option<Result<GenerationCounter, &'static str>> {
+        GENERATION_MODELS.with(|slot| slot.borrow().as_ref().map(|resolve| resolve(id)))
+    }
+
+    /// Run the synchronous reservation/preparation seam with a fresh instance of the production model cache.
+    pub(crate) fn with_generation_assets<T>(read: fn(&str) -> Option<Vec<u8>>, run: impl FnOnce() -> T) -> T {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) { GENERATION_MODELS.set(None); }
+        }
+        let models = Models::new(Recorded { reads: Default::default(), bytes: read });
+        GENERATION_MODELS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            assert!(slot.is_none());
+            *slot = Some(Box::new(move |id| GenerationCounter::with_models(id, &models)));
+        });
+        let _clear = Clear;
+        run()
+    }
+
+    pub(crate) fn public_asset(path: &str) -> Option<Vec<u8>> { PublicAssets.read(path) }
+
     // Records each model asset read, serving `bytes` for every path.
     struct Recorded {
         reads: std::sync::Mutex<Vec<String>>,
@@ -707,6 +787,45 @@ mod tests {
         select(selected[0]);
         selected[..LOADED_MODELS].iter().for_each(|tokenizer_id| select(*tokenizer_id));
         let expected: Vec<&str> = selected.iter().chain([&selected[0]]).map(|tokenizer_id| artifact_path(*tokenizer_id)).collect();
+        assert_eq!(*models.assets.reads.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn send_counter_loads_cold_and_keeps_the_claude_model_across_ui_eviction() {
+        let models = Models::new(Recorded { reads: Default::default(), bytes: public_asset });
+        let counter = GenerationCounter::with_models(TokenizerId::Claude, &models).unwrap();
+        let budget = Budget::new(MODEL_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
+        let read = |name| -> serde_json::Value {
+            let path = format!("{}/../tests/fixtures/rust-core/tokenizer/web-encode.{name}.json", env!("CARGO_MANIFEST_DIR"));
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let (cases, expected) = (read("cases"), read("expected"));
+        let check = |counter: &GenerationCounter| {
+            for name in ["ascii-word", "korean", "simplified-chinese", "nfkc-compatibility",
+                "emoji-zwj-variation-flags-skin", "surrogate-high-before-nul", "special-<|endoftext|>-alone"] {
+                let id = format!("claude:{name}");
+                let input = &cases["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["input"];
+                let expected = &expected["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["result"]["ids"];
+                let text = match input.as_str() {
+                    Some(input) => Text::from_str(input, &budget).unwrap(),
+                    None => {
+                        let units: Vec<_> = input["u"].as_array().unwrap().iter().map(|unit| unit.as_u64().unwrap() as u16).collect();
+                        Text::from_units(&units, &budget).unwrap()
+                    }
+                };
+                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, expected.as_array().unwrap().len(), "{id}");
+            }
+        };
+        check(&counter);
+        for id in [NativeTokenizerId::Mistral, NativeTokenizerId::Llama] { assert!(batch(&models, id).is_ok()); }
+        assert!(models.selected(TokenizerId::Claude).is_none());
+        check(&counter);
+        let GenerationCounter::Model(model) = &counter else { panic!("Claude model lease required"); };
+        let released = Arc::downgrade(model);
+        drop(counter);
+        assert!(released.upgrade().is_none());
+        check(&GenerationCounter::with_models(TokenizerId::Claude, &models).unwrap());
+        let expected = [NativeTokenizerId::Claude, NativeTokenizerId::Mistral, NativeTokenizerId::Llama, NativeTokenizerId::Claude].map(artifact_path);
         assert_eq!(*models.assets.reads.lock().unwrap(), expected);
     }
 

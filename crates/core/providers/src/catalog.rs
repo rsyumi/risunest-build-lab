@@ -92,6 +92,9 @@ pub(crate) fn format_of(number: f64) -> Option<LlmFormat> {
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> { ENTRIES.iter().chain(anthropic::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes())) }
 
+/// The static model's `LLMTokenizer` number.
+pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }
+
 /// `getModelInfo(id)`: the catalog entry, with `db.customFlags` as its flags when `db.enableCustomFlags` is set. A
 /// stored flag that is not one of the `LLMFlags` numbers matches no flag, as `flags.includes` finds none for it.
 pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<ModelDescriptor, BuildError> {

@@ -367,7 +367,7 @@ impl LuaRecords {
             .map(owned_value_bytes).fold(size_of::<ConversationSnapshot>(), usize::saturating_add);
         let charge = budget.reserve_owned(bytes)?;
         let records = Arc::new(ConversationSnapshot { character: history.character.clone(), conversation: history.conversation.clone(),
-            messages: history.messages.clone(), root: snapshot.root.clone() });
+            messages: history.messages.clone(), history_start: history.offset(), root: snapshot.root.clone() });
         self.0 = Some((records.clone(), charge));
         Ok(records)
     }

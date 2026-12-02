@@ -1,7 +1,7 @@
 use super::{
     cbs::HostCapture,
     host_port::{HostAnswerPart, HostExchange, HostPort},
-    inputs::{OllamaIntent, PreparationError},
+    inputs::{HistoryWindowRequest, OllamaIntent, PreparationError},
     operation::{
         DispatchState, GenerationLease, NormalizationEvidence, NormalizationMapping, NormalizationReceipt, NormalizationWitness,
         NormalizedResidentRow, OriginalIdState, OriginalRowWitness, OutputState, OwnerStatus, Phase, ProjectionIdentity, Status, Target, Ticket,
@@ -62,6 +62,8 @@ pub(crate) struct ReserveRequest {
     intent: Option<SendIntentDto>,
     #[serde(default)]
     host: Option<HostCapture>,
+    #[serde(default)]
+    history_window: Option<HistoryWindowRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -488,7 +490,8 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
         let live = live.filter(|live| &live.failure == descriptor);
         let prefix = live.and_then(|live| live.prefix);
         let sdk_message = match descriptor.category.as_str() {
-            "network" if prefix.is_some() => live.and_then(|live| live.sdk_message.clone()),
+            "network" if live.is_some_and(|live| live.prefix.is_some() || live.sdk_message.is_some()) =>
+                live.and_then(|live| live.sdk_message.clone()),
             "network" => Some(NETWORK_MESSAGE.to_owned()),
             "http" | "sdk" | "decode" | "plugin" => live.and_then(|live| live.sdk_message.clone()),
             "type" => live.and_then(|live| live.sdk_message.clone()).or_else(|| {
@@ -598,9 +601,9 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         Err(error) => return reservation_error(error.into()),
     };
     blocking(&app, move |store| {
-        let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, .. } = request;
+        let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
-        let intent = OllamaIntent { effective_preset_id, mode, host, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
+        let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
         let ticket = match service::reserve_ollama(store, &intent) {
             Ok(ticket) => ticket,
             Err(error) => return reservation_error(error),
@@ -608,7 +611,7 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let scope = owner::scope(store)?;
         let mut registry = registry();
         let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
-        if intent.host.as_ref().is_some_and(HostCapture::has_before_request) {
+        if intent.host.as_ref().is_some_and(HostCapture::needs_exchange) {
             operation.host_port = Some(Arc::default());
         }
         Ok(Reservation::Ticket { ticket })
@@ -1398,11 +1401,13 @@ pub(crate) async fn native_generation_host_init(user_agent: String) -> Result<()
 
 #[tauri::command]
 pub(crate) async fn native_generation_reserve_ollama(app: AppHandle, request: ReserveRequest) -> Result<Reservation, StoreError> {
+    crate::native_tokenizer::initialize_generation_models(&app);
     logged("native_generation_reserve_ollama", Box::pin(reserve(app, request)).await)
 }
 
 #[tauri::command]
 pub(crate) async fn native_generation_execute(app: AppHandle, ticket: Ticket) -> Result<RouteStatus, StoreError> {
+    crate::native_tokenizer::initialize_generation_models(&app);
     logged("native_generation_execute", Box::pin(execute(app, ticket)).await)
 }
 

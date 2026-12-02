@@ -10,7 +10,7 @@ import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { startOpenAiFixture } from '../openaiFixture.mjs'
 import { UiDriver, runScenario, startScenario, scenarios, uncovered,
-    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario } from './driver.mjs'
+    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isClaudeCounterScenario } from './driver.mjs'
 import { measureHistorySend, startRendererHeapObservation } from './historyMeasurement.mjs'
 import { launchSpecification, ownedCommandLinePattern, ownedProcessScript } from './launch.mjs'
 import { nativeEntryScenarios, nativeGateCases, createNativeControlState, cleanupNativeControls } from './nativeControls.mjs'
@@ -42,6 +42,9 @@ assert.ok(diagnostic === undefined || diagnostic === 'startup-only', 'Known diag
 const diagnosticOnly = diagnostic === 'startup-only'
 const measurementPairs = argument('history-measurement')
 const measuring = measurementPairs !== undefined
+const historyOption = argument('history-option')
+assert.ok(historyOption === undefined || measuring && historyOption === 'on', 'Use --history-option=on with the paired history measurement')
+const historyLimit = historyOption === 'on'
 const productRevision = argument('history-product-revision')
 const productSource = measuring ? resolve(required('history-product-source')) : root
 let harnessBaseRevision
@@ -69,9 +72,15 @@ if (selected.includes('PLUGIN-NATIVE')) {
     assert.ok(selected.includes('PLUGIN-JS') && selected.indexOf('PLUGIN-JS') < selected.indexOf('PLUGIN-NATIVE'),
         'Run PLUGIN-JS before PLUGIN-NATIVE to capture the real TypeScript oracle')
 }
-if (selected.includes('OPENAI-NATIVE')) {
-    assert.ok(selected.includes('OPENAI-JS') && selected.indexOf('OPENAI-JS') < selected.indexOf('OPENAI-NATIVE'),
-        'Run OPENAI-JS before OPENAI-NATIVE to capture the real TypeScript wire and reply')
+for (const [native, oracle] of [['OPENAI-NATIVE', 'OPENAI-JS'], ['OPENAI-CLAUDE', 'OPENAI-CLAUDE-JS']]) {
+    if (selected.includes(native)) {
+        assert.ok(selected.includes(oracle) && selected.indexOf(oracle) < selected.indexOf(native),
+            `Run ${oracle} before ${native} to capture the real TypeScript wire and reply`)
+    }
+}
+if (selected.includes('NATIVE-HISTORY')) {
+    assert.ok(selected.includes('JS-HISTORY') && selected.indexOf('JS-HISTORY') < selected.indexOf('NATIVE-HISTORY'),
+        'Run JS-HISTORY before NATIVE-HISTORY to capture the real TypeScript request')
 }
 const runId = randomUUID().replaceAll('-', '')
 const output = resolve(root, '.tmp/test-results/ollama-route', runId)
@@ -84,11 +93,12 @@ const run = { schema: 'risunest.ollama-ui-report/v1', runId, binaryHash: sha256(
     uncovered: [...uncovered, ...scenarios.filter(name => !selected.includes(name)).map(name => `Not selected: ${name}`)],
     platform: 'windows', otherPlatforms: 'intentionally not executed' }
 if (measuring) run.historyMeasurement = {
-    productRevision, harnessBaseRevision, profile: historyComparisonProfile,
+    productRevision, harnessBaseRevision, profile: { ...historyComparisonProfile, historyLimit },
     note: 'Sampled peaks may miss allocations between samples. Null denotes no attributable sample.',
     harnessSourceHashes: Object.fromEntries([
         'tests/native/ollama-route/run.mjs', 'tests/native/ollama-route/driver.mjs',
-        'tests/native/ollama-route/historyMeasurement.mjs', 'tests/native/ollamaFixture.mjs', 'benchmarks/phase3/tauri-cdp.mjs',
+        'tests/native/ollama-route/historyMeasurement.mjs', 'tests/native/ollama-route/commandWitness.mjs',
+        'tests/native/ollamaFixture.mjs', 'benchmarks/phase3/tauri-cdp.mjs',
     ].map(file => [file, sha256(join(root, file))])),
 }
 const openAiFixtureKeys = new Set()
@@ -296,7 +306,10 @@ for (const name of selected) {
                 onChatRequest: measuring ? at => { requestAt ??= at } : undefined })
         if (measuring) {
             const native = name.startsWith('H8-NATIVE')
-            const seededHistoryBytes = await seedHistoryComparison(attached.driver, native, fixture.origin)
+            const historyOracle = native && historyLimit
+                ? results.find(result => result.name === name.replace('H8-NATIVE-', 'H8-JS-')) : undefined
+            if (native && historyLimit) assert.ok(historyOracle, 'TypeScript measurement for this pair')
+            const seededHistoryBytes = await seedHistoryComparison(attached.driver, native, fixture.origin, historyLimit)
             await attached.driver.startApp()
             const driver = await restart(attached.token)
             const openingReads = await openHistoryComparison(driver)
@@ -306,7 +319,7 @@ for (const name of selected) {
                 browser = await connect(version.webSocketDebuggerUrl)
             } catch { /* Page and owned app observations remain available. */ }
             results.push({ seededHistoryBytes, openingReads, ...await runHistoryComparison({
-                name, driver, fixture, manifest, native,
+                name, driver, fixture, manifest, native, historyLimit, historyOracle,
                 measure: reply => measureHistorySend({ page, browser, appPid: child.pid, reply, firstRequestAt: () => requestAt }),
             }) })
             run.acceptedControls.push(name)
@@ -321,7 +334,8 @@ for (const name of selected) {
             console.log('Real UI startup diagnostic: ready, no control accepted')
         } else {
             const pluginOracle = results.find(result => result.name === 'PLUGIN-JS')?.observation
-            const openAiOracle = results.find(result => result.name === 'OPENAI-JS')?.observation
+            const openAiOracle = results.find(result => result.name === (isClaudeCounterScenario(name) ? 'OPENAI-CLAUDE-JS' : 'OPENAI-JS'))?.observation
+            const historyOracle = name === 'NATIVE-HISTORY' ? results.find(result => result.name === 'JS-HISTORY') : undefined
             const observeHeap = ['SUCC', 'PLUG-REPL'].every(scenario => selected.includes(scenario))
                 && ['SUCC', 'PLUG-REPL'].includes(name)
             const heap = observeHeap ? {
@@ -332,7 +346,7 @@ for (const name of selected) {
                 },
             } : undefined
             const observation = await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
-                nativeControl, pluginOracle, heap, openAiOracle })
+                nativeControl, pluginOracle, heap, openAiOracle, historyOracle })
             results.push({ ...observation, ...(observeHeap ? { rendererHeap } : {}) })
             run.acceptedControls.push(name)
             report()

@@ -12,6 +12,9 @@ import { createPureCbsCallbacks, makeArray, parseArray } from '../../src/ts/cbsP
 import { caseUnicode } from '../../src/ts/process/caseUnicode'
 import { getModelInfo } from '../../src/ts/model/modellist'
 import { normalizeDatabaseDefaults, setDatabaseLite, type Chat, type Database, type Message } from '../../src/ts/storage/database.svelte'
+import { createDisplayCbsPlan, DisplayCbsExecutor } from '../../src/ts/process/displayCbsCompiler'
+import { DBState, selectedCharID } from '../../src/ts/stores.svelte'
+import { get } from 'svelte/store'
 import { risuChatParser } from '../../src/ts/parser/parser.svelte'
 import { attachHistoryWindow, getHistoryMessageAt, sliceHistory, toHistorySpliceIndex } from '../../src/ts/process/historyWindowIndex'
 
@@ -133,4 +136,42 @@ it('records the model record the CBS model readers see for Ollama', () => {
         return { json: JSON.stringify(getModelInfo(entry.id)) }
     })
     expect(settleOracle(set, results, { generator: import.meta.url, tsSources: ['src/ts/model/modellist.ts'] })).toMatch(/written|matched/)
+})
+
+type CalculatorCase = OracleCase & {
+    chat: Record<string, string>
+    defaults: string
+    globals: Record<string, string>
+    localGlobals: Record<string, string>
+    source: string
+}
+
+it('records arithmetic through the main parser and the hostless display compiler', () => {
+    const set = readOracleCases<CalculatorCase>('cbs', 'calculator')
+    const selected = get(selectedCharID)
+    const previousDatabase = DBState.db
+    try {
+        const results = set.cases.map(entry => {
+            const db = normalizeDatabaseDefaults({
+                characters: [{ chaId: 'calculator-character', name: 'Aria', type: 'character', chatPage: 0,
+                    defaultVariables: entry.defaults, chats: [{ id: 'calculator-chat', name: 'Chat', note: '',
+                        message: [], localLore: [], scriptstate: Object.fromEntries(Object.entries(entry.chat).map(([key, value]) => ['$' + key, value])),
+                        GLGlobalVariables: entry.localGlobals }] }],
+                globalChatVariables: entry.globals, botPresets: [], plugins: [], modules: [], enabledModules: [],
+            } as unknown as Database)
+            setDatabaseLite(db)
+            selectedCharID.set(0)
+            const main = risuChatParser(entry.source, { db, chara: db.characters[0], selectedCharID: 0 })
+            const plan = createDisplayCbsPlan([entry.source])
+            const display = plan ? new DisplayCbsExecutor(plan).evaluate(entry.source, { variables: entry.chat })?.data ?? null : null
+            return { main, display }
+        })
+        expect(settleOracle(set, results, { generator: import.meta.url,
+            tsSources: ['src/ts/cbs.ts', 'src/ts/cbsPure.ts', 'src/ts/parser/chatVar.svelte.ts',
+                'src/ts/parser/parser.svelte.ts', 'src/ts/process/cbsArithmetic.ts',
+                'src/ts/process/displayCbsCompiler.ts', 'src/ts/process/infunctions.ts'] })).toMatch(/written|matched/)
+    } finally {
+        setDatabaseLite(previousDatabase)
+        selectedCharID.set(selected)
+    }
 })

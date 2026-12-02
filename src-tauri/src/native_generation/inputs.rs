@@ -16,6 +16,12 @@ impl SendMode {
     pub(crate) fn is_ordinary(&self) -> bool { *self == Self::Ordinary }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HistoryWindowRequest {
+    pub multiplier: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OllamaIntent {
@@ -23,6 +29,8 @@ pub(crate) struct OllamaIntent {
     pub effective_preset_id: String,
     #[serde(default, skip_serializing_if = "SendMode::is_ordinary")]
     pub mode: SendMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_window: Option<HistoryWindowRequest>,
     /// The WebView's host capture at reservation; without one, the CBS that reads it declines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<super::cbs::HostCapture>,

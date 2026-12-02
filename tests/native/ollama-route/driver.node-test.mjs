@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyJsControl, verifyJsRestart, verifyUnsupportedReservation, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
-    captureOpenAiWire, qualifyResponseOracle, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopWitness, verifyTriggerStopRows } from './driver.mjs'
+    captureOpenAiWire, qualifyResponseOracle, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix } from './driver.mjs'
 import { installCommandWitness } from './commandWitness.mjs'
 import { installExecutionProfile, assertNoJsProcessing } from '../execution-profile/profile.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
@@ -307,7 +307,8 @@ test('scenario startup seeds the history option, native opt-in and refusal trigg
             assert.equal(stored.root.language, 'en')
             assert.equal(stored.root.maxContext, 4000)
             assert.equal(stored.root.requestRetrys, 0)
-            assert.equal(stored.characters[0].chats[0].message.length, name === 'NATIVE-NO-PROMOTION' ? 96 : 2)
+            const seeded = stored.characters[0].chats[0].message
+            assert.equal(seeded.length, name.endsWith('-HISTORY') ? 80 : name === 'NATIVE-NO-PROMOTION' ? 96 : 2)
             const fallback = name === 'UNSUPPORTED' ? ['ollama-hosted'] : undefined
             assert.deepEqual(stored.root.fallbackModels?.model, fallback)
             assert.deepEqual(stored.presets.map(preset => preset.fallbackModels?.model), [fallback])
@@ -323,6 +324,15 @@ test('scenario startup seeds the history option, native opt-in and refusal trigg
         }
         await startScenario(driver, name, 'http://127.0.0.1:1')
         assert.equal(stored.started, true)
+    }
+})
+
+test('the history witness rejects a complete request, gaps and the wrong endpoint of the suffix', () => {
+    const turns = indices => indices.map(index => ({ content: `History turn ${index}.` }))
+    assert.equal(verifyHistorySuffix(turns([77, 78, 79])), 77)
+    assert.throws(() => verifyHistorySuffix(turns(Array.from({ length: 80 }, (_, index) => index))), /omits the oldest turn/)
+    for (const indices of [[0, 78, 79], [77, 79], [77, 78], [79, 78]]) {
+        assert.throws(() => verifyHistorySuffix(turns(indices)), /contiguous recent suffix/)
     }
 })
 

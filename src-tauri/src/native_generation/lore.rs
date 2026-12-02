@@ -39,7 +39,9 @@ pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, budget: &B
         let mut characters = OwnedVec::new(budget)?;
         characters.push(copy(&input.character, budget)?)?;
         root.define(Text::from_str("characters", budget)?, Value::Array(characters), budget)?;
-        Some(LoreInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?)
+        let mut lore = LoreInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?;
+        lore.history_start = input.history_start.unwrap_or_default();
+        Some(lore)
     } else { None };
     Ok(CapturedLore { input })
 }

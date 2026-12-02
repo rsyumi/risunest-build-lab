@@ -124,6 +124,7 @@ async fn request_matches_the_p3_wire_capture_and_decodes_gzip() {
     let (outcome, sink) = run(&server, json!({})).await;
     assert!(matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
     assert_eq!(sink.0.len(), 1);
+    assert!(sink.0[0].buffered);
     let expected = oracle("send", "sampling-values");
     assert_eq!(text_value(&sink.0[0].value), expected["output"]["text"].as_str());
     let requests = server.requests();

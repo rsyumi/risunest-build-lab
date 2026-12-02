@@ -73,6 +73,21 @@ pub(crate) struct StoredHistory {
     pub character: Value,
     pub conversation: Value,
     pub messages: Vec<Value>,
+    pub window: Option<StoredWindow>,
+}
+
+/// The start of the physical suffix, including its reset marker when present.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct StoredWindow {
+    pub start: usize,
+    pub ended_at_all_before: bool,
+}
+
+impl StoredHistory {
+    pub(crate) fn offset(&self) -> usize { self.window.map_or(0, |window| window.start) }
+
+    pub(crate) fn total(&self) -> usize { self.offset() + self.messages.len() }
 }
 
 #[derive(Debug)]

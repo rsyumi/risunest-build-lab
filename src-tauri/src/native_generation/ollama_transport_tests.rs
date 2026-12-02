@@ -217,7 +217,7 @@ pub(super) mod generation {
     #[tokio::test]
     async fn generate_sends_one_exact_chat_request_and_types_each_transport_failure() {
         let text: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-text.json")).unwrap();
-        let prepared = prepare_ollama(&PreparationSnapshot { history: StoredHistory { revision: 1, character: text["character"].clone(),
+        let prepared = prepare_ollama(&PreparationSnapshot { history: StoredHistory { window: None, revision: 1, character: text["character"].clone(),
             conversation: text["conversation"].clone(), messages: text["messages"].as_array().unwrap().clone() },
             root: text["root"].clone(), preset: text["preset"].clone(), selected_preset_id: Some("preset-a".into()), entropy: None, host: None,
             admitted_stop: false }).unwrap();
@@ -396,6 +396,9 @@ pub(super) mod generation {
                 mismatch(format!("requests {:?}", requests.iter().map(|request| (&request.method, &request.path, String::from_utf8_lossy(&request.body))).collect::<Vec<_>>()));
             }
             let snapshots = Json::Array(result.snapshots.clone());
+            if result.outcome.last_accepted.as_ref().is_some_and(|snapshot| snapshot.buffered == streaming) {
+                mismatch("offer's buffered marker differs from the request mode".into());
+            }
             if result.sequences != (1..=result.sequences.len() as u64).collect::<Vec<_>>() { mismatch(format!("sequences {:?}", result.sequences)); }
             if result.outcome.last_accepted.as_ref().map(|snapshot| json_value(&snapshot.value)) != result.snapshots.last().cloned() || result.outcome.in_flight.is_some() {
                 mismatch(format!("retained {:?}", result.outcome));

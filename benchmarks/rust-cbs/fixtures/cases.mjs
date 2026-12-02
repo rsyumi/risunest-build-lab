@@ -2,9 +2,11 @@
 // case with the product risuChatParser and writes <set>.json beside this file; the crate tests and
 // `run.mjs verify` replay those files.
 //
-// A case is {id, text, patch?, seed?, visualize?, refusal?, hash?, steps?, expand?}:
+// A case is {id, text, patch?, seed?, visualize?, refusal?, hostlessRefusal?, powerRounding?, hash?, steps?, expand?}:
 // - patch overrides chat variables, seed overrides the LCG seed, visualize is risuChatParser's flag;
 // - refusal names the reason the native engine must refuse with (the case is a host-read control);
+// - hostlessRefusal applies only without an arithmetic host. The product recording has an empty ambient store;
+// - powerRounding accepts one bit of difference in a finite native power result;
 // - hash stores the output as a SHA-256 of its UTF-16LE units instead of the text;
 // - steps chains checkpoints: each step replaces a literal in the previous output and parses it
 //   again with the RNG state carried over;
@@ -174,7 +176,7 @@ function families() {
   const { list, add } = cases();
   const served = new Set(['user', 'chatindex', 'getvar', 'getglobalvar', 'random', 'randint', 'dice', 'roll']);
   const runtime = ledger.registrations.filter(r => r.callback === 'function' && r.reachableKeys.length);
-  const admitted = runtime.filter(r => r.status === 'native' || served.has(r.id));
+  const admitted = runtime.filter(r => r.id !== 'pow' && (r.status === 'native' || served.has(r.id)));
   const refused = runtime.filter(r => !(r.status === 'native' || served.has(r.id)));
   const macro = (key, args, sep = '::') => '{{' + [key, ...args].join(sep) + '}}';
   for (const entry of admitted) {
@@ -244,9 +246,10 @@ function families() {
   // Own properties and prototype values that only decide truthiness need no refusal.
   for (const [i, text] of ['{{#when::toggle::valueOf}}x{{/when}}', '{{dictelement::[1]::length}}', '{{dictelement::"s"::length}}', '{{dictelement::"s"::0}}',
     '{{objectassert::{}::toString::x}}', '{{arrayelement::[1]::map}}', '{{objectassert::[1]::length::x}}'].entries()) add('own-property-' + i, text);
-  for (const [i, text] of ['{{calc::$score+1}}', '{{? @demo}}', '{{calc::1+$x_1}}'].entries()) add('calc-variable-' + i, text, { refusal: 'calc-variable' });
+  for (const [i, text] of ['{{calc::$score+1}}', '{{? @demo}}', '{{calc::1+$x_1}}'].entries()) add('calc-variable-' + i, text, { hostlessRefusal: 'calc-variable' });
   for (const [i, text] of ['{{pow::2::3}}', '{{calc::2^0.5}}', '{{? 3^40}}', '{{? 3^-1}}', '{{? 1.5^2}}', '{{? 2^1024}}', '{{? 0.5^1075}}', '{{? 4^0.5}}'].entries())
-    add('pow-' + i, text, { refusal: i ? 'pow-inexact' : 'unsupported-operator' });
+    add('pow-' + i, text, [1, 2, 3].includes(i) ? { powerRounding: true } : {});
+  add('pow-invalid-base', '{{pow::x}}');
   for (const [i, text] of ['{{? 2^-1}}', '{{? 2^-1022}}', '{{? 2^1023}}', '{{? (-2)^3}}', '{{? (-2)^-3}}', '{{? 0.5^-3}}', '{{? 3^33}}', '{{? (-3)^33}}', '{{? 10^15}}',
     '{{? 1^5000}}', '{{? (-1)^-7}}', '{{? 0^-1}}', '{{? (0-0)^-1}}', '{{? (0-0)^-2}}', '{{? (-8)^(1/3)}}', '{{? 1/0^2}}', '{{? (1/0)^-1}}'].entries())
     add('pow-exact-' + i, text);

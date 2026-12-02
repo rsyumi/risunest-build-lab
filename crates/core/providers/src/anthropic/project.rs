@@ -9,7 +9,7 @@ use crate::common::{js, params};
 use crate::common::reformat::SystemReplacement;
 use crate::stored::Reader;
 use risunest_ir::provider::{LlmFormat, ModelDescriptor};
-use risunest_ir::{Budget, Text, Value};
+use risunest_ir::{Budget, Error, Text, Value};
 
 /// Fields read by the Messages projection. Bedrock credentials and signing belong to its owner.
 pub const FIELDS: &[&str] = &[
@@ -32,16 +32,37 @@ pub struct Projected {
     pub settings: Settings,
     pub attempts: AttemptRule,
     pub label: Text,
+    missing_http_key: Option<Text>,
     system_content_replacement: Option<Text>,
     system_role_replacement: Option<risunest_ir::chat::Role>,
 }
 
 impl Projected {
+    pub fn model_copy(&self, budget: &Budget) -> Result<ModelDescriptor, Error> {
+        let model = &self.descriptor;
+        Ok(ModelDescriptor {
+            id: model.id.copy(budget)?,
+            internal_id: model.internal_id.as_ref().map(|text| text.copy(budget)).transpose()?,
+            format: model.format,
+            flags: model.flags.clone(),
+            parameters: model.parameters.iter().map(|name| name.copy(budget)).collect::<Result<_, _>>()?,
+            endpoint: model.endpoint.as_ref().map(|text| text.copy(budget)).transpose()?,
+        })
+    }
+
+    pub fn sampling_copy(&self, budget: &Budget) -> Result<Vec<(Text, Value)>, Error> {
+        self.sampling.iter().map(|(name, value)| Ok((name.copy(budget)?, crate::stored::copy(value, 0, budget)?))).collect()
+    }
+
     pub fn inputs(&self) -> RequestInputs<'_> {
         RequestInputs {
             ai_model: &self.ai_model, key: self.key.as_ref(), custom_url: self.custom_url.as_ref(),
             max_tokens: self.max_tokens, now_ms: 0, settings: &self.settings,
         }
+    }
+
+    pub fn http_inputs(&self) -> RequestInputs<'_> {
+        RequestInputs { key: self.key.as_ref().or(self.missing_http_key.as_ref()), ..self.inputs() }
     }
 
     pub fn system_replacement(&self) -> SystemReplacement<'_> {
@@ -77,7 +98,14 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     if !matches!(descriptor.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy) {
         return Err(BuildError::Unsupported("format"));
     }
-    let key = reader.optional_text(if reverse { "proxyKey" } else { "claudeAPIKey" })?;
+    let key_field = if reverse { "proxyKey" } else { "claudeAPIKey" };
+    let key = reader.optional_text(key_field)?;
+    // The Tauri HTTP plugin constructs a Fetch Headers object from the original credential field.
+    let missing_http_key = match reader.get(key_field) {
+        None | Some(Value::Undefined) => Some(js::text("undefined", budget)?),
+        Some(Value::Null) => Some(js::text("null", budget)?),
+        _ => None,
+    };
     let custom_url = if reverse { reader.optional_text("forceReplaceUrl")? } else { None };
     let label = if reverse {
         let prefix = js::text("custom-", budget)?;
@@ -95,7 +123,6 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         _ => ThinkingType::Other,
     };
     let settings = Settings {
-        // The selected key travels through RequestInputs, including for a reverse proxy.
         claude_api_key: js::text("", budget)?,
         proxy_key: js::text("", budget)?,
         autofill_request_url: reader.flag("autofillRequestUrl"),
@@ -117,7 +144,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         }
     }
     Ok(Projected {
-        descriptor, ai_model, key, custom_url, settings, sampling, label,
+        descriptor, ai_model, key, custom_url, settings, sampling, label, missing_http_key,
         max_tokens: reader.number("maxResponse", f64::NAN)?,
         attempts: AttemptRule {
             request_retrys: reader.number("requestRetrys", DEFAULT_REQUEST_RETRYS)?,

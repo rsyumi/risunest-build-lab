@@ -30,6 +30,7 @@ mod loopback {
         dropped: watch::Sender<usize>,
         released: watch::Sender<bool>,
         user_agents: Mutex<Vec<String>>,
+        bodies: Mutex<Vec<Vec<u8>>>,
     }
 
     pub struct Server { pub origin: String, shared: Arc<Shared>, task: JoinHandle<()> }
@@ -47,6 +48,7 @@ mod loopback {
         pub fn requests(&self) -> usize { *self.shared.requests.borrow() }
         pub fn dropped(&self) -> usize { *self.shared.dropped.borrow() }
         pub fn user_agents(&self) -> Vec<String> { self.shared.user_agents.lock().unwrap().clone() }
+        pub fn bodies(&self) -> Vec<Vec<u8>> { self.shared.bodies.lock().unwrap().clone() }
         pub fn release(&self) { self.shared.released.send_replace(true); }
         pub async fn requested(&self, count: usize) { reached(&self.shared.requests, count).await }
         pub async fn closed_by_client(&self, count: usize) { reached(&self.shared.dropped, count).await }
@@ -57,7 +59,7 @@ mod loopback {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let shared = Arc::new(Shared { status, body: body.to_owned(), requests: watch::channel(0).0, dropped: watch::channel(0).0,
-            released: watch::channel(!hold).0, user_agents: Mutex::new(Vec::new()) });
+            released: watch::channel(!hold).0, user_agents: Mutex::new(Vec::new()), bodies: Mutex::new(Vec::new()) });
         let accepted = shared.clone();
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await { tokio::spawn(handle(stream, accepted.clone())); }
@@ -66,8 +68,9 @@ mod loopback {
     }
 
     async fn handle(mut stream: TcpStream, shared: Arc<Shared>) {
-        let Some(agent) = read_request(&mut stream).await else { return };
+        let Some((agent, body)) = read_request(&mut stream).await else { return };
         shared.user_agents.lock().unwrap().push(agent);
+        shared.bodies.lock().unwrap().push(body);
         shared.requests.send_modify(|value| *value += 1);
         let mut released = shared.released.subscribe();
         let release = async move { while !*released.borrow_and_update() { if released.changed().await.is_err() { break; } } };
@@ -80,7 +83,7 @@ mod loopback {
         if stream.write_all(head.as_bytes()).await.is_ok() && stream.write_all(shared.body.as_bytes()).await.is_ok() { let _ = stream.shutdown().await; }
     }
 
-    async fn read_request(stream: &mut TcpStream) -> Option<String> {
+    async fn read_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
         let mut data = Vec::new();
         let mut block = [0; 4096];
         let head = loop {
@@ -98,7 +101,7 @@ mod loopback {
             if read == 0 { return None; }
             data.extend_from_slice(&block[..read]);
         }
-        Some(header("user-agent").unwrap_or_default())
+        Some((header("user-agent").unwrap_or_default(), data[head..head + length].to_vec()))
     }
 }
 
@@ -223,11 +226,45 @@ fn assert_effect_receipts(proof: &commands::Proof) {
 
 fn keys(value: &Value) -> BTreeSet<&str> { value.as_object().unwrap().keys().map(String::as_str).collect() }
 
+#[tokio::test]
+async fn windowed_hypa_v3_refuses_before_reservation_or_writes() {
+    let harness = setup_character("http://127.0.0.1:1", json!({"hypaV3": true}), None, json!({"supaMemory": true}));
+    let before = harness.messages();
+    let revision = harness.revision();
+    let mut request = harness.reserve_request();
+    request["historyWindow"] = json!({"multiplier": 1.0});
+    assert!(matches!(harness.reserve_request_value(request).await.unwrap(),
+        Reservation::Unsupported { unsupported } if unsupported == "memory"));
+    assert!(harness.active().await.is_empty());
+    assert_eq!(harness.revision(), revision);
+    assert_eq!(harness.messages(), before);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn succ_executes_once_and_reports_the_committed_reply_in_the_frozen_shapes() {
+    for windowed in [false, true] {
+        assert_committed_reply_shape(windowed).await;
+    }
+}
+
+async fn assert_committed_reply_shape(windowed: bool) {
     let server = serve("200 OK", &reply(json!(" Synthetic response. ")), false).await;
-    let harness = setup(&server.origin, json!({}), None);
-    let ticket = harness.reserve().await;
+    let messages = windowed.then(|| {
+        let mut messages = fixture()["messages"].clone();
+        messages[0]["chatId"] = Value::Null;
+        messages[1]["disabled"] = json!("allBefore");
+        messages
+    });
+    let harness = setup(&server.origin, json!({}), messages);
+    let before = harness.messages();
+    let mut request = harness.reserve_request();
+    if windowed {
+        request["historyWindow"] = json!({"multiplier": 1.0});
+    }
+    let ticket = match harness.reserve_request_value(request).await.unwrap() {
+        Reservation::Ticket { ticket } => ticket,
+        other => panic!("not reserved: {other:?}"),
+    };
     let first = harness.execute(&ticket).await;
     assert_eq!((first.character_id.as_str(), first.conversation_id.as_str()), ("character", "conversation"));
     // A second execute reports the same operation and never starts another owner.
@@ -238,7 +275,13 @@ async fn succ_executes_once_and_reports_the_committed_reply_in_the_frozen_shapes
     assert!(!status.diagnostics_available);
     assert_eq!(server.requests(), 1);
     assert_eq!(server.user_agents(), [USER_AGENT]);
-    let row = harness.messages().last().cloned().unwrap();
+    let bodies = server.bodies();
+    let request = std::str::from_utf8(&bodies[0]).unwrap();
+    assert!(request.contains("Second question."));
+    assert_eq!(request.contains("First question."), !windowed);
+    let stored = harness.messages();
+    assert_eq!(&stored[..before.len()], &before);
+    let row = stored.last().unwrap();
     assert_eq!((row["data"].as_str(), row["chatId"].as_str()), (Some("Synthetic response."), Some(status.message_id.as_str())));
 
     let value = serde_json::to_value(&status).unwrap();
@@ -350,64 +393,77 @@ async fn the_reservation_host_carries_the_plugin_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn before_request_uses_the_claimed_ticket_and_does_not_dispatch_after_a_failed_hook() {
-    for outcome in ["unchanged", "thrown", "lost", "result", "stop"] {
-        let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-        let harness = setup(&server.origin, json!({}), None);
-        let before = harness.messages();
-        let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
-            "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
-                "replacerBeforeRequest": 1, "replacerAfterRequest": 0, "chatOutput": 1, "bodyIntercepters": 0 } });
-        let Reservation::Ticket { ticket } = harness.reservation_with_host(host).await else { panic!("beforeRequest should reserve"); };
-        let consumer = uuid::Uuid::new_v4().to_string();
-        let execute = harness.execute(&ticket).await;
-        assert_eq!(execute.phase, Phase::Running);
-        let call = commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000)).await.unwrap();
-        let super::host_port::HostExchange::Call { id, .. } = call else { panic!("expected a plugin call: {call:?}"); };
-        assert_eq!(harness.issued(&ticket).await.dispatch, RouteDispatch::Issued);
-        assert_eq!(server.requests(), 0);
-
-        match outcome {
-            "lost" => {
-                let replacement = uuid::Uuid::new_v4().to_string();
-                let _ = commands::host_exchange(harness.handle(), ticket.clone(), replacement, false, None, None, None).await.unwrap();
-            }
-            "stop" => { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
-            _ => {
-                let text = match outcome {
-                    "unchanged" => r#"{"ok":true}"#,
-                    "thrown" => r#"{"ok":false,"message":"Synthetic failure verbatim."}"#,
-                    "result" => r#"{"ok":true,"value":null}"#,
-                    _ => unreachable!(),
-                };
-                let answer = serde_json::from_value(json!({ "id": id, "index": 0, "last": true, "text": text })).unwrap();
-                let _ = commands::host_exchange(harness.handle(), ticket.clone(), consumer, true, Some(id), Some(answer), None).await.unwrap();
-            }
+async fn request_hooks_use_the_claimed_ticket_and_keep_the_provider_attempt_count() {
+    for (stage, capture_field, kind, paid) in [
+        ("replacer-before", "replacerBeforeRequest", "replacerBeforeRequest", 0),
+        ("replacer-after", "replacerAfterRequest", "replacerAfterRequest", 1),
+    ] {
+        for outcome in ["unchanged", "thrown", "lost", "result", "stop"] {
+            assert_request_hook_outcome(stage, capture_field, kind, paid, outcome).await;
         }
+    }
+}
 
-        let status = harness.settled(&ticket).await;
-        assert_eq!(status.dispatch, RouteDispatch::Issued, "{outcome}");
-        if outcome == "unchanged" {
-            assert_eq!(status.phase, Phase::Completed);
-            assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response.");
-            assert_eq!(server.requests(), 1);
+async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &str, paid: usize, outcome: &str) {
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let harness = setup(&server.origin, json!({}), None);
+    let before = harness.messages();
+    let mut host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
+        "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
+            "replacerBeforeRequest": 0, "replacerAfterRequest": 0, "chatOutput": 1, "bodyIntercepters": 0 } });
+    host["plugins"][capture_field] = json!(1);
+    let Reservation::Ticket { ticket } = harness.reservation_with_host(host).await else { panic!("{kind} should reserve"); };
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let execute = harness.execute(&ticket).await;
+    assert_eq!(execute.phase, Phase::Running);
+    let call = commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000)).await.unwrap();
+    let super::host_port::HostExchange::Call { id, .. } = call else { panic!("expected a plugin call: {call:?}"); };
+    let wire = serde_json::to_value(&call).unwrap();
+    assert_eq!(wire["call"]["kind"], kind);
+    if paid != 0 { assert_eq!(wire["call"]["text"], "Synthetic response."); }
+    assert_eq!(harness.issued(&ticket).await.dispatch, RouteDispatch::Issued);
+    assert_eq!(server.requests(), paid);
+
+    match outcome {
+        "lost" => {
+            let replacement = uuid::Uuid::new_v4().to_string();
+            let _ = commands::host_exchange(harness.handle(), ticket.clone(), replacement, false, None, None, None).await.unwrap();
+        }
+        "stop" => { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
+        _ => {
+            let text = match outcome {
+                "unchanged" => r#"{"ok":true}"#,
+                "thrown" => r#"{"ok":false,"message":"Synthetic failure verbatim."}"#,
+                "result" => r#"{"ok":true,"value":null}"#,
+                _ => unreachable!(),
+            };
+            let answer = serde_json::from_value(json!({ "id": id, "index": 0, "last": true, "text": text })).unwrap();
+            let _ = commands::host_exchange(harness.handle(), ticket.clone(), consumer, true, Some(id), Some(answer), None).await.unwrap();
+        }
+    }
+
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.dispatch, RouteDispatch::Issued, "{outcome}");
+    if outcome == "unchanged" {
+        assert_eq!(status.phase, Phase::Completed);
+        assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response.");
+        assert_eq!(server.requests(), 1);
+    } else {
+        assert_eq!(harness.messages(), before, "{outcome}");
+        assert_eq!(server.requests(), paid, "{stage}: {outcome}");
+        if outcome == "stop" {
+            assert_eq!(status.phase, Phase::Cancelled);
+            assert!(status.failure.is_none());
         } else {
-            assert_eq!(harness.messages(), before, "{outcome}");
-            assert_eq!(server.requests(), 0, "{outcome}");
-            if outcome == "stop" {
-                assert_eq!(status.phase, Phase::Cancelled);
-                assert!(status.failure.is_none());
-            } else {
-                assert_eq!(status.phase, Phase::Failed);
-                let failure = status.failure.unwrap();
-                assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref()),
-                    ("plugin", Some(outcome), Some("replacer-before")));
-                assert_eq!(failure.sdk_message.as_deref(), match outcome {
-                    "thrown" => Some("Synthetic failure verbatim."),
-                    "lost" => Some("Plugin sandbox terminated"),
-                    _ => None,
-                });
-            }
+            assert_eq!(status.phase, Phase::Failed);
+            let failure = status.failure.unwrap();
+            assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref()),
+                ("plugin", Some(outcome), Some(stage)));
+            assert_eq!(failure.sdk_message.as_deref(), match outcome {
+                "thrown" => Some("Synthetic failure verbatim."),
+                "lost" => Some("Plugin sandbox terminated"),
+                _ => None,
+            });
         }
     }
 }

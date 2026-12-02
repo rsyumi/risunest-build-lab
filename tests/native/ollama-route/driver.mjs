@@ -48,6 +48,7 @@ const pluginRoundTripScenarios = {
     'PLUG-REPL-STOP': 'hang',
     'PLUG-REPL-THROW': 'throw',
     'PLUG-REPL-RELOAD': 'hang',
+    'PLUG-AFTER': 'after',
 }
 const pluginSuffix = ' [synthetic editoutput]'
 const replacerFailure = 'Synthetic beforeRequest failure.'
@@ -77,6 +78,15 @@ function append(messages, expected, suffix) {
     return messages.map((message, index) => index === match
         ? { ...message, content: message.content + suffix } : message);
 }
+if (mode === 'after') {
+    for (const stage of ['first', 'second']) {
+        await Risuai.addRisuReplacer('afterRequest', async (text, requestMode) => {
+            if (requestMode !== 'model' || typeof text !== 'string') throw new Error('Synthetic response input mismatch');
+            await record(previous => ({ ...previous, afterSeen: [...(previous.afterSeen ?? []), { hook: stage, input: text, inputType: typeof text }] }));
+            return text + ' [' + stage + ']';
+        });
+    }
+} else {
 await Risuai.addRisuReplacer('beforeRequest', async (messages, requestMode) => {
     if (requestMode !== 'model') throw new Error('Synthetic model mode mismatch');
     let database;
@@ -94,6 +104,7 @@ await Risuai.addRisuReplacer('beforeRequest', async (messages, requestMode) => {
 await Risuai.addRisuReplacer('beforeRequest', async messages => {
     return append(messages, composer + ' [first]', ' [second]');
 });
+}
 await Risuai.addRisuChatListener('output', async ({ char, chat, messageIndex }) => {
     const reply = chat.message[messageIndex];
     await record(previous => ({
@@ -104,8 +115,10 @@ await Risuai.addRisuChatListener('output', async ({ char, chat, messageIndex }) 
 }, { history: 'current' });
 `)
 }
-const openAiScenarios = ['OPENAI-JS', 'OPENAI-NATIVE', 'OPENAI-HTTP', 'OPENAI-CANCEL', 'OPENAI-STREAM']
+const openAiScenarios = ['OPENAI-JS', 'OPENAI-NATIVE', 'OPENAI-CLAUDE-JS', 'OPENAI-CLAUDE', 'OPENAI-HTTP', 'OPENAI-CANCEL', 'OPENAI-STREAM']
 export const isOpenAiScenario = name => openAiScenarios.includes(name)
+export const isClaudeCounterScenario = name => name === 'OPENAI-CLAUDE' || name === 'OPENAI-CLAUDE-JS'
+const isOpenAiJs = name => name === 'OPENAI-JS' || name === 'OPENAI-CLAUDE-JS'
 const openAiHeader = 'x-synthetic-header'
 const openAiHeaderValue = 'a5-loopback'
 
@@ -828,16 +841,35 @@ export function verifyJsControl(snapshot, manifest, { historyLimit = false, open
 }
 
 const isJsControl = name => name === 'JS' || name === 'JS-HISTORY'
-// A send whose history window applies stays on the JS route even with native opt-in on.
-const takesJsRoute = name => isJsControl(name) || name === 'NATIVE-HISTORY'
 const hasHistoryLimit = name => name === 'JS-HISTORY' || name === 'NATIVE-HISTORY'
+
+const witnessHistoryRows = 80
+function historyWitnessFixture() {
+    const seed = structuredClone(fixtureData)
+    // All transformed turns fit the provider context, but the window budget measures the original text.
+    seed.character.customscript = [{ type: 'editprocess', in: '^History turn ([0-9]+): .+$', out: 'History turn $1.' }]
+    seed.messages = Array.from({ length: witnessHistoryRows }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', chatId: 'history-' + index,
+        data: `History turn ${index}: ` + 'a b c d '.repeat(64),
+    }))
+    seed.messages.push({ role: 'user', chatId: 'composer', data: input })
+    return seed
+}
+
+export function verifyHistorySuffix(messages) {
+    const turns = messages.flatMap(message => [...message.content.matchAll(/History turn (\d+)\./g)].map(match => Number(match[1])))
+    assert.ok(turns.length > 0 && turns.length < witnessHistoryRows, 'Provider receives a nonempty history suffix and omits the oldest turn')
+    assert.deepEqual(turns, Array.from({ length: turns.length }, (_, index) => witnessHistoryRows - turns.length + index),
+        'Provider history is the contiguous recent suffix in order')
+    return turns[0]
+}
 
 export const historyComparisonProfile = Object.freeze({
     rows: 1000, charactersPerRow: 4000, maxContext: fixtureData.preset.maxContext, historyLimit: false, model: 'ollama-hosted',
 })
 
-export function seedHistoryComparison(driver, native, origin) {
-    return driver.seed(origin, native, false, false, null, null,
+export function seedHistoryComparison(driver, native, origin, historyLimit) {
+    return driver.seed(origin, native, false, historyLimit, null, null,
         historyComparisonProfile.rows, null, historyComparisonProfile.charactersPerRow)
 }
 
@@ -851,42 +883,76 @@ export async function openHistoryComparison(driver) {
     return conversationReads
 }
 
-export async function runHistoryComparison({ name, driver, fixture, manifest, native, measure }) {
+export async function runHistoryComparison({ name, driver, fixture, manifest, native, historyLimit = false, measure, restart, historyOracle }) {
+    const before = measure ? null : await driver.messages()
+    const initialCount = before?.length ?? historyComparisonProfile.rows
     fixture.setReply({ content: reply })
     await driver.begin()
-    await driver.fill('textarea.text-input-area', input)
-    const { outputId, ...measurement } = await measure(reply)
+    let outcome
+    if (measure) {
+        await driver.fill('textarea.text-input-area', input)
+        outcome = await measure(reply)
+    } else await driver.send()
+    const { outputId, ...measurement } = outcome ?? {}
     // Reading the full stored conversation here is deliberately outside memory and latency observation.
     await driver.idle()
     await fixture.waitForRequests(1)
     assert.equal(fixture.requestCount, 1)
     const [request] = fixture.requests
+    assert.equal(request.method, 'POST')
     assert.equal(request.url, '/api/chat')
+    assert.equal(request.json.stream, false)
     assert.ok(request.json.messages.some(message => message.role === 'user' && message.content === input),
         'The real provider request carries the composer input')
-    const rows = await until(() => driver.messages(), stored => stored.at(-1)?.chatId === outputId
-        && stored.at(-1)?.data === reply, 'measured reply persisted')
-    assert.equal(rows.length, historyComparisonProfile.rows + 2)
-    assert.equal(rows.at(-2).data, input)
-    assert.deepEqual({ id: rows.at(-1).chatId, text: rows.at(-1).data }, { id: outputId, text: reply })
+    const rows = await until(() => driver.messages(), stored => stored.at(-1)?.role === 'char'
+        && stored.at(-1)?.data === reply && (!outputId || stored.at(-1).chatId === outputId), 'history reply persisted')
+    assert.equal(rows.length, initialCount + 2)
+    assert.deepEqual([rows.at(-2).role, rows.at(-2).data], ['user', input])
+    const output = rows.at(-1)
+    if (before) {
+        assert.equal(before.length, witnessHistoryRows)
+        assert.deepEqual(rows.slice(0, initialCount), before, 'History Send preserves all earlier rows in order')
+        await driver.shown(output.chatId, reply, { exactBody: true })
+    }
 
     const witness = await driver.witness()
     const snapshot = await driver.profile(true)
     if (native) {
         verifyNativeEvents(witness)
-        const reservation = witness.events.find(event => event.command === 'native_generation_reserve_ollama')
-        assert.ok(reservation.result?.ticket, 'The measured native Send was admitted')
+        const reservations = witness.events.filter(event => event.command === 'native_generation_reserve_ollama')
+        assert.equal(reservations.length, 1, 'One native reservation')
+        const [reservation] = reservations
+        assert.ok(reservation.result?.ticket, 'The native Send was admitted')
+        assert.equal(reservation.intentKind, 'ordinary')
+        assert.equal(reservation.historyWindowMultiplier, historyLimit ? 2 : null)
         verifyTerminalWitness(witness, reservation.result.ticket, 'completed')
         assertNoJsProcessing(snapshot, manifest)
-        assert.equal(witness.conversationReads.complete, 0, 'The native WebView does not promote the conversation')
-        assert.ok(witness.conversationReads.maxWindowRows <= viewportBudget, 'Native reads fit within a viewport page')
     } else {
-        assert.equal(witness.events.length, 0, 'The measured TypeScript control runs no native generation command')
-        verifyJsControl(snapshot, manifest)
+        assert.equal(witness.events.length, 0, 'The TypeScript control runs no native generation command')
+        verifyJsControl(snapshot, manifest, { historyLimit })
+    }
+    if (native || historyLimit) {
+        assert.equal(witness.conversationReads.complete, 0, 'Send never promotes the conversation in the WebView')
+        assert.ok(witness.conversationReads.maxWindowRows <= viewportBudget, 'WebView reads fit within a viewport page')
+    }
+    const firstHistoryTurn = before ? verifyHistorySuffix(request.json.messages) : null
+    const requestHash = sha256(request.text)
+    if (historyOracle) assert.equal(requestHash, historyOracle.requestHash, 'Native request bytes match the real TypeScript Send')
+    let restartEvidence
+    if (restart) {
+        const next = await restart(driver)
+        restartEvidence = native
+            ? await verifyRestart(next, manifest, snapshot, async current => {
+                assert.deepEqual(await current.messages(), rows, 'Native history rows survive process restart')
+                await current.shown(output.chatId, reply, { exactBody: true })
+            })
+            : await verifyJsRestart(next, manifest, snapshot, rows, output)
+        assert.equal(fixture.requestCount, 1, 'History restart never redispatches')
     }
     return {
         name, passed: true, route: native ? 'native' : 'typescript', requests: fixture.requestCount,
-        storedRows: rows.length, requestBytes: Buffer.byteLength(request.text),
+        storedRows: rows.length, requestBytes: Buffer.byteLength(request.text), requestHash, firstHistoryTurn,
+        ...(before ? { request: request.json, output: { role: output.role, text: output.data }, witness, snapshot, restartEvidence } : {}),
         conversationReads: witness.conversationReads, ...measurement,
     }
 }
@@ -910,6 +976,12 @@ function openAiSetup(name, origin) {
         usePlainFetch: false,
         additionalParams: [['header::X-Synthetic-Header', openAiHeaderValue], ['nested.option', 'json::{"sample":true}']],
     })
+    if (isClaudeCounterScenario(name)) {
+        seed.root.customTokenizer = 'claude'
+        const claude = JSON.parse(readFileSync(new URL('../../fixtures/rust-core/native-generation/anthropic/send.cases.json', import.meta.url), 'utf8'))
+        const { oldQuestion, repetitions } = claude.cases.find(value => value.id === 'claude-token-budget').history
+        seed.messages.at(-1).data = 'Claude counter: ' + oldQuestion.repeat(repetitions)
+    }
     const expected = JSON.parse(readFileSync(new URL(folder + 'owner-response.expected.json', import.meta.url), 'utf8'))
         .cases.find(value => value.id === caseId).result
     return {
@@ -922,7 +994,10 @@ export async function startScenario(driver, name, origin) {
     assert.ok(scenarios.includes(name))
     if (isOpenAiScenario(name)) {
         driver.openAi = openAiSetup(name, origin)
-        await driver.seed(origin, name !== 'OPENAI-JS', false, false, null, null, 2, null, 0, null, driver.openAi.seed)
+        await driver.seed(origin, !isOpenAiJs(name), false, false, null, null, 2, null, 0, null, driver.openAi.seed)
+        if (isClaudeCounterScenario(name)) {
+            await driver.evaluate('globalThis.__risunestOllamaUi.witness.blockTokenizeBatch()')
+        }
     } else if (Object.hasOwn(triggerScenarios, name)) {
         driver.trigger = loadTriggerOracle(name)
         // The stop row is an effect row with its own history; its trigger is seeded over the ordinary synthetic history.
@@ -944,7 +1019,15 @@ export async function startScenario(driver, name, origin) {
         await driver.seed(origin, name !== 'PLUGIN-JS', false, false, null, null, 2, pluginFixture(name === 'PLUGIN-EDITOUTPUT'))
     } else if (Object.hasOwn(pluginRoundTripScenarios, name)) {
         const plugin = pluginRoundTripFixture(name)
-        await driver.seed(origin, true, false, false, null, null, 2, plugin)
+        let seed = null
+        if (name === 'PLUG-AFTER') {
+            const source = readFileSync(new URL('../../fixtures/rust-core/provider/ollama-plugin.expected.json', import.meta.url), 'utf8')
+            driver.pluginAfter = JSON.parse(source).cases.find(row => row.id === 'after-chain').result
+            driver.pluginAfterOracleSha256 = sha256(source)
+            seed = { ...fixtureData, character: { ...fixtureData.character,
+                customscript: driver.pluginAfter.database.characters[0].customscript } }
+        }
+        await driver.seed(origin, true, false, false, null, null, 2, plugin, 0, null, seed)
         const codeHash = sha256(plugin.script)
         // These grants belong to this exact synthetic script in its fresh agent profile.
         for (const permission of name === 'PLUG-REPL' ? ['replacer', 'db'] : ['replacer']) {
@@ -953,7 +1036,9 @@ export async function startScenario(driver, name, origin) {
         }
     } else if (name === 'NATIVE-NO-PROMOTION') {
         await driver.seed(origin, true, false, false, null, null, noPromotionHistoryRows)
-    } else await driver.seed(origin, !isJsControl(name), name === 'UNSUPPORTED', hasHistoryLimit(name))
+    } else if (hasHistoryLimit(name)) {
+        await driver.seed(origin, !isJsControl(name), false, true, null, null, 2, null, 0, null, historyWitnessFixture())
+    } else await driver.seed(origin, !isJsControl(name), name === 'UNSUPPORTED')
     await driver.startApp()
 }
 
@@ -972,7 +1057,7 @@ export async function verifyJsRestart(driver, manifest, sendSnapshot, rows, outp
     await driver.begin()
     await driver.startApp()
     assert.deepEqual(await driver.messages(), rows, 'JS history rows survive actual app restart')
-    await driver.shown(output.chatId, output.data)
+    await driver.shown(output.chatId, output.data, { exactBody: true })
     const snapshot = await driver.profile(true)
     assert.equal(snapshot.counts['send.entry']['allowed-webview'], 0, 'JS restart never enters Send')
     for (const counts of Object.values(snapshot.counts)) {
@@ -1321,12 +1406,55 @@ async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle
     return { name, passed: true, witness, snapshot, plugin, observation, requests: fixture.requestCount }
 }
 
-function verifyReplacerDelivery(witness) {
+function verifyReplacerDelivery(witness, kind = 'replacerBeforeRequest') {
     verifyNativeEvents(witness)
     assert.equal(witness.pluginCalls.count, 1, 'One call serves the entire native replacer chain')
     const [call] = witness.pluginCalls.delivered
     assert.match(call.id, /^[1-9][0-9]*$/)
-    assert.deepEqual({ kind: call.kind, mode: call.mode }, { kind: 'replacerBeforeRequest', mode: 'model' })
+    assert.deepEqual({ kind: call.kind, mode: call.mode }, { kind, mode: 'model' })
+}
+
+async function runPluginAfterRequest({ name, driver, fixture, manifest }) {
+    const plugin = await waitForSyntheticPlugin(driver, { replacerAfterRequest: 2, chatOutput: 1 })
+    const observation = () => driver.evaluate('globalThis.__risunestOllamaPluginRoundTrip()')
+    const expected = driver.pluginAfter
+    const before = await driver.messages()
+    const composer = fixtureData.messages.at(-1).data
+    fixture.setReply({ content: expected.afterPrompt })
+    fixture.hold()
+
+    await driver.begin()
+    await driver.send(false, composer)
+    const ticket = await driver.ticket()
+    await fixture.waitForRequests(1)
+    await until(() => driver.witness(), hasStatusAfterIssuedProof, 'afterRequest waits for the issued provider response')
+    assert.equal(await observation(), null)
+    fixture.release()
+
+    const status = await driver.settled(ticket)
+    assert.equal(status.phase, 'completed')
+    assert.equal(status.output, 'committed')
+    await driver.idle()
+    const stored = await driver.messages()
+    assert.deepEqual(stored.slice(0, before.length), before)
+    assert.equal(stored.length, before.length + 2)
+    const result = stored.at(-1)
+    assert.deepEqual({ role: result.role, data: result.data, id: result.chatId },
+        { role: 'char', data: expected.reply, id: status.messageId })
+    await driver.shown(result.chatId, expected.reply, { exactBody: true })
+    const observed = await until(observation, value => value?.listenerCalls >= 1, 'the output listener reads the processed reply')
+    assert.deepEqual(observed, { afterSeen: expected.afterSeen, listenerCalls: 1,
+        output: { characterId, conversationId, messageIndex: stored.length - 1, messageId: result.chatId, text: expected.reply } })
+    assert.equal(fixture.requestCount, 1)
+    assert.equal(fixture.requests[0].json.stream, false)
+
+    const snapshot = await driver.profile(true)
+    const witness = await driver.witness()
+    assertNoJsProcessing(snapshot, manifest)
+    verifyReplacerDelivery(witness, 'replacerAfterRequest')
+    verifyTerminalWitness(witness, ticket, 'completed')
+    return { name, passed: true, plugin, status, requests: fixture.requestCount, observation: observed,
+        oracleSha256: driver.pluginAfterOracleSha256, snapshot, witness }
 }
 
 async function runPluginRoundTrip({ name, driver, fixture, manifest, crash, heap }) {
@@ -1458,7 +1586,7 @@ export function captureOpenAiWire(request, { input, model, key, origin, streamin
 async function runOpenAiScenario({ name, driver, fixture, manifest, restart, openAiOracle }) {
     const settings = driver.openAi
     const streaming = name === 'OPENAI-STREAM'
-    const native = name !== 'OPENAI-JS' && !streaming
+    const native = !isOpenAiJs(name) && !streaming
     const failure = name === 'OPENAI-HTTP'
     const cancel = name === 'OPENAI-CANCEL'
     const before = await driver.messages()
@@ -1534,6 +1662,11 @@ async function runOpenAiScenario({ name, driver, fixture, manifest, restart, ope
         assert.deepEqual({ role: output.role, text: output.data }, { role: 'char', text: expectedReply })
         await driver.shown(output.chatId, expectedReply, { exactBody: true })
         observation.output = { role: output.role, text: output.data, model: output.generationInfo.model }
+        if (isClaudeCounterScenario(name)) {
+            const count = output.generationInfo.inputTokens
+            assert.ok(Number.isSafeInteger(count) && count > 0, 'Send stores a Claude input token count')
+            observation.output.inputTokens = count
+        }
         if (native) {
             assert.equal(output.chatId, status.messageId)
             assert.deepEqual(observation, openAiOracle, 'Native and real TypeScript Send agree on wire bytes, transport headers and reply')
@@ -1549,14 +1682,18 @@ async function runOpenAiScenario({ name, driver, fixture, manifest, restart, ope
         bodyCancellation, restartEvidence, restartVerified: restartEvidence !== null }
 }
 
-export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle, heap, openAiOracle }) {
+export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle, heap, openAiOracle, historyOracle }) {
     assert.ok(scenarios.includes(name))
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
     else assert.ok(!Object.hasOwn(nativeGateCases, name), 'Native gates require the explicit test executable')
     if (isOpenAiScenario(name)) return runOpenAiScenario({ name, driver, fixture, manifest, restart, openAiOracle })
+    if (hasHistoryLimit(name)) return runHistoryComparison({
+        name, driver, fixture, manifest, native: !isJsControl(name), historyLimit: true, restart, historyOracle,
+    })
     if (name === 'LORE' || name === 'MODULE' || name === 'LORE-MODULE') return runLoreScenario({ name, driver, fixture, manifest, restart })
     if (Object.hasOwn(triggerScenarios, name)) return runTriggerScenario({ name, driver, fixture, manifest, restart })
     if (pluginOracleScenarios.includes(name)) return runPluginScenario({ name, driver, fixture, manifest, pluginOracle })
+    if (name === 'PLUG-AFTER') return runPluginAfterRequest({ name, driver, fixture, manifest })
     if (Object.hasOwn(pluginRoundTripScenarios, name)) return runPluginRoundTrip({ name, driver, fixture, manifest, crash, heap })
     const nativeGate = nativeControl ? nativeGateCases[name] ?? 'none' : null
     const response = driver.response
@@ -1574,7 +1711,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     }
     const modeRefusal = name === 'UNSUPPORTED-CONTINUE'
     if (name === 'CANA-BODY') fixture.holdBody(32)
-    else if (!modeRefusal && !takesJsRoute(name) && !['UNSUPPORTED', 'CANB', 'SUCC-UNHELD'].includes(name)) fixture.hold()
+    else if (!modeRefusal && !isJsControl(name) && !['UNSUPPORTED', 'CANB', 'SUCC-UNHELD'].includes(name)) fixture.hold()
     await driver.begin()
     if (name === 'CANB' || nativeControl) await driver.arm('before-execute')
     if (name === 'LOST-COMMIT') await driver.arm('terminal-proof')
@@ -1603,23 +1740,17 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         assert.equal(fixture.requestCount, 1)
         return { name, passed: true, witness, snapshot, requests: 1 }
     }
-    if (takesJsRoute(name)) {
+    if (isJsControl(name)) {
         await fixture.waitForRequests(1)
         await driver.idle()
         const snapshot = await driver.profile(true)
-        verifyJsControl(snapshot, manifest, { historyLimit: hasHistoryLimit(name) })
-        assert.equal((await driver.witness()).events.length, 0, name === 'NATIVE-HISTORY'
-            ? 'A send whose history window applies makes no native reservation' : 'Opt-out uses no native generation commands')
+        verifyJsControl(snapshot, manifest)
+        assert.equal((await driver.witness()).events.length, 0, 'Opt-out uses no native generation commands')
         const stored = await until(() => driver.messages(), rows => rows.filter(value => value.data === reply).length === 1, 'JS persisted output')
         const output = stored.find(value => value.data === reply)
         await driver.shown(output.chatId, reply)
         assert.equal(fixture.requestCount, 1)
-        let restartEvidence = null
-        if (hasHistoryLimit(name)) {
-            restartEvidence = await verifyJsRestart(await restart(driver), manifest, snapshot, stored, output)
-            assert.equal(fixture.requestCount, 1, 'JS history restart never redispatches')
-        }
-        return { name, passed: true, snapshot, requests: 1, restartEvidence }
+        return { name, passed: true, snapshot, requests: 1, restartEvidence: null }
     }
     const ticket = await driver.ticket()
     if (nativeControl) {
