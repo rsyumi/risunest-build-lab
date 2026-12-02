@@ -301,7 +301,13 @@ it('captures memory Send requests and persisted memory through real closed bound
                     expect(saved.lastMemory, entry.id).toBe(before.lastMemory)
                 } else {
                     expect(saved.supaMemoryData, entry.id).toContain('Synthetic summary A.')
-                    expect(saved.supaMemoryData?.split('\n')[0], entry.id).toBe(saved.lastMemory)
+                    if (entry.root?.hypaMemory === true) {
+                        expect(saved.supaMemoryData, entry.id).toMatch(/^hypa:\n/)
+                        const records = JSON.parse(saved.supaMemoryData!.slice('hypa:\n'.length)) as { id: string }[]
+                        expect(records[0].id, entry.id).toBe(saved.lastMemory)
+                    } else {
+                        expect(saved.supaMemoryData?.split('\n')[0], entry.id).toBe(saved.lastMemory)
+                    }
                     expect(saved.lastMemory, entry.id).not.toBe(before.lastMemory)
                     if (entry.expected !== 'aborted') expect(main?.jsonMemory, entry.id).toEqual(memory(saved))
                 }

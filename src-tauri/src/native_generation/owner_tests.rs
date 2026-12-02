@@ -180,6 +180,12 @@ fn raw_response_cases() -> Vec<Box<RawValue>> {
     serde_json::from_str::<Fixture>(include_str!("../../../tests/fixtures/native-generation/ollama-owner-response.json")).unwrap().cases
 }
 
+fn raw_output_trigger_cases() -> Vec<Box<RawValue>> {
+    #[derive(serde::Deserialize)]
+    struct Fixture { cases: Vec<Box<RawValue>> }
+    serde_json::from_str::<Fixture>(include_str!("../../../tests/fixtures/native-generation/ollama-owner-output-triggers.json")).unwrap().cases
+}
+
 fn response_cases() -> Vec<ResponseCase> {
     raw_response_cases().into_iter().map(|case| serde_json::from_str::<ResponseCase>(case.get()).unwrap())
         .filter(|case| !case.continuation).collect()
@@ -405,7 +411,7 @@ impl Harness {
     // The command's owned preparation, through the same access as the owner.
     async fn prepare(&self, ticket: &Ticket) -> service::PreparationServiceResult<ReadyPreparation> { self.prepare_limited(ticket, RegistryLimits::PRODUCTION).await }
     async fn prepare_limited(&self, ticket: &Ticket, limits: RegistryLimits) -> service::PreparationServiceResult<ReadyPreparation> {
-        service::prepare_ready_ollama_async_limited(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), limits).await
+        service::prepare_ready_ollama_async_limited(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), limits, None).await
     }
     // The unowned compatibility entry, for the Ready records whose send effects the owner still writes.
     fn ready_unowned(&mut self) -> ReadyOllama {
@@ -416,7 +422,7 @@ impl Harness {
         }
     }
     fn preparing(&self, ticket: &Ticket) -> tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>> {
-        tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default()))
+        tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), None))
     }
     fn cache_opens(&self) -> usize { self.access.cache_opens.load(std::sync::atomic::Ordering::SeqCst) }
     fn faults(&self, faults: Vec<Option<Fault>>) { *self.access.faults.lock().unwrap() = faults.into(); }
@@ -2984,7 +2990,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
             assert_eq!(conversation["note"], observation["storedNote"], "{id}");
         }
     }
-    // Every other start trigger row the route runs, through the owner: the scriptstate and author note it stores are the
+    // Every other trigger row the route runs, through the owner: the scriptstate and author note it stores are the
     // ones TS stored. `trigger-random-cbs-order` draws `Math.random()` at the reservation, which this run does not pin;
     // `matches_real_typescript_ollama_oracle` compares it under the recorded draws.
     let recorded: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/ollama-text.expected.json")).unwrap();
@@ -3013,9 +3019,65 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         if case.get("responseContent").is_some() {
             assert_eq!(messages.last().unwrap()["data"], case["expectedOutput"], "{id}");
         }
+        if id == "lua-edit-request-listener" {
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
+                serde_json::from_str::<Value>(expected["body"].as_str().unwrap()).unwrap());
+        }
         compared += 1;
     }
-    assert_eq!(compared, 28);
+    assert_eq!(compared, 30);
+}
+
+#[tokio::test]
+async fn lua_edit_request_writes_once_when_duplicate_prepare_reaches_provider_failure() {
+    use crate::persistent_store::generation::preparation_tests::{database, recorded_host};
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let fixture = text_fixture();
+    let case = fixture["cases"].as_array().unwrap().iter().find(|case| case["id"] == "lua-edit-request-listener").unwrap();
+    let release = Arc::new(Notify::new());
+    let server = serve(vec![gated(&release, Reply::Respond {
+        status: "500 Internal Server Error", body: br#"{"error":"Synthetic Lua request failure."}"#.to_vec(),
+    })]).await;
+    let mut root = database(case);
+    root["ollamaURL"] = json!(server.origin);
+    let mut harness = setup_database(root);
+    harness.intent.host = recorded_host(case);
+    let original = harness.conversation();
+    let original_revision = harness.store.revision().unwrap();
+    let ticket = harness.reserve();
+    assert_eq!(harness.conversation(), original);
+    assert_eq!(harness.store.revision().unwrap(), original_revision);
+    assert!(server.requests().is_empty());
+
+    let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+    let written = harness.conversation();
+    assert_eq!(written["scriptstate"]["$requestLength"], "10");
+    assert_eq!(written["message"], original["message"]);
+    let effects = journal_effect_receipts(&harness.store, &ticket);
+    assert!(!effects.is_empty());
+    let revision_after_prepare = harness.store.revision().unwrap();
+    assert!(revision_after_prepare > original_revision);
+    let task = harness.execute(ready);
+    server.seen().await;
+    assert!(matches!(harness.prepare(&ticket).await.unwrap(),
+        ReadyPreparation::Existing(status) if status.phase == Phase::Running));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let outbound: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let messages = outbound["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 10);
+    assert_eq!(messages.last().unwrap()["content"], "Synthetic author note. [lua request]");
+    release.notify_one();
+    assert_eq!(phase(&finish(task).await), Phase::Failed);
+    assert_eq!(harness.evidence(&ticket).output, OutputState::None);
+    assert!(matches!(harness.prepare(&ticket).await.unwrap(),
+        ReadyPreparation::Existing(status) if status.phase == Phase::Failed));
+    assert_eq!(journal_effect_receipts(&harness.store, &ticket), effects);
+    assert_eq!(harness.store.revision().unwrap(), revision_after_prepare);
+    assert_eq!(harness.conversation(), written);
+    assert_eq!(server.requests().len(), 1);
 }
 
 // The start trigger's message edits run through the owner: the stored history is the one TS stored (the Send oracle's
@@ -3167,14 +3229,21 @@ fn output_harness(origin: &str, case: &Value) -> Harness {
 
 #[tokio::test]
 async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt() {
-    let cases: Vec<Value> = raw_response_cases().into_iter().filter_map(|raw| {
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let cases: Vec<Value> = raw_response_cases().into_iter().chain(raw_output_trigger_cases()).filter_map(|raw| {
         let definition: ResponseCase = serde_json::from_str(raw.get()).unwrap();
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
-    }).filter(|case: &Value| case.get("nativeUnsupported").is_none() && case.get("midflightVariables").is_none()).collect();
-    assert_eq!(cases.len(), 11);
+    }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none() && case.get("midflightVariables").is_none()).collect();
+    assert_eq!(cases.len(), 14);
     for case in &cases {
         let server = serve(vec![reply(&case["content"].to_string(), None)]).await;
         let mut harness = output_harness(&server.origin, case);
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        if case["id"] == "output-lua-listener-error-prefix" {
+            let observed = Arc::clone(&notices);
+            harness.host = harness.host.clone().with_listener_notices(Arc::new(|_| {}),
+                Arc::new(move |notice| observed.lock().unwrap().push(notice)));
+        }
         let mut ready = harness.ready().await;
         // The response phase starts after the distinct prompt draw. A reset to the preparation tape produces A X.
         if case["id"] == "output-random" {
@@ -3185,13 +3254,32 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", case["id"], execution.diagnostic);
         assert_output_row(&harness, &ticket, &execution, case["output"].as_str().unwrap());
+        if case["id"] == "output-trigger-parsed-reply" {
+            let conversation = harness.conversation();
+            assert_eq!(conversation["scriptstate"], json!({"$mood":"bright","$requestComparison":"left < right","$parsedFlag":"yes","$triggerSaw":"bright",
+                "$triggerNote":"Linked synthesis note.","$triggerComparison":"left < right","preserve":"value"}));
+            assert_eq!(conversation["note"], case["conversation"]["note"]);
+            assert_eq!(conversation["authorNotePreset"], case["conversation"]["authorNotePreset"]);
+        }
+        if case["id"] == "output-lua-listener-order" {
+            assert_eq!(harness.conversation()["scriptstate"], json!({
+                "$mood":"bright", "preserve":"value", "$luaSeed":"Provider seed.", "$luaIndex":"3", "$luaLength":"3",
+                "$luaSaw":"user: Synthetic composer question.", "$luaParsed":"yes", "$luaTriggerSaw":"Parsed from Lua.",
+                "$luaTriggerContext":"user: Synthetic composer question."
+            }));
+        }
+        if case["id"] == "output-lua-listener-error-prefix" {
+            assert_eq!(harness.conversation()["scriptstate"], json!({
+                "$mood":"bright", "preserve":"value", "$luaBeforeError":"Error seed."
+            }));
+            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
+        }
         assert_eq!(server.requests().len(), 1, "{}", case["id"]);
     }
 }
 
 // The response revalidation refuses the triggers prompt admission refuses, including one led by triggercode, which TS runs
-// in every mode. A trigger led by Lua runs nothing after the response when its source defines no output handler or
-// listener, as TS's output run calls nothing for it; one that does is refused by name.
+// in every mode. The distinct post-parser Lua onOutput handler is still refused by name.
 #[test]
 fn response_admission_refuses_triggercode_and_output_lua() {
     for (first, code, refusal) in [("triggercode", "synthetic", Some("triggers")),
@@ -3279,6 +3367,7 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
 #[ignore = "requires the real TypeScript owner response oracle output"]
 async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     use sha2::{Digest, Sha256};
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     type RawObject = std::collections::BTreeMap<String, Box<RawValue>>;
     let path = std::env::var_os("RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE").expect("synthetic TS owner response oracle path");
     let oracle: RawObject = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -3286,17 +3375,19 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     let hashes: std::collections::BTreeMap<String, String> = serde_json::from_str(oracle["sourceHashes"].get()).unwrap();
     for (name, source) in [
         ("tests/fixtures/native-generation/ollama-owner-response.json", include_bytes!("../../../tests/fixtures/native-generation/ollama-owner-response.json").as_slice()),
+        ("tests/fixtures/native-generation/ollama-owner-output-triggers.json", include_bytes!("../../../tests/fixtures/native-generation/ollama-owner-output-triggers.json").as_slice()),
         ("tests/fixtures/native-generation/ollama-text.json", include_bytes!("../../../tests/fixtures/native-generation/ollama-text.json").as_slice()),
         ("tests/fixtures/native-generation/ollama-owner-window-response.json", include_bytes!("../../../tests/fixtures/native-generation/ollama-owner-window-response.json").as_slice()),
         ("tests/fixtures/native-generation/ollama-owner-presend-window.json", include_bytes!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json").as_slice()),
         ("benchmarks/generation-send/ollama-owner-response-oracle.test.ts", include_bytes!("../../../benchmarks/generation-send/ollama-owner-response-oracle.test.ts").as_slice()),
     ] { assert_eq!(hashes[name], hex::encode(Sha256::digest(source)), "{name}"); }
     let mut raw_definitions = raw_response_cases();
+    raw_definitions.extend(raw_output_trigger_cases());
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-window-response.json")).unwrap());
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 17);
+    assert_eq!(scoped.len(), 23);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -3308,6 +3399,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         if !scoped.contains(&id.as_str()) { continue; }
         let expected: Value = serde_json::from_str(raw.get()).unwrap();
         let case = definitions.iter().find(|case| case.id == id).unwrap();
+        let supplemental = case.id.starts_with("output-trigger-") || case.id.starts_with("output-lua-listener-");
         let observed = &expected["observations"];
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(case.content.get(), None))]).await;
@@ -3319,12 +3411,13 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
             harness.intent.history_window = Some(super::inputs::HistoryWindowRequest { multiplier: 1.0 });
         }
         let before = harness.conversation();
-        if matches!(case.native_unsupported.as_deref(), Some("regex.dynamicPattern" | "regex.replacementCbs")) {
+        if matches!(case.native_unsupported.as_deref(), Some("regex.dynamicPattern" | "regex.replacementCbs" | "triggers")) {
             let revision = harness.store.revision().unwrap();
             assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
                 Err(GenerationError::Preparation(PreparationError::Unsupported(ref name))) if Some(name) == case.native_unsupported.as_ref()), "{}", case.id);
             assert_eq!(harness.store.revision().unwrap(), revision);
             assert_eq!(harness.conversation(), before);
+            assert!(service::active_generations(&harness.store).unwrap().is_empty(), "{}", case.id);
             assert!(server.requests().is_empty());
         } else {
             let mut ready = harness.ready().await;
@@ -3333,10 +3426,12 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
             let ticket = ready.ticket().clone();
             let task = harness.execute(ready);
             server.seen().await;
-            if case.id == "output-windowed-presend-history" {
-                let before_reply = &observed["beforeProviderReply"];
-                assert_eq!(&harness.messages()[..], before_reply["messages"].as_array().unwrap(), "{}", case.id);
-                assert_eq!(harness.conversation()["scriptstate"], before_reply["scriptstate"], "{}", case.id);
+            if let Some(held) = observed.get("beforeProviderReply") {
+                assert_eq!(&harness.messages()[..], held["messages"].as_array().unwrap(), "{}", case.id);
+                assert_eq!(harness.conversation()["scriptstate"], held["scriptstate"], "{}", case.id);
+            } else if supplemental {
+                assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["before"]);
+                assert_eq!(&harness.messages()[..], observed["before"].as_array().unwrap());
             }
             if observed["midflight"].is_object() {
                 let database = &observed["midflight"]["database"];
@@ -3352,25 +3447,38 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
             let execution = finish(task).await;
             let persisted = observed["afterExplicitFlush"]["messages"].as_array().unwrap();
             let (reply, older_rows) = persisted.split_last().unwrap();
-            assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", case.id, execution.diagnostic);
+            let expected_phase = if case.route == "trigger-error" { Phase::Failed } else { Phase::Completed };
+            assert_eq!(phase(&execution), expected_phase, "{}: {:?}", case.id, execution.diagnostic);
+            if case.route == "trigger-error" {
+                assert_eq!(harness.evidence(&ticket).failure, failure("invalid", Some("trigger-extract-null"), Some("output")));
+            }
             assert_output_row(&harness, &ticket, &execution, reply["data"].as_str().unwrap());
             assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
             assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
+            if case.id == "output-trigger-parsed-reply" {
+                let after = harness.conversation();
+                assert_eq!(after["note"], before["note"]);
+                assert_eq!(after["authorNotePreset"], before["authorNotePreset"]);
+            }
             assert_eq!(harness.store.revision().unwrap(), revision + 1, "{}", case.id);
             let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
-            assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, Phase::Completed);
+            assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, expected_phase);
             assert_eq!(reopened.revision().unwrap(), revision + 1);
             assert_eq!(reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value, harness.conversation());
             assert_eq!(server.requests().len(), 1, "{}", case.id);
-            if case.history_window {
+            if supplemental || case.history_window {
                 let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
-                assert_eq!(request["messages"], observed["request"]["body"]["messages"], "windowed request messages");
+                if supplemental {
+                    assert_eq!(request, observed["request"]["body"], "{}: supplemental response request", case.id);
+                } else {
+                    assert_eq!(request["messages"], observed["request"]["body"]["messages"], "windowed request messages");
+                }
             }
         }
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 17);
+    assert_eq!(compared, 23);
 }
 
 #[test]

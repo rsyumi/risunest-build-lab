@@ -5,7 +5,7 @@ export function installCommandWitness(internals) {
     const events = []
     const generationEnds = []
     const pluginCalls = { count: 0, delivered: [] }
-    const conversationReads = { complete: 0, windowed: 0, maxWindowRows: 0 }
+    const conversationReads = { complete: 0, windowed: 0, maxWindowRows: 0, earliestWindowStart: null }
     let barrier = null
     let release = null
     let blocked = null
@@ -36,7 +36,12 @@ export function installCommandWitness(internals) {
         if (command === 'pds_read_conversation_window') {
             conversationReads.windowed += 1
             const result = await original(command, args, options)
-            conversationReads.maxWindowRows = Math.max(conversationReads.maxWindowRows, result?.value.messages.length ?? 0)
+            const rows = result?.value.messages.length ?? 0
+            const start = result?.value.startIndex
+            conversationReads.maxWindowRows = Math.max(conversationReads.maxWindowRows, rows)
+            if (rows && Number.isSafeInteger(start)) {
+                conversationReads.earliestWindowStart = Math.min(conversationReads.earliestWindowStart ?? start, start)
+            }
             return result
         }
         if (!observed.has(command)) return original(command, args, options)
@@ -100,6 +105,7 @@ export function installCommandWitness(internals) {
             conversationReads.complete = 0
             conversationReads.windowed = 0
             conversationReads.maxWindowRows = 0
+            conversationReads.earliestWindowStart = null
             active = true
         },
         arm(value) {

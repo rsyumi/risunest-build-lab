@@ -21,14 +21,25 @@ struct Proof<'a> {
     snapshot: &'a Snapshot,
     budget: &'a Budget,
     charges: Vec<Charge>,
+    trigger_source: bool,
+    direct_variable_read: bool,
 }
 
 pub(super) fn admit(snapshot: &Snapshot, replacement: &[u16], budget: &Budget) -> Result<(), StageError> {
+    admit_source(snapshot, replacement, false, budget)
+}
+
+pub(super) fn admit_trigger_source(snapshot: &Snapshot, source: &[u16], budget: &Budget) -> Result<(), StageError> {
+    admit_source(snapshot, source, true, budget)
+}
+
+fn admit_source(snapshot: &Snapshot, replacement: &[u16], trigger_source: bool, budget: &Budget) -> Result<(), StageError> {
     if replacement.len() > MAX_PROOF_UNITS { return Err(declined()); }
     budget.work(replacement.len())?;
     let _tree = budget.reserve_owned(replacement.len().saturating_mul(64).saturating_add(128))?;
     let nodes = compile(replacement).map_err(|_| declined())?;
-    let mut proof = Proof { snapshot, budget, charges: Vec::new() };
+    let mut proof = Proof { snapshot, budget, charges: Vec::new(), trigger_source,
+        direct_variable_read: trigger_source && direct_variable_source(&nodes) };
     for node in &nodes {
         match node {
             Node::Text(value) if !has_cbs_syntax(value) => {}
@@ -40,6 +51,15 @@ pub(super) fn admit(snapshot: &Snapshot, replacement: &[u16], budget: &Budget) -
     Ok(())
 }
 
+// A standalone read returns the stored text directly. Computed keys and nested calls still need the ordinary proof.
+fn direct_variable_source(nodes: &[Node]) -> bool {
+    let [Node::Macro(children)] = nodes else { return false };
+    let [Node::Text(body)] = children.as_slice() else { return false };
+    let Some(end) = body.iter().position(|unit| *unit == 58) else { return false };
+    registered_function_id(&body[..end]) == Some("getvar")
+        && matches!(arguments(body).as_slice(), [key] if !key.is_empty() && !has_cbs_syntax(key))
+}
+
 impl Proof<'_> {
     fn copy(&mut self, value: &[u16]) -> Result<Units, StageError> {
         if value.len() > MAX_PROOF_UNITS { return Err(declined()); }
@@ -49,9 +69,16 @@ impl Proof<'_> {
     }
 
     fn inert(&mut self, value: &[u16]) -> Result<Units, StageError> {
-        // A returned delimiter can combine with a surrounding literal at the next script/current-chat parse.
         self.budget.work(value.len())?;
-        if value.iter().any(|unit| matches!(unit, 123 | 125 | 60)) { return Err(declined()); }
+        let needs_proof = if self.direct_variable_read { false }
+        else if self.trigger_source {
+            // Interpolated and nested trigger values still have to be proven.
+            has_cbs_syntax(value)
+        } else {
+            // A replacement delimiter can combine with a surrounding literal at the current-chat pass.
+            value.iter().any(|unit| matches!(unit, 123 | 125 | 60))
+        };
+        if needs_proof { return Err(declined()); }
         self.copy(value)
     }
 
@@ -97,7 +124,8 @@ impl Proof<'_> {
             None => return Err(declined()),
         };
         let id = registered_function_id(&first[..end]).ok_or_else(declined)?;
-        if !matches!(id, "char" | "user" | "chatindex" | "getvar" | "getglobalvar" | "random" | "blank" | "br") {
+        let last_message_index = self.trigger_source && id == "lastmessageid";
+        if !last_message_index && !matches!(id, "char" | "user" | "chatindex" | "getvar" | "getglobalvar" | "random" | "blank" | "br") {
             return Err(declined());
         }
         if self.snapshot.declined.contains(&id) { return Err(declined()); }
@@ -105,7 +133,9 @@ impl Proof<'_> {
         let mut output = Vec::new();
         for body in &expanded {
             let arguments = arguments(body);
-            if matches!(id, "random" | "chatindex") && arguments.is_empty() { return Ok(Values::Numeric); }
+            if (last_message_index || matches!(id, "random" | "chatindex")) && arguments.is_empty() {
+                return Ok(Values::Numeric);
+            }
             let values = match id {
                 "getvar" | "getglobalvar" if arguments.len() <= 1 => {
                     let value = self.variable(id == "getglobalvar", arguments.first().copied())?;
@@ -253,12 +283,26 @@ mod tests {
         database.global_variables.insert(units("setting"), units("{{screenwidth}}"));
         character.chat.local_variables.insert(units("setting"), units("safe"));
         let budget = budget();
-        let mut proof = Proof { snapshot: &snapshot, budget: &budget, charges: Vec::new() };
+        let mut proof = Proof { snapshot: &snapshot, budget: &budget, charges: Vec::new(), trigger_source: false, direct_variable_read: false };
         for (global, key, expected) in [(false, "mood", "calm"), (false, "fallback", "first"),
             (false, " spaced", "literal"), (false, "spaced", "null"), (false, "empty", "safe"), (true, "setting", "safe")] {
             assert_eq!(proof.variable(global, Some(&units(key))).unwrap(), units(expected));
         }
         assert!(proof.variable(true, Some(&units("toString"))).is_err());
+    }
+
+    #[test]
+    fn standalone_trigger_reads_copy_literal_data_without_relaxing_nested_or_replacement_proof() {
+        let mut snapshot = snapshot();
+        for literal in ["left < right", "label {{user}}"] {
+            let Source::Database(database) = &mut snapshot.source else { unreachable!() };
+            database.character.as_mut().unwrap().chat.variables.insert(units("literal"), units(literal));
+            let source = units("{{getvar::literal}}");
+            assert!(admit_trigger_source(&snapshot, &source, &budget()).is_ok(), "{literal}");
+            assert!(admit(&snapshot, &source, &budget()).is_err(), "{literal}");
+        }
+        assert!(admit_trigger_source(&snapshot, &units("{{screenwidth}}"), &budget()).is_err());
+        assert!(admit_trigger_source(&snapshot, &units("{{getvar::{{getvar::unused}}}}"), &budget()).is_err());
     }
 
     #[test]

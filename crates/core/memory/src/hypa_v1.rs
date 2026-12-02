@@ -117,9 +117,10 @@ impl KeyIndex {
 fn owned_limit() -> StageError { StageError::Limit("owned-bytes".into()) }
 fn invalid() -> StageError { StageError::Invalid("hypa-v1-state".into()) }
 struct Entry { document: Option<Text>, vector: EmbeddingVector }
+struct ProducedVector { source: Option<usize>, vector: Option<EmbeddingVector> }
 struct Preparation {
     documents: OwnedVec<Text>, keys: OwnedVec<CacheKey>, rows: OwnedVec<Option<CacheRow>>, index: KeyIndex,
-    pending: OwnedVec<usize>, vectors: EmbeddingBatch, next: usize, stale_checked: bool,
+    pending: OwnedVec<usize>, vectors: OwnedVec<ProducedVector>, next: usize, stale_checked: bool,
     fresh_width: usize, requested: usize, short_reply: bool,
 }
 enum State { New, Preparing(Preparation), Ready(OwnedVec<Entry>), Querying(OwnedVec<Entry>), Failed }
@@ -175,11 +176,17 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
     fn append(&self, state: &mut Preparation, mut output: EmbeddingBatch, budget: &Budget) -> Result<(), StageError> {
         let slots = output.as_mut_slice();
         let count = if self.summary_chunks {
-            // Keep each vector paired with its own request. A short reply ends the batch sequence.
+            // HypaV3 cannot rank until there is a vector for each distinct chunk.
             state.short_reply = slots.len() < state.requested;
             slots.len().min(state.requested)
         } else { slots.len() };
-        for slot in &mut slots[..count] { budget.work(1)?; state.vectors.push(slot.take())?; }
+        // Any surplus row stays anonymous. It cannot acquire a key from a later request.
+        let start = state.next - state.requested;
+        for (offset, slot) in slots[..count].iter_mut().enumerate() {
+            budget.work(1)?;
+            let source = (offset < state.requested).then(|| state.pending.as_slice()[start + offset]);
+            state.vectors.push(ProducedVector { source, vector: slot.take() })?;
+        }
         Ok(())
     }
     fn require_summary_vectors(state: &Preparation, writes: &[CacheWrite], budget: &Budget) -> Result<(), StageError> {
@@ -212,7 +219,7 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
             }
             if !state.stale_checked {
                 state.stale_checked = true;
-                state.fresh_width = state.vectors.as_slice().first().and_then(Option::as_ref).map_or(0, EmbeddingVector::len);
+                state.fresh_width = state.vectors.as_slice().first().and_then(|row| row.vector.as_ref()).map_or(0, EmbeddingVector::len);
                 if state.fresh_width > 0 {
                     for (index, key) in state.keys.as_slice().iter().enumerate() {
                         if let Some(row) = state.index.get(key, budget)? {
@@ -229,12 +236,11 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
         let mut entries = OwnedVec::new(budget)?;
         let mut writes = OwnedVec::new(budget)?;
         // Construct every cache entry before any write; a late absent vector must leave zero writes.
-        for (index, vector) in state.vectors.as_mut_slice().iter_mut().enumerate() {
+        for row in state.vectors.as_mut_slice() {
             budget.work(1)?;
-            let vector = vector.take().ok_or_else(|| StageError::Invalid("hypa-embedding-vector".into()))?;
-            let source = state.pending.as_slice().get(index).copied();
-            let key = source.map(|source| state.keys.as_slice()[source]);
-            let document = source.map(|source| state.documents.as_slice()[source].copy(budget)).transpose()?;
+            let vector = row.vector.take().ok_or_else(|| StageError::Invalid("hypa-embedding-vector".into()))?;
+            let key = row.source.map(|source| state.keys.as_slice()[source]);
+            let document = row.source.map(|source| state.documents.as_slice()[source].copy(budget)).transpose()?;
             writes.push(CacheWrite { key, bits: vector.cache_bits(budget)? })?;
             entries.push(Entry { document, vector })?;
         }
@@ -388,6 +394,7 @@ mod tests {
             result.map_err(|error| CacheError::Terminal(error.into()))
         }
         fn write_batch(&mut self, _: &EmbeddingTarget, entries: &[CacheWrite], _: &Budget) -> Result<(), CacheError> {
+            if entries.iter().any(|entry| entry.key.is_none()) { return Err(CacheError::Unavailable); }
             self.written.extend(entries.iter().map(|entry| (entry.key.unwrap(), entry.bits.as_slice()[0])));
             Ok(())
         }
@@ -404,6 +411,46 @@ mod tests {
             Ok(Step::Done(batch))
         }
         fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<EmbeddingBatch>, StageError> { unreachable!() }
+    }
+
+    #[test]
+    fn legacy_hypa_ranks_signed_scores_and_retains_document_order_for_ties() {
+        let b = budget(1_000_000, Arc::new(AtomicBool::new(false)));
+        let text = |value: &str| Text::from_str(value, &b).unwrap();
+        let target = EmbeddingTarget::capture(&text("ada"), None, &text(""), &text(""), &b).unwrap();
+        let replies = DistinctVectors([&[0.0, 1.0, -1.0, 0.0][..]].into());
+        let mut retrieval = HypaV1Retrieval::new(target, ChunkCache::default(), replies, 64).unwrap();
+        let documents = ["Copper lighthouse", "Basalt observatory", "Glass greenhouse", "Wooden clocktower"];
+        assert!(matches!(retrieval.prepare(documents.into_iter().map(text).collect(), &b).unwrap(), Step::Done(RetrievalOutput::Prepared)));
+        let Step::Done(RetrievalOutput::Scored(scores)) = retrieval.query(text("query"), &b).unwrap()
+            else { panic!("expected scored documents"); };
+        let top: Vec<_> = scores.iter().take(3).map(|score| score.document.as_ref().unwrap().as_unicode().unwrap()).collect();
+        assert_eq!(top, ["Basalt observatory", "Copper lighthouse", "Wooden clocktower"]);
+    }
+
+    #[test]
+    fn partial_and_surplus_document_batches_preserve_source_keys() {
+        let b = budget(1_000_000, Arc::new(AtomicBool::new(false)));
+        let text = |value: &str| Text::from_str(value, &b).unwrap();
+        for (first, written, anonymous) in [(&[1.0; 49][..], 49, 0), (&[1.0; 51][..], 50, 1)] {
+            let target = EmbeddingTarget::capture(&text("ada"), None, &text(""), &text(""), &b).unwrap();
+            let documents: Vec<_> = (0..51).map(|index| text(&format!("document {index}"))).collect();
+            let keys: Vec<_> = documents.iter().map(|doc| target.cache_key(doc, &b).unwrap()).collect();
+            let replies = DistinctVectors([first, &[9.0][..]].into());
+            let mut retrieval = HypaV1Retrieval::new(target, ChunkCache::default(), replies, 64).unwrap();
+            assert!(matches!(retrieval.prepare(documents, &b).unwrap(), Step::Done(RetrievalOutput::Prepared)));
+            let expected: Vec<_> = keys[..written].iter().map(|&key| (key, 1.0f32.to_bits()))
+                .chain(std::iter::once((keys[50], 9.0f32.to_bits()))).collect();
+            if anonymous == 0 {
+                assert_eq!(retrieval.cache.written, expected, "only the producing request can assign a cache key");
+            } else {
+                assert!(retrieval.cache.written.is_empty(), "a surplus vector cannot give its batch a cache key");
+            }
+            let Step::Done(RetrievalOutput::Scored(scores)) = retrieval.query(text("query"), &b).unwrap()
+                else { panic!("expected scored documents"); };
+            assert_eq!(scores[0].document.as_ref().unwrap().as_unicode(), Some("document 50"));
+            assert_eq!(scores.iter().filter(|row| row.document.is_none()).count(), anonymous);
+        }
     }
 
     #[test]

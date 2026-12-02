@@ -183,7 +183,7 @@ impl Harness {
         self.reserve_request_value(request).await.unwrap()
     }
     async fn reserve(&self) -> Ticket {
-        match self.reservation().await { Reservation::Ticket { ticket } => ticket, other => panic!("not reserved: {other:?}") }
+        match self.reservation().await { Reservation::Ticket { ticket, .. } => ticket, other => panic!("not reserved: {other:?}") }
     }
     async fn execute(&self, ticket: &Ticket) -> RouteStatus { commands::execute(self.handle(), ticket.clone()).await.unwrap() }
     async fn status(&self, ticket: &Ticket) -> RouteStatus { commands::status(self.handle(), ticket.clone(), None).await.unwrap() }
@@ -230,18 +230,190 @@ fn assert_effect_receipts(proof: &commands::Proof) {
 
 fn keys(value: &Value) -> BTreeSet<&str> { value.as_object().unwrap().keys().map(String::as_str).collect() }
 
+#[test]
+fn hypa_v3_window_counts_the_selected_preset_minimum_of_enabled_rows() {
+    use crate::persistent_store::generation::preparation_tests;
+    use risunest_records::message::Disabled;
+
+    let messages = (0..6).map(|index| json!({"role":"user","data":"Synthetic question.","chatId":format!("m{index}")})).collect::<Vec<_>>();
+    let data = preparation_tests::database(&json!({"character":{"supaMemory":true},"messages":messages,
+        "root":{"hypaV3":true,"hypaV3PresetId":1,"hypaV3Presets":[
+            {"settings":{"queryChatCount":1,"similarMemoryRatio":0}},
+            {"settings":{"queryChatCount":4,"preserveOrphanedMemory":true,"similarMemoryRatio":0}}
+        ]}}));
+    let (_directory, mut store, intent) = preparation_tests::stored(&data);
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    let (mut selector, _, settings) = service::history_window_selector(&snapshot, snapshot.history.total(), 1.0).unwrap().unwrap();
+    assert!(settings.unwrap().preserve_orphaned_memory);
+    for (index, disabled) in [Disabled::No, Disabled::Yes, Disabled::No, Disabled::No, Disabled::No].into_iter().enumerate() {
+        assert_eq!(selector.next(), Some(5 - index));
+        selector.push(disabled, || Ok::<u64, ()>(10_000)).unwrap();
+    }
+    assert_eq!(selector.next(), None);
+    assert_eq!((selector.finish().start, selector.finish().enabled), (1, 4));
+}
+
 #[tokio::test]
-async fn windowed_hypa_v3_refuses_before_reservation_or_writes() {
-    let harness = setup_character("http://127.0.0.1:1", json!({"hypaV3": true}), None, json!({"supaMemory": true}));
-    let before = harness.messages();
-    let revision = harness.revision();
-    let mut request = harness.reserve_request();
-    request["historyWindow"] = json!({"multiplier": 1.0});
-    assert!(matches!(harness.reserve_request_value(request).await.unwrap(),
-        Reservation::Unsupported { unsupported } if unsupported == "memory"));
+async fn windowed_hypa_v3_refuses_experimental_and_local_similarity_before_reservation_or_writes() {
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    for (settings, refusal) in [
+        (json!({"useExperimentalImpl":true,"similarMemoryRatio":0.0}), "memory"),
+        (json!({"similarMemoryRatio":0.4}), "memory-local-embedding"),
+    ] {
+        let harness = setup_character(&server.origin, json!({"hypaV3":true,"hypaV3Settings":settings,"hypaModel":"MiniLM"}),
+            None, json!({"supaMemory":true}));
+        let before = harness.messages();
+        let revision = harness.revision();
+        let mut request = harness.reserve_request();
+        request["historyWindow"] = json!({"multiplier": 1.0});
+        assert!(matches!(harness.reserve_request_value(request).await.unwrap(),
+            Reservation::Unsupported { unsupported } if unsupported == refusal));
+        assert!(harness.active().await.is_empty());
+        assert_eq!(harness.revision(), revision);
+        assert_eq!(harness.messages(), before);
+        assert_eq!(server.requests(), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_minilm_hypa_v3_replays_cold_and_warm_and_settles_a_held_query() {
+    use super::host_port::HostExchange;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    // Keep the same ranking, prompt, and durable result as ordinary V3's observed TypeScript Send.
+    // Only the inference boundary changes from the embedding HTTP response to a WebView answer.
+    const ID: &str = "hypav3-remote-similarity-picks-middle";
+    let corpus: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
+    let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.expected.json")).unwrap();
+    let entry = corpus["cases"].as_array().unwrap().iter().find(|case| case["id"] == ID).unwrap();
+    let result = &capture["cases"].as_array().unwrap().iter().find(|case| case["id"] == ID).unwrap()["result"];
+    let trace = result["trace"].as_array().unwrap();
+    let main = trace.last().unwrap()["body"].as_str().unwrap();
+    let output = &result["output"]["data"];
+    let server = serve("200 OK", &reply(output.clone()), true).await;
+    let base = &corpus["base"];
+    let mut root = base["root"].as_object().unwrap().clone();
+    root.extend(entry["root"].as_object().unwrap().clone());
+    root.remove("hypaCustomSettings");
+    root.insert("hypaModel".into(), json!("MiniLM"));
+    root.insert("ollamaURL".into(), json!(server.origin));
+    let mut conversation = base["conversation"].as_object().unwrap().clone();
+    conversation.extend(entry["conversation"].as_object().unwrap().clone());
+    conversation.insert("message".into(), base["messages"].clone());
+    let mut character = base["character"].clone();
+    let conversations = ["conversation", "warm", "stopped", "failed", "lost"].map(|id| {
+        let mut copy = conversation.clone();
+        copy.insert("id".into(), json!(id));
+        Value::Object(copy)
+    });
+    character["chats"] = json!(conversations);
+    let mut harness = setup_database(Value::Object(root), base["preset"].clone(), character);
+    let dormant_port = bounded(harness.reservation()).await;
+    assert!(matches!(dormant_port, Reservation::Unsupported { unsupported } if unsupported == "memory-local-embedding"));
     assert!(harness.active().await.is_empty());
-    assert_eq!(harness.revision(), revision);
-    assert_eq!(harness.messages(), before);
+
+    let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},
+        "regexExcluded":false,"localMiniLM":true});
+    for (index, (conversation_id, phase)) in [("conversation", Phase::Completed), ("warm", Phase::Completed),
+        ("stopped", Phase::Cancelled), ("failed", Phase::Failed), ("lost", Phase::Failed)].into_iter().enumerate() {
+        let renderer_lost = conversation_id == "lost";
+        let before = with_store(harness.state(), |store| store.read_conversation("character", conversation_id, None))
+            .unwrap().unwrap().value;
+        let usage = || with_store(harness.state(), |store| store.device_store()?.hypa_embedding_usage()).unwrap();
+        let requests_before = server.requests();
+        assert_eq!(usage(), if index == 0 { (0, 0) } else { (3, 24) });
+        let mut request = harness.reserve_request();
+        request["conversationId"] = json!(conversation_id);
+        request["host"] = host.clone();
+        let reserved = bounded(harness.reserve_request_value(request)).await.unwrap();
+        let Reservation::Ticket { ticket, local_embedding: true } = reserved else { panic!("MiniLM must reserve: {reserved:?}") };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
+            consumer.clone(), true, holding, answer, wait);
+        assert!(matches!(exchange(None, None, None).await.unwrap(), HostExchange::Idle), "dry admission offers no inference");
+        assert_eq!(usage(), if index == 0 { (0, 0) } else { (3, 24) });
+        assert_eq!(server.requests(), requests_before);
+
+        let execution = spawn_execute(&harness, &ticket);
+        let first = usize::from(index > 0);
+        let last = if phase == Phase::Completed { trace.len() - 1 } else { 2 };
+        for position in first..last {
+            let expected_input: Value = serde_json::from_str(trace[position]["body"].as_str().unwrap()).unwrap();
+            let texts = if position == 0 { expected_input["input"].clone() } else { json!([expected_input["input"]]) };
+            let offered = exchange(None, None, Some(25_000)).await.unwrap();
+            let HostExchange::Call { id, .. } = offered else { panic!("expected a MiniLM call: {offered:?}") };
+            assert_eq!(serde_json::to_value(&offered).unwrap()["call"], json!({"kind":"embed","model":"MiniLM","texts":texts}));
+            assert_eq!(server.requests(), requests_before, "all inference finishes before primary dispatch");
+            if position == 1 { assert_eq!(usage(), (3, 24), "document cache is durable before a query"); }
+            let answer = if phase == Phase::Failed && !renderer_lost {
+                json!({"ok":false,"message":"Synthetic MiniLM query failure."})
+            } else {
+                let vectors = entry["steps"][position]["vectors"].as_array().unwrap();
+                let bytes = vectors.iter().flat_map(|row| row.as_array().unwrap())
+                    .flat_map(|component| (component.as_f64().unwrap() as f32).to_le_bytes()).collect::<Vec<_>>();
+                json!({"ok":true,"value":{"dimensions":2,"data":STANDARD.encode(bytes)}})
+            };
+            let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer.to_string()})).unwrap();
+            if phase == Phase::Cancelled || renderer_lost {
+                if renderer_lost { harness.state().reset_renderer_session().unwrap(); }
+                else { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
+                assert!(match exchange(Some(id), None, Some(25_000)).await.unwrap() {
+                    HostExchange::Cancelled { id: cancelled } => cancelled == id,
+                    HostExchange::Closed => true,
+                    _ => false,
+                }, "{conversation_id}: the held callback is released");
+                assert!(matches!(exchange(Some(id), Some(part), Some(25_000)).await.unwrap(), HostExchange::Closed),
+                    "{conversation_id}: late inference cannot complete the held callback");
+                break;
+            }
+            exchange(Some(id), Some(part), None).await.unwrap();
+        }
+        if index == 0 {
+            server.requested(1).await;
+            assert!(matches!(commands::release_preparation_host(harness.handle(), ticket.clone(), consumer).await.unwrap(),
+                HostExchange::Closed));
+            let issued = harness.status(&ticket).await;
+            assert_eq!((issued.phase, issued.dispatch, issued.cancel_decision), (Phase::Running, RouteDispatch::Issued, None),
+                "the preparation host release cannot cancel a held primary");
+            server.release();
+        }
+        bounded(execution).await.unwrap().unwrap();
+        let status = harness.settled(&ticket).await;
+        assert_eq!(status.phase, phase, "{conversation_id}");
+        assert_eq!(server.requests(), requests_before + usize::from(phase == Phase::Completed));
+        let reopened = PersistentStore::open(harness._directory.path()).unwrap();
+        let restored = reopened.read_conversation("character", conversation_id, None).unwrap().unwrap().value;
+        assert_eq!(reopened.device_store().unwrap().hypa_embedding_usage().unwrap(), (3, 24));
+        if phase == Phase::Completed {
+            assert_eq!(status.dispatch, RouteDispatch::Issued);
+            assert_eq!(status.output, RouteOutput::Committed);
+            assert_eq!(server.bodies().last().unwrap(), main.as_bytes());
+            for field in ["hypaV3Data", "lastMemory"] {
+                assert_eq!(restored[field], result["afterReloadStored"][field]["value"], "{conversation_id}: {field}");
+            }
+            let messages = restored["message"].as_array().unwrap();
+            assert_eq!(&messages[..messages.len()-1], before["message"].as_array().unwrap());
+            assert_eq!(messages.last().unwrap()["data"], *output);
+        } else {
+            assert_eq!((status.dispatch, status.output), (RouteDispatch::None, RouteOutput::None));
+            assert_eq!(restored, before);
+            if phase == Phase::Cancelled { assert!(status.failure.is_none()); }
+            else {
+                let failure = status.failure.unwrap();
+                let message = if renderer_lost { "MiniLM embedding host is unavailable." } else { "Synthetic MiniLM query failure." };
+                assert_eq!(failure.category, "memory");
+                assert_eq!(failure.sdk_message.as_deref(), Some(format!("[HypaV3] Similarity search failed: Error: {message}").as_str()));
+            }
+        }
+        if index == 0 {
+            // Recover a new app wrapper around the original store and send the same pre-reply history.
+            let Harness { app, _directory } = harness;
+            drop(app);
+            let app = crate::test_app::mock_app();
+            app.manage(PersistentStoreState::with_test_store(reopened));
+            harness = Harness { app, _directory };
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -266,7 +438,7 @@ async fn assert_committed_reply_shape(windowed: bool) {
         request["historyWindow"] = json!({"multiplier": 1.0});
     }
     let ticket = match harness.reserve_request_value(request).await.unwrap() {
-        Reservation::Ticket { ticket } => ticket,
+        Reservation::Ticket { ticket, .. } => ticket,
         other => panic!("not reserved: {other:?}"),
     };
     let first = harness.execute(&ticket).await;
@@ -347,7 +519,7 @@ async fn reserve_command_uses_the_bound_claude_preset_and_declines_batching_befo
             assert_eq!(reservation, Reservation::Unsupported { unsupported: "claudeBatching".into() });
             assert!(harness.active().await.is_empty());
         } else {
-            let Reservation::Ticket { ticket } = reservation else { panic!("default Sonnet did not reserve: {reservation:?}") };
+            let Reservation::Ticket { ticket, .. } = reservation else { panic!("default Sonnet did not reserve: {reservation:?}") };
             let status = harness.status(&ticket).await;
             assert_eq!((status.phase, status.dispatch), (Phase::Reserved, RouteDispatch::None));
             let status = commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
@@ -388,7 +560,7 @@ async fn custom_api_command_uses_the_bound_numeric_format_and_persists_the_reply
             assert_eq!(harness.revision(), revision);
             continue;
         }
-        let Reservation::Ticket { ticket } = reservation else { panic!("numeric Anthropic format did not reserve: {reservation:?}") };
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("numeric Anthropic format did not reserve: {reservation:?}") };
         let _ = harness.execute(&ticket).await;
         let status = harness.settled(&ticket).await;
         assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
@@ -451,7 +623,7 @@ async fn the_reservation_host_capture_reaches_the_preparation() {
     assert_eq!(serde_json::to_value(&harness.reservation().await).unwrap(), json!({ "unsupported": "cbs.local-time" }));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let host = json!({ "timeZone": { "transitions": [[now - 86_400_000, 0]], "end": now + 86_400_000 }, "regexExcluded": false });
-    let ticket = match harness.reservation_with_host(host).await { Reservation::Ticket { ticket } => ticket, other => panic!("not reserved: {other:?}") };
+    let ticket = match harness.reservation_with_host(host).await { Reservation::Ticket { ticket, .. } => ticket, other => panic!("not reserved: {other:?}") };
     harness.execute(&ticket).await;
     let status = harness.settled(&ticket).await;
     assert_eq!((status.phase.clone(), status.failure.clone()), (Phase::Completed, None));
@@ -504,7 +676,7 @@ async fn only_live_display_callbacks_decline_an_ordinary_stream() {
             assert!(harness.active().await.is_empty());
             continue;
         }
-        let Reservation::Ticket { ticket } = reserved else { panic!("expected reservation: {reserved:?}"); };
+        let Reservation::Ticket { ticket, .. } = reserved else { panic!("expected reservation: {reserved:?}"); };
         if !deferred {
             commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
             continue;
@@ -536,6 +708,98 @@ async fn only_live_display_callbacks_decline_an_ordinary_stream() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_provider() {
+    let body = reply(json!("{{getvar::requestLength}}"));
+    let server = serve("200 OK", &body, true).await;
+    let card = |source: &str| json!({"comment":"","type":"start","conditions":[],
+        "effect":[{"type":"triggerlua","code":source}]});
+    let character = json!({"triggerscript":[card(r#"
+        listenEdit("editRequest", function(id, value)
+            setChatVar(id, "failedListenerSeen", "yes")
+            error("Synthetic request listener failure.")
+        end)
+    "#), card(r#"
+        listenEdit("editRequest", function(id, value)
+            setChatVar(id, "requestLength", tostring(#value))
+            value[#value].content = value[#value].content .. " [lua after error]"
+            return value
+        end)
+    "#)]});
+    let harness = setup_character(&server.origin, json!({}), None, character);
+    let revision = harness.revision();
+    let initial = harness.conversation();
+    let ticket = harness.reserve().await;
+    assert_eq!(harness.revision(), revision);
+    assert_eq!(harness.conversation(), initial);
+    assert_eq!(server.requests(), 0);
+    assert_eq!(serde_json::to_value(harness.status(&ticket).await).unwrap()["luaRequestNotice"], Value::Null);
+
+    harness.execute(&ticket).await;
+    server.requested(1).await;
+    let issued = harness.issued(&ticket).await;
+    assert_eq!((issued.phase.clone(), issued.dispatch, issued.output), (Phase::Running, RouteDispatch::Issued, RouteOutput::None));
+    assert_eq!(serde_json::to_value(&issued).unwrap()["luaRequestNotice"], json!({"kind":"error"}));
+    assert!(issued.failure.is_none());
+    let request: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+    let messages = request["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 10);
+    assert_eq!(messages.last().unwrap()["content"], "Synthetic author note. [lua after error]");
+    let before_reply = harness.conversation();
+    assert_eq!(before_reply["scriptstate"], json!({"preserve":"value","$failedListenerSeen":"yes","$requestLength":"10"}));
+    assert_eq!(before_reply["message"], initial["message"]);
+    server.release();
+
+    let completed = harness.settled(&ticket).await;
+    assert_eq!((completed.phase, completed.output), (Phase::Completed, RouteOutput::Committed));
+    assert!(completed.failure.is_none());
+    let saved = harness.conversation();
+    assert_eq!(saved["scriptstate"], before_reply["scriptstate"]);
+    let rows = saved["message"].as_array().unwrap();
+    assert_eq!(&rows[..rows.len() - 1], initial["message"].as_array().unwrap().as_slice());
+    assert_eq!(rows.last().unwrap()["data"], "10");
+    assert_eq!(rows.last().unwrap()["chatId"], completed.message_id);
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_request_listeners_receive_scalar_history_memos_before_the_provider() {
+    let code = r#"
+        listenEdit("editRequest", function(id, value)
+            for index, message in ipairs(value) do
+                if message.memo == 42 then message.content = "[redacted numeric memo]" end
+                if message.memo == true then message.content = "[redacted boolean memo]" end
+            end
+            return value
+        end)
+    "#;
+    let body = reply(json!("Synthetic Lua memo reply."));
+    let server = serve("200 OK", &body, false).await;
+    let mut messages = fixture()["messages"].clone();
+    messages[0]["chatId"] = json!(42);
+    messages[1]["chatId"] = json!(true);
+    let character = json!({"triggerscript":[{"comment":"","type":"start","conditions":[],
+        "effect":[{"type":"triggerlua","code":code}]}]});
+    let harness = setup_character(&server.origin, json!({}), Some(messages), character);
+    let before = harness.conversation();
+    let revision = harness.revision();
+    let ticket = harness.reserve().await;
+    assert_eq!(harness.revision(), revision);
+    assert_eq!(harness.conversation(), before);
+    assert_eq!(server.requests(), 0);
+    harness.execute(&ticket).await;
+    let completed = harness.settled(&ticket).await;
+    assert_eq!((completed.phase, completed.output), (Phase::Completed, RouteOutput::Committed));
+    assert_eq!(server.requests(), 1);
+    let request: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+    let messages = request["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|row| row["role"] == "user" && row["content"] == "[redacted numeric memo]"));
+    assert!(messages.iter().any(|row| row["role"] == "assistant" && row["content"] == "[redacted boolean memo]"));
+    assert!(!messages.iter().any(|row| row["content"] == "First question." || row["content"] == "First answer."));
+    let stored = harness.messages();
+    assert_eq!(&stored[..stored.len() - 1], before["message"].as_array().unwrap().as_slice());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_hooks_use_the_claimed_ticket_and_keep_the_provider_attempt_count() {
     for (stage, capture_field, kind, paid) in [
         ("replacer-before", "replacerBeforeRequest", "replacerBeforeRequest", 0),
@@ -558,7 +822,7 @@ async fn streaming_uses_the_before_request_hook_and_has_no_after_request_exchang
         let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
             "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
                 "replacerBeforeRequest": u32::from(before_request), "replacerAfterRequest": 1, "chatOutput": 1, "bodyIntercepters": 0 } });
-        let Reservation::Ticket { ticket } = harness.reservation_with_host(host).await else { panic!("stream should reserve"); };
+        let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("stream should reserve"); };
         let consumer = uuid::Uuid::new_v4().to_string();
         let exchange = |wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, wait);
         if !before_request {
@@ -594,7 +858,7 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
         "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
             "replacerBeforeRequest": 0, "replacerAfterRequest": 0, "chatOutput": 1, "bodyIntercepters": 0 } });
     host["plugins"][capture_field] = json!(1);
-    let Reservation::Ticket { ticket } = harness.reservation_with_host(host).await else { panic!("{kind} should reserve"); };
+    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("{kind} should reserve"); };
     let consumer = uuid::Uuid::new_v4().to_string();
     let execute = harness.execute(&ticket).await;
     assert_eq!(execute.phase, Phase::Running);

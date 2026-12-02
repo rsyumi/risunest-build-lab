@@ -12,7 +12,7 @@ import { startOpenAiFixture } from '../openaiFixture.mjs'
 import { startAnthropicFixture } from '../anthropicFixture.mjs'
 import { UiDriver, runScenario, startScenario, scenarios, uncovered,
     historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isClaudeCounterScenario, isAnthropicScenario,
-    isEmbeddingMemoryScenario, memoryControlFor } from './driver.mjs'
+    isEmbeddingMemoryScenario, memoryControlFor, miniLmUnavailableScenario } from './driver.mjs'
 import { measureHistorySend, startRendererHeapObservation } from './historyMeasurement.mjs'
 import { launchSpecification, ownedCommandLinePattern, ownedProcessScript, readOwnedStreamCheckpoint } from './launch.mjs'
 import { nativeEntryScenarios, nativeGateCases, createNativeControlState, cleanupNativeControls } from './nativeControls.mjs'
@@ -28,6 +28,8 @@ const required = name => {
 }
 const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 const normalize = path => resolve(path).toLowerCase()
+const MINI_LM_ASSET_PREFIXES = ['https://sv.risuai.xyz/transformers/Xenova/all-MiniLM-L6-v2/',
+    'https://huggingface.co/Xenova/all-MiniLM-L6-v2/']
 if (process.platform !== 'win32') throw new Error('ollama-ui:Windows-only')
 assert.ok(process.env.LOCALAPPDATA && process.env.APPDATA)
 const inputBinary = resolve(required('binary'))
@@ -124,7 +126,7 @@ async function freePort() {
     return port
 }
 
-async function connect(url) {
+async function connect(url, modelAssets) {
     const socket = new WebSocket(url)
     await new Promise((accept, reject) => {
         const timer = setTimeout(() => { socket.close(); reject(new Error('ollama-ui:CDP-open-timeout')) }, 5_000)
@@ -134,6 +136,7 @@ async function connect(url) {
     let sequence = 0
     const pending = new Map()
     let runtimeExceptionObserver
+    const modelRequests = new Set()
     socket.addEventListener('message', event => {
         const message = JSON.parse(String(event.data))
         if (message.method === 'Runtime.exceptionThrown' && runtimeExceptionObserver) {
@@ -146,6 +149,15 @@ async function connect(url) {
                     functionName: bounded(frame.functionName), url: bounded(String(frame.url ?? '').split(/[?#]/)[0]),
                     lineNumber: frame.lineNumber, columnNumber: frame.columnNumber,
                 })) })
+        }
+        if (modelAssets) {
+            const params = message.params
+            if (message.method === 'Network.requestWillBeSent' && MINI_LM_ASSET_PREFIXES.some(prefix => params.request.url.startsWith(prefix))) {
+                modelRequests.add(params.requestId)
+            } else if (message.method === 'Network.loadingFailed' && modelRequests.delete(params.requestId)) {
+                if (params.blockedReason === 'inspector' || params.errorText === 'net::ERR_BLOCKED_BY_CLIENT') modelAssets.blocked += 1
+                else modelAssets.otherFailures += 1
+            } else if (message.method === 'Network.responseReceived' && modelRequests.delete(params.requestId)) modelAssets.responses += 1
         }
         const item = pending.get(message.id)
         if (!item) return
@@ -217,6 +229,7 @@ for (const name of selected) {
     activeDriver = undefined
     let verified = false
     const nativeControl = launchMode === 'test-executable' ? createNativeControlState() : null
+    const modelAssets = name === miniLmUnavailableScenario ? { blocked: 0, otherFailures: 0, responses: 0 } : null
     const startup = { scenario: name, milestones: [], runtimeExceptions: [], droppedExceptions: 0 }
     run.startupDiagnostics.push(startup)
     const recordStartup = event => {
@@ -250,9 +263,11 @@ for (const name of selected) {
                 const targets = await response.json()
                 const target = targets.find(value => value.type === 'page' && /^https?:\/\/tauri\.localhost(?:\/|$)/.test(value.url))
                 if (!target) { await delay(100); continue }
-                candidate = await connect(target.webSocketDebuggerUrl)
+                candidate = await connect(target.webSocketDebuggerUrl, modelAssets)
                 await candidate.send('Network.enable')
-                await candidate.send('Network.setBlockedURLs', { urls: REALM_BLOCKED_URL_PATTERNS })
+                const urls = modelAssets ? [...REALM_BLOCKED_URL_PATTERNS, ...MINI_LM_ASSET_PREFIXES.map(prefix => prefix + '*')]
+                    : REALM_BLOCKED_URL_PATTERNS
+                await candidate.send('Network.setBlockedURLs', { urls })
                 const roots = await candidate.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')")
                 assert.equal(normalize(roots.data), normalize(nativeData), 'Native data root isolation')
                 const identity = await candidate.evaluate('globalThis.__risunestOllamaUi && ({build:globalThis.__risunestOllamaUi.build,token:globalThis.__risunestOllamaUi.token})')
@@ -361,7 +376,11 @@ for (const name of selected) {
             } : undefined
             const observation = await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
                 nativeControl, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle, memoryOracle, checkpoint })
-            results.push({ ...observation, ...(observeHeap ? { rendererHeap } : {}) })
+            if (modelAssets) {
+                assert.ok(modelAssets.blocked > 0, 'The real MiniLM loader attempted a model asset blocked by CDP')
+                assert.equal(modelAssets.responses, 0, 'No MiniLM asset was fetched')
+            }
+            results.push({ ...observation, ...(observeHeap ? { rendererHeap } : {}), ...(modelAssets ? { modelAssets } : {}) })
             run.acceptedControls.push(name)
             report()
             console.log(`Real UI ${name}: passed`)
@@ -369,7 +388,7 @@ for (const name of selected) {
     } catch (error) {
         run.success = false
         run.failure = { scenario: name, error: error instanceof Error ? error.message : 'unknown',
-            nativeControl: nativeControl?.evidence() ?? null }
+            nativeControl: nativeControl?.evidence() ?? null, ...(modelAssets ? { modelAssets } : {}) }
         report()
         if (verified && page?.isOpen() && !exited) {
             try { run.failure.diagnostics = await new UiDriver(page, manifest).captureFailure(fixture) }

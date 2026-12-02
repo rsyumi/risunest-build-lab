@@ -26,10 +26,16 @@ impl Key {
         match memo { Some(text) => Self::text(text, budget), None => { budget.work(1)?; Ok(Self::Undefined) } }
     }
     pub(crate) fn text(text: &Text, budget: &Budget) -> Result<Self, StageError> {
+        Self::units(text.units(), text.len_units(), budget)
+    }
+    pub(crate) fn from_str(text: &str, budget: &Budget) -> Result<Self, StageError> {
+        Self::units(text.encode_utf16(), text.len(), budget)
+    }
+    fn units(source: impl Iterator<Item = u16>, length_bound: usize, budget: &Budget) -> Result<Self, StageError> {
         // Copying, hashing and comparing the key each scan its UTF-16 units.
-        budget.work(text.len_units().saturating_mul(3).saturating_add(1))?;
+        budget.work(length_bound.saturating_mul(3).saturating_add(1))?;
         let mut units = OwnedVec::new(budget)?;
-        for (index, unit) in text.units().enumerate() {
+        for (index, unit) in source.enumerate() {
             if index & 4095 == 0 { budget.check()?; }
             units.push(unit)?;
         }

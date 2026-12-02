@@ -155,8 +155,35 @@ fn real_typescript_retrieval_matches_native_math_cache_and_hanurai_composition()
     assert_eq!(cases["cases"].as_array().unwrap().len(), expected["cases"].as_array().unwrap().len());
     for (case, expected) in cases["cases"].as_array().unwrap().iter().zip(expected["cases"].as_array().unwrap()) {
         assert_eq!(case["id"], expected["id"]);
-        for yields in [0, 2] { run(case, &expected["result"], yields); }
+        let expected = native_batch_observation(case, &expected["result"]);
+        for yields in [0, 2] { run(case, expected.as_ref(), yields); }
     }
+}
+
+// A short document reply must not shift the next request's vectors onto other documents.
+// Keep the full TS observation and pin the two deliberately different native results here.
+fn native_batch_observation<'a>(case: &Value, expected: &'a Value) -> std::borrow::Cow<'a, Value> {
+    let surplus = match case["id"].as_str() {
+        Some("short-first-batch-shifts-later-vectors") => true,
+        Some("short-total-omits-trailing-document") => false,
+        _ => return std::borrow::Cow::Borrowed(expected),
+    };
+    let mut result = expected.clone();
+    let next_key = result["hashes"][50]["hex"].clone();
+    result["outcome"]["queries"][0][if surplus { 1 } else { 0 }][0] = j!("flat 50");
+    if surplus { result["outcome"]["queries"][0][0][0] = j!({"undefined":true}); }
+    let write = result["events"].as_array_mut().unwrap().iter_mut()
+        .find(|event| event["kind"] == "cache-write").unwrap();
+    write["entries"][49]["key"] = next_key.clone();
+    if surplus {
+        write["entries"][50]["key"] = j!({"undefined":true});
+        write.as_object_mut().unwrap().remove("committed");
+        write["failure"] = j!({"name":"Error","message":"synthetic invalid cache key"});
+        result["durable"] = j!([]);
+    } else {
+        result["durable"][49]["key"] = next_key;
+    }
+    std::borrow::Cow::Owned(result)
 }
 fn run(case: &Value, expected: &Value, yields: u8) {
     let b = budget(); let input = &case["input"]; let target = target(input,&b);

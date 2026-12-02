@@ -538,7 +538,7 @@ fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows
         Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyReadLimit"));
     assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
 
-    let (ticket, _) = store.generation_reserve_ollama(&intent).unwrap();
+    let (ticket, ..) = store.generation_reserve_ollama(&intent).unwrap();
     drop(store);
     let mut store = PersistentStore::open(directory.path()).unwrap();
     let original = projection_lease(&mut store);
@@ -567,7 +567,7 @@ fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows
 #[test]
 fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
     let (_directory, mut store, intent, expected) = over_cap_window_fixture();
-    let (ticket, _) = store.generation_reserve_ollama(&intent).unwrap();
+    let (ticket, ..) = store.generation_reserve_ollama(&intent).unwrap();
     let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else {
         panic!("reservation refused to start");
     };
@@ -599,7 +599,7 @@ fn windowed_reservation_becomes_stale_after_a_prefix_insert() {
     edit_effect_history(&mut store, expected.start as i64 + 1, 0,
         vec![json!({"role":"user","data":"","disabled":true}); MAX_WINDOW_MESSAGES - 3]);
     intent.target.expected_revision = store.revision().unwrap();
-    let (ticket, _) = store.generation_reserve_ollama(&intent).unwrap();
+    let (ticket, ..) = store.generation_reserve_ollama(&intent).unwrap();
     let mut writer = store.open_native_job_store().unwrap();
     edit_effect_history(&mut writer, 0, 0, vec![json!({"role":"user","data":"concurrent prefix insert"})]);
     let owner = Owner { ticket: ticket.clone(), session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
@@ -613,6 +613,11 @@ fn bounded_history_walk_stops_at_token_budget_or_extension_reset() {
     use risunest_tokenizer::tiktoken::Encoding;
 
     let (_directory, mut store, intent, expected) = over_cap_window_fixture();
+    // Valid JSON for SQLite, outside serde_json's finite number range. The walk never needs this body.
+    assert_eq!(store.connection.execute("UPDATE messages SET value=?1 WHERE generation=?2 AND character_id=?3
+        AND conversation_id=?4 AND message_index=?5",
+        params![r#"{"role":"user","data":1e400}"#, intent.target.library_identity, intent.target.character_id,
+            intent.target.conversation_id, (expected.start - 1) as i64]).unwrap(), 1);
     let lease = projection_lease(&mut store);
     let total = expected.start + 3;
     let mut selector = Selector::new(total, 1.0, 1.0);
@@ -623,6 +628,105 @@ fn bounded_history_walk_stops_at_token_budget_or_extension_reset() {
     let (window, rows) = store.generation_walk_history(&intent.target, &lease.token, selector, crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::Cl100kBase)).unwrap();
     assert_eq!(window, expected);
     assert_eq!(rows[0]["disabled"], "allBefore");
+}
+
+#[test]
+fn hypa_v3_window_reopens_with_real_memos_and_fences_the_summary_and_selection_settings() {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    use risunest_tokenizer::tiktoken::Encoding;
+
+    let newest = "alpha ".repeat(192);
+    let max_context = crate::native_tokenizer::count_generation_text(Encoding::Cl100kBase, &newest).unwrap();
+    let settings = json!({
+        "summarizationModel":"subModel", "memoryTokensRatio":0.2, "recentMemoryRatio":1,
+        "similarMemoryRatio":0, "queryChatCount":1, "preserveOrphanedMemory":false,
+    });
+    let summary = json!({"summaries":[{
+        "text":"Previous synthetic summary.", "chatMemos":["prefix-id", "boundary-id"], "isImportant":false,
+    }]});
+    for change in ["unchanged", "summary", "settings", "summary-after-prepare"] {
+        let (directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+            "root":{"hypaV3":true,"supaModelType":"subModel","hypaV3Settings":settings},
+            "preset":{"maxContext":max_context,"maxResponse":16,"subModel":"ollama-hosted"},
+            "character":{"supaMemory":true},
+            "conversation":{"hypaV3Data":summary,"lastMemory":"old marker"},
+            "messages":[
+                {"role":"user","data":"Hidden without id"},
+                {"role":"char","data":"Hidden with id","chatId":"prefix-id"},
+                {"role":"user","data":"Disabled","chatId":"disabled-id","disabled":true},
+                {"role":"char","data":"Boundary","chatId":"boundary-id"},
+                {"role":"char","data":"Recent","chatId":"recent-id"},
+                {"role":"user","data":newest,"chatId":null},
+            ],
+        })));
+        intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+        let prefix = raw_window_prefix(&store, &intent.target, 3);
+        let (reservation, _, _) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
+        assert_eq!(reservation.history.offset(), 3);
+        assert_eq!(reservation.hypa_v3_window.unwrap().effective_memos, ["prefix-id", "boundary-id", "recent-id"]);
+        let (ticket, ..) = store.generation_reserve_ollama(&intent).unwrap();
+        drop(store);
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let owner = Owner { ticket, session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
+        let lifecycle = uuid::Uuid::new_v4().to_string();
+        assert!(matches!(store.generation_begin_preparing(&owner, &lifecycle).unwrap(), Start::Started { .. }));
+        let change_summary = |store: &mut PersistentStore| {
+            let key = send_effect_unit_keys(&intent.target).unwrap().hypa_v3_data;
+            for value in [json!({"summaries":[]}), summary.clone()] {
+                store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                    unit_mutations: Some(vec![UnitMutation::Set { key: key.clone(), value }]), ..Default::default() }).unwrap();
+            }
+        };
+        if change == "summary" {
+            change_summary(&mut store);
+        } else if change == "settings" {
+            let mut updated = settings.clone();
+            updated["queryChatCount"] = json!(2);
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                root_mutations: Some(vec![super::super::RootMutation::Set { key: "hypaV3Settings".into(), value: updated }]),
+                ..Default::default() }).unwrap();
+        }
+        let revision = store.revision().unwrap();
+        let status = store.generation_ensure_history_ids(&owner).unwrap();
+        if matches!(change, "summary" | "settings") {
+            assert_eq!(status.phase, Phase::Stale, "{change}");
+            assert_eq!(store.revision().unwrap(), revision, "{change}");
+            assert_eq!(raw_window_prefix(&store, &intent.target, 3), prefix);
+            continue;
+        }
+        assert_eq!(status.phase, Phase::Running);
+        let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+        assert_eq!(snapshot.history.offset(), 3);
+        assert_eq!(snapshot.history.total(), 6);
+        let generated = snapshot.history.messages[2]["chatId"].as_str().unwrap();
+        assert!(canonical_uuid(generated));
+        assert_eq!(snapshot.hypa_v3_window.as_ref().unwrap().effective_memos, ["prefix-id", "boundary-id", "recent-id", generated]);
+        let mut updated_summary = summary.clone();
+        updated_summary["summaries"][0]["text"] = json!("New synthetic summary.");
+        let plan = PreparedVariablePlan {
+            hypa_v3_data: Some(crate::native_generation::preparation_effects::PreparedMemory {
+                value: Some(updated_summary.clone()), original: snapshot.history.conversation.get("hypaV3Data").cloned(),
+            }),
+            selected_preset_id: snapshot.selected_preset_id,
+            ..Default::default()
+        };
+        let superseded = change == "summary-after-prepare";
+        if superseded { change_summary(&mut store); }
+        let revision = store.revision().unwrap();
+        let status = store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Ready, &plan).unwrap();
+        assert_eq!(status.phase, if superseded { Phase::Stale } else { Phase::Running });
+        assert_eq!(store.revision().unwrap(), revision + i64::from(!superseded));
+        let saved = effects_conversation(&store);
+        assert_eq!(saved.get("hypaV3Data"), Some(if superseded { &summary } else { &updated_summary }));
+        assert_eq!(saved["lastMemory"], "old marker");
+        assert_eq!(raw_window_prefix(&store, &intent.target, 3), prefix);
+        if !superseded {
+            assert!(store.generation_promote_preparing(&owner, &lifecycle).unwrap().preparation_ready);
+            let response = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
+            assert_eq!(response.history.conversation["hypaV3Data"], updated_summary);
+            assert_eq!(response.history.offset(), 3);
+        }
+    }
 }
 
 #[test]
@@ -685,7 +789,7 @@ fn reserve_window_counts_the_anthropic_capture_with_claude_unless_the_global_ove
         })));
         intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
         with_generation_assets(public_asset, || {
-            let (snapshot, _) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
+            let (snapshot, _, _) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
             assert_eq!(snapshot.history.offset(), usize::from(!use_override));
         });
     }
@@ -1320,7 +1424,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
             assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
             continue;
         }
-        let (ticket, _) = reservation.unwrap();
+        let (ticket, ..) = reservation.unwrap();
         assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }));
         let saved = effects_conversation(&store);
         assert_eq!(serde_json::to_vec(&saved["message"][0]).unwrap().len(), bound);

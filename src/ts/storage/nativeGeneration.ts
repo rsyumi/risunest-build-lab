@@ -42,6 +42,7 @@ export interface NativeGenerationHost {
     displayRecovery?: boolean
     hanuraiContextLimitError?: string
     plugins?: NativePluginParticipation
+    localMiniLM?: true
 }
 
 export interface NativePluginParticipation {
@@ -58,6 +59,7 @@ export interface NativePluginParticipation {
 export type NativeHostCall =
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
+    | { kind: 'embed'; model: 'MiniLM'; texts: string[] }
 
 export interface NativeHostAnswerPart {
     id: NativeGenerationDecimal
@@ -72,7 +74,7 @@ export type NativeHostExchange =
     | { state: 'more' | 'idle' | 'closed' }
 
 export type NativeGenerationReservation =
-    | { ticket: NativeGenerationTicket }
+    | { ticket: NativeGenerationTicket; localEmbedding?: true }
     | { unsupported: string }
 
 export type NativeGenerationFailureCategory =
@@ -115,12 +117,27 @@ export interface NativeGenerationStatus {
     cancelDecision: NativeGenerationCancelReason | null
     failure: NativeGenerationFailure | null
     diagnosticsAvailable: boolean
+    /** A transient notice for the Send that issued the ticket. */
+    luaRequestNotice?: { kind: 'error' | 'timeout' }
+    /** A transient notice for the Send that processed the reply. */
+    luaOutputNotice?: { kind: 'error' | 'timeout' }
 }
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
-    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable'>
+    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'luaRequestNotice' | 'luaOutputNotice'>
     & Partial<Pick<NativeGenerationStatus, 'streaming'>>
+
+export function observeNativeGenerationStatus(status: NativeGenerationStatus): NativeGenerationStatusObservation {
+    return {
+        phase: status.phase, dispatch: status.dispatch, checkpoint: status.checkpoint,
+        committedRevision: status.committedRevision, pendingCommit: status.pendingCommit,
+        preparationReady: status.preparationReady, output: status.output,
+        cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
+        ...(status.luaRequestNotice && { luaRequestNotice: status.luaRequestNotice }),
+        ...(status.luaOutputNotice && { luaOutputNotice: status.luaOutputNotice }),
+    }
+}
 
 export interface NativeGenerationStreamUpdate {
     sequence: NativeGenerationDecimal
@@ -174,11 +191,15 @@ export async function nativeGenerationHostExchange(request: {
     holding?: NativeGenerationDecimal
     answer?: NativeHostAnswerPart
     waitMs?: number
+    preparation?: true
+    releasePreparation?: true
 }): Promise<NativeHostExchange> {
     requireTauri()
-    const { ticket, consumer, serve, holding, answer, waitMs } = request
+    const { ticket, consumer, serve, holding, answer, waitMs, preparation, releasePreparation } = request
     return invoke<NativeHostExchange>('native_generation_host_exchange', {
         ticket, consumer, serve, holding: holding ?? null, answer: answer ?? null, waitMs: waitMs ?? null,
+        ...(preparation && { preparation }),
+        ...(releasePreparation && { releasePreparation }),
     })
 }
 
@@ -332,14 +353,7 @@ export function createNativeGenerationPort(
             const current = await result(nativeGenerationStatus(ticket))
             const changed = remember(current)
             if (!waitMs || waitMs <= 0 || changed || (current.phase !== 'reserved' && current.phase !== 'running')) return current
-            const after: NativeGenerationStatusObservation = {
-                phase: current.phase, dispatch: current.dispatch, checkpoint: current.checkpoint,
-                committedRevision: current.committedRevision, pendingCommit: current.pendingCommit,
-                preparationReady: current.preparationReady, output: current.output,
-                cancelDecision: current.cancelDecision, diagnosticsAvailable: current.diagnosticsAvailable,
-                streaming: current.streaming,
-            }
-            const next = await result(nativeGenerationStatus(ticket, waitMs, after))
+            const next = await result(nativeGenerationStatus(ticket, waitMs, observeNativeGenerationStatus(current)))
             remember(next)
             return next
         },

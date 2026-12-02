@@ -15,6 +15,7 @@ use crate::persistent_store::{
     generation::{CancelReason, DispatchClaim, FailureDescriptor, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
     PersistentStore, StoreError, StoreResult,
 };
+use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use async_trait::async_trait;
 use risunest_ir::{self as ir, chat::PromptMessage, Budget, Error as CompatError, Text};
 use risunest_providers::common::attempts::{AttemptRule, Next};
@@ -85,16 +86,27 @@ impl OwnerLimits {
 
 // Raw navigator metadata captured once at native host initialization.
 #[derive(Clone)]
-pub(crate) struct OwnerHost { user_agent: Arc<str> }
+pub(crate) struct OwnerHost {
+    user_agent: Arc<str>,
+    request_listener_notice: Option<RequestListenerNoticeSink>,
+    output_listener_notice: Option<RequestListenerNoticeSink>,
+}
 
 impl OwnerHost {
     pub(super) fn user_agent(&self) -> &str { &self.user_agent }
+    pub(super) fn request_listener_notice(&self) -> Option<RequestListenerNoticeSink> { self.request_listener_notice.clone() }
+    pub(super) fn output_listener_notice(&self) -> Option<RequestListenerNoticeSink> { self.output_listener_notice.clone() }
+    pub(super) fn with_listener_notices(mut self, request: RequestListenerNoticeSink, output: RequestListenerNoticeSink) -> Self {
+        self.request_listener_notice = Some(request);
+        self.output_listener_notice = Some(output);
+        self
+    }
 
     pub(crate) fn new(user_agent: &str) -> StoreResult<Self> {
         if user_agent.len() > MAX_USER_AGENT_BYTES || reqwest::header::HeaderValue::from_str(user_agent).is_err() {
             return Err(invalid("user-agent"));
         }
-        Ok(Self { user_agent: user_agent.into() })
+        Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None })
     }
 }
 
@@ -521,6 +533,10 @@ impl std::fmt::Debug for ReadyOllama {
 }
 
 impl ReadyOllama {
+    pub(super) fn set_output_notice(&mut self, host: &OwnerHost) {
+        self.response.set_output_notice(host.output_listener_notice());
+    }
+
     pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyConfig, status: Status,
         snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
         let streaming = matches!(&config, ReadyConfig::Ollama(config) if config.streaming);

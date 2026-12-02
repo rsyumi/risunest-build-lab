@@ -9,7 +9,7 @@ import { localforageInstance } from '../plugins/localforage.testSupport'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import type { NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
-import { handoffNativePluginHost, startNativePluginHost } from './nativePluginHost'
+import { handoffNativePluginHost, startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
 
 const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
@@ -42,6 +42,7 @@ const closed = { state: 'closed' } satisfies NativeHostExchange
 
 type ExchangeArgs = {
     ticket: typeof ticket; consumer: string; serve: boolean; holding: string | null; answer: NativeHostAnswerPart | null; waitMs: number
+    preparation?: true
 }
 
 let api: RisuaiAPIV3
@@ -86,6 +87,26 @@ function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<Nat
 }
 
 describe('native plugin host exchange', () => {
+    it('rejects a plugin call delivered to the preparation host before running the registered replacer', async () => {
+        const replacer = vi.fn((messages: typeof request.call.messages) => messages)
+        await api.addRisuReplacer('beforeRequest', replacer)
+        const answers: unknown[] = []
+        boundary.invoke.mockImplementation(async (command: string, args: ExchangeArgs) => {
+            expect(command).toBe('native_generation_host_exchange')
+            expect(args.preparation).toBe(true)
+            if (!args.serve) return observation.promise
+            if (!args.answer) return request
+            answers.push(args.answer)
+            return closed
+        })
+        const preparation = startNativeEmbeddingHost(ticket, { assertCurrent() {} })
+        try {
+            await expect(preparation.finished).rejects.toThrow('Invalid native preparation embedding call')
+            expect(replacer).not.toHaveBeenCalled()
+            expect(answers).toEqual([])
+        } finally { preparation.stop() }
+    })
+
     it('runs registered v3 replacers in order and retries a lost final acknowledgement without running them twice', async () => {
         const firstEntered = deferred<void>()
         const first = deferred<void>()

@@ -3,7 +3,7 @@ use crate::native_generation::operation::{runtime_session_id, ActiveGeneration, 
 use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, OriginalIdState, OriginalRowWitness,
     NormalizationWitness, NormalizationReceipt, NormalizationEvidence, NormalizationResolution,
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
-use crate::native_generation::inputs::{OllamaIntent, PreparationError, PreparationSnapshot, SendMode};
+use crate::native_generation::inputs::{OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::PreparedVariablePlan;
 use crate::native_generation::{cbs::{Entropy, HostCapture}, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_sync_wire::unit::UnitKey;
@@ -395,6 +395,17 @@ enum Normalization {
     Settled { receipt: Option<(String, String, i64)> },
 }
 
+// The window itself pins the selected range. The memo list is rebuilt from fenced rows.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct HypaV3WindowRecord {
+    #[serde(deserialize_with = "required")]
+    summary: Option<UnitFence>,
+    preserve_orphaned_memory: bool,
+    query_chat_count_bits: u64,
+    max_context_bits: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Preparation {
     preset_id: String,
@@ -402,6 +413,8 @@ struct Preparation {
     mode: SendMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<StoredWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hypa_v3_window: Option<HypaV3WindowRecord>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     streaming: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -749,7 +762,8 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 None => count <= MAX_HISTORY_MESSAGES as usize,
             }
         };
-        if window.is_some() && !within_history_limit(record.initial_count) {
+        if (window.is_some() && !within_history_limit(record.initial_count))
+            || record.preparation.as_ref().is_some_and(|preparation| preparation.hypa_v3_window.is_some() && window.is_none()) {
             return Err(invalid("protection-window"));
         }
         if record.phase == Phase::Running || record.attempt.is_some() {
@@ -1478,11 +1492,14 @@ impl PersistentStore {
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => Err(error) }
     }
 
-    fn generation_reservation_snapshot(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> Result<(PreparationSnapshot, Fence), GenerationError> {
-        use crate::native_generation::service::{history_window_selector, precheck_provider};
+    fn generation_reservation_snapshot(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize)
+        -> Result<(PreparationSnapshot, Fence, Option<HypaV3WindowRecord>), GenerationError>
+    {
+        use crate::native_generation::service::{history_window_selector, plan_hypa_v3_window, precheck_provider};
 
         let Some(request) = intent.history_window else {
-            return self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes, |root, preset| precheck_provider(root, preset, intent.mode));
+            return self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes, |root, preset| precheck_provider(root, preset, intent.mode))
+                .map(|(snapshot, fence)| (snapshot, fence, None));
         };
         if !request.multiplier.is_finite() || request.multiplier < 1.0 {
             return Err(invalid("history-window-multiplier").into());
@@ -1491,16 +1508,28 @@ impl PersistentStore {
             precheck_provider(&root, &preset, intent.mode)?;
             let (mut snapshot, fence) = store.generation_preparation_with_records(intent, lease, HistoryRead::Metadata, max_messages, max_bytes, root, preset)?;
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
-            let Some((selector, counter)) = history_window_selector(&snapshot, total, request.multiplier)? else {
+            let Some((mut selector, counter, settings)) = history_window_selector(&snapshot, total, request.multiplier)? else {
                 let (history, _) = store.generation_snapshot_at_lease(&intent.target, HistoryRead::Complete, max_messages, max_bytes, lease)?;
                 snapshot.history = history;
-                return Ok((snapshot, fence));
+                return Ok((snapshot, fence, None));
             };
+            let hypa_v3_window = if let Some(settings) = settings {
+                let memos = store.generation_hypa_v3_memos(&intent.target, lease, total)?;
+                let plan = plan_hypa_v3_window(&snapshot, memos, settings.preserve_orphaned_memory)?;
+                if let Some(index) = plan.extend_to { selector.extend_to(index); }
+                snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: plan.effective_memos });
+                Some(HypaV3WindowRecord {
+                    summary: store.generation_hypa_v3_summary_fence(&intent.target, lease)?,
+                    preserve_orphaned_memory: settings.preserve_orphaned_memory,
+                    query_chat_count_bits: settings.query_chat_count.to_bits(),
+                    max_context_bits: settings.max_context.to_bits(),
+                })
+            } else { None };
             let (window, messages) = store.generation_walk_history(&intent.target, lease, selector, counter)?;
             snapshot.history.window = Some(window);
             snapshot.history.messages = messages;
             if snapshot.history.total() != total { return Err(invalid("history-gap").into()); }
-            Ok((snapshot, fence))
+            Ok((snapshot, fence, hypa_v3_window))
         })
     }
 
@@ -1509,30 +1538,61 @@ impl PersistentStore {
         use crate::native_generation::service::history_window_row;
         use risunest_records::history_window::PAGE_SIZE;
 
+        let (db, read) = self.read_view(Some(lease))?;
         let mut messages = Vec::new();
         let over_limit = || PreparationError::Unsupported("historyWindowLimit".into());
         let mut bytes = 0usize;
         while let Some(last) = selector.next() {
             let end = last + 1;
             let start = end.saturating_sub(PAGE_SIZE);
-            let page = self.read_conversation_window(&ConversationWindowQuery {
-                character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
-                start_index: Some(start as i64), limit: Some((end - start) as i64), anchor_message_id: None,
-                anchor_occurrence: None, before: None, after: None, skip_parser_work: None,
-            }, Some(lease))?.ok_or_else(|| invalid("missing-conversation"))?;
-            if page.value.messages.len() != end - start { return Err(invalid("history-gap").into()); }
-            for row in page.value.messages.into_iter().rev() {
-                if selector.next().is_none() { break; }
-                if messages.len() >= MAX_WINDOW_MESSAGES { return Err(over_limit().into()); }
-                bytes = bytes.checked_add(serde_json::to_vec(&row).map_err(StoreError::from)?.len()).ok_or_else(over_limit)?;
-                if bytes > MAX_WINDOW_BYTES { return Err(over_limit().into()); }
-                history_window_row(&row, &mut selector, &counter)?;
-                messages.push(row);
-            }
+            super::query::visit_message_rows_reverse(db, &read.generation, &target.character_id, &target.conversation_id,
+                start as i64..end as i64, |index, row| -> Result<bool, GenerationError> {
+                    if Some(index as usize) != selector.next() { return Err(invalid("history-gap").into()); }
+                    if messages.len() >= MAX_WINDOW_MESSAGES { return Err(over_limit().into()); }
+                    bytes = bytes.checked_add(serde_json::to_vec(&row).map_err(StoreError::from)?.len()).ok_or_else(over_limit)?;
+                    if bytes > MAX_WINDOW_BYTES { return Err(over_limit().into()); }
+                    history_window_row(&row, &mut selector, &counter)?;
+                    messages.push(row);
+                    Ok(selector.next().is_some())
+                })?;
+            if selector.next().is_some_and(|next| next >= start) { return Err(invalid("history-gap").into()); }
         }
         messages.reverse();
         let selection = selector.finish();
         Ok((StoredWindow { start: selection.start, ended_at_all_before: selection.ended_at_all_before }, messages))
+    }
+
+    fn generation_hypa_v3_summary_fence(&self, target: &Target, lease: &str) -> StoreResult<Option<UnitFence>> {
+        let (db, _) = self.read_view(Some(lease))?;
+        unit_fence(db, &["conversation", &target.character_id, &target.conversation_id, "hypaV3Data"])
+    }
+
+    fn generation_hypa_v3_memos(&self, target: &Target, lease: &str, total: usize)
+        -> StoreResult<risunest_memory::hypa_v3::HistoryWindowMemos>
+    {
+        let mut memos = risunest_memory::hypa_v3::HistoryWindowMemos::default();
+        let mut start = 0;
+        while start < total {
+            let limit = (total - start).min(super::CONVERSATION_RANGE_MAX_LIMIT as usize);
+            let page = self.read_conversation_message_metadata_window(&ConversationWindowQuery {
+                character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
+                start_index: Some(start as i64), limit: Some(limit as i64), anchor_message_id: None,
+                anchor_occurrence: None, before: None, after: None, skip_parser_work: Some(true),
+            }, Some(lease))?.ok_or_else(|| invalid("missing-conversation"))?.value;
+            if page.total_messages != total as i64 || page.start_index != start as i64 || page.messages.len() != limit {
+                return Err(invalid("history-gap"));
+            }
+            for (offset, row) in page.messages.into_iter().enumerate() {
+                let index = start + offset;
+                match row.disabled {
+                    Some(Value::String(marker)) if marker == "allBefore" => memos.reset(index),
+                    Some(Value::Bool(true)) => {}
+                    _ => if let Some(id) = row.chat_id { memos.push(index, id); },
+                }
+            }
+            start += limit;
+        }
+        Ok(memos)
     }
 
     fn generation_preparation_at_lease(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<PreparationSnapshot> {
@@ -1556,7 +1616,8 @@ impl PersistentStore {
     {
         let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
-        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, entropy: None, host: intent.host.clone(), admitted_stop: false }, fence))
+        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, entropy: None, host: intent.host.clone(),
+            admitted_stop: false, hypa_v3_window: None }, fence))
     }
 
     fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
@@ -1599,12 +1660,12 @@ impl PersistentStore {
         Ok(ticket)
     }
 
-    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent) -> Result<(Ticket, bool), GenerationError> {
+    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent) -> Result<(Ticket, bool, bool), GenerationError> {
         self.generation_reserve_ollama_limited(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
     }
 
-    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> Result<(Ticket, bool), GenerationError> {
-        let (snapshot, fence) = self.generation_reservation_snapshot(intent, max_messages, max_bytes).map_err(|error| match error {
+    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> Result<(Ticket, bool, bool), GenerationError> {
+        let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_messages, max_bytes).map_err(|error| match error {
             GenerationError::Store(error) => history_read_decline(error),
             error => error,
         })?;
@@ -1618,13 +1679,16 @@ impl PersistentStore {
         }
         let admission = admit_ollama(&snapshot)?;
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
-            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, window: snapshot.history.window, streaming: admission.streaming,
+            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, window: snapshot.history.window, hypa_v3_window, streaming: admission.streaming,
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
             ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: Some(admission.entropy),
-            host: intent.host.clone(), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, admitted_stop: admission.stops, stopped: false,
+            host: intent.host.clone().map(|mut host| {
+                host.local_mini_lm = admission.local_embedding;
+                host
+            }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, admitted_stop: admission.stops, stopped: false,
         }))?;
-        Ok((ticket, admission.streaming))
+        Ok((ticket, admission.streaming, admission.local_embedding))
     }
 
     // The service registers this exact owner/lifecycle before this Reserved-only acknowledgement.
@@ -1919,9 +1983,30 @@ impl PersistentStore {
         }
         let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(), mode: preparation.mode, host: preparation.host.clone(), history_window: None };
         let lease = self.acquire_revision(self.revision()?)?.lease;
-        let result = self.generation_preparation_with_fence(&intent, &lease, HistoryRead::recorded(record), MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
-            .map(|(snapshot, fence)| (PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
-                entropy: preparation.entropy.clone(), admitted_stop: preparation.admitted_stop, ..snapshot }, fence));
+        let result = (|| {
+            let hypa_v3_window = preparation.hypa_v3_window.as_ref().filter(|_| !preparation.ready);
+            if let Some(window) = hypa_v3_window {
+                if self.generation_hypa_v3_summary_fence(&record.target, &lease)? != window.summary {
+                    return Err(invalid("stale-target"));
+                }
+            }
+            let (mut snapshot, fence) = self.generation_preparation_with_fence(&intent, &lease, HistoryRead::recorded(record),
+                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)?;
+            if let Some(window) = hypa_v3_window.filter(|_| fence == record.fence) {
+                let settings = crate::native_generation::service::hypa_v3_window_settings(&snapshot)
+                    .map_err(|_| invalid("stale-target"))?.ok_or_else(|| invalid("stale-target"))?;
+                if settings.preserve_orphaned_memory != window.preserve_orphaned_memory
+                    || settings.query_chat_count.to_bits() != window.query_chat_count_bits
+                    || settings.max_context.to_bits() != window.max_context_bits {
+                    return Err(invalid("stale-target"));
+                }
+                let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
+                let memos = self.generation_hypa_v3_memos(&record.target, &lease, total)?;
+                snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: memos.into_effective_memos() });
+            }
+            Ok((PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
+                entropy: preparation.entropy.clone(), admitted_stop: preparation.admitted_stop, ..snapshot }, fence))
+        })();
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
     }
@@ -1951,13 +2036,18 @@ impl PersistentStore {
     }
 
     // The root, character and conversation metadata at one current revision, without history.
-    fn generation_effect_view(&mut self, target: &Target, preset_id: Option<&str>) -> StoreResult<(StoredHistory, Value, Fence, Option<String>)> {
+    fn generation_effect_view(&mut self, target: &Target, preset_id: Option<&str>, hypa_v3_window: Option<&HypaV3WindowRecord>)
+        -> StoreResult<(StoredHistory, Value, Fence, Option<String>)>
+    {
         if self.lww_binding_authority()? != target.binding_authority || self.library_identity()? != target.library_identity {
             return Err(invalid("stale-target"));
         }
         let lease = self.acquire_revision(self.revision()?)?.lease;
         let result = self.generation_snapshot_at_lease(target, HistoryRead::Metadata, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, &lease)
             .and_then(|(history, fence)| {
+                if let Some(window) = hypa_v3_window {
+                    if self.generation_hypa_v3_summary_fence(target, &lease)? != window.summary { return Err(invalid("stale-target")); }
+                }
                 let root = self.read_root(Some(&lease))?.value;
                 let selected = if let Some(preset_id) = preset_id {
                     self.read_preset(preset_id, Some(&lease))?.ok_or_else(|| invalid("missing-preset"))?;
@@ -1982,7 +2072,9 @@ impl PersistentStore {
             }
             let preset = expected_selection.map(|_| previous.preparation.as_ref().ok_or_else(|| invalid("preparation-required")))
                 .transpose()?.map(|preparation| preparation.preset_id.as_str());
-            let (history, root, fence, selected) = match self.generation_effect_view(&previous.target, preset) {
+            let hypa_v3_window = previous.preparation.as_ref().and_then(|preparation| preparation.hypa_v3_window.as_ref())
+                .filter(|_| effect == SendEffect::Variables);
+            let (history, root, fence, selected) = match self.generation_effect_view(&previous.target, preset, hypa_v3_window) {
                 Ok(view) => view,
                 Err(StoreError::Validation { .. }) => return Ok(self.generation_stale_record(&owner.ticket, &previous)?),
                 Err(error) => return Err(error.into()),

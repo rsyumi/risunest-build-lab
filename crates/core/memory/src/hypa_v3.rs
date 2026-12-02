@@ -3,8 +3,10 @@
 //! publish it; errors TS throws publish nothing.
 mod data;
 mod text;
+mod window;
 
 pub use text::sub_model_summary;
+pub use window::{HistoryWindowMemos, HistoryWindowPlan};
 
 use crate::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
 use crate::hypa_v2::key::{unique, Key, KeyIndex};

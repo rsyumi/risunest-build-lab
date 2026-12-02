@@ -3,6 +3,7 @@ use super::operation::{GenerationLease, NormalizationWitness, NormalizationResol
 use super::{ollama_transport::{Think, ThinkLevel}, owner::{self, BufferedProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::Profile;
 use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, sync_selection::SyncTarget, PersistentStore, StoreError, StoreResult};
+use risunest_memory::hypa_v3::{HistoryWindowMemos, HistoryWindowPlan};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 #[cfg(test)]
@@ -148,10 +149,10 @@ fn capture_ollama(settings: &Value, streaming: bool) -> Result<CapturedOllama, P
 
 #[cfg(test)]
 pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent) -> Result<Ticket, GenerationError> {
-    reserve_ollama_with_streaming(store, intent).map(|(ticket, _)| ticket)
+    reserve_ollama_with_route(store, intent).map(|(ticket, ..)| ticket)
 }
 
-pub(super) fn reserve_ollama_with_streaming(store: &mut PersistentStore, intent: &OllamaIntent) -> Result<(Ticket, bool), GenerationError> {
+pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent) -> Result<(Ticket, bool, bool), GenerationError> {
     owner::reconcile(store)?;
     // Decision O4: sync-bound devices stay on the TS route until native receive protection lands.
     if matches!(store.external_selection()?.target, SyncTarget::Server(_) | SyncTarget::External(_)) {
@@ -160,23 +161,43 @@ pub(super) fn reserve_ollama_with_streaming(store: &mut PersistentStore, intent:
     store.generation_reserve_ollama(intent)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HypaV3WindowSettings {
+    pub max_context: f64,
+    pub query_chat_count: f64,
+    pub preserve_orphaned_memory: bool,
+}
+
+impl HypaV3WindowSettings {
+    fn from_snapshot(snapshot: &PreparationSnapshot, db: &Value) -> Result<Option<Self>, PreparationError> {
+        let max_context = db["maxContext"].as_f64().unwrap_or_default();
+        if !(max_context > 0.0) { return Ok(None); }
+        Ok(super::memory::hypa_v3_window_parameters(snapshot, db)?
+            .map(|(query_chat_count, preserve_orphaned_memory)| Self { max_context, query_chat_count, preserve_orphaned_memory }))
+    }
+}
+
+pub(crate) fn hypa_v3_window_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
+    HypaV3WindowSettings::from_snapshot(snapshot, &super::inputs::effective_settings(snapshot)?)
+}
+
 pub(crate) fn history_window_selector(
     snapshot: &PreparationSnapshot, total: usize, multiplier: f64,
-) -> Result<Option<(risunest_records::history_window::Selector, crate::native_tokenizer::GenerationCounter)>, PreparationError> {
+) -> Result<Option<(risunest_records::history_window::Selector, crate::native_tokenizer::GenerationCounter, Option<HypaV3WindowSettings>)>, PreparationError> {
     use risunest_records::history_window::{admit_history_window, token_budget, HistoryMode, Selector, WindowAdmission};
     use risunest_tokenizer::tiktoken::Encoding;
     let db = super::inputs::effective_settings(snapshot)?;
     let truth = super::inputs::truth;
     let max_context = db["maxContext"].as_f64().unwrap_or_default();
-    match admit_history_window(&WindowAdmission {
+    let hypa_v3 = match admit_history_window(&WindowAdmission {
         requested: true, enabled: true, max_context, supa_memory: truth(&snapshot.history.character["supaMemory"]),
         supa_model_none: db["supaModelType"] == "none", hanurai_enable: truth(&db["hanuraiEnable"]),
         hypav2: truth(&db["hypav2"]), hypa_v3: truth(&db["hypaV3"]),
     }) {
         HistoryMode::Complete => return Ok(None),
-        HistoryMode::HypaV3 => return Err(super::inputs::unsupported("memory")),
-        HistoryMode::Window => {}
-    }
+        HistoryMode::HypaV3 => Some(HypaV3WindowSettings::from_snapshot(snapshot, &db)?.ok_or_else(|| super::inputs::unsupported("memory"))?),
+        HistoryMode::Window => None,
+    };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
         .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
     let counter = if truth(&db["googleClaudeTokenizing"]) {
@@ -184,7 +205,20 @@ pub(crate) fn history_window_selector(
     } else {
         super::profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), &budget)?
     };
-    Ok(Some((Selector::new(total, token_budget(max_context, multiplier), 1.0), counter)))
+    let minimum_messages = hypa_v3.map_or(1.0, |settings| settings.query_chat_count.max(1.0));
+    Ok(Some((Selector::new(total, token_budget(max_context, multiplier), minimum_messages), counter, hypa_v3)))
+}
+
+pub(crate) fn plan_hypa_v3_window(
+    snapshot: &PreparationSnapshot, memos: HistoryWindowMemos, preserve_orphaned_memory: bool,
+) -> Result<HistoryWindowPlan, PreparationError> {
+    let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
+        .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
+    let stored = snapshot.history.conversation.get("hypaV3Data")
+        .map(|data| super::prepare::ir_value(data, 0, &budget)).transpose()
+        .map_err(|_| PreparationError::Invalid("history-window-hypa".into()))?;
+    memos.plan(stored.as_ref(), preserve_orphaned_memory, &budget)
+        .map_err(|_| PreparationError::Invalid("history-window-hypa".into()))
 }
 
 pub(crate) fn history_window_row(
@@ -548,7 +582,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         Some(CapturedSettings::capture(snapshot))
     } else { None };
     let stoppable_memory_failure = matches!(&attempt.result, Err(PreparationError::Memory(_)))
-        && (super::memory::hypa_v2_active(snapshot) || super::memory::hypa_v3_active(snapshot, &snapshot.root));
+        && (attempt.legacy_embedding_failed || super::memory::hypa_v2_active(snapshot) || super::memory::hypa_v3_active(snapshot, &snapshot.root));
     let error = match (&attempt.result, outer_failed, &captured) {
         (Err(error), _, _) => Some(error.clone()),
         (Ok(PreparedSend::Stopped), _, _) => None,
@@ -620,17 +654,19 @@ fn promote_completion(store: &mut PersistentStore, session: PreparingSession, pa
     let Ok(PreparedSend::Turn(mut prepared)) = attempt.result else { unreachable!("only an actual turn promotes") };
     let config = captured.ready(&mut prepared, &snapshot, host);
     let mut ready = ReadyOllama::new(session.owner, session.lifecycle, prepared, config, status, snapshot, attempt.variables);
+    ready.set_output_notice(host);
     ready.retain_preparation(retention);
     Ok(ReadyPreparation::Ready(ready))
 }
 
 // The command supervisor's entry. `detached` is set by an execute caller that left before its lifecycle signal could
 // reach a registered lifecycle; begin then starts nothing.
-pub(crate) async fn prepare_ready_ollama_async(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>, detached: Arc<AtomicBool>) -> PreparationServiceResult<ReadyPreparation> {
-    prepare_ready_ollama_async_limited(ticket, host, access, detached, owner::RegistryLimits::PRODUCTION).await
+pub(crate) async fn prepare_ready_ollama_async(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
+    detached: Arc<AtomicBool>, embedding: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
+    prepare_ready_ollama_async_limited(ticket, host, access, detached, owner::RegistryLimits::PRODUCTION, embedding).await
 }
 
-pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>, detached: Arc<AtomicBool>, limits: owner::RegistryLimits) -> PreparationServiceResult<ReadyPreparation> {
+pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>, detached: Arc<AtomicBool>, limits: owner::RegistryLimits, embedding: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
     let begin = owner::joined(owner::segment(&access, move |store| {
         owner::reconcile_limited(store, limits.pass, &mut owner::resolve_owner)?;
         if owner::registered(&owner::scope(store)?, &ticket) { return Ok(PreparingBegin::Existing(owner::resolve_owner(store, &ticket)?)); }
@@ -650,12 +686,13 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
     })).await?;
     let session = match begin { PreparingBegin::Started(session) => session, PreparingBegin::Existing(status) => return Ok(ReadyPreparation::Existing(status)) };
     let mut abandonment = PreparationAbandonment { deny: session.lifecycle.preparing_cancel(), work: session.operation.cancel().clone(), armed: true };
-    let result = prepare_started_ollama(session, host, access).await;
+    let result = prepare_started_ollama(session, host, access, embedding).await;
     if result.is_ok() { abandonment.armed = false; }
     result
 }
 
-async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, access: Arc<dyn owner::OwnerStore>) -> PreparationServiceResult<ReadyPreparation> {
+async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
+    embedding: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
     let captured = preparing_segment(&access, None, move |store, diagnostic| {
         store.waiting_for_admission(|store| {
             let preparing = joined_preparing_control(store, &session)?;
@@ -680,7 +717,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     }).await?;
     let (session, snapshot) = match captured { CapturedPreparation::Snapshot { session, snapshot } => (session, snapshot), CapturedPreparation::Finished(result) => return Ok(result) };
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
-        || super::memory::hypa_v3_similarity_active(&snapshot) {
+        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_remote_active(&snapshot) {
         Some(access.memory_cache()?)
     } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,
@@ -691,7 +728,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
             return preparing_segment(&access, Some(error.clone()), move |store, diagnostic| finish_initial_failure(store, session, error, diagnostic)).await;
         }
     };
-    let (value, retention) = super::preparation_owner::prepare(snapshot, resources).await.into_parts();
+    let (value, retention) = super::preparation_owner::prepare(snapshot, resources.with_embedding_port(embedding)).await.into_parts();
     let payload = PreparationPayload { value, retention };
     let diagnostic = completion_diagnostic(&payload.value);
     let completed = preparing_segment(&access, diagnostic, move |store, diagnostic| store.waiting_for_admission(|store| finish_completion(store, session, payload, diagnostic))).await?;
@@ -731,7 +768,9 @@ pub(super) fn prepare_ready_ollama_limited(store: &mut PersistentStore, ticket: 
             lifecycle.release();
             return Ok(Outcome::Existing(status));
         }
-        Ok(Outcome::Ready(ReadyOllama::new(owner, lifecycle, prepared, config, status, snapshot, variables)))
+        let mut ready = ReadyOllama::new(owner, lifecycle, prepared, config, status, snapshot, variables);
+        ready.set_output_notice(host);
+        Ok(Outcome::Ready(ready))
     })?;
     Ok(match outcome {
         Outcome::Ready(ready) => ReadyPreparation::Ready(ready),

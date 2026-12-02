@@ -1,4 +1,5 @@
 use super::{
+    host_port::{HostAnswer, HostCall, HostPort},
     inputs::{PreparationError, PreparationSnapshot},
     memory_http::{self as http, Executor, Operation, ReplyEnvelope},
     ollama_decode::{CancelOrigin, Cancellation},
@@ -9,7 +10,7 @@ use super::{
     sub_request::{self, MemoryRequestConfig},
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{stage::{HostReply, HostRequest, StageError}, Budget, Charge, Text};
+use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, StageError}, Budget, Charge, Text};
 use risunest_providers::embeddings::Failure;
 use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}};
 use tokio::{sync::Semaphore, task::JoinHandle};
@@ -53,6 +54,7 @@ pub(super) enum Work {
     Build(PreparationSnapshot, Option<NativeCache>),
     Start(MachineCore),
     Resume { core: MachineCore, reply: HostReply },
+    ResumeEmbedding { core: MachineCore, reply: HostReply, stop: Option<Cancellation> },
     ResumeHttp { core: MachineCore, executor: Executor, reply: ReplyEnvelope },
     Finalize { raw: RawMachineCompletion, snapshot: PreparationSnapshot, names: Names },
 }
@@ -98,6 +100,11 @@ impl StepTask {
                 }
                 Work::Start(core) => TaskValue::Core(core.start(operation.budget())),
                 Work::Resume { core, reply } => TaskValue::Core(core.resume(reply, operation.budget())),
+                Work::ResumeEmbedding { core, reply, stop } => {
+                    // Stop can arrive while the reply waits for a CPU step. Check before it can feed the native cache.
+                    let reply = if stop.as_ref().is_some_and(Cancellation::is_cancelled) { HostReply::Cancelled } else { reply };
+                    TaskValue::Core(core.resume(reply, operation.budget()))
+                }
                 Work::ResumeHttp { core, mut executor, reply } => {
                     let mut waiting = Some(core);
                     let mut progress = None;
@@ -166,6 +173,7 @@ pub(super) struct Resources {
     host: Option<OwnerHost>,
     transport: TransportLimits,
     stop: Option<Cancellation>,
+    embedding_port: Option<Arc<HostPort>>,
     /// The records the send's Lua calls read, copied once for the process's Lua thread.
     lua: LuaRecords,
     charge: Charge,
@@ -177,11 +185,11 @@ impl Resources {
         stop: Option<Cancellation>) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
         let executor = Executor::new(operation.clone(), limits)?;
-        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, lua: LuaRecords::default(), charge, operation })
+        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, embedding_port: None, lua: LuaRecords::default(), charge, operation })
     }
     pub(super) fn no_memory(operation: Operation, transport: TransportLimits) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
-        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, lua: LuaRecords::default(), charge, operation })
+        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, embedding_port: None, lua: LuaRecords::default(), charge, operation })
     }
     pub(super) fn for_snapshot(operation: Operation, transport: TransportLimits, host: &OwnerHost, stop: Option<Cancellation>,
         cache: Option<NativeCache>) -> Result<Self, Failure> {
@@ -190,6 +198,10 @@ impl Resources {
         resources.stop = stop;
         resources.cache = cache;
         Ok(resources)
+    }
+    pub(super) fn with_embedding_port(mut self, port: Option<Arc<HostPort>>) -> Self {
+        self.embedding_port = port;
+        self
     }
     fn memory_http(&mut self) -> Result<Executor, Failure> {
         if let Some(executor) = self.executor.take() { return Ok(executor); }
@@ -306,6 +318,38 @@ async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &MemoryCo
     }
 }
 
+async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>)
+    -> Result<HostReply, OwnerError> {
+    let budget = operation.budget();
+    let failed = |message: &str| -> Result<HostReply, OwnerError> { Ok(HostReply::Failed { message: Text::from_str(message, budget)? }) };
+    if stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
+    let Some(port) = port else { return failed("MiniLM embedding host is unavailable."); };
+
+    let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
+        .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?)).ok_or_else(http::limit)?;
+    let _charge = budget.reserve_owned(controls)?;
+    let io = Cancellation::new();
+    let pending = port.call(HostCall::Embed { model: request.model, texts: request.texts }, &io, budget);
+    tokio::pin!(pending);
+    let reply = tokio::select! { biased;
+        _ = operation.cancel().cancelled() => { io.cancel_as(CancelOrigin::Owner); pending.await }
+        _ = async { match stop { Some(stop) => stop.cancelled().await, None => std::future::pending().await } } => {
+            io.cancel_as(CancelOrigin::Caller);
+            pending.await
+        }
+        reply = &mut pending => reply,
+    };
+    operation.check()?;
+    if stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
+    match reply {
+        HostAnswer::Value(value) => Ok(HostReply::Value(value)),
+        HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
+        HostAnswer::Lost | HostAnswer::Cancelled => failed("MiniLM embedding host is unavailable."),
+        HostAnswer::Limit => failed("MiniLM embedding exchange exceeded its size limit."),
+        HostAnswer::Unchanged | HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("Invalid MiniLM embedding response."),
+    }
+}
+
 pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
     let cache = resources.cache.take();
     drive(Work::Build(snapshot, cache), resources).await
@@ -339,7 +383,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 Err(error) => {
                     abandonment.armed = false;
                     return Completion::finished(CompletionValue::Prepared { snapshot, attempt: PreparationAttempt {
-                        result: Err(error), variables: Default::default() } }, resources);
+                        result: Err(error), variables: Default::default(), legacy_embedding_failed: false } }, resources);
                 }
             },
             TaskValue::Core(progress) => progress,
@@ -375,6 +419,12 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     return Completion::failed(error.into(), FailureState::Core(core), resources);
                 }
                 match request {
+                    HostRequest::Embed(request) if core.waiting_on_hypa_v3_embedding() && context.is_some() => {
+                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, resources.stop.as_ref()).await {
+                            Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: resources.stop.clone() },
+                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                        }
+                    }
                     HostRequest::Http(request) if resources.host.is_none() && resources.executor.is_some()
                         || resources.host.is_some() && core.waiting_on_memory_http() => {
                         let mut executor = match resources.memory_http() {
@@ -409,8 +459,9 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     request @ HostRequest::Lua { .. } if context.is_some() => {
                         let (snapshot, names) = context.take().unwrap();
                         let (mut records, operation) = (std::mem::take(&mut resources.lua), resources.operation.clone());
+                        let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let handle = tokio::task::spawn_blocking(move || {
-                            let answer = lua_admission::answer(request, &snapshot, &mut records, operation.budget());
+                            let answer = lua_admission::answer(request, &snapshot, &mut records, operation.budget(), notice);
                             (snapshot, names, records, answer)
                         });
                         let Ok((snapshot, names, records, answer)) = handle.await else {

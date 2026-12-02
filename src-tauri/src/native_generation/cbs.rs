@@ -43,6 +43,33 @@ pub(super) fn admit_output_replacement(input: &PromptInput, host: Option<&HostCa
 }
 
 
+pub(super) fn admit_output_trigger_sources(input: &PromptInput, host: Option<&HostCapture>, triggers: &Value, budget: &Budget)
+    -> Result<(), StageError> {
+    fn visit(snapshot: &Snapshot, value: &Value, budget: &Budget) -> Result<(), StageError> {
+        match value {
+            Value::Text(text) => {
+                budget.work(text.len_units())?;
+                let _charge = budget.reserve_owned(text.len_units().saturating_mul(2))?;
+                let units = text.units().collect::<Vec<_>>();
+                if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
+                    output_admission::admit_trigger_source(snapshot, &units, budget)?;
+                }
+            }
+            Value::Array(values) => for value in values.as_slice() { visit(snapshot, value, budget)?; },
+            Value::Object(entries) => for (_, value) in entries.as_slice() { visit(snapshot, value, budget)?; },
+            _ => {}
+        }
+        Ok(())
+    }
+    let snapshot = snapshot(input, budget, host)?;
+    for trigger in triggers.array().unwrap_or_default() {
+        for field in [b"conditions".as_slice(), b"effect".as_slice()] {
+            if let Some(value) = trigger.get(field, budget)? { visit(&snapshot, value, budget)?; }
+        }
+    }
+    Ok(())
+}
+
 /// `getModelInfo('ollama-hosted')` of `src/ts/model/modellist.ts` as `JSON.stringify` writes it, which the CBS model
 /// readers see for the only model the route admits.
 pub(crate) const OLLAMA_HOSTED: &str = r#"{"id":"ollama-hosted","name":"Local","fullName":"Ollama Local","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Local","internalID":"ollama-hosted"}"#;
@@ -61,6 +88,8 @@ pub(crate) struct HostCapture {
     pub(super) display_recovery: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plugins: Option<PluginCapture>,
+    #[serde(default, rename = "localMiniLM", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) local_mini_lm: bool,
     #[serde(default, deserialize_with = "context_limit_error", skip_serializing_if = "Option::is_none")]
     hanurai_context_limit_error: Option<String>,
 }
@@ -113,7 +142,7 @@ impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
         Self { time_zone: Zone { transitions, end }, regex_excluded: false, display_recovery: false, plugins: None,
-            hanurai_context_limit_error: None }
+            local_mini_lm: false, hanurai_context_limit_error: None }
     }
 
     #[cfg(test)]

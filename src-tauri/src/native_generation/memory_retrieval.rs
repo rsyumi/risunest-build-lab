@@ -1,6 +1,7 @@
 use super::memory_http::{Operation, arc_bytes};
-use risunest_ir::{Budget, Charge, OwnedVec, Text};
-use risunest_ir::stage::{HostReply, StageError, Step};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use risunest_ir::{Budget, Charge, OwnedVec, Text, Value};
+use risunest_ir::stage::{EmbedRequest, HostReply, HostRequest, StageError, Step};
 use risunest_memory::{hanurai::{Retrieval, RetrievalOutput, ScoredDocument}, hypa_v1::{EmbeddingBatch,
     EmbeddingInput, EmbeddingPurpose, EmbeddingRequest, EmbeddingService, EmbeddingTarget, EmbeddingVector,
     HypaV1Retrieval, ImmediateCache}};
@@ -124,9 +125,110 @@ impl<C: Fn(&Budget) -> Result<CapturedConfig, Failure>> EmbeddingService for Ada
     }
 }
 
+const MAX_MINI_LM_ROWS: usize = 64;
+const MAX_MINI_LM_DIMENSIONS: usize = 16_384;
+
+#[derive(Default)]
+struct MiniLm {
+    pending: Option<(usize, Charge)>,
+    host_charge: Option<Charge>,
+}
+
+impl MiniLm {
+    fn decode(payload: &Value, rows: usize, budget: &Budget) -> Result<EmbeddingBatch, StageError> {
+        let invalid = || StageError::Invalid("memory-minilm-response".into());
+        let width = match payload.get(b"dimensions", budget)? {
+            Some(Value::Number(width)) if width.fract() == 0.0 && *width >= 1.0 && *width <= MAX_MINI_LM_DIMENSIONS as f64 => *width as usize,
+            _ => return Err(invalid()),
+        };
+        let data = match payload.get(b"data", budget)? {
+            Some(Value::Text(text)) => text.as_unicode().ok_or_else(invalid)?,
+            _ => return Err(invalid()),
+        };
+        let byte_count = rows * width * size_of::<f32>();
+        if data.len() != byte_count.div_ceil(3) * 4 { return Err(invalid()); }
+        // The decode API admits enough room for the last padded group. Its exact output must match every requested row.
+        let capacity = byte_count.div_ceil(3) * 3;
+        budget.work(data.len())?;
+        let _charge = budget.reserve_owned(capacity)?;
+        let mut decoded = Vec::new();
+        decoded.try_reserve_exact(capacity).map_err(|_| StageError::Limit("allocation".into()))?;
+        decoded.resize(capacity, 0);
+        if STANDARD.decode_slice(data, &mut decoded).map_err(|_| invalid())? != byte_count { return Err(invalid()); }
+        let mut output = OwnedVec::new(budget)?;
+        for row in decoded[..byte_count].chunks_exact(width * size_of::<f32>()) {
+            let mut bits = OwnedVec::new(budget)?;
+            for bytes in row.chunks_exact(size_of::<f32>()) {
+                budget.work(1)?;
+                let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                if !f32::from_bits(value).is_finite() { return Err(invalid()); }
+                bits.push(value)?;
+            }
+            output.push(Some(EmbeddingVector::F32(bits)))?;
+        }
+        Ok(output)
+    }
+
+    fn host_error(&mut self, message: &Text, budget: &Budget) -> StageError {
+        match host_units(message, budget) {
+            Ok((error, charge)) => { self.host_charge = Some(charge); error }
+            Err(error) => error,
+        }
+    }
+}
+
+impl EmbeddingService for MiniLm {
+    fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+        if self.pending.is_some() || !request.target.model().equals_ascii(b"MiniLM") {
+            return Err(StageError::Invalid("memory-minilm-request".into()));
+        }
+        let mut texts = Vec::new();
+        let rows = match &request.input { EmbeddingInput::Scalar(_) => 1, EmbeddingInput::Batch(batch) => batch.as_slice().len() };
+        if !(1..=MAX_MINI_LM_ROWS).contains(&rows) { return Err(StageError::Invalid("memory-minilm-request".into())); }
+        let charge = budget.reserve_owned(rows * size_of::<Text>())?;
+        texts.try_reserve_exact(rows).map_err(|_| StageError::Limit("allocation".into()))?;
+        match request.input {
+            EmbeddingInput::Scalar(text) => texts.push(text),
+            EmbeddingInput::Batch(batch) => {
+                for text in batch.as_slice() { texts.push(text.copy(budget)?); }
+            }
+        }
+        self.pending = Some((rows, charge));
+        Ok(Step::NeedsHost(HostRequest::Embed(EmbedRequest { model: request.target.model().copy(budget)?, texts })))
+    }
+
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+        let (rows, _request_charge) = self.pending.take().ok_or_else(|| StageError::Invalid("memory-minilm-resume".into()))?;
+        match reply {
+            HostReply::Value(payload) => match Self::decode(&payload, rows, budget) {
+                Ok(result) => Ok(Step::Done(result)),
+                Err(StageError::Invalid(_)) => {
+                    let message = Text::from_str("Invalid MiniLM embedding response.", budget)?;
+                    Err(self.host_error(&message, budget))
+                }
+                Err(error) => Err(error),
+            },
+            HostReply::Failed { message } => Err(self.host_error(&message, budget)),
+            HostReply::Cancelled => Err(StageError::Cancelled),
+            _ => Err(StageError::Invalid("memory-minilm-resume".into())),
+        }
+    }
+}
+
+enum PolicyEmbedding<F> { Remote(Adapter<F>), MiniLm(MiniLm) }
+
+impl<F: Fn(&Budget) -> Result<CapturedConfig, Failure>> EmbeddingService for PolicyEmbedding<F> {
+    fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+        match self { Self::Remote(remote) => remote.embed(request, budget), Self::MiniLm(local) => local.embed(request, budget) }
+    }
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+        match self { Self::Remote(remote) => remote.resume(reply, budget), Self::MiniLm(local) => local.resume(reply, budget) }
+    }
+}
+
 /// Synchronous policy dependency. The four memory policies consume each score vector before querying again.
 pub(crate) struct PolicyRetrieval<C, F> {
-    inner: HypaV1Retrieval<C, Adapter<F>>,
+    inner: HypaV1Retrieval<C, PolicyEmbedding<F>>,
     prepared: bool,
     allowance: Option<(Charge, usize)>,
     excess: Option<(Charge, usize)>,
@@ -134,9 +236,11 @@ pub(crate) struct PolicyRetrieval<C, F> {
     candidates: Arc<CandidateCount>,
 }
 impl<C: ImmediateCache, F: Fn(&Budget) -> Result<CapturedConfig, Failure>> PolicyRetrieval<C, F> {
-    pub(crate) fn new(target: EmbeddingTarget, cache: C, capture: F, cache_batch: usize, operation: &Operation) -> Result<Self, StageError> {
+    pub(crate) fn new(target: EmbeddingTarget, cache: C, capture: F, cache_batch: usize, operation: &Operation, local: bool) -> Result<Self, StageError> {
         let candidates = CandidateCount::new(operation).map_err(terminal_failure)?;
-        let inner = HypaV1Retrieval::new(target, cache, Adapter::new(capture, candidates.clone()), cache_batch)?;
+        let embedding = if local { PolicyEmbedding::MiniLm(MiniLm::default()) }
+            else { PolicyEmbedding::Remote(Adapter::new(capture, candidates.clone())) };
+        let inner = HypaV1Retrieval::new(target, cache, embedding, cache_batch)?;
         Ok(Self { inner, prepared: false, allowance: None, excess: None, host_charge: None, candidates })
     }
     pub(crate) fn for_summary_chunks(mut self) -> Self { self.inner = self.inner.for_summary_chunks(); self }
@@ -182,5 +286,32 @@ impl<C: ImmediateCache, F: Fn(&Budget) -> Result<CapturedConfig, Failure>> Retri
         budget.check()?;
         let result = self.inner.resume(reply, budget);
         self.accept(result, budget)
+    }
+}
+
+#[cfg(test)]
+mod mini_lm_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn mini_lm_wire_keeps_f32_rows_and_rejects_malformed_model_outputs() {
+        let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
+        let payload = |width: usize, bits: &[u32]| {
+            let bytes: Vec<u8> = bits.iter().flat_map(|bits| bits.to_le_bytes()).collect();
+            let json = serde_json::json!({ "dimensions": width, "data": STANDARD.encode(bytes) });
+            risunest_ir::json::parse_json(&json.to_string(), &budget).unwrap()
+        };
+        let reply = payload(2, &[1.25_f32.to_bits(), (-0.0_f32).to_bits(), (-2.5_f32).to_bits(), 0.5_f32.to_bits()]);
+        let result = MiniLm::decode(&reply, 2, &budget).expect("two encoded rows");
+        let values: Vec<_> = result.as_slice().iter().map(|row| {
+            let Some(EmbeddingVector::F32(bits)) = row else { panic!("expected f32 row"); };
+            bits.as_slice().to_vec()
+        }).collect();
+        assert_eq!(values, vec![vec![1.25_f32.to_bits(), (-0.0_f32).to_bits()], vec![(-2.5_f32).to_bits(), 0.5_f32.to_bits()]]);
+        for malformed in [payload(2, &[0; 3]), payload(2, &[0; 5]), payload(0, &[]),
+            payload(MAX_MINI_LM_DIMENSIONS + 1, &[]), payload(2, &[0, 0, 0, f32::INFINITY.to_bits()])] {
+            assert!(matches!(MiniLm::decode(&malformed, 2, &budget), Err(StageError::Invalid(_))));
+        }
     }
 }

@@ -97,6 +97,7 @@ vi.mock('../../src/ts/process/generationResponseApplication', async original => 
 import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, type Database, type Message } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { selectedCharID } from '../../src/ts/stores.svelte'
+import { alertStore } from '../../src/ts/alertQueue'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRuntime.svelte'
@@ -112,6 +113,10 @@ import { getDeviceSettings, updateDeviceSettings, updateStartupExclusions } from
 import type { RecoveryExclusion } from '../../src/ts/storage/startupExclusions'
 import { isMetadataOnlySelectedConversation } from '../../src/ts/storage/selectedConversationLifecycle'
 import { prepareNativePersistenceValue } from '../../src/ts/storage/nativePersistenceValue'
+import luaRuntimeWasmUrl from 'wasmoon/dist/glue.wasm?url'
+import { luaAssetResponse } from './happyDomLuaRuntime'
+
+vi.mock('../../src/ts/process/luaRuntime', async (original) => (await import('./happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
 
 type Data = Record<string, unknown>
 type ResponseCase = {
@@ -120,7 +125,7 @@ type ResponseCase = {
     thinking?: string
     continue?: boolean
     historyWindow?: boolean
-    route: 'success' | 'fallback-error' | 'coercion-error' | 'adapter-error'
+    route: 'success' | 'fallback-error' | 'coercion-error' | 'adapter-error' | 'trigger-error'
     adapterOutput?: string
     output: string | null
     nativeOutput?: string
@@ -146,6 +151,7 @@ const windowPaths = [
     'tests/fixtures/native-generation/ollama-owner-window-response.json',
     'tests/fixtures/native-generation/ollama-owner-presend-window.json',
 ]
+const outputTriggerPath = 'tests/fixtures/native-generation/ollama-owner-output-triggers.json'
 const sourcePaths = [
     'benchmarks/generation-send/ollama-owner-response-oracle.test.ts',
     'tests/fixtures/native-generation/ollama-owner-response.json',
@@ -153,14 +159,18 @@ const sourcePaths = [
     'src/ts/process/index.svelte.ts', 'src/ts/process/request/request.ts',
     'src/ts/process/stringlize.ts', 'src/ts/process/generationResponseApplication.ts',
     'src/ts/process/generationState.ts', 'src/ts/process/selectedChatVariables.ts', 'src/ts/process/scripts.ts', 'src/ts/parser/parser.svelte.ts',
+    'src/ts/alertQueue.ts',
+    'src/ts/process/scriptings.ts', 'src/ts/process/triggers.ts', 'src/ts/process/luaRuntime.ts', 'src/ts/process/luaCodeWrapper.ts',
+    'benchmarks/generation-send/happyDomLuaRuntime.ts', 'src/ts/process/lua/worker.wasm', 'public/lua/json.lua',
     'src/ts/storage/database.svelte.ts', 'src/ts/storage/effectiveIdentityState.ts',
     'src/ts/storage/persistentDataRuntime.ts', 'src/ts/storage/persistentDataRuntime.svelte.ts',
     'src/ts/storage/indexedDbPersistentDataStore.ts',
     'src/ts/storage/nativePersistenceValue.ts', 'src/ts/storage/nativeCommitTransport.ts',
-    'pnpm-lock.yaml', 'vitest.config.ts', 'tests/vitestShared.ts', 'vitest.setup.ts', ...windowPaths,
+    'pnpm-lock.yaml', 'vitest.config.ts', 'tests/vitestShared.ts', 'vitest.setup.ts', outputTriggerPath, ...windowPaths,
 ]
 const corpusSource = readFileSync(resolve(sourcePaths[1]), 'utf8')
 const corpus = JSON.parse(corpusSource) as Corpus
+corpus.cases.push(...(JSON.parse(readFileSync(resolve(outputTriggerPath), 'utf8')) as Pick<Corpus, 'cases'>).cases)
 for (const path of windowPaths) corpus.cases.push(JSON.parse(readFileSync(resolve(path), 'utf8')) as ResponseCase)
 const baseline = JSON.parse(readFileSync(resolve(sourcePaths[2]), 'utf8')) as Baseline
 const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text-low-unit',
@@ -168,7 +178,10 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'number-without-thinking', 'text-cbs', 'continue-array', 'continue-high-unit',
     'output-order-modes', 'output-excluded', 'output-index-cbs', 'output-random',
     'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-static-unsupported',
-    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults', 'output-windowed-history', 'output-windowed-presend-history']
+    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults',
+    'output-trigger-parsed-reply', 'output-trigger-unavailable-effect', 'output-trigger-failure-prefix', 'output-trigger-windowed-failure-prefix',
+    'output-lua-listener-order', 'output-lua-listener-error-prefix',
+    'output-windowed-history', 'output-windowed-presend-history']
 
 // Traverse synthetic data without invoking Array/Object string coercion or JSON hooks.
 function copyValue(value: unknown, depth = 0, budget = { remaining: 20000 }): unknown {
@@ -216,10 +229,11 @@ function installedRuntimeIdentity() {
     // request.ts imports this explicit file, so no CJS/browser condition substitution is inferred.
     const sdk = installed('ollama', 'ollama/dist/browser.mjs')
     const svelte = installed('svelte', 'svelte/internal/client')
+    const luaWasm = installed('wasmoon', 'wasmoon/dist/glue.wasm')
     const environment = installed('happy-dom', 'happy-dom')
     const happyDom = (window as unknown as { happyDOM?: { waitUntilComplete?: unknown } }).happyDOM
     expect(typeof happyDom?.waitUntilComplete, 'The real happy-dom environment must be active').toBe('function')
-    return { node: process.version, v8: process.versions.v8, sdk, svelteClient: svelte,
+    return { node: process.version, v8: process.versions.v8, sdk, svelteClient: svelte, luaWasm,
         environment: { ...environment, windowClass: window.constructor.name,
             userAgent: window.navigator.userAgent, happyDomApiPresent: true, configuredSvelteConditions: ['browser'] } }
 }
@@ -282,8 +296,15 @@ it('characterizes synthetic responses through real Ollama Send, application and 
     let responseReleased: Promise<void> | undefined
     let wire: unknown
     let runtimeIdentity: ReturnType<typeof installedRuntimeIdentity> | undefined
+    const luaRuntimeWasmFile = createRequire(import.meta.url).resolve('wasmoon/dist/glue.wasm')
     const fetchBoundary: typeof fetch = async (input, init) => {
+        const luaAsset = luaAssetResponse(input)
+        if (luaAsset) return luaAsset
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (url === luaRuntimeWasmUrl && init?.credentials === 'same-origin' && !init.method) {
+            const wasm = readFileSync(luaRuntimeWasmFile)
+            return new Response(new Uint8Array(wasm), { headers: { 'Content-Type': 'application/wasm' } })
+        }
         if (!active || url !== 'http://synthetic-ollama.invalid:80/api/chat' || init?.method !== 'POST'
             || requestCount !== 0 || typeof init.body !== 'string') {
             observation.fault(active?.id ?? 'outside-case', 'unexpected-request')
@@ -300,7 +321,8 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             requestEntered!()
             await responseReleased
         }
-        if (active.id === 'output-windowed-presend-history') {
+        if (active.id === 'output-windowed-presend-history' || active.id === 'output-trigger-parsed-reply'
+            || active.id.startsWith('output-lua-listener-')) {
             await getPersistentDataRuntime().flushPendingDataLocally('synthetic-owner-before-provider-reply')
             const chat = (await store.readConversation('character', 'conversation'))!.value
             observation.capture('provider:flushed-before-reply', { messages: chat.message, scriptstate: chat.scriptstate })
@@ -310,6 +332,14 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             status: 200, headers: { 'Content-Type': 'application/json' },
         })
     }
+    const enqueueAlert = alertStore.set
+    vi.spyOn(alertStore, 'set').mockImplementation(notice => {
+        enqueueAlert(notice)
+        if (active?.id === 'output-lua-listener-error-prefix' && notice.type === 'error'
+            && notice.msg.includes('Synthetic nonfatal L7 listener')) {
+            observation.capture('lua:notice', { type: notice.type, msg: notice.msg })
+        }
+    })
     vi.stubGlobal('fetch', fetchBoundary)
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'debug').mockImplementation(() => {})
@@ -493,7 +523,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expect(expectedHistory[0].data).toBe('{{getvar::same}}')
                     expectedHistory[0] = { ...expectedHistory[0], data: 'Rewritten earlier row.' }
                 }
-                if (entry.historyWindow) {
+                if (entry.historyWindow && entry.route !== 'trigger-error') {
                     const presend = entry.id === 'output-windowed-presend-history'
                     expect(expectedHistory[2].data).toBe(presend ? 'Visible {{getvar::mood}}.' : 'Visible seed.')
                     expectedHistory[2] = { ...expectedHistory[2], data: 'Visible old.' }
@@ -560,6 +590,13 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         const outputs = events('process-output:return').map(event => (event.value as { data: string }).data)
                         expect(outputs.at(-1)).toBe(entry.earlyOutput ?? entry.output)
                         expect(outputs).toHaveLength(entry.continue ? 2 : 1)
+                    } else if (entry.route === 'trigger-error') {
+                        expect(returned).toBeUndefined()
+                        expect(events('process-output:throw')).toHaveLength(0)
+                        expect(events('consumer:throw')).toHaveLength(1)
+                        expect(sendError).toBe(errors.get('consumer:throw')![0])
+                        expect(sendError).toBeInstanceOf(TypeError)
+                        expect((events('current-chat:return')[0].value as Message[]).at(-1)!.data).toBe(entry.output)
                     } else {
                         expect(returned).toBeUndefined()
                         expect(events('process-output:throw')).toHaveLength(1)
@@ -596,6 +633,54 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expect((events('process-output:return')[0].value as { data: string }).data).toBe('Hello Synthetic character.')
                     expect(first('process-output:return')).toBeLessThan(first('response:applied'))
                     expect(first('response:applied')).toBeLessThan(first('current-chat:enter'))
+                }
+                if (entry.id === 'output-trigger-parsed-reply') {
+                    const held = events('provider:flushed-before-reply')[0].value
+                    const request = wire as { messages: { content: string }[] }
+                    const marker = ' [mixed lua request]'
+                    expect(request.messages.filter(message => message.content.includes(marker))).toEqual([request.messages.at(-1)])
+                    expect(request.messages.at(-1)!.content).toBe('Linked synthesis note.' + marker)
+                    expect(held).toEqual({ messages: original.message, scriptstate: { ...original.scriptstate, $requestComparison: 'left < right' } })
+                    result.observations.beforeProviderReply = held
+                    expect((events('current-chat:return')[0].value as Message[]).at(-1)!.data).toBe('bright')
+                    expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $requestComparison: 'left < right',
+                        $parsedFlag: 'yes', $triggerSaw: 'bright',
+                        $triggerNote: 'Linked synthesis note.', $triggerComparison: 'left < right' })
+                    expect(flushed.value.note).toBe(original.note)
+                    expect(flushed.value.authorNotePreset).toEqual(original.authorNotePreset)
+                }
+                if (entry.id.startsWith('output-lua-listener-')) {
+                    const held = events('provider:flushed-before-reply')[0].value
+                    expect(held).toEqual({ messages: original.message, scriptstate: original.scriptstate })
+                    result.observations.beforeProviderReply = held
+                    const processed = events('process-output:enter')[0].value
+                    expect(processed).toEqual({ data: entry.content, index: original.message.length })
+                    if (entry.id === 'output-lua-listener-order') {
+                        const parsed = (events('current-chat:return')[0].value as Message[]).at(-1)!.data
+                        expect(parsed).toBe('Parsed from Lua.')
+                        expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $luaIndex: '3', $luaLength: '3',
+                            $luaSeed: 'Provider seed.', $luaSaw: 'user: Synthetic composer question.', $luaParsed: 'yes',
+                            $luaTriggerSaw: parsed, $luaTriggerContext: 'user: Synthetic composer question.' })
+                    } else {
+                        expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $luaBeforeError: 'Error seed.' })
+                        const notices = events('lua:notice')
+                        expect(notices).toHaveLength(1)
+                        expect(notices[0].value).toEqual({ type: 'error', msg: expect.stringMatching(/^Lua \(editOutput\)\n.*Synthetic nonfatal L7 listener/s) })
+                    }
+                }
+                if (entry.id === 'output-trigger-unavailable-effect') {
+                    expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $uiSaw: 'Synthetic trigger reply.' })
+                }
+                if (entry.id === 'output-trigger-failure-prefix') {
+                    expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $triggerSaw: entry.output })
+                }
+                if (entry.id === 'output-trigger-windowed-failure-prefix') {
+                    expect(flushed.value.scriptstate).toEqual(original.scriptstate)
+                    expect((events('current-chat:enter')[0].value as Message[])[0].chatId).toBe('trigger-reset')
+                    const request = wire as { messages: { role: string; content: string }[] }
+                    expect(request.messages.filter(message => message.role !== 'system')).toEqual([
+                        { role: 'user', content: 'Visible question.' },
+                    ])
                 }
             } finally {
                 result.observations.random = { supplied: entry.random ?? [], consumed: draws, responseDraws: draws.slice(responseDrawStart), preparationDraws: draws.slice(0, responseDrawStart) }

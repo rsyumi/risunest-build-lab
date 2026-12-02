@@ -98,6 +98,8 @@ pub struct TriggerRun<P, C, E, R, I> {
     console: Vec<Value>,
     /// A request TS could not repeat has gone out (`risunest_ir::stage::HostKind::commits`).
     committed: bool,
+    buffered_output: bool,
+    keep_failed_variables: bool,
     similarity: Option<Box<dyn SimilaritySearch + Send>>,
     llm: bool,
     lua: bool,
@@ -171,7 +173,7 @@ impl<P, C, E, R, I> TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
         Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
-            committed: false, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
+            committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
             tokens: None }
     }
 
@@ -202,6 +204,18 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
 
     /// The owner does not act on [`TriggerOutput::send_ai_prompt`], so a run that can set it declines in admission.
     pub fn without_send_ai_prompt(mut self) -> Self {
+        self.send_ai_prompt = false;
+        self
+    }
+
+    /// The buffered Send owner has already issued its provider request. Keep completed variable writes
+    /// on a failed complete-chat trigger, and limit the run to edits the reply receipt can save.
+    /// A windowed trigger keeps its writes in a draft and commits it only on success.
+    pub fn for_buffered_output(mut self, keep_failed_variables: bool) -> Self {
+        self.committed = true;
+        self.buffered_output = true;
+        self.keep_failed_variables = keep_failed_variables;
+        self.stop_sending = false;
         self.send_ai_prompt = false;
         self
     }
@@ -249,7 +263,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
     }
 
     fn start(&mut self, request: TriggerRequest, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
-        let admitted = admission(&self.input, &request, self.dependencies(), budget)?;
+        let admitted = admission(&self.input, &request, self.dependencies(), self.buffered_output, budget)?;
         let empty = || literal("", budget);
         let Some(Admitted { mode, program, top, vars, chat }) = admitted else {
             // `runTrigger` returns null before it sets the trigger ID.
@@ -278,6 +292,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             effects: &mut self.effects, applied, processor: &mut self.processor, counter: &mut self.counter,
             similarity: self.similarity.as_deref_mut(), patterns: &mut self.patterns, rng: &mut self.rng, ids: &mut self.ids,
             console: &mut self.console, current_id, queue, budget, called: false, site: None, waiting: None,
+            buffered_output: self.buffered_output,
         };
         if let Some(answer) = answer {
             let waited = waiting.take().ok_or_else(|| invalid("trigger-waiting"))?;
@@ -370,10 +385,23 @@ fn counts(op: &Op) -> bool { matches!(op, Op::Tokenize { .. } | Op::SystemPrompt
 
 // Every decline the records and the run's dependencies decide before the first effect; `None` when no trigger is
 // stored, where `runTrigger` returns null.
-fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Dependencies, budget: &Budget)
+fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Dependencies, buffered_output: bool, budget: &Budget)
     -> Result<Option<Admitted>, StageError> {
     let Some(Compiled { mode, program, top }) = compile(input, request, budget)? else { return Ok(None) };
     let reaches = |matches: fn(&Op) -> bool| reachable(&program, matches);
+    if buffered_output {
+        // Legacy variable conditions parse the variable's value as CBS and exists can also compile a dynamic regex.
+        let dynamic_condition = program.triggers.iter().filter_map(|trigger| trigger.body.as_ref())
+            .any(|body| body.conditions.iter().any(|condition| matches!(condition,
+                Condition::Compare { left: Left::Var(_), .. } | Condition::Exists { .. })));
+        if mode != "output" || dynamic_condition || reaches(|op| !matches!(op,
+            Op::Noop | Op::SetVar { .. } | Op::If { .. } | Op::Else { .. } |
+            Op::EndIndent { .. } | Op::StopTrigger | Op::ModifyChat { .. } | Op::LastMessage { .. } |
+            Op::MessageAt { .. } | Op::MessageCount { .. } | Op::LastByRole { .. } | Op::FirstMessage { .. } |
+            Op::GetNote { .. } | Op::Concat { .. } | Op::LegacyExtract { .. })) {
+            return Err(unsupported("trigger-buffered-output"));
+        }
+    }
     if reaches(|op| matches!(op, Op::Lua { .. })) {
         if !dependencies.lua { return Err(unsupported("trigger-effect-triggerlua")); }
         if !dependencies.stop_sending { return Err(unsupported("trigger-stop-sending")); }
@@ -402,7 +430,24 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
 /// would start. Every trigger the request can reach is compiled, through `v2RunTrigger` and module triggers included.
 /// A decline the run meets while running, such as a CBS result the stage cannot reproduce, is not among them.
 pub fn admit(input: &TriggerInput, request: &TriggerRequest, dependencies: Dependencies, budget: &Budget) -> Result<(), StageError> {
-    admission(input, request, dependencies, budget).map(|_| ())
+    admission(input, request, dependencies, false, budget).map(|_| ())
+}
+
+/// Screens the output program before the buffered Send owner issues any request.
+pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, budget: &Budget)
+    -> Result<(), StageError> {
+    let Some(admitted) = admission(input, request, Dependencies::default(), true, budget)? else { return Ok(()) };
+    for body in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()) {
+        for effect in &body.effects {
+            if let Op::LegacyExtract { regex, flags, .. } = &effect.op {
+                patterns.compile(regex, flags, budget).map_err(|error| match error {
+                    StageError::Invalid(_) => unsupported("trigger-buffered-output-pattern"),
+                    error => error,
+                })?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `runTrigger(char, mode, arg)` over `input` can count tokens: a trigger it can reach, through `v2RunTrigger`
@@ -417,7 +462,7 @@ pub fn reaches_counts(input: &TriggerInput, request: &TriggerRequest, budget: &B
 impl<P, C, E, R, I> TriggerRunner for TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     fn admit(&self, request: &TriggerRequest, budget: &Budget) -> Result<(), StageError> {
-        admit(&self.input, request, self.dependencies(), budget)
+        admission(&self.input, request, self.dependencies(), self.buffered_output, budget).map(|_| ())
     }
 
     /// Before the run, a change another stage made: the run starts from the input with it applied, and the processor
@@ -471,7 +516,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         match self.phase {
             Phase::Host => kept(&mut self.effects),
             Phase::Failed => {
-                let kept = kept(&mut self.effects);
+                let kept = if self.keep_failed_variables { kept(&mut self.effects) } else { Vec::new() };
                 self.effects.clear();
                 kept
             }
@@ -658,6 +703,7 @@ struct Interp<'a, P, C, E, R, I> {
     current_id: Option<Text>,
     queue: Vec<Text>,
     budget: &'a Budget,
+    buffered_output: bool,
     /// The last effect is a `v2RunTrigger` that calls its target.
     called: bool,
     /// The trigger the running effect belongs to, by its index in the program, and the invocation running it.
@@ -1480,6 +1526,9 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 let value = self.src(frame, value)?;
                 if let Some(at) = self.chat.index(position) {
                     if let Some(row) = self.chat.messages.get_mut(at).filter(|row| row.writable) {
+                        if self.buffered_output && !matches!(value.value, Value::Text(_)) {
+                            return Err(unsupported("trigger-output-message-data"));
+                        }
                         let data = copy_value(&value.value, budget)?;
                         row.data = value;
                         self.emit(Effect::Message(MessageEdit::SetData { index: (self.chat.history_start + at) as f64, data }))?;

@@ -4,7 +4,7 @@
 use crate::hanurai::{Retrieval, RetrievalOutput};
 use crate::hypa_v2::key::{Key, KeyIndex};
 use crate::hypa_v2::{SummaryOutput, SummaryService};
-use risunest_ir::chat::{PromptMessage, Role};
+use risunest_ir::chat::{copy_value, PromptMessage, Role};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TokenCounter, TokenInput};
 use risunest_ir::{json, Budget, Error, OwnedVec, Text, TextBuilder, Value};
 use std::borrow::Cow;
@@ -25,6 +25,8 @@ pub struct SupaMemoryConfig {
 }
 
 const PUNCTUATION: &[u8] = b".,/#!$%^&*;:{}=-_`~()";
+/// The legacy query formatter could not read one of the selected raw memo values as text.
+pub const LEGACY_QUERY_MEMO: &str = "legacy-hypa-query-memo";
 
 /// One invocation. A completed or failed instance cannot run again: dependencies may already have done work.
 pub struct SupaMemory<T, R, S> {
@@ -266,7 +268,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         let end = input.chats.iter().enumerate().position(|(position, chat)|
             raw_memo(raw_memos.as_slice(), position).is_none() && chat.memo.as_ref().is_some_and(|memo| memo.equals_ascii(b"NewChat")))
             .unwrap_or(0);
-        let hyper = if self.config.as_hyper { Some(self.hyper(&input.chats[end..], budget)?) } else { None };
+        let hyper = if self.config.as_hyper { Some(self.hyper(&input.chats, raw_memos.as_slice(), end, budget)?) } else { None };
         Ok(Ok(Box::new(State {
             chats: input.chats, raw_memos, front: 0, tokens, max_context: input.max_context_tokens, supa: text("", budget)?,
             last_id: LastId::Value(Value::Text(text("", budget)?)), before: 0.0, max_chunk: 0.0, summarized: false, chunk: 0.0, batch: text("", budget)?,
@@ -276,7 +278,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
 
     /// Reads a `hypa:` record (`:45-71`) and selects its entry from the trimmed messages, declining every shape TS throws
     /// on before the first dependency call. A plain record is ignored (`:50-53`).
-    fn hyper(&mut self, trimmed: &[PromptMessage], budget: &Budget) -> Result<Hyper, StageError> {
+    fn hyper(&mut self, chats: &[PromptMessage], raw_memos: &[(usize, Value)], front: usize, budget: &Budget) -> Result<Hyper, StageError> {
         let mut hyper = Hyper { record: OwnedVec::new(budget)?, parsed: false, not_array: false, selected: None,
             chunks: OwnedVec::new(budget)?, result: text("", budget)? };
         let Some(Value::Text(stored)) = self.stored.take() else { return Ok(hyper) };
@@ -295,7 +297,13 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         };
         hyper.parsed = true;
         let mut memos = KeyIndex::new();
-        for (position, chat) in trimmed.iter().enumerate() { memos.first(Key::memo(chat.memo.as_ref(), budget)?, position, budget)?; }
+        for (position, chat) in chats.iter().enumerate().skip(front) {
+            let key = match raw_memo(raw_memos, position) {
+                Some(index) => Key::of(&raw_memos[index].1, budget)?,
+                None => Some(Key::memo(chat.memo.as_ref(), budget)?),
+            };
+            if let Some(key) = key { memos.first(key, position - front, budget)?; }
+        }
         for (index, entry) in entries.as_slice().iter().enumerate() {
             // `HypaData[j].id` throws on `null`; other non-objects read `undefined` and fail later.
             if !matches!(entry, Value::Object(_)) { return Err(decline("supaMemoryData.entry")); }
@@ -336,9 +344,14 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
     /// `stringlizeChat(filteredChat.slice(0, 4), char.name, false)` (`src/ts/process/stringlize.ts:8-30`).
     fn query(&self, state: &State, budget: &Budget) -> Result<Text, StageError> {
         let mut parts = OwnedVec::new(budget)?;
-        let chats = state.chats[state.front..].iter().filter(|chat| !matches!(chat.role, Role::System | Role::Function)).take(4);
-        for chat in chats {
+        let chats = state.chats.iter().enumerate().skip(state.front)
+            .filter(|(_, chat)| !matches!(chat.role, Role::System | Role::Function)).take(4);
+        for (position, chat) in chats {
             budget.work(1)?;
+            if raw_memo(state.raw_memos.as_slice(), position).is_some_and(|slot|
+                !matches!(&state.raw_memos.as_slice()[slot].1, Value::Null | Value::Undefined | Value::Text(_))) {
+                return Err(invalid(LEGACY_QUERY_MEMO));
+            }
             if chat.memo.as_ref().is_some_and(|memo| memo.len_units() >= 10 && memo.units().take(10).eq(b"inlayImage".iter().map(|&b| u16::from(b)))) { continue; }
             parts.push(match chat.name.as_ref().filter(|name| name.len_units() != 0) {
                 Some(name) => concat(&[name, &text(": ", budget)?, &chat.content], budget)?,
@@ -396,9 +409,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                         let record = &hyper.record.as_slice()[selected];
                         state.tokens = *tokens;
                         state.front += at;
-                        state.last_id = LastId::Value(match property(record, "id", budget)? {
-                            Value::Text(id) => Value::Text(id.copy(budget)?), _ => Value::Undefined,
-                        });
+                        state.last_id = LastId::Value(copy_value(property(record, "id", budget)?, 0, budget)?);
                         let Value::Text(supa) = property(record, "supa", budget)? else { return Err(invalid("supa-memory-record")) };
                         state.supa = supa.copy(budget)?;
                         let Value::Array(chunks) = property(record, "hypa", budget)? else { return Err(invalid("supa-memory-record")) };
@@ -625,19 +636,17 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         let Hyper { mut record, chunks, .. } = hyper;
         let mut list = OwnedVec::new(budget)?;
         for chunk in chunks.as_slice() { list.push(Value::Text(chunk.copy(budget)?))?; }
-        let same = match (record.as_slice().first().map(|entry| property(entry, "id", budget)).transpose()?, last_id) {
-            (Some(Value::Undefined), Value::Undefined) => true,
-            (Some(Value::Text(id)), Value::Text(last)) => { budget.work(id.len_units())?; id.equals(last) }
-            _ => false,
-        };
+        let same = if let Some(entry) = record.as_slice().first() {
+            let id = Key::of(property(entry, "id", budget)?, budget)?;
+            id.is_some() && id == Key::of(last_id, budget)?
+        } else { false };
         if same {
             let entry = &mut record.as_mut_slice()[0];
             entry.define(text("hypa", budget)?, Value::Array(list), budget)?;
             entry.define(text("supa", budget)?, Value::Text(supa.copy(budget)?), budget)?;
         } else {
             let mut entry = Value::Object(OwnedVec::new(budget)?);
-            let id = match last_id { Value::Text(id) => Value::Text(id.copy(budget)?), _ => Value::Undefined };
-            entry.define(text("id", budget)?, id, budget)?;
+            entry.define(text("id", budget)?, copy_value(last_id, 0, budget)?, budget)?;
             entry.define(text("hypa", budget)?, Value::Array(list), budget)?;
             entry.define(text("supa", budget)?, Value::Text(supa.copy(budget)?), budget)?;
             let mut unshifted = OwnedVec::new(budget)?;
@@ -733,7 +742,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
     /// remaining messages, without resuming the summary service or producing storage effects.
     pub fn probe_at_summary(&mut self, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("supa-memory-not-suspended"))?;
-        if self.config.as_hyper || !matches!(dependency, Dependency::Summary) {
+        if !matches!(dependency, Dependency::Summary) {
             return Err(invalid("supa-memory-probe-dependency"));
         }
         state.supa = text("Memory summary.", budget)?;

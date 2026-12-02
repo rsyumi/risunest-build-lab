@@ -113,6 +113,16 @@ impl<P: TextProcessor> Summary<P> {
         Ok(Self { mode: Mode::HypaV3, route: Route::SubModel, prompt, processor, pending: None })
     }
 
+    /// Whether a batch can enter CBS through a summary ChatML prompt.
+    pub fn may_process_chat_ml(&self, budget: &Budget) -> Result<bool, StageError> {
+        if !matches!(self.route, Route::SubModel) { return Ok(false); }
+        let prompt = self.prompt.trim_start(budget)?;
+        let start = text("<|im_start|>", budget)?;
+        let stable = prompt.index_of(&text("{{slot}}", budget)?, budget)?
+            .unwrap_or(start.len_units()).min(start.len_units());
+        Ok(prompt.units().take(stable).eq(start.units().take(stable)))
+    }
+
     /// `supaPrompt.replaceAll('{{slot}}', input)` parsed as ChatML, else the batch as a user message and the prompt as a
     /// system message.
     fn messages(&mut self, input: &Text, budget: &Budget) -> Result<Vec<PromptMessage>, StageError> {

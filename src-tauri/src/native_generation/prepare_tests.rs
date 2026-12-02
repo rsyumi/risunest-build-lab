@@ -108,9 +108,10 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         // The host records whether to include preset and module regex.
         (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
         (json!({"character":{"customscript":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
-        // The start trigger stage runs `start` triggers; a `request` or `output` trigger has no runner yet.
+        // Request and streamed output triggers stay on the TS route.
         (json!({"character":{"triggerscript":[{"comment":"","type":"request","conditions":[],"effect":[{"type":"v2StopTrigger"}]}]}}), "triggers"),
-        (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"v2StopTrigger"}]}]}}), "triggers"),
+        (json!({"root":{"useStreaming":true},"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"v2StopTrigger"}]}]}}), "triggers"),
+        (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"v2CutChat","start":"0","startType":"value","end":"1","endType":"value","indent":0}]}]}}), "triggers"),
         // TS runs a trigger led by `triggercode` in every mode, with that effect doing nothing; the route leaves it to TS.
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
         (json!({"root":{"plugins":[{"name":"synthetic-enabled-plugin","enabled":true,"version":"3.0"}]}}), "plugins"),
@@ -402,6 +403,19 @@ fn response_features_decline_before_the_prompt_probe_and_reservation() {
     use crate::native_generation::service::{self, GenerationError};
     for (patch, name) in [
         (json!({"character":{"escapeOutput":true}}), "escapeOutput"),
+        (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
+            {"type":"v2SetVar","operator":"=","var":"width","valueType":"value","value":"{{screenwidth}}","indent":0}
+        ]}]}}), "triggers"),
+        (json!({"character":{"lowLevelAccess":true,"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
+            {"type":"extractRegex","value":"text","regex":"(","flags":"","result":"$0","inputVar":"out"}
+        ]}]}}), "triggers"),
+        (json!({"conversation":{"scriptstate":{"$gate":"{{screenwidth}}"}},"character":{"triggerscript":[
+            {"comment":"","type":"output","conditions":[{"type":"var","var":"gate","operator":"=","value":"800"}],
+             "effect":[{"type":"v2StopTrigger"}]}
+        ]}}), "triggers"),
+        (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
+            {"type":"v2DeclareLocalVar","var":"constructor","value":"x","valueType":"value","indent":0}
+        ]}]}}), "triggers"),
         (json!({"root":{"autoContinueChat":false,"autoContinueMinTokens":1}}), "autoContinueMinTokens"),
         (json!({"root":{"igpPrompt":"Synthetic auxiliary prompt"}}), "igpPrompt"),
         (json!({"character":{"viewScreen":"emotion","inlayViewScreen":false}}), "viewScreen"),
@@ -514,7 +528,13 @@ fn matches_real_typescript_ollama_oracle() {
         let mut expected_turn = expected["prepared"].clone();
         native_ollama_expectation(case, &mut expected_turn, Some(&mut expected_body));
         let body = String::from_utf8(crate::native_generation::service::wire_body(&snapshot, &turn)).unwrap();
-        assert_eq!(body, expected_body, "{}", case["id"]);
+        if case["id"] == "lua-edit-request-listener" {
+            // Lua's table member order can differ. Compare every request value, including message array order.
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), serde_json::from_str::<Value>(&expected_body).unwrap(),
+                "{}", case["id"]);
+        } else {
+            assert_eq!(body, expected_body, "{}", case["id"]);
+        }
         let mut prepared = serde_json::to_value(&turn).unwrap();
         // The recorded request body carries each message's role and content; the example name only marks the response.
         for message in prepared["messages"].as_array_mut().unwrap() { message.as_object_mut().unwrap().remove("name"); }
@@ -1089,10 +1109,10 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The Anthropic dry build also forwards reachable core errors for Custom API parameter overrides.
-    const BUILT: [&str; 19] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
+    const BUILT: [&str; 18] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
-        "legacy-hypa-memory", "memory-local-embedding"];
+        "memory-local-embedding"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1231,7 +1251,7 @@ fn every_reserved_send_prepares() {
     // The trigger rows the route declines are refused with their `decline`, and the three that stop the send end it; at
     // least as many inputs as the cases the route admits, plus two, reserve.
     let admitted = fixture["cases"].as_array().unwrap().iter().filter(|case| route_decline(case).is_none()).count();
-    assert_eq!((refused, stopped), (11, 3));
+    assert_eq!((refused, stopped), (9, 3));
     assert!(reserved >= admitted + 2, "{reserved}");
 }
 
@@ -1511,7 +1531,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
             "maxContext": prepared.max_context}), expected_turn, "{}", case["id"]);
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
-    assert_eq!(refused, 11);
+    assert_eq!(refused, 9);
 }
 
 // The conversation's `scriptstate` and `note` once the send stores `plan`, as its Variables effect writes them.
@@ -1622,7 +1642,11 @@ fn start_trigger_rows_run_natively_or_decline_before_host_requests() {
                 if runs_lua {
                     let start = &lua["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"]["start"];
                     assert_eq!(start["stopSending"], stops, "{id}");
-                    let (scriptstate, note, mut rows) = oracle_conversation(start);
+                    let (mut scriptstate, note, mut rows) = oracle_conversation(start);
+                    if id == "lua-edit-request-listener" {
+                        assert!(plan.assignments.is_empty(), "{id}: no listener writes at admission");
+                        scriptstate["$requestLength"] = json!("10");
+                    }
                     // The capture names the ID a message without one is given by the message's index; the reservation
                     // gave that message a fresh ID of its own.
                     for row in rows.as_array_mut().unwrap() {
@@ -1651,7 +1675,7 @@ fn start_trigger_rows_run_natively_or_decline_before_host_requests() {
             }
         }
     }
-    assert_eq!((native, declined), (35, 11));
+    assert_eq!((native, declined), (37, 9));
 }
 
 // The admission that reserves a send runs no Lua: its probe answers each Lua call as a handler that returned and wrote

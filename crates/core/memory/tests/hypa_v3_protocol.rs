@@ -29,6 +29,57 @@ fn summary(memos: Vec<Value>, budget: &Budget) -> Value {
 }
 fn stored(summaries: Vec<Value>, budget: &Budget) -> Value { object(vec![("summaries", array(summaries, budget))], budget) }
 
+#[test]
+fn window_plan_uses_absolute_positions_and_the_first_surviving_duplicate() {
+    use risunest_memory::hypa_v3::HistoryWindowMemos;
+    let budget = budget();
+    let metadata = || {
+        let mut memos = HistoryWindowMemos::default();
+        memos.push(0, "old".into());
+        memos.reset(1);
+        memos.push(2, "earlier".into());
+        memos.reset(3);
+        memos.push(4, String::new());
+        // Absolute row 5 is disabled. Only enabled string IDs participate.
+        memos.push(6, "두".into());
+        memos.push(7, "later".into());
+        memos.push(8, "두".into());
+        memos
+    };
+    let summaries = stored(vec![
+        summary(vec![Value::Text(text("later", &budget)), Value::Text(text("두", &budget))], &budget),
+        summary(vec![Value::Text(text("earlier", &budget)), Value::Text(text("later", &budget))], &budget),
+        summary(vec![Value::Text(text("removed", &budget))], &budget),
+    ], &budget);
+    let cleaned = metadata().plan(Some(&summaries), false, &budget).unwrap();
+    assert_eq!(cleaned.extend_to, Some(6));
+    assert_eq!(cleaned.effective_memos, ["두", "later", "두"]);
+    let preserved = metadata().plan(Some(&summaries), true, &budget).unwrap();
+    assert_eq!(preserved.extend_to, None);
+    assert_eq!(metadata().into_effective_memos(), preserved.effective_memos);
+}
+
+#[test]
+fn window_plan_falls_back_to_the_marker_for_empty_or_malformed_summaries() {
+    use risunest_memory::hypa_v3::HistoryWindowMemos;
+    let budget = budget();
+    assert_eq!(HistoryWindowMemos::default().plan(None, false, &budget).unwrap().extend_to, Some(0));
+    let known = || summary(vec![Value::Text(text("known", &budget))], &budget);
+    for data in [
+        Value::Null,
+        stored(vec![], &budget),
+        stored(vec![summary(vec![Value::Text(text("gone", &budget))], &budget)], &budget),
+        stored(vec![known(), summary(vec![], &budget)], &budget),
+        stored(vec![summary(vec![Value::Number(1.0)], &budget), known()], &budget),
+        stored(vec![known(), object(vec![], &budget)], &budget),
+    ] {
+        let mut metadata = HistoryWindowMemos::default();
+        metadata.reset(2);
+        metadata.push(4, "known".into());
+        assert_eq!(metadata.plan(Some(&data), false, &budget).unwrap().extend_to, Some(2));
+    }
+}
+
 /// Every dependency call and every resume it receives, in order.
 type Log = Arc<Mutex<Vec<&'static str>>>;
 fn leaf(kind: &str, budget: &Budget) -> Result<HostRequest, StageError> {

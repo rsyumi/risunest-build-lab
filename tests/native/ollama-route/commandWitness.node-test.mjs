@@ -10,10 +10,12 @@ const boundary = handler => {
 
 test('the witness preserves a readonly native invoke and keeps setup/readback out of product evidence', async () => {
     const result = { phase: 'running', ticket: { epoch: '1', sequence: '2' } }
-    const history = { value: { messages: [{ data: 'synthetic stored row' }] } }
+    const history = { value: { startIndex: 45, messages: [{ data: 'synthetic stored row' }] } }
+    const earlier = { value: { startIndex: 12, messages: [{ data: 'synthetic earlier row' }] } }
     const usage = { count: 6, bytes: 72 }
-    const invoke = async command => {
+    const invoke = async (command, args) => {
         if (command === 'pds_hypa_embedding_usage') return usage
+        if (command === 'pds_read_conversation_window' && args?.startIndex === 12) return earlier
         return command.startsWith('pds_read_conversation') ? history : result
     }
     const { internals, witness } = boundary(invoke)
@@ -23,11 +25,13 @@ test('the witness preserves a readonly native invoke and keeps setup/readback ou
     assert.equal(await witness.inspect('pds_hypa_embedding_usage', {}), usage)
     assert.throws(() => witness.inspect('pds_read_hypa_embeddings', { keys: ['synthetic'] }), /inspection-command-refused/)
     assert.deepEqual(witness.snapshot().events, [])
-    assert.deepEqual(witness.snapshot().conversationReads, { complete: 0, windowed: 0, maxWindowRows: 0 })
+    assert.deepEqual(witness.snapshot().conversationReads, { complete: 0, windowed: 0, maxWindowRows: 0, earliestWindowStart: null })
     assert.equal(await witness.invoke('pds_read_conversation', {}), history)
     assert.equal(await witness.invoke('pds_read_conversation_window', {}), history)
-    assert.deepEqual(witness.snapshot().conversationReads, { complete: 1, windowed: 1, maxWindowRows: 1 })
+    assert.equal(await witness.invoke('pds_read_conversation_window', { startIndex: 12 }), earlier)
+    assert.deepEqual(witness.snapshot().conversationReads, { complete: 1, windowed: 2, maxWindowRows: 1, earliestWindowStart: 12 })
     assert.equal(JSON.stringify(witness.snapshot()).includes('synthetic stored row'), false)
+    assert.equal(JSON.stringify(witness.snapshot()).includes('synthetic earlier row'), false)
     assert.throws(() => witness.inspect('native_generation_execute', {}), /inspection-command-refused/)
     assert.equal(await witness.invoke('native_generation_execute', { ticket: result.ticket }), result)
     assert.equal(internals.invoke, invoke)

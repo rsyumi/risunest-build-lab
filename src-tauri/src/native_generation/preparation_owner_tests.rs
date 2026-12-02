@@ -294,7 +294,7 @@ fn retrieval(state: Arc<PersistentStoreState>, notify: Arc<dyn Fn() + Send + Syn
     let target = EmbeddingTarget::capture(&Text::from_str("custom", budget).unwrap(), None,
         &Text::from_str(&format!("{origin}/v1/embeddings"), budget).unwrap(), &Text::from_str("owned-embed", budget).unwrap(), budget).unwrap();
     crate::native_generation::memory_retrieval::PolicyRetrieval::new(target, NativeCache::new(state, notify),
-        |budget: &Budget| CapturedConfig::capture(None, None, None, None, budget), 64, operation).unwrap()
+        |budget: &Budget| CapturedConfig::capture(None, None, None, None, budget), 64, operation, false).unwrap()
 }
 
 fn hanurai_core(snapshot: &PreparationSnapshot, state: Arc<PersistentStoreState>, notify: Arc<dyn Fn() + Send + Sync>,

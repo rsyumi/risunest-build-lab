@@ -2299,6 +2299,8 @@ export const languageEnglish = {
 
         backgroundDataFailed: 'Some changes to the data could not be completed.',
         scriptTimeout: 'A Lua script took too long and was stopped.',
+        luaRequestError: 'An error occurred while running the Lua editRequest listener.',
+        luaOutputError: 'An error occurred while running the Lua editOutput listener.',
         displayRecovery: {
             notice: 'Opened this chat with Modify Display turned off.',
             turnBackOn: 'Turn back on',

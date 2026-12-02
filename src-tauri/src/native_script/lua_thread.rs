@@ -1,7 +1,9 @@
 //! The one long-lived thread that runs every `HostRequest::Lua`. It owns the engine cache, so engines never cross
 //! threads; requests and replies cross it as owned, `Send` values.
-use super::lua_edit::{answer, Context, EditFailure, LuaHost, Records, PANICKED};
-pub(crate) use super::lua_edit::Deadlines;
+use super::lua_edit::{answer_with_notice, Context, EditFailure, LuaHost, Records, PANICKED};
+pub(crate) use super::lua_edit::{Deadlines, RequestListenerNotice, RequestListenerNoticeSink};
+#[cfg(test)]
+use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
 pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, PROCESSOR_API, WRAPPER};
 #[cfg(test)]
@@ -39,6 +41,7 @@ pub(crate) struct LuaJob {
     /// this call's message edits to the processor and supplies its live scoped variables, never replaying `LuaView`.
     pub processor: Option<Box<dyn risunest_ir::stage::ScopedTextProcessor + Send>>,
     pub budget: Budget,
+    pub request_listener_notice: Option<RequestListenerNoticeSink>,
 }
 
 /// A native failure: the request ended without a reply. `effects` are the writes the request made before it, which TS
@@ -145,14 +148,14 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, job: LuaJob, shu
         Some(host) => host,
         None => host.insert(LuaHost::new(config.limits, config.deadlines, config.capacity).map_err(LuaFailure::plain)?),
     };
-    let LuaJob { request, owner, triggers, snapshot, processor, budget } = job;
+    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice } = job;
     let processor = processor.map(|processor| Rc::new(RefCell::new(processor)));
     let records = match &processor {
         Some(processor) => Records::ProcessedSnapshot(&snapshot, processor),
         None => Records::Snapshot(&snapshot),
     };
     let context = Context { owner: &owner, triggers: &triggers, records, cancellation: shutdown, budget: &budget };
-    answer(host, request, context).map_err(LuaFailure::from_edit)
+    answer_with_notice(host, request, context, request_listener_notice.as_ref()).map_err(LuaFailure::from_edit)
 }
 
 /// Pins the calling thread's C locale to "C". Lua formats and parses numbers through the C library (`tostring`,
@@ -201,7 +204,7 @@ pub(super) mod locale {
 mod tests {
     use super::super::lua_edit::ir_limits;
     use super::*;
-    use risunest_ir::stage::{LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, TriggerMode};
+    use risunest_ir::stage::{LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, ScriptMode, TriggerMode};
     use risunest_ir::{Text, Value};
     use std::{sync::atomic::AtomicBool, time::{Duration, Instant}};
 
@@ -215,7 +218,7 @@ mod tests {
 
     fn job(code: &str, deadline: LuaDeadline, budget: &Budget) -> LuaJob {
         LuaJob { request: request(code, deadline, budget), owner: "char-b".into(), triggers: Vec::new(),
-            snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone() }
+            snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(), request_listener_notice: None }
     }
 
     fn config() -> LuaThreadConfig { LuaThreadConfig { limits: Limits::default(), deadlines: Deadlines::default(), capacity: 4 } }
@@ -250,6 +253,45 @@ mod tests {
         assert!(matches!(response.recv_timeout(Duration::from_secs(30)), Err(mpsc::RecvTimeoutError::Disconnected)),
             "the request must have exactly one response");
         reply
+    }
+
+    #[test]
+    fn listener_notices_preserve_the_batch_and_its_prior_writes() {
+        let mut config = config();
+        config.deadlines.listener = Duration::from_millis(250);
+        let thread = LuaThread::spawn(config).unwrap();
+        let budget = budget();
+        for (registration, mode) in [("editRequest", LuaMode::EditRequest), ("editOutput", LuaMode::Script(ScriptMode::EditOutput))] {
+            let continuation = format!("listenEdit('{registration}', function(id, value) return value .. '+' end)");
+            for (ending, notice, expected) in [
+                (Some("error('Synthetic handler error')"), Some(RequestListenerNotice::Error), "original+"),
+                (Some("while true do end"), Some(RequestListenerNotice::Timeout), "original+"),
+                (Some("return nil"), None, "original+"),
+                (None, None, "original"),
+            ] {
+                let code = match ending {
+                    Some(ending) => format!("listenEdit('{registration}', function(id) setChatVar(id, 'before', 'kept') {ending} end)"),
+                    None => "error('Synthetic initialization error')".to_owned(),
+                };
+                let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let observed = notices.clone();
+                let job = LuaJob {
+                    request: HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode,
+                        payload: Value::Text(Text::from_str("original", &budget).unwrap()), view: LuaView::default() },
+                    owner: "listener-notice".into(), triggers: vec![code, continuation.clone()],
+                    snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(),
+                    request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))),
+                };
+                let reply = response_once(thread.submit(job).ok().unwrap());
+                assert_eq!(text(&reply), Some(expected), "{registration}: {reply:?}");
+                let Ok(HostReply::Lua(LuaReply { effects, .. })) = reply else { unreachable!() };
+                if ending.is_some() {
+                    assert!(matches!(effects.as_slice(), [Effect::ChatVariable { name, value: Value::Text(value) }]
+                        if name.as_unicode() == Some("before") && value.as_unicode() == Some("kept")), "{effects:?}");
+                } else { assert!(effects.is_empty(), "{effects:?}"); }
+                assert_eq!(*notices.lock().unwrap(), notice.into_iter().collect::<Vec<_>>(), "{registration}");
+            }
+        }
     }
 
     fn panic_job(code: &str, panic: bool, budget: &Budget) -> LuaJob {

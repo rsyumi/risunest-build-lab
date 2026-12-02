@@ -37,8 +37,15 @@ pub(crate) struct OllamaIntent {
 }
 
 #[derive(Debug)]
+pub(crate) struct PreparedHypaV3Window {
+    pub effective_memos: Vec<String>,
+}
+
+#[derive(Debug)]
 pub(crate) struct PreparationSnapshot {
     pub history: StoredHistory,
+    /// Whole-chat memo membership from the metadata view used to select an explicit HypaV3 suffix.
+    pub hypa_v3_window: Option<PreparedHypaV3Window>,
     pub root: Value,
     pub preset: Value,
     pub mode: SendMode,

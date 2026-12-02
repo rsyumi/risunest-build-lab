@@ -1,12 +1,12 @@
-//! Start-trigger Lua on the route (`triggerlua` under `runTrigger(char, 'start')`, `src/ts/process/triggers.ts:1729-1747`):
+//! Start-trigger Lua and card edit listeners on the Send route:
 //! the static screen that runs before reservation, the admission probe's neutral replies, and the owned run's answers
 //! through the one Lua thread of the process.
 
 use super::inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot};
 use crate::native_script::lua_thread::{history_projection, most_escapes, ConversationSnapshot, Deadlines, Gate, LuaFailure, LuaJob, LuaResponse,
-    LuaThread, LuaThreadConfig, HOST_API, MODULES, PROCESSOR_API, WRAPPER};
+    LuaThread, LuaThreadConfig, RequestListenerNoticeSink, HOST_API, MODULES, PROCESSOR_API, WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
-use risunest_ir::stage::{HostReply, HostRequest, LuaMode, LuaReply, LuaTrigger, StageError};
+use risunest_ir::stage::{HostReply, HostRequest, LuaMode, LuaReply, LuaTrigger, ScriptMode, StageError};
 use risunest_ir::{Budget, Charge, Error as IrError, Value as Ir};
 use risunest_native_lua_experimental::Limits;
 use serde_json::Value;
@@ -145,31 +145,33 @@ fn profile(low_level: bool) -> &'static Profile {
     &PROFILES.get_or_init(|| [build(false), build(true)])[usize::from(low_level)]
 }
 
-// The type a `listenEdit(...)` call names when its first argument is one string literal. `editDisplay` and `editInput`
-// listeners are off the Send path; any other type, or a type the source computes, may register an `editRequest` or
-// `editOutput` listener.
-fn listener(call: &str) -> Option<&str> {
+// The plain string argument of a direct `listenEdit` call and its byte offset within `call`.
+fn listener(call: &str) -> Option<(&str, usize)> {
     let rest = call.trim_start().strip_prefix('(')?.trim_start();
     let quote = rest.chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
+    let offset = call.len() - rest.len() + quote.len_utf8();
     let (name, rest) = rest[1..].split_once(quote)?;
-    rest.trim_start().starts_with(',').then_some(name)
+    rest.trim_start().starts_with(',').then_some((name, offset))
 }
-
-fn off_send_path(call: &str) -> bool { matches!(listener(call), Some("editDisplay" | "editInput")) }
 
 fn screen_code(code: &str, low_level: bool) -> Result<(), PreparationError> {
     // The host compiles the prelude and the code under its source limit, which TS does not have.
     if code.len() > Limits::default().source_bytes { return Err(lua_host("source-bytes")); }
     let profile = profile(low_level);
+    let mut listener_literal = None;
     for (at, word) in identifiers(code) {
+        if listener_literal == Some(at) { continue; }
         let rest = &code[at + word.len()..];
         match word {
-            // The listeners `runLuaEditTrigger` runs on the prompt, the prelude's list of them, which the card's chunk
-            // can reach, and the wrapper entry that calls them.
+            "listenEdit" => match listener(rest) {
+                Some(("editRequest" | "editOutput", offset)) => listener_literal = Some(at + word.len() + offset),
+                Some(("editDisplay" | "editInput", _)) => {},
+                _ => return Err(unsupported("lua-edit-request")),
+            },
+            // Only a direct registration consumes a mode literal. Direct wrapper calls and mutations of
+            // listener lists still decline.
             "editRequest" | "editRequestFuncs" | "callListenMain" => return Err(unsupported("lua-edit-request")),
             // The response side's `onOutput` trigger and `editOutput` listeners.
-            "listenEdit" if listener(rest) == Some("editOutput") => return Err(unsupported("lua-output")),
-            "listenEdit" if !off_send_path(rest) => return Err(unsupported("lua-edit-request")),
             "editOutput" | "editOutputFuncs" | "onOutput" => return Err(unsupported("lua-output")),
             word if DYNAMIC.contains(&word) => return Err(lua_host(word)),
             word => {
@@ -183,8 +185,8 @@ fn screen_code(code: &str, low_level: bool) -> Result<(), PreparationError> {
 }
 
 /// The screen of every `triggerlua` source of the character's triggers, before reservation. The route serves the start
-/// run (`onStart`, and manual names through `runtrigger`); a source that uses a host name or prelude helper outside that
-/// profile, a standard-library name the prelude declines, an `editRequest` listener or the output side declines by name.
+/// run (`onStart`, and manual names through `runtrigger`) and direct request or output registrations. A source that uses
+/// a host name or prelude helper outside the route profile or an ambiguous registration declines by name.
 /// A trigger led by `triggerlua` runs in every mode (`canRunTrigger`, `triggers.ts:1180-1183`), so its source decides
 /// whether the output run does anything; TS's request run skips `triggerlua` (`requestAllowList`, `triggers.ts:1496`).
 /// Beside a Lua source, the name a `runtrigger` or `v2RunTrigger` passes is the global its nested run's Lua calls (the
@@ -271,17 +273,41 @@ fn thread_on(thread: &Mutex<Option<LuaThread>>, character: &Value) -> Result<(),
     if running || !has_lua(character) { Ok(()) } else { Err(lua_host("thread")) }
 }
 
-/// The response side runs no Lua: with no `onOutput` and no `editOutput` listener, TS's output run calls nothing
-/// (`runScripted`'s `output` case, `src/ts/process/scriptings.ts:1494-1500`).
-pub(super) fn screen_output(character: &Value) -> Result<(), PreparationError> {
+pub(super) fn has_output_listener(character: &Value) -> bool {
+    edit_effects(character).map(code_text).any(|code| {
+        identifiers(&code).any(|(at, word)| word == "listenEdit"
+            && matches!(listener(&code[at + word.len()..]), Some(("editOutput", _))))
+    })
+}
+
+/// Only the ordinary buffered response can apply listener writes alongside its appended row.
+pub(super) fn screen_output(character: &Value, buffered_append: bool) -> Result<(), PreparationError> {
     for code in lua_sources(character) {
+        let mut output_literal = None;
         for (at, word) in identifiers(&code) {
+            if output_literal == Some(at) { continue; }
             let output = match word {
                 "editOutput" | "editOutputFuncs" | "onOutput" | "callListenMain" => true,
-                "listenEdit" => !off_send_path(&code[at + word.len()..]),
+                "listenEdit" => match listener(&code[at + word.len()..]) {
+                    Some(("editOutput", offset)) if buffered_append => {
+                        output_literal = Some(at + word.len() + offset);
+                        false
+                    }
+                    Some(("editRequest" | "editDisplay" | "editInput", _)) => false,
+                    _ => true,
+                },
                 word => DYNAMIC.contains(&word),
             };
             if output { return Err(unsupported("lua-output")); }
+        }
+    }
+    if has_output_listener(character) {
+        static STRUCTURAL: OnceLock<Vec<&'static str>> = OnceLock::new();
+        let structural = STRUCTURAL.get_or_init(|| reaching(&["setChatRole", "cutChat", "addChat", "removeChat", "insertChat", "setFullChatMain"]));
+        for code in edit_effects(character).map(code_text) {
+            if identifiers(&code).any(|(_, word)| structural.contains(&word)) { return Err(unsupported("lua-output")); }
+            // The batch initializes each card script, using the listener profile even for cards without a callback.
+            screen_code(&code, false)?;
         }
     }
     Ok(())
@@ -322,7 +348,7 @@ pub(super) fn has_edit_triggers(character: &Value) -> bool { edit_effects(charac
 pub(super) fn screen_live_display(character: &Value) -> Result<(), PreparationError> {
     for code in edit_effects(character).map(code_text) {
         if identifiers(&code).any(|(at, word)| word == "editDisplayFuncs"
-            || word == "listenEdit" && listener(&code[at + word.len()..]) == Some("editDisplay")) {
+            || word == "listenEdit" && matches!(listener(&code[at + word.len()..]), Some(("editDisplay", _)))) {
             return Err(unsupported("lua-display"));
         }
     }
@@ -428,24 +454,25 @@ fn reply(response: LuaResponse) -> HostReply {
 /// running call finish, while a hard stop of the send ends the wait. The call runs under the send's `budget`, so after a
 /// hard stop it ends at its next charge or check of that budget, a call still queued then ends without running, and
 /// process shutdown cancels it through the thread.
-pub(super) fn answer(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, budget: &Budget)
+pub(super) fn answer(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, budget: &Budget,
+    request_listener_notice: Option<RequestListenerNoticeSink>)
     -> Result<(HostReply, bool), StageError> {
-    answer_on(registry(), request, snapshot, records, budget)
+    answer_on(registry(), request, snapshot, records, budget, request_listener_notice)
 }
 
 fn answer_on(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
-    budget: &Budget) -> Result<(HostReply, bool), StageError> {
+    budget: &Budget, request_listener_notice: Option<RequestListenerNoticeSink>) -> Result<(HostReply, bool), StageError> {
     let character = &snapshot.history.character;
     let triggers = match &request {
         // `runLuaEditTrigger(char, 'editRequest', formated)` passes the prompt through `json.lua` in the engine of each
         // trigger led by `triggerlua`, with no listener too (`callListenMain`): a lone surrogate comes back as U+FFFD,
         // and the card's code may have replaced what that round trip calls.
-        HostRequest::Lua { mode: LuaMode::EditRequest, .. } => edit_triggers(character),
+        HostRequest::Lua { mode: LuaMode::EditRequest | LuaMode::Script(ScriptMode::EditOutput), .. } => edit_triggers(character),
         HostRequest::Lua { trigger: LuaTrigger::Effect { .. }, mode: LuaMode::Trigger(_), .. } => Vec::new(),
         request => return Ok((HostReply::Unsupported(Cow::Borrowed(super::prepare::host_refusal(request))), false)),
     };
     let owner = character["chaId"].as_str().unwrap_or_default().to_owned();
-    let job = LuaJob { request, owner, triggers, snapshot: records.get(snapshot, budget)?, processor: None, budget: budget.clone() };
+    let job = LuaJob { request, owner, triggers, snapshot: records.get(snapshot, budget)?, processor: None, budget: budget.clone(), request_listener_notice };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
     let Some(Ok(response)) = submitted else { return Ok((host_failure(String::new()), false)) };
     loop {
@@ -464,7 +491,7 @@ fn answer_on(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: 
 pub(super) fn answer_in_test(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, budget: &Budget)
     -> Result<(HostReply, bool), StageError> {
     static THREAD: OnceLock<Mutex<Option<LuaThread>>> = OnceLock::new();
-    answer_on(THREAD.get_or_init(|| Mutex::new(spawn().ok())), request, snapshot, records, budget)
+    answer_on(THREAD.get_or_init(|| Mutex::new(spawn().ok())), request, snapshot, records, budget, None)
 }
 
 #[cfg(test)]
@@ -499,6 +526,7 @@ mod tests {
         }
         for (code, low_level, expected) in [
             ("function onStart(id) setChatVar(id, 'a', getChatVar(id, 'b')) stopChat(id) log(getFullChat(id)) end", false, Ok(())),
+            ("listenEdit('editRequest', function(id, value) return value end) listenEdit ( \"editRequest\", function() end )", false, Ok(())),
             ("listenEdit('editDisplay', function(id, value) return value end)", false, Ok(())),
             ("listenEdit(\"editInput\", function(id, value) return value end)", false, Ok(())),
             // A full collection and the mounted `json` module are what the prelude serves.
@@ -511,15 +539,18 @@ mod tests {
             ("function request(id) end", false, Ok(())),
             ("function onStart(id) end", true, Ok(())),
             ("local mode = 'editRequest'", false, declined("lua-edit-request")),
+            ("listenEdit('editRequest', function(id, value) return value end) local mode = 'editRequest'", false, declined("lua-edit-request")),
             ("listenEdit('edit' .. 'Request', function(id, value) return value end)", false, declined("lua-edit-request")),
             ("listenEdit('editInput' and ('edit' .. 'Request'), function(id, value) return value end)", false, declined("lua-edit-request")),
             ("editRequestFuncs[1] = function(id, value) return value end", false, declined("lua-edit-request")),
             ("callListenMain = nil", false, declined("lua-edit-request")),
             ("function onOutput(id) end", false, declined("lua-output")),
-            ("listenEdit('editOutput', function(id, value) return value end)", false, declined("lua-output")),
+            ("listenEdit('editOutput', function(id, value) return value end)", false, Ok(())),
+            ("listenEdit('editRequest', function(id, value) return value end) listenEdit('editOutput', function() end)", false, Ok(())),
             ("local kind = 'editOutput'", false, declined("lua-output")),
             ("editOutputFuncs[1] = function(id, value) return value end", false, declined("lua-output")),
             ("function onStart(id) getTokens(id, 'text') end", false, declined("lua-host:getTokens")),
+            ("listenEdit('editRequest', function(id, value) getTokens(id, 'x') return value end)", false, declined("lua-host:getTokens")),
             ("function onStart(id) cbs(id, '{{user}}') end", false, declined("lua-host:cbs")),
             ("function onStart(id) getPersonaDescription(id) end", false, declined("lua-host:getPersonaDescription")),
             // A prelude helper declines with the host name it reaches.
@@ -563,13 +594,21 @@ mod tests {
         let character = |code: &str| json!({"triggerscript": [{"type": "start", "effect": [{"type": "triggerlua", "code": code}]}]});
         for (code, expected) in [
             ("function onStart(id) getTokens(id, 'x') end", Ok(())),
+            ("listenEdit('editRequest', function(id, value) return value end)", Ok(())),
             ("listenEdit('editDisplay', function(id, value) return value end)", Ok(())),
+            ("listenEdit('editOutput', function(id, value) setChat(id, 0, value) return value end)", Ok(())),
             ("function onOutput(id) end", declined("lua-output")),
             ("listenEdit(kind, function(id, value) return value end)", declined("lua-output")),
             ("editOutputFuncs[1] = function(id, value) return value end", declined("lua-output")),
             ("rawset(_G, 'onOutput', print)", declined("lua-output")),
+            ("listenEdit('editOutput', function(id, value) setFullChat(id, {}) end)", declined("lua-output")),
+            ("listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') end)", declined("lua-output")),
         ] {
-            assert_eq!(screen_output(&character(code)), expected, "{code}");
+            let card = character(code);
+            assert_eq!(screen_output(&card, true), expected, "{code}");
+            if has_output_listener(&card) {
+                assert_eq!(screen_output(&card, false), declined("lua-output"), "{code}");
+            }
         }
     }
 
@@ -717,7 +756,7 @@ mod tests {
         let mut records = LuaRecords::default();
         records.get(snapshot, &budget).unwrap();
         let (thread, snapshot) = (thread.clone(), snapshot.clone());
-        std::thread::spawn(move || answer_on(&thread, request, &snapshot, &mut records, &budget).unwrap())
+        std::thread::spawn(move || answer_on(&thread, request, &snapshot, &mut records, &budget, None).unwrap())
     }
 
     // A hard stop of a send ends its wait for a call queued behind another send's, and the thread ends that call without

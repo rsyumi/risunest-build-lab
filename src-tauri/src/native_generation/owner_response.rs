@@ -1,8 +1,9 @@
 use super::{cbs::Draws, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, preparation_effects::{self, PreparedVariablePlan}, prepare};
 use risunest_ir::{chat::MessageRole, clock::Fixed, Budget, Error as CompatError, Limits, Text, Value};
-use risunest_ir::stage::{Effect, HostReply, MessageEdit, StageError, Step, TextProcessor};
-use risunest_prompt::response::{self, PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
+use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, MessageEdit, ScriptMode, StageError, Step, TextProcessor};
+use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
 use crate::persistent_store::generation::FailureDescriptor;
+use crate::native_script::lua_thread::RequestListenerNoticeSink;
 
 // Text admitted for storage. A failure means ordinary append wrote this fallback and then rethrew.
 pub(super) struct StorageText {
@@ -35,14 +36,19 @@ fn compat(error: CompatError, stage: &str) -> Refusal {
 pub(super) struct Response {
     snapshot: PreparationSnapshot,
     message_id: String,
+    output_notice: Option<RequestListenerNoticeSink>,
     #[cfg(test)]
     entropy: Option<super::cbs::Entropy>,
 }
 
 impl Response {
     pub(super) fn new(snapshot: PreparationSnapshot, message_id: String) -> Self {
-        Self { snapshot, message_id,
+        Self { snapshot, message_id, output_notice: None,
             #[cfg(test)] entropy: None }
+    }
+
+    pub(super) fn set_output_notice(&mut self, notice: Option<RequestListenerNoticeSink>) {
+        self.output_notice = notice;
     }
 
     fn refresh_host(&self, current: &mut PreparationSnapshot) -> Result<(), Refusal> {
@@ -130,12 +136,27 @@ impl Response {
     fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: &Text, previous: Option<&str>,
         budget: &Budget, max_bytes: usize) -> Result<StorageText, Refusal> {
         let draws = self.draws();
-        let (text, scripts) = prepare::output_scripts(snapshot, &evaluation, budget, &draws)
-            .map_err(stage_error)?.for_response();
+        let has_output_trigger = previous.is_none() && super::triggers::has_card_output(&snapshot.history.character["triggerscript"]);
+        let (route_scripts, triggers) = if has_output_trigger {
+            let mut runtime = super::rng::RunEntropy::new(&draws, false);
+            if matches!(draws, Draws::Fresh) { runtime.clock = std::sync::Arc::new(risunest_ir::clock::System); }
+            let scripts = prepare::output_scripts_with_runtime(snapshot, &evaluation, budget, &runtime).map_err(stage_error)?;
+            let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, snapshot.host.as_ref(), runtime, budget)
+                .map_err(stage_error)?;
+            (scripts, Some(Box::new(trigger) as Box<dyn OutputTriggers + Send>))
+        } else {
+            (prepare::output_scripts(snapshot, &evaluation, budget, &draws).map_err(stage_error)?, None)
+        };
+        let (text, mut scripts) = route_scripts.for_response();
+        if previous.is_none() && super::lua_admission::has_output_listener(&snapshot.history.character) {
+            scripts.enable_lua_output();
+        }
         let mut character = evaluation.input.character;
-        // Admission checked the real triggers. A Lua start-only handler that passed its screen runs nothing on output.
-        character.define(output_text("triggerscript", budget)?, Value::Undefined, budget)
-            .map_err(|error| compat(error, "output"))?;
+        // A screened Lua start handler runs nothing in output mode.
+        if triggers.is_none() {
+            character.define(output_text("triggerscript", budget)?, Value::Undefined, budget)
+                .map_err(|error| compat(error, "output"))?;
+        }
         let mut conversation = evaluation.input.conversation;
         // Only the ordinary output commit is admitted. Reroll tracking waits for native reroll placement.
         conversation.define(output_text("rerollRecovery", budget)?, Value::Undefined, budget)
@@ -161,13 +182,21 @@ impl Response {
             pass: PassPolicy::Defer,
             text: Box::new(text),
             scripts: Box::new(scripts),
-            triggers: None,
+            triggers,
             clock: Box::new(Fixed(message_time as f64)),
         });
         let mut step = stage.start(budget);
+        let mut records = super::lua_admission::LuaRecords::default();
         while let Ok(Step::NeedsHost(request)) = step {
-            // RepeatBackSource is handled by the stage. All other callbacks remain screened at admission.
-            step = stage.resume(HostReply::Unsupported(prepare::host_refusal(&request).into()), budget);
+            step = match request {
+                request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } if previous.is_none() => {
+                    let (reply, _) = super::lua_admission::answer(request, snapshot, &mut records, budget, self.output_notice.clone())
+                        .map_err(stage_error)?;
+                    stage.resume_buffered_edit(reply, budget)
+                }
+                // RepeatBackSource is handled by the stage itself.
+                request => stage.resume(HostReply::Unsupported(prepare::host_refusal(&request).into()), budget),
+            };
         }
         let appended_at = snapshot.history.messages.len();
         let (output, effects, failure) = match step {

@@ -1,0 +1,123 @@
+{
+  "cases": [
+    {
+      "id": "output-trigger-parsed-reply",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "content": "seed{setvar::parsedFlag::yes}}bright",
+      "earlyOutput": "{{setvar::parsedFlag::yes}}bright",
+      "output": "Chosen bright.",
+      "root": {"authorNotePresets":[{"id":"p","name":"Synthetic note preset","text":"Linked synthesis note."}]},
+      "conversation": {
+        "scriptstate":{"$mood":"bright","preserve":"value"},
+        "note":"\ud83d\ude00",
+        "authorNotePreset":{"id":"p","fingerprint":"2:cb31c4b8"}
+      },
+      "messages": [
+        {"role":"user","data":"Synthetic earlier question.","chatId":"message-a","futureMessage":{"preserve":true}},
+        {"role":"char","data":"Synthetic earlier answer.","chatId":"message-b"},
+        {"role":"user","data":"Synthetic composer question.","chatId":"message-c"}
+      ],
+      "character": {
+        "customscript":[{"type":"editoutput","in":"^seed","out":"{"}],
+        "triggerscript":[{"comment":"Mark the request and write comparison data","type":"start","conditions":[],"effect":[
+          {"type":"triggerlua","code":"listenEdit(\"editRequest\", function(id, value, meta)\n  setChatVar(id, \"requestComparison\", \"left < right\")\n  value[#value].content = value[#value].content .. \" [mixed lua request]\"\n  return value\nend)\n"}
+        ]},{"comment":"Read and rewrite the parsed reply","type":"output","conditions":[],"effect":[
+          {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0},
+          {"type":"v2GetAuthorNote","outputVar":"triggerNote","indent":0},
+          {"type":"v2SetVar","operator":"=","var":"triggerComparison","valueType":"value","value":"{{getvar::requestComparison}}","indent":0},
+          {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Chosen {{getvar::triggerSaw}}.","valueType":"value","indent":0}
+        ]}]
+      }
+    },
+    {
+      "id": "output-trigger-unavailable-effect",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "content": "Synthetic trigger reply.",
+      "output": "Synthetic trigger reply.",
+      "nativeUnsupported": "triggers",
+      "excludedFromNativeAdmission": true,
+      "character": {
+        "triggerscript":[{"comment":"Refresh after reading the reply","type":"output","conditions":[],"effect":[
+          {"type":"v2GetLastMessage","outputVar":"uiSaw","indent":0},
+          {"type":"v2UpdateGUI","indent":0}
+        ]}]
+      }
+    },
+    {
+      "id": "output-trigger-failure-prefix",
+      "oracleScope": "owner-output",
+      "route": "trigger-error",
+      "content": "Reply from {{char}}.",
+      "output": "Reply from Synthetic character.",
+      "character": {
+        "lowLevelAccess":true,
+        "triggerscript":[{"comment":"Keep variables when the regex finds no match","type":"output","conditions":[],"effect":[
+          {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0},
+          {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Tentative trigger edit.","valueType":"value","indent":0},
+          {"type":"extractRegex","value":"{{getvar::triggerSaw}}","regex":"^matches only$","flags":"","result":"$0","inputVar":"neverWritten"}
+        ]}]
+      }
+    },
+    {
+      "id": "output-trigger-windowed-failure-prefix",
+      "oracleScope": "owner-output",
+      "route": "trigger-error",
+      "historyWindow": true,
+      "content": "Reply from {{char}}.",
+      "output": "Reply from Synthetic character.",
+      "messages": [
+        {"role":"char","data":"Hidden answer.","chatId":"trigger-hidden","futureMessage":{"preserve":true}},
+        {"role":"char","data":"Reset.","chatId":"trigger-reset","disabled":"allBefore"},
+        {"role":"user","data":"Visible question.","chatId":"trigger-question"}
+      ],
+      "character": {
+        "lowLevelAccess":true,
+        "triggerscript":[{"comment":"Discard the window draft when the regex finds no match","type":"output","conditions":[],"effect":[
+          {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0},
+          {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Tentative trigger edit.","valueType":"value","indent":0},
+          {"type":"extractRegex","value":"{{getvar::triggerSaw}}","regex":"^matches only$","flags":"","result":"$0","inputVar":"neverWritten"}
+        ]}]
+      }
+    },
+    {
+      "id": "output-lua-listener-order",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "content": "  Provider seed. \n",
+      "earlyOutput": "{{setvar::luaParsed::yes}}Parsed from Lua.",
+      "output": "L7 chose Parsed from Lua.",
+      "conversation": {"scriptstate":{"$mood":"bright","preserve":"value"}},
+      "messages": [
+        {"role":"user","data":"Synthetic earlier question.","chatId":"message-a","futureMessage":{"preserve":true}},
+        {"role":"char","data":"Synthetic earlier answer.","chatId":"message-b"},
+        {"role":"user","data":"Synthetic composer question.","chatId":"message-c"}
+      ],
+      "character": {
+        "customscript":[{"type":"editoutput","in":"^Provider seed\\. \\[lua\\]","out":"{"}],
+        "triggerscript":[{"comment":"Read history before the reply is appended","type":"start","conditions":[],"effect":[
+          {"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value, meta)\n  local prior = getChat(id, meta.index - 1)\n  setChatVar(id, \"luaSeed\", value)\n  setChatVar(id, \"luaIndex\", tostring(meta.index))\n  setChatVar(id, \"luaLength\", tostring(getChatLength(id)))\n  setChatVar(id, \"luaSaw\", prior.role .. \": \" .. prior.data)\n  return value .. \" [lua]{setvar::luaParsed::yes}}Parsed from Lua.\"\nend)\n"}
+        ]},{"comment":"Read and store the parsed reply","type":"output","conditions":[],"effect":[
+          {"type":"v2GetLastMessage","outputVar":"luaTriggerSaw","indent":0},
+          {"type":"v2SetVar","operator":"=","var":"luaTriggerContext","valueType":"value","value":"{{getvar::luaSaw}}","indent":0},
+          {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"L7 chose {{getvar::luaTriggerSaw}}","valueType":"value","indent":0}
+        ]}]
+      }
+    },
+    {
+      "id": "output-lua-listener-error-prefix",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "content": "  Error seed. \n",
+      "output": "Completed after Lua error.",
+      "conversation": {"scriptstate":{"$mood":"bright","preserve":"value"}},
+      "character": {
+        "customscript":[{"type":"editoutput","in":"^Error seed\\.$","out":"Completed after Lua error."}],
+        "triggerscript":[{"comment":"Keep the earlier edit when the listener throws","type":"start","conditions":[],"effect":[
+          {"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value, meta)\n  setChatVar(id, \"luaBeforeError\", value)\n  error(\"Synthetic nonfatal L7 listener\")\nend)\n"}
+        ]}]
+      }
+    }
+  ]
+}

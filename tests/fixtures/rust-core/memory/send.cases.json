@@ -1134,6 +1134,71 @@
       ],
       "expected": "success",
       "summaryCount": 0
+    },
+    {
+      "id": "legacy-hypa-ranked-stored-resume",
+      "mode": "supa",
+      "nativeDecline": null,
+      "root": {
+        "hypaMemory": true,
+        "hypaModel": "custom",
+        "usePlainFetch": true,
+        "removePunctuationHypa": false,
+        "hypaCustomSettings": {
+          "url": "http://127.0.0.1/v1",
+          "model": "synthetic-legacy-hypa-model"
+        }
+      },
+      "preset": {
+        "maxContext": 254
+      },
+      "conversation": {
+        "supaMemoryData": "hypa:\n[\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+      },
+      "steps": [
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              0,
+              1
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              -1,
+              0
+            ],
+            [
+              0,
+              -1
+            ]
+          ]
+        },
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "phase": "summary",
+          "content": "Synthetic summary A."
+        },
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 1
     }
   ]
 }

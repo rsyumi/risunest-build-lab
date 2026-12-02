@@ -51,6 +51,11 @@ impl TriggerInput {
         Self::from_selected(root, character, conversation, &modules, budget)
     }
 
+    /// The selected card's triggers without module triggers.
+    pub fn from_card_records(root: &Value, character: &Value, conversation: &Value, budget: &Budget) -> Result<Self, StageError> {
+        Self::from_selected(root, character, conversation, &[], budget)
+    }
+
     /// [`TriggerInput::from_records`] over the module records the owner's other preparation stages use, selected with
     /// the effective `moduleIntergration`, which the stored root mirror can differ from. Of `root`,
     /// `templateDefaultVariables` and `authorNotePresets` are read, so the owner supplies the effective template

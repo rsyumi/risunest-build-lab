@@ -220,6 +220,7 @@ pub(super) mod generation {
         let prepared = prepare_ollama(&PreparationSnapshot { history: StoredHistory { window: None, revision: 1, character: text["character"].clone(),
             conversation: text["conversation"].clone(), messages: text["messages"].as_array().unwrap().clone() },
             root: text["root"].clone(), preset: text["preset"].clone(), selected_preset_id: Some("preset-a".into()), entropy: None, host: None,
+            hypa_v3_window: None,
             mode: Default::default(), streaming: None, defer_streaming_display: None, admitted_stop: false }).unwrap();
         assert!(!prepared.messages.is_empty());
         let server = serve(|_, _| vec![buffered_reply(r#"{"message":{"content":"reply"}}"#)]).await;

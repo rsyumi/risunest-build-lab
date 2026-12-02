@@ -15,6 +15,7 @@ const MAX_CONSUMERS: usize = 64;
 pub(crate) enum HostCall {
     ReplacerBefore { mode: Text, messages: Value },
     ReplacerAfter { mode: Text, text: Text },
+    Embed { model: Text, texts: Vec<Text> },
 }
 
 impl fmt::Debug for HostCall {
@@ -24,6 +25,7 @@ impl fmt::Debug for HostCall {
                 .field("mode_units", &mode.len_units()).field("messages", &messages.array().map(<[_]>::len)).finish(),
             Self::ReplacerAfter { mode, text } => f.debug_struct("ReplacerAfter")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
+            Self::Embed { texts, .. } => f.debug_struct("Embed").field("texts", &texts.len()).finish(),
         }
     }
 }
@@ -258,13 +260,18 @@ impl HostPort {
     }
 
     fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
-        let (kind, mode, name, value) = match call {
-            HostCall::ReplacerBefore { mode, messages } => ("replacerBeforeRequest", mode, "messages", messages),
-            HostCall::ReplacerAfter { mode, text } => ("replacerAfterRequest", mode, "text", Value::Text(text)),
+        let (kind, label, selection, name, value) = match call {
+            HostCall::ReplacerBefore { mode, messages } => ("replacerBeforeRequest", "mode", mode, "messages", messages),
+            HostCall::ReplacerAfter { mode, text } => ("replacerAfterRequest", "mode", mode, "text", Value::Text(text)),
+            HostCall::Embed { model, texts } => {
+                let mut inputs = OwnedVec::new(budget)?;
+                for text in texts { inputs.push(Value::Text(text))?; }
+                ("embed", "model", model, "texts", Value::Array(inputs))
+            }
         };
         let mut payload = Value::Object(OwnedVec::new(budget)?);
         payload.define(Text::from_str("kind", budget)?, Value::Text(Text::from_str(kind, budget)?), budget)?;
-        payload.define(Text::from_str("mode", budget)?, Value::Text(mode), budget)?;
+        payload.define(Text::from_str(label, budget)?, Value::Text(selection), budget)?;
         payload.define(Text::from_str(name, budget)?, value, budget)?;
         let payload = json::stringify(&payload, budget)?.ok_or(HostAnswer::Invalid)?;
         if payload.as_unicode().is_none_or(|json| json.len() > MAX_REQUEST_BYTES) { return Err(HostAnswer::Limit); }

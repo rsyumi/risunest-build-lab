@@ -3,7 +3,7 @@ use risunest_ir::stage::{Effect, EmbedRequest, HostReply, HostRequest, MemoryInp
 use risunest_ir::{Budget, Limits, OwnedVec, Text, Value};
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
 use risunest_memory::hypa_v2::{SummaryOutput, SummaryService};
-use risunest_memory::supa::{SupaMemory, SupaMemoryConfig};
+use risunest_memory::supa::{SupaMemory, SupaMemoryConfig, LEGACY_QUERY_MEMO};
 use std::borrow::Cow;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 
@@ -168,6 +168,16 @@ fn summary_probe_keeps_only_the_pending_history_and_a_memory_marker() {
     assert!(output.error.is_none());
     assert_eq!(output.chats[0].role, Role::System);
     assert_eq!(memos(&output), ["supaMemory", "d", "e", "f"]);
+    assert_eq!(log.lock().unwrap().last(), Some(&"summary"));
+
+    let log = Log::default();
+    let mut stage = build(hyper(&b), record(&b), true, &log);
+    let request = advance(&mut stage, legacy(&b), 17, &b);
+    assert_eq!(kind(&request), "summary");
+    let Step::Done(output) = stage.probe_at_summary(&b).unwrap() else { panic!("legacy probe yielded work") };
+    assert!(output.effects.is_empty());
+    assert!(output.error.is_none());
+    assert_eq!(memos(&output), ["supaMemory", "e", "f"]);
     assert_eq!(log.lock().unwrap().last(), Some(&"summary"));
 }
 
@@ -379,4 +389,54 @@ fn summary_marker_preserves_a_raw_id_and_its_header_matches_only_a_string_id() {
     assert!(output.error.is_none());
     assert_eq!(memos(&output), ["supaMemory", "9009", "newest"]);
     assert!(!log.lock().unwrap().contains(&"summary"));
+}
+
+#[test]
+fn legacy_hypa_matches_numeric_anchors_and_saves_a_numeric_boundary() {
+    let b = budget();
+    let log = Log::default();
+    let stored = Value::Text(text("hypa:\n[{\"id\":9004,\"supa\":\"Old.\",\"hypa\":[]}]", &b));
+    let mut stage = build(hyper(&b), Some(stored), false, &log);
+    let mut history = legacy(&b);
+    history.current_tokens += 13.0;
+    history.chats[3].memo = Some(text("9004", &b));
+    history.chats[6].memo = Some(text("9009", &b));
+    let mut raw = OwnedVec::new(&b).unwrap();
+    raw.push((3, Value::Number(9004.0))).unwrap();
+    raw.push((6, Value::Number(9009.0))).unwrap();
+    let Step::Done(output) = stage.run_with_memos(history, raw, &b).unwrap() else { panic!("unexpected dependency request") };
+    assert!(output.error.is_none());
+    assert_eq!(memos(&output), ["supaMemory", "9009", "f"]);
+    let [Effect::ChatField { value: Value::Text(record), .. }, Effect::ChatField { value: Value::Number(id), .. }] = output.effects.as_slice()
+        else { panic!("expected typed saved memory and marker") };
+    let expected = r#"hypa:
+[
+  {
+    "id": 9009,
+    "hypa": [
+      "S"
+    ],
+    "supa": "Old.\n\nS"
+  },
+  {
+    "id": 9004,
+    "supa": "Old.",
+    "hypa": []
+  }
+]"#;
+    assert_eq!(record.as_unicode(), Some(expected));
+    assert_eq!(*id, 9009.0);
+    assert!(!log.lock().unwrap().contains(&"prepare"));
+}
+
+#[test]
+fn legacy_hypa_stops_at_query_formatting_after_document_preparation() {
+    let b = budget();
+    let log = Log::default();
+    let mut stage = build(hyper(&b), record(&b), false, &log);
+    let mut raw = OwnedVec::new(&b).unwrap();
+    raw.push((6, Value::Number(9009.0))).unwrap();
+    let outcome = stage.run_with_memos(legacy(&b), raw, &b);
+    assert!(matches!(outcome, Err(StageError::Invalid(name)) if name == LEGACY_QUERY_MEMO));
+    assert_eq!(log.lock().unwrap().last(), Some(&"prepare"));
 }

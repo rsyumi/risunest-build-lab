@@ -25,6 +25,7 @@ use risunest_records::modules::SelectedModules;
 use risunest_records::root::{copy, Fields, Root};
 use risunest_records::settings::Settings;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -640,20 +641,21 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     tokens += lore.count_depth(ctx).await?;
 
     let budget = ctx.budget();
+    let edits_request = character.has_lua_trigger(&budget)?;
     if notes::uses_memory(&db, character, &budget)? {
         let mut input_chats = Vec::with_capacity(chats.len());
         let mut input_memos = OwnedVec::new(&budget)?;
-        let raw_memos = raw_memos.as_slice();
         for (position, &index) in chats.iter().enumerate() {
             input_chats.push(clone_message(&prompt.arena[index], &budget)?);
-            if let Ok(at) = raw_memos.binary_search_by_key(&index, |(index, _)| *index) {
-                input_memos.push((position, copy(raw_memos[at].1, &budget)?))?;
+            if let Ok(at) = raw_memos.as_slice().binary_search_by_key(&index, |(index, _)| *index) {
+                input_memos.push((position, copy(raw_memos.as_slice()[at].1, &budget)?))?;
             }
         }
         let output = ctx.memory(MemoryInput { chats: input_chats, current_tokens: tokens, max_context_tokens: max_context }, input_memos).await?;
         if let Some(error) = output.error {
             return Ok(failed(ctx, PromptFailure::Memory(error)));
         }
+        if edits_request { keep_memory_memos(&prompt, &chats, &output.chats, &mut raw_memos, &budget)?; }
         chats = output.chats.into_iter().map(|entry| prompt.add(entry)).collect();
     } else {
         if let Err(required_tokens) = accounting::trim(ctx, &prompt, &mut chats, tokens, max_context).await? {
@@ -713,7 +715,9 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let budget = ctx.budget();
     for &index in &formated { prompt.arena[index].content = prompt.arena[index].content.trim(&budget)?; }
     notes::depth_prompt(ctx, &mut prompt, &mut formated, character)?;
-    if character.has_lua_trigger(&budget)? { formated = edit_request(ctx, &mut prompt, formated).await?; }
+    if edits_request {
+        formated = edit_request(ctx, &mut prompt, formated, raw_memos.as_slice(), model.merges_system).await?;
+    }
     let input_tokens = match accounting::recheck(ctx, &mut prompt, &mut formated, max_context).await? {
         Ok(tokens) => tokens,
         Err(required_tokens) => return Ok(failed(ctx, PromptFailure::ContextLimit { required_tokens, recheck: true })),
@@ -725,12 +729,63 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         effects: std::mem::take(&mut ctx.effects) }))
 }
 
+fn memo_origin_key(message: &PromptMessage) -> Option<(&str, Role, &str)> {
+    let memo = message.memo.as_ref()?.as_unicode()?;
+    Some((memo, message.role, message.content.as_unicode()?))
+}
+
+// Memory returns a new array. Only an unchanged message with a unique memo, role and content has a known origin.
+fn keep_memory_memos<'a>(prompt: &Prompt, before: &[usize], after: &[PromptMessage], raw_memos: &mut OwnedVec<(usize, &'a Value)>,
+    budget: &Budget) -> Result<(), StageError> {
+    if raw_memos.as_slice().is_empty() { return Ok(()); }
+    let count = raw_memos.as_slice().len();
+    let _charge = budget.reserve_owned(count.saturating_mul(4 * std::mem::size_of::<((&str, Role, &str), Option<(usize, &Value)>)>()))?;
+    let mut origins = HashMap::new();
+    origins.try_reserve(count).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
+    for &(index, raw) in raw_memos.as_slice() {
+        if !matches!(raw, Value::Number(_) | Value::Bool(_)) { continue; }
+        if let Some(key) = memo_origin_key(&prompt.arena[index]) {
+            budget.work(key.0.len().saturating_add(key.2.len()))?;
+            origins.insert(key, Some((index, raw)));
+        }
+    }
+    for &index in before {
+        let Some(key) = memo_origin_key(&prompt.arena[index]) else { continue; };
+        budget.work(key.0.len().saturating_add(key.2.len()))?;
+        if let Some(origin) = origins.get_mut(&key) {
+            if origin.is_some_and(|(old, _)| old != index) { *origin = None; }
+        }
+    }
+    for (position, message) in after.iter().enumerate() {
+        let Some(key) = memo_origin_key(message) else { continue; };
+        budget.work(key.0.len().saturating_add(key.2.len()))?;
+        if let Some(Some((_, raw))) = origins.get(&key).copied() {
+            raw_memos.push((prompt.arena.len() + position, raw))?;
+        }
+    }
+    Ok(())
+}
+
 // `runLuaEditTrigger(currentChar, 'editRequest', formated)`: the host runs every Lua listener in order and answers with
 // the final array. TS keeps the array it passed when a listener throws or nothing is returned.
-async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>) -> Result<Vec<usize>, StageError> {
+async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>, raw_memos: &[(usize, &Value)],
+    merges_system: bool) -> Result<Vec<usize>, StageError> {
     let budget = ctx.budget();
     let mut payload = OwnedVec::new(&budget)?;
-    for index in &formated { payload.push(prompt.arena[*index].to_value(&budget)?)?; }
+    for index in &formated {
+        let entry = &prompt.arena[*index];
+        let mut message = entry.to_value(&budget)?;
+        // A systemized row removed its memo. Models with system merging can also combine another row's content.
+        if entry.memo.is_some() && !(merges_system && entry.role == Role::System) {
+            if let Ok(at) = raw_memos.binary_search_by_key(index, |(index, _)| *index) {
+                let raw = raw_memos[at].1;
+                if matches!(raw, Value::Number(_) | Value::Bool(_)) {
+                    message.define(Text::from_str("memo", &budget)?, copy(raw, &budget)?, &budget)?;
+                }
+            }
+        }
+        payload.push(message)?;
+    }
     // The listeners read the current chat through an access (`scriptings.ts:1903-1909`), which holds every write the
     // send has made; `Ctx::host` adds them to the view.
     let request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::EditRequest, payload: Value::Array(payload),
@@ -750,7 +805,14 @@ async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>) 
         Value::Array(values) => {
             let budget = ctx.budget();
             let mut output = Vec::with_capacity(values.as_slice().len());
-            for value in values.as_slice() { output.push(prompt.add(PromptMessage::from_value(copy(value, &budget)?, &budget)?)); }
+            for value in values.as_slice() {
+                let mut value = copy(value, &budget)?;
+                if let Some(memo @ (Value::Number(_) | Value::Bool(_))) = value.get(b"memo", &budget)? {
+                    let projected = memo.stored_text(&budget)?.map_or(Value::Undefined, Value::Text);
+                    value.define(Text::from_str("memo", &budget)?, projected, &budget)?;
+                }
+                output.push(prompt.add(PromptMessage::from_value(value, &budget)?));
+            }
             Ok(output)
         }
         _ => Err(invalid("editRequest")),
@@ -1784,6 +1846,60 @@ pub(crate) mod tests {
             }))
         }
         fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { Err(invalid("resume")) }
+    }
+
+    #[test]
+    fn lua_request_memos_keep_their_scalar_type_where_history_identifies_the_row() {
+        for (memory, same_content, typed) in [(false, false, true), (true, false, true), (true, true, false)] {
+            let (mut replay, budget) = base_replay(|character, conversation, budget| {
+                set(character, "triggerscript",
+                    r#"[{"type":"manual","effect":[{"type":"triggerlua","code":"listenEdit('editRequest', function(id, data) return data end)"}]}]"#, budget);
+                if memory { set(character, "supaMemory", "true", budget); }
+                let first = if same_content { "Redact me." } else { "Earlier." };
+                set(conversation, "message", &format!(r#"[
+                    {{"role":"user","data":"{first}","chatId":"42"}},
+                    {{"role":"user","data":"Redact me.","chatId":42}}
+                ]"#), budget);
+            });
+            if memory {
+                set(&mut replay.input.root, "hypav2", "true", &budget);
+                replay.stages.memory = Box::new(Summary { error: None });
+            }
+            let outcome = drive(replay, &budget, |request| {
+                let HostRequest::Lua { mode: LuaMode::EditRequest, mut payload, .. } = request else { panic!("{request:?}"); };
+                let Value::Array(rows) = &mut payload else { panic!("expected a message array"); };
+                let row = rows.as_mut_slice().iter_mut().find(|row| matches!(row.get(b"content", &budget).unwrap(),
+                    Some(Value::Text(content)) if content.equals_ascii(b"Redact me."))).unwrap();
+                let memo = row.get(b"memo", &budget).unwrap().unwrap();
+                if typed {
+                    assert!(matches!(memo, Value::Number(value) if *value == 42.0));
+                } else {
+                    assert!(matches!(memo, Value::Text(text) if text.equals_ascii(b"42")));
+                }
+                row.define(Text::from_str("content", &budget).unwrap(), Value::Text(Text::from_str("Redacted.", &budget).unwrap()), &budget).unwrap();
+                HostReply::Value(payload)
+            }).unwrap();
+            assert!(contents(&outcome).contains(&"user:Redacted.".to_owned()));
+        }
+    }
+
+    #[test]
+    fn lua_request_memos_do_not_reattach_to_a_rewritten_memory_row() {
+        let budget = budget();
+        let message = |role, content| {
+            let mut row = PromptMessage::new(role, Text::from_str(content, &budget).unwrap());
+            row.memo = Some(Text::from_str("42", &budget).unwrap());
+            row
+        };
+        let mut prompt = Prompt::default();
+        let original = prompt.add(message(Role::User, "An original turn."));
+        let scalar = Value::Number(42.0);
+        for row in [message(Role::User, "Rewritten."), message(Role::Assistant, "An original turn.")] {
+            let mut raw = OwnedVec::new(&budget).unwrap();
+            raw.push((original, &scalar)).unwrap();
+            keep_memory_memos(&prompt, &[original], &[row], &mut raw, &budget).unwrap();
+            assert_eq!(raw.as_slice().len(), 1, "memory replacement has no proven typed origin");
+        }
     }
 
     #[test]

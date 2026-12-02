@@ -1,4 +1,5 @@
 import { language } from 'src/lang'
+import { alertStore } from '../alert'
 import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
@@ -8,12 +9,13 @@ import { hasNativePersistentRevisionLease, nativePersistentRevisionLease } from 
 import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
-    nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead,
+    nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease,
-    type NativeGenerationWitness, type NativeGenerationStatusObservation, type NativeSendIntent, type NativeGenerationReserveRequest,
+    type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
 } from '../storage/nativeGeneration'
 import { captureNativeHost } from './nativeHostCapture'
-import type { startNativePluginHost } from './nativePluginHost'
+import type { startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
+import { noticeScriptTimeout } from './scriptTimeoutNotice'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -25,12 +27,6 @@ function initializeHost(): Promise<void> {
 
 const terminal = (status: NativeGenerationStatus) =>
     status.phase !== 'reserved' && status.phase !== 'running' && !status.pendingCommit
-const observation = (status: NativeGenerationStatus): NativeGenerationStatusObservation => ({
-    phase: status.phase, dispatch: status.dispatch, checkpoint: status.checkpoint,
-    committedRevision: status.committedRevision, pendingCommit: status.pendingCommit,
-    preparationReady: status.preparationReady, output: status.output,
-    cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
-})
 function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
@@ -95,21 +91,48 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveBeforeRequest = false
     let serveAfterRequest = false
     let chatOutputSampled = false
+    const reportedLuaNotices = new Set<'request' | 'output'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
+    let embeddingHost: ReturnType<typeof startNativeEmbeddingHost> | undefined
     const cancel = (reason: 'user' | 'authority') => {
         prepared?.releaseMessageEdit()
         if (!ticket) return undefined
         return cancellation ??= nativeGenerationCancel(ticket, reason)
     }
     const abort = () => { void cancel('user')?.catch(() => {}) }
+    const stopEmbedding = () => {
+        if (!embeddingHost) return
+        embeddingHost.stop()
+        embeddingHost = undefined
+        window.removeEventListener('pagehide', loseEmbedding)
+    }
+    const loseEmbedding = () => {
+        const host = embeddingHost
+        stopEmbedding()
+        void host?.release().catch(() => {})
+    }
     signal?.addEventListener('abort', abort, { once: true })
     const assertAuthority = () => runtime.assertPersistentMutationAllowed(options.authorityEpoch)
+    const receiveStatus = (current: NativeGenerationStatus) => {
+        if (signal?.aborted || runtime.getStorageAuthorityEpoch() !== options.authorityEpoch) return current
+        const notices = [['request', current.luaRequestNotice], ['output', current.luaOutputNotice]] as const
+        for (const [phase, notice] of notices) {
+            if (!notice || reportedLuaNotices.has(phase)) continue
+            reportedLuaNotices.add(phase)
+            try {
+                if (notice.kind === 'timeout') noticeScriptTimeout(false)
+                else alertStore.set({ type: 'error', msg: phase === 'request'
+                    ? language.risuNest.luaRequestError : language.risuNest.luaOutputError })
+            } catch (error) { console.error(error) }
+        }
+        return current
+    }
     const readStatus = async () => {
         assertAuthority()
         if (signal?.aborted) abort()
         const previous = status
-        return retryNativeGenerationRead(() => nativeGenerationStatus(ticket!, previous ? 25_000 : undefined,
-            previous ? observation(previous) : undefined))
+        return receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!, previous ? 25_000 : undefined,
+            previous ? observeNativeGenerationStatus(previous) : undefined)))
     }
     const proof = async () => {
         if (!original || !witness) return retryNativeGenerationRead(() => nativeGenerationProof(ticket!))
@@ -140,6 +163,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 ...captureNativeHost(),
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
+                ...(options.intent.kind === 'ordinary' && { localMiniLM: true as const }),
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
@@ -166,19 +190,42 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             guarded = true
             original = await store.acquireRevision(token.revision)
             witness = await nativeGenerationCaptureWitness(ticket, leaseDto(original), options.residentNullishIndices().slice(0, 128))
+            const startEmbedding = reservation.localEmbedding
+                ? (await import('./nativePluginHost')).startNativeEmbeddingHost : undefined
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             if (signal?.aborted) {
                 status = await cancel('user')!
             } else {
                 // A lost execute reply is recovered by status, never by executing again.
-                try { status = await nativeGenerationExecute(ticket) }
+                const executing = nativeGenerationExecute(ticket)
+                if (startEmbedding) {
+                    const ownedTicket = ticket
+                    const preparationHost = startEmbedding(ownedTicket, {
+                        assertCurrent() {
+                            assertAuthority()
+                            if (!options.isPreparationTargetCurrent() || !runtime.getNativeGenerationGuards().some(entry =>
+                                entry.state === 'holding' && !entry.cancelled
+                                && entry.ticket.epoch === ownedTicket.epoch && entry.ticket.sequence === ownedTicket.sequence
+                                && entry.characterId === target.characterId && entry.conversationId === target.conversationId)) {
+                                throw new PersistentMutationFencedError()
+                            }
+                        },
+                    }, signal)
+                    embeddingHost = preparationHost
+                    window.addEventListener('pagehide', loseEmbedding, { once: true })
+                    void preparationHost.finished.catch(() => {
+                        if (embeddingHost === preparationHost) loseEmbedding()
+                    })
+                }
+                try { status = receiveStatus(await executing) }
                 catch (error) {
                     status = await readStatus()
                     if (status.phase === 'reserved') throw error
                 }
             }
             while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
+            stopEmbedding()
             await runtime.adoptNativeGenerationCommitInQueue(token, await proof())
             options.onProgress?.(1)
         })
@@ -232,6 +279,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         throw error
     } finally {
+        stopEmbedding()
         pluginHost?.stop()
         prepared?.releaseMessageEdit()
         prepared?.releaseNavigation()

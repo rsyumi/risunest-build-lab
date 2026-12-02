@@ -151,7 +151,7 @@ fn output_script_request(scripts: &mut dyn OutputScripts, input: Text, chat_inde
 pub trait OutputTriggers {
     /// The declines the triggers show before any host request. The stage calls it in its admission when a trigger runs
     /// in output mode.
-    fn admit(&mut self, character: &Value, module_triggers: &[Value], budget: &Budget) -> Result<(), StageError>;
+    fn admit(&mut self, character: &Value, conversation: &Value, module_triggers: &[Value], budget: &Budget) -> Result<(), StageError>;
     /// The run over `conversation`: the conversation as the current-chat pass left it, every earlier effect applied.
     fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError>;
 }
@@ -322,6 +322,31 @@ impl ResponseStage {
         self.drive(event, budget)
     }
 
+    /// Buffered listeners commit their row and variable edits before regex runs. Keep those edits in the
+    /// response draft even if processing the edited text later throws.
+    pub fn resume_buffered_edit(&mut self, mut reply: HostReply, budget: &Budget)
+        -> Result<Step<ResponseOutcome>, StageError> {
+        if self.streamed || self.multiline || self.continue_generation || !matches!(self.phase, Phase::Script { .. }) {
+            return Err(invalid("response-buffered-edit"));
+        }
+        if let HostReply::Lua(reply) = &mut reply {
+            if reply.effects.iter().any(|effect| !matches!(effect, Effect::ChatVariable { .. }
+                | Effect::Message(MessageEdit::SetData { data: Value::Text(_), .. }))) {
+                return Err(invalid("response-buffered-edit-effect"));
+            }
+            let length = messages(&self.conversation, budget)?.len();
+            for mut effect in std::mem::take(&mut reply.effects) {
+                if let Effect::Message(MessageEdit::SetData { index, .. }) = &mut effect {
+                    let Some(position) = risunest_records::edits::window_at_index(*index, self.history_start, length) else { continue };
+                    *index = (self.history_start + position) as f64;
+                }
+                self.share(&effect, budget)?;
+                self.record(ResponseEffect::Conversation(effect), budget)?;
+            }
+        }
+        self.resume(reply, budget)
+    }
+
     /// Moves the recorded, undelivered effects out.
     pub fn take_effects(&mut self) -> Vec<ResponseEffect> { std::mem::take(&mut self.pending) }
 
@@ -339,7 +364,7 @@ impl ResponseStage {
         if self.output_trigger(budget)? {
             match self.stages.triggers.as_mut() {
                 None => return Err(unsupported("outputTrigger")),
-                Some(triggers) => triggers.admit(&self.character, &self.module_triggers, budget)?,
+                Some(triggers) => triggers.admit(&self.character, &self.conversation, &self.module_triggers, budget)?,
             }
         }
         if self.streamed && self.continue_generation { return Err(invalid("streamed-continue")); }

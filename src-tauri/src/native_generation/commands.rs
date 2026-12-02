@@ -12,6 +12,7 @@ use super::{
     service::{self, GenerationError, ReadyPreparation},
 };
 use crate::native_log::logged;
+use crate::native_script::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
 use crate::persistent_store::{
     commands::{hypa::native_cache::NativeCache, with_store_if_ready},
     generation::{CancelReason, Execution, FailureDescriptor, OutputReceipt, TerminalDecision},
@@ -70,7 +71,11 @@ pub(crate) struct ReserveRequest {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub(crate) enum Reservation {
-    Ticket { ticket: Ticket },
+    Ticket {
+        ticket: Ticket,
+        #[serde(rename = "localEmbedding", skip_serializing_if = "std::ops::Not::not")]
+        local_embedding: bool,
+    },
     Unsupported { unsupported: String },
 }
 
@@ -113,6 +118,10 @@ pub(crate) struct RouteStatus {
     pub(crate) cancel_decision: Option<CancelReason>,
     pub(crate) failure: Option<RouteFailure>,
     pub(crate) diagnostics_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lua_request_notice: Option<RequestListenerNotice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lua_output_notice: Option<RequestListenerNotice>,
     pub(crate) streaming: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) defer_streaming_display: bool,
@@ -132,6 +141,8 @@ pub(crate) struct StatusObservation {
     output: RouteOutput,
     cancel_decision: Option<CancelReason>,
     diagnostics_available: bool,
+    lua_request_notice: Option<RequestListenerNotice>,
+    lua_output_notice: Option<RequestListenerNotice>,
     streaming: Option<bool>,
 }
 
@@ -140,7 +151,8 @@ impl From<&RouteStatus> for StatusObservation {
         Self { phase: status.phase.clone(), dispatch: status.dispatch, checkpoint: status.checkpoint,
             committed_revision: status.committed_revision, pending_commit: status.pending_commit,
             preparation_ready: status.preparation_ready, output: status.output, cancel_decision: status.cancel_decision,
-            diagnostics_available: status.diagnostics_available, streaming: Some(status.streaming) }
+            diagnostics_available: status.diagnostics_available, lua_request_notice: status.lua_request_notice,
+            lua_output_notice: status.lua_output_notice, streaming: Some(status.streaming) }
     }
 }
 
@@ -266,15 +278,37 @@ struct LiveDiagnostic { failure: FailureDescriptor, sdk_message: Option<String>,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run { Reserved, Running, Finished }
 
+#[derive(Default, Clone, Copy)]
+struct ListenerNotices { request: Option<RequestListenerNotice>, output: Option<RequestListenerNotice> }
+
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
-    host_port: Option<Arc<HostPort>> }
+    host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices }
+
+#[derive(Clone)]
+struct PreparationPort {
+    port: Arc<HostPort>,
+    renderer_reset: Arc<AtomicBool>,
+}
+
+impl PreparationPort {
+    fn renderer_live(&self) -> bool {
+        if self.renderer_reset.load(Ordering::Acquire) {
+            self.port.close();
+            return false;
+        }
+        true
+    }
+}
 
 impl Operation {
-    fn close_host_port(&self) { if let Some(port) = &self.host_port { port.close(); } }
+    fn close_host_ports(&self) {
+        if let Some(port) = &self.host_port { port.close(); }
+        if let Some(preparation) = &self.preparation_host_port { preparation.port.close(); }
+    }
 }
 
 impl Drop for Operation {
-    fn drop(&mut self) { self.close_host_port(); }
+    fn drop(&mut self) { self.close_host_ports(); }
 }
 
 #[derive(Default)]
@@ -301,7 +335,7 @@ impl Registry {
         self.order += 1;
         let index = self.operations.len();
         self.operations.push(Operation { scope: scope.to_owned(), ticket: ticket.clone(), target, run, diagnostic: None, diagnostic_ready: false, claim_id: 0,
-            order: self.order, host_port: None });
+            order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default() });
         Ok(&mut self.operations[index])
     }
 }
@@ -328,7 +362,7 @@ impl Drop for RunClaim {
             if durable {
                 operation.run = Run::Finished;
                 operation.diagnostic_ready = true;
-                operation.close_host_port();
+                operation.close_host_ports();
             } else { operation.run = Run::Reserved; }
             true
         });
@@ -457,18 +491,19 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
     }
 }
 
-fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool) -> StoreResult<(TargetIds, Option<LiveDiagnostic>, bool)> {
+fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool)
+    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool)> {
     let target = store.generation_target(ticket)?;
     let target = TargetIds { character_id: target.character_id, conversation_id: target.conversation_id, library_identity: target.library_identity };
     let mut registry = registry();
     match registry.find(scope, ticket) {
         Some(operation) => {
             operation.target = Some(target.clone());
-            Ok((target, operation.diagnostic.clone(), operation.run == Run::Running && !operation.diagnostic_ready))
+            Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready))
         }
         None => {
             if remember { registry.insert(scope, ticket, Some(target.clone()), Run::Reserved)?; }
-            Ok((target, None, false))
+            Ok((target, None, ListenerNotices::default(), false))
         }
     }
 }
@@ -534,7 +569,8 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
     }
 }
 
-fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>, streaming: bool) -> RouteStatus {
+fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>, streaming: bool,
+    lua_notices: ListenerNotices) -> RouteStatus {
     let OwnerStatus { status, dispatch, output, cancel_decision, failure, .. } = evidence;
     // An owner or recovery that settled on a cancellation names its reason even when no caller decision was persisted.
     let cancel_decision = cancel_decision.or_else(|| match execution.and_then(|execution| execution.terminal.as_ref()) {
@@ -551,7 +587,8 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         stopped: status.stopped,
         dispatch: match dispatch { DispatchState::None => RouteDispatch::None, DispatchState::Issued => RouteDispatch::Issued, DispatchState::Uncertain => RouteDispatch::Uncertain },
         output: match output { OutputState::None => RouteOutput::None, OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
-        cancel_decision, failure, diagnostics_available: live.is_some(), streaming,
+        cancel_decision, failure, diagnostics_available: live.is_some(), lua_request_notice: lua_notices.request,
+        lua_output_notice: lua_notices.output, streaming,
         defer_streaming_display: streaming && status.defer_streaming_display,
         message_time: streaming.then_some(status.message_time),
     }
@@ -566,11 +603,11 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let scope = owner::scope(store)?;
     let evidence = service::owner_status(store, ticket)?;
     let execution = store.generation_execution(ticket)?;
-    let (target, live, publishing) = known(store, &scope, ticket, remember)?;
+    let (target, live, lua_notices, publishing) = known(store, &scope, ticket, remember)?;
     let pending = publishing && evidence.status.phase.terminal();
     let streaming = !evidence.status.phase.terminal()
         && stream_in_library(store, &scope, ticket, &target.library_identity)?.is_some();
-    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming), pending))
+    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices), pending))
 }
 
 // Settles a deferred or abandoned owner first, so a waiting record progresses without HTTP; an unresolved offer stays pending.
@@ -637,11 +674,16 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         Ok(mode) => mode,
         Err(error) => return reservation_error(error.into()),
     };
+    let renderer_reset = Arc::new(AtomicBool::new(false));
+    if request.host.as_ref().is_some_and(|host| host.local_mini_lm) {
+        // The model callback belongs to the reserving document, unlike already-owned provider work.
+        app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&renderer_reset)?;
+    }
     blocking(&app, move |store| {
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
         let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-        let (ticket, streaming) = match service::reserve_ollama_with_streaming(store, &intent) {
+        let (ticket, streaming, local_embedding) = match service::reserve_ollama_with_route(store, &intent) {
             Ok(reservation) => reservation,
             Err(error) => return reservation_error(error),
         };
@@ -651,7 +693,10 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         if intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
             operation.host_port = Some(Arc::default());
         }
-        Ok(Reservation::Ticket { ticket })
+        if local_embedding {
+            operation.preparation_host_port = Some(PreparationPort { port: Arc::default(), renderer_reset });
+        }
+        Ok(Reservation::Ticket { ticket, local_embedding })
     }).await
 }
 
@@ -703,7 +748,7 @@ pub(crate) async fn cancel<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason
         if status.phase.terminal() {
             let scope = owner::scope(store)?;
             if let Some(operation) = registry().find(&scope, &requested).filter(|op| op.run == Run::Reserved) {
-                operation.close_host_port();
+                operation.close_host_ports();
             }
         }
         Ok(())
@@ -714,12 +759,34 @@ pub(crate) async fn cancel<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason
 
 pub(crate) async fn host_exchange<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, serve: bool,
     holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> StoreResult<HostExchange> {
+    exchange_port(app, ticket, consumer, serve, holding, answer, wait_ms, ExchangeLane::Plugin).await
+}
+
+pub(crate) async fn preparation_host_exchange<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, serve: bool,
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> StoreResult<HostExchange> {
+    exchange_port(app, ticket, consumer, serve, holding, answer, wait_ms, ExchangeLane::Preparation).await
+}
+
+pub(crate) async fn release_preparation_host<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String) -> StoreResult<HostExchange> {
+    exchange_port(app, ticket, consumer, false, None, None, None, ExchangeLane::ReleasePreparation).await
+}
+
+#[derive(Clone, Copy)]
+enum ExchangeLane { Plugin, Preparation, ReleasePreparation }
+
+async fn exchange_port<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, serve: bool,
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, lane: ExchangeLane) -> StoreResult<HostExchange> {
     let consumer = uuid::Uuid::parse_str(&consumer).ok().filter(|_| consumer.len() == 36).ok_or_else(|| invalid("host-consumer"))?;
     let port = blocking(&app, move |store| {
         let scope = owner::scope(store)?;
-        let entry = registry().find(&scope, &ticket).map(|operation| operation.host_port.as_ref().map(|port| {
-            (port.clone(), operation.target.as_ref().map(|target| target.library_identity.clone()))
-        }));
+        let entry = registry().find(&scope, &ticket).map(|operation| {
+            let port = match lane {
+                ExchangeLane::Plugin => operation.host_port.as_ref(),
+                ExchangeLane::Preparation | ExchangeLane::ReleasePreparation =>
+                    operation.preparation_host_port.as_ref().filter(|slot| slot.renderer_live()).map(|slot| &slot.port),
+            };
+            port.map(|port| (port.clone(), operation.target.as_ref().map(|target| target.library_identity.clone())))
+        });
         let Some(entry) = entry else {
             // A record retained solely for recovery or proof cannot start a new host exchange.
             store.generation_status(&ticket)?;
@@ -734,6 +801,10 @@ pub(crate) async fn host_exchange<R: Runtime>(app: AppHandle<R>, ticket: Ticket,
         Ok(Some(port))
     }).await?;
     let Some(port) = port else { return Ok(HostExchange::Closed) };
+    if matches!(lane, ExchangeLane::ReleasePreparation) {
+        port.close();
+        return Ok(HostExchange::Closed);
+    }
     let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
     port.exchange(consumer, serve, holding, answer, wait).await.map_err(|_| invalid("host-consumer-limit"))
 }
@@ -931,7 +1002,7 @@ fn finish(claim: &RunClaim, diagnostic: Option<LiveDiagnostic>) {
     update_operation(&claim.scope, &claim.ticket, claim.id, |operation| {
         operation.run = Run::Finished;
         operation.diagnostic_ready = true;
-        operation.close_host_port();
+        operation.close_host_ports();
         if diagnostic.is_some() { operation.diagnostic = diagnostic; }
         true
     });
@@ -1068,10 +1139,29 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
     let access: Arc<dyn OwnerStore> = Arc::new(AdmittedStore { app: app.clone(), entered: entered.clone(), #[cfg(test)] ticket: ticket.clone() });
     // A begin may be in flight from here, so only an established absence returns the ticket to Reserved.
     claim.durable = true;
-    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached));
+    let claim_id = claim.id;
+    let listener_notice = |slot: fn(&mut ListenerNotices) -> &mut Option<RequestListenerNotice>| -> RequestListenerNoticeSink {
+        let (scope, ticket) = (scope.clone(), ticket.clone());
+        Arc::new(move |notice| {
+            update_operation(&scope, &ticket, claim_id, |operation| {
+                // The initiating renderer presents one transient notice per listener phase.
+                if operation.run != Run::Running { return false; }
+                let slot = slot(&mut operation.lua_notices);
+                if slot.is_some() { return false; }
+                *slot = Some(notice);
+                true
+            });
+        })
+    };
+    let host = host.with_listener_notices(listener_notice(|notices| &mut notices.request), listener_notice(|notices| &mut notices.output));
+    let embedding = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
+        .and_then(|operation| operation.preparation_host_port.clone());
+    let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
+    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port));
     let mut updates = handoff.subscribe();
     let mut stop = Stop::default();
     let joined = loop {
+        if let Some(slot) = &embedding { slot.renderer_live(); }
         stop.observe(&maintenance, &handoff, &scope, &ticket);
         tokio::select! {
             joined = &mut preparing => break joined,
@@ -1082,6 +1172,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             }
         }
     };
+    if let Some(slot) = embedding { slot.port.close(); }
     #[cfg(test)]
     join_pause(&ticket).await;
     stop.observe(&maintenance, &handoff, &scope, &ticket);
@@ -1518,9 +1609,22 @@ pub(crate) async fn native_generation_stream(webview: tauri::Webview, ticket: Ti
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_host_exchange(app: AppHandle, ticket: Ticket, consumer: String, serve: bool,
-    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> Result<HostExchange, StoreError> {
-    logged("native_generation_host_exchange", Box::pin(host_exchange(app, ticket, consumer, serve, holding, answer, wait_ms)).await)
+pub(crate) async fn native_generation_host_exchange(webview: tauri::Webview, ticket: Ticket, consumer: String, serve: bool,
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, preparation: Option<bool>,
+    release_preparation: Option<bool>) -> Result<HostExchange, StoreError> {
+    let app = webview.app_handle().clone();
+    let preparation = preparation.unwrap_or(false);
+    let release = release_preparation.unwrap_or(false);
+    if preparation && webview.label() != "main" { return Err(invalid("preparation-host-access-denied")); }
+    let exchange = if release {
+        if !preparation || serve || holding.is_some() || answer.is_some() { return Err(invalid("preparation-host-release")); }
+        Box::pin(release_preparation_host(app, ticket, consumer)).await
+    } else if preparation {
+        Box::pin(preparation_host_exchange(app, ticket, consumer, serve, holding, answer, wait_ms)).await
+    } else {
+        Box::pin(host_exchange(app, ticket, consumer, serve, holding, answer, wait_ms)).await
+    };
+    logged("native_generation_host_exchange", exchange)
 }
 
 #[tauri::command]

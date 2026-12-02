@@ -9,9 +9,10 @@ use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::scripts::{edit_output_scripts, edit_process_scripts, RouteScripts, SharedText};
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, LuaMode, MemoryStage, StageError, Step, TokenCounter, TokenInput,
+    Effect, HostReply, HostRequest, LuaMode, MemoryStage, StageError, Step, TextProcessor, TokenCounter, TokenInput,
 };
 use risunest_ir::{Budget, Limits, OwnedVec, Text, Value as Ir};
+use risunest_memory::supa::LEGACY_QUERY_MEMO;
 use risunest_prompt::accounting::{message_accounting, MessageAccounting};
 use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
 use risunest_records::{preset::Preset, root::Root, settings::Settings};
@@ -24,6 +25,7 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
     max_values: 1 << 26, max_depth: 128, max_work: usize::MAX / 4 };
+const LEGACY_QUERY_MEMO_DIAGNOSTIC: &str = "Legacy Hypa could not form the embedding query because a chat ID was not text.";
 
 // The interaction writes a fresh counter when the stored container is malformed.
 pub(crate) fn next_statics(root: &Value) -> Result<Value, PreparationError> {
@@ -86,26 +88,27 @@ impl PreparedSend {
 pub(crate) struct PreparationAttempt {
     pub result: Result<PreparedSend, PreparationError>,
     pub variables: PreparedVariablePlan,
+    pub(super) legacy_embedding_failed: bool,
 }
 
 /// The admission that reserves a send: the clock reading and draws later runs replay, and whether its start trigger
 /// stopped the send, which the owned run must reach as well.
 #[derive(Debug)]
-pub(crate) struct Admission { pub entropy: Entropy, pub stops: bool, pub streaming: bool }
+pub(crate) struct Admission { pub entropy: Entropy, pub stops: bool, pub streaming: bool, pub local_embedding: bool }
 
-// The triggers the route leaves to TS: `request` and `output` triggers, which have no runner yet, and one whose first
+// Request and streamed output triggers stay on the TS route, as does a trigger whose first
 // effect is `triggercode`, which TS runs in every mode (it has no effect case for `triggercode`, so that effect does
 // nothing). TS runs a trigger led by `triggerlua` in every mode too, with all its effects; one whose only effect is that
 // Lua call goes to the Lua screen, which decides from its source whether the request and output runs do anything. The
 // start trigger stage runs or declines the `start` triggers.
-fn active_triggers(value: &Value) -> bool {
+fn active_triggers(value: &Value, streaming: bool) -> bool {
     array(value).iter().any(|trigger| {
         let effects = array(&trigger["effect"]);
         match effects.first().map(|effect| effect["type"].as_str()) {
             None => false,
             Some(Some("triggercode")) => true,
             Some(Some("triggerlua")) => effects.len() > 1,
-            Some(_) => matches!(trigger["type"].as_str(), Some("request" | "output")),
+            Some(_) => trigger["type"] == "request" || (streaming && trigger["type"] == "output"),
         }
     })
 }
@@ -153,8 +156,9 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     profile.admit(snapshot, db)?;
     if truth(&db["seperateModelsForAxModels"]) && truth(&db["seperateModels"]["model"]) { return Err(unsupported("modelOverride")); }
     let scripts = edit_process_scripts(snapshot, db)?;
-    if active_triggers(&chara["triggerscript"]) { return Err(unsupported("triggers")); }
+    if active_triggers(&chara["triggerscript"], streaming) { return Err(unsupported("triggers")); }
     super::lua_admission::screen(chara)?;
+    super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
     plugin_participation(db, snapshot.host.as_ref(), profile != Profile::Ollama, live_display)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
@@ -370,11 +374,15 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot) -> Result<Evaluatio
     let check = || -> Result<Evaluation, PreparationError> {
         let db = effective_settings(snapshot)?;
         let chara = &snapshot.history.character;
+        let streaming = snapshot.streaming.unwrap_or_else(|| truth(&snapshot.root["useStreaming"]));
         // Revalidate response hosts and effects only. Prompt admission also checks the next send's statics and IDs,
         // which this response neither increments nor normalizes again.
-        if active_triggers(&chara["triggerscript"]) { return Err(unsupported("triggers")); }
-        // The start trigger's Lua that passed the screen defines no output handler or listener, so this side runs none.
-        super::lua_admission::screen_output(chara)?;
+        if active_triggers(&chara["triggerscript"], streaming) { return Err(unsupported("triggers")); }
+        super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
+        if super::lua_admission::has_output_listener(chara) {
+            super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
+            super::lua_admission::require_thread(chara)?;
+        }
         plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
         admit_response_prompts(&db)?;
@@ -398,21 +406,35 @@ fn output_script_error(error: PreparationError) -> StageError {
 
 pub(super) fn output_scripts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, budget: &Budget, draws: &Draws)
     -> Result<RouteScripts, StageError> {
+    let text = super::cbs::processor(&evaluation.input, budget, draws, snapshot.host.as_ref())?;
+    output_scripts_with_text(snapshot, evaluation, budget, text)
+}
+
+pub(super) fn output_scripts_with_runtime(snapshot: &PreparationSnapshot, evaluation: &Evaluation, budget: &Budget, runtime: &super::rng::RunEntropy)
+    -> Result<RouteScripts, StageError> {
+    let text = super::cbs::processor_with_runtime(&evaluation.input, budget, runtime.rng.clone(), runtime.clock.clone(), snapshot.host.as_ref())?;
+    output_scripts_with_text(snapshot, evaluation, budget, text)
+}
+
+fn output_scripts_with_text(snapshot: &PreparationSnapshot, evaluation: &Evaluation, budget: &Budget, text: Box<dyn TextProcessor + Send>)
+    -> Result<RouteScripts, StageError> {
     let db = effective_settings(snapshot).map_err(output_script_error)?;
     let scripts = edit_output_scripts(snapshot, &db).map_err(output_script_error)?;
-    let text = SharedText::new(super::cbs::processor(&evaluation.input, budget, draws, snapshot.host.as_ref())?);
+    let text = SharedText::new(text);
     let scripts = super::scripts::with_modules(snapshot, &scripts, &evaluation.modules, "editoutput", budget)?;
     RouteScripts::new(&scripts, &evaluation.input.character, text, budget)
 }
 
 fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget)
     -> Result<(), PreparationError> {
-    // Unlike editprocess, editoutput can invoke Lua and dynamic assets. Active Lua triggers, module assets and plugins
-    // are refused by the route; dynamic assets can run even when no editoutput rule matched.
+    // Dynamic assets can run even when no editoutput rule matched.
     let chara = &snapshot.history.character;
     if truth(&db["dynamicAssets"]) && matches!(chara["type"].as_str(), Some("simple" | "character"))
         && !array(&chara["additionalAssets"]).is_empty() { return Err(unsupported("regex.dynamicAssets")); }
     let run = || -> Result<(), StageError> {
+        if super::triggers::has_card_output(&chara["triggerscript"]) {
+            super::triggers::BufferedOutput::admit_card(&evaluation.input, snapshot.host.as_ref(), budget)?;
+        }
         let mut scripts = output_scripts(snapshot, evaluation, budget, &Draws::Fresh)?;
         scripts.admit_output(snapshot.history.total() as i64, budget, |replacement| {
             super::cbs::admit_output_replacement(&evaluation.input, snapshot.host.as_ref(), replacement, budget)
@@ -445,7 +467,7 @@ fn probe_disposition(outcome: &Result<PromptOutcome, StageError>, failure: &Toke
         Ok(PromptOutcome::Failed { reason: PromptFailure::StopSending, .. }) => ProbeDisposition::Stop,
         Ok(PromptOutcome::Failed { reason: PromptFailure::ContextLimit { .. } | PromptFailure::Memory(_), .. }) =>
             ProbeDisposition::RuntimeFailure,
-        Err(StageError::Invalid(name)) if name == "supa-memory-no-progress" => ProbeDisposition::RuntimeFailure,
+        Err(StageError::Invalid(name)) if name == "supa-memory-no-progress" || name == LEGACY_QUERY_MEMO => ProbeDisposition::RuntimeFailure,
         Err(StageError::Invalid(name)) if name == "tokenizer" && failure.lock().unwrap_or_else(PoisonError::into_inner).is_some() =>
             ProbeDisposition::RuntimeFailure,
         _ => ProbeDisposition::Decline,
@@ -484,6 +506,7 @@ impl MachineTrace {
         match error {
             StageError::Host(_) if self.lua_init_failed => PreparationError::Invalid("trigger-error".into()),
             StageError::Host(message) if self.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(&message)),
+            StageError::Invalid(name) if name == LEGACY_QUERY_MEMO => PreparationError::Memory(LEGACY_QUERY_MEMO_DIAGNOSTIC.into()),
             StageError::Invalid(name) if name == "supa-memory-no-progress" => PreparationError::Memory(name.into_owned()),
             error => preparation_error(error, &self.failure),
         }
@@ -561,6 +584,7 @@ impl RawMachineCompletion {
             Err(error) => Some(match error {
                 StageError::Unsupported(name) => PreparationError::Unsupported(name.to_string()),
                 StageError::Host(message) if self.trace.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(message)),
+                StageError::Invalid(name) if name == LEGACY_QUERY_MEMO => PreparationError::Memory(LEGACY_QUERY_MEMO_DIAGNOSTIC.into()),
                 StageError::Invalid(name) if name == "supa-memory-no-progress" => PreparationError::Memory(name.to_string()),
                 StageError::Invalid(name) => PreparationError::Invalid(name.to_string()),
                 StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
@@ -587,10 +611,12 @@ impl RawMachineCompletion {
             lua_served: trace.lua_served.load(Ordering::Acquire), memory_drew_after_cut: trace.memory_cut.drew() }
     }
     pub(super) fn finish(self, snapshot: &PreparationSnapshot, names: Names) -> PreparationAttempt {
+        let legacy_embedding_failed = self.trace.memory_cut.pending(Dependency::LegacyEmbeddingFailed)
+            || matches!(&self.outcome, Err(StageError::Invalid(name)) if name == LEGACY_QUERY_MEMO);
         let machine = self.report(snapshot, false);
         let mut variables = PreparedVariablePlan::default();
         let result = finish_preparation(snapshot, machine, names, &mut variables);
-        PreparationAttempt { result, variables }
+        PreparationAttempt { result, variables, legacy_embedding_failed }
     }
 }
 
@@ -820,7 +846,8 @@ fn admit_with_probe(snapshot: &PreparationSnapshot, observe: impl FnOnce(usize))
     }
     let entropy = snapshot.entropy.clone().unwrap_or_else(|| recorder.entropy());
     if !exact_counts && entropy.drew() && memory_card_repeats(snapshot, &db) { return Err(unsupported("cbs.random-draws")); }
-    Ok(Admission { entropy, stops, streaming })
+    let local_embedding = super::memory::hypa_v3_local_embedding(snapshot, &db);
+    Ok(Admission { entropy, stops, streaming, local_embedding })
 }
 
 #[cfg(test)]
@@ -880,7 +907,7 @@ pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation,
 pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> PreparationAttempt {
     match start_owned_with(snapshot, None, || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names),
-        Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default() },
+        Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), legacy_embedding_failed: false },
     }
 }
 
@@ -926,7 +953,7 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
     let result = finish_preparation(snapshot, Machine { outcome, effects, probe: ProbeDisposition::Decline, exact_counts: false,
         plan: None, stored: Ok(()), lore_failure: None, host_requests: 0, lua_reached: false, lua_served: false, memory_drew_after_cut: false }, names, &mut variables);
-    PreparationAttempt { result, variables }
+    PreparationAttempt { result, variables, legacy_embedding_failed: false }
 }
 
 /// The variable and author note plan the admission that reserves the send converts from its probe's effects.

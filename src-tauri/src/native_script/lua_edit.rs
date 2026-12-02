@@ -23,6 +23,11 @@ pub(crate) const MODULES: [(&str, &str); 1] = [("json", JSON_MODULE)];
 
 /// A host panic during a request: the engine is dropped and the request fails.
 pub(super) const PANICKED: &str = "lua-host-panic";
+/// A request listener can fail and still leave the send and its earlier writes valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase", tag = "kind")]
+pub(crate) enum RequestListenerNotice { Error, Timeout }
+pub(crate) type RequestListenerNoticeSink = Arc<dyn Fn(RequestListenerNotice) + Send + Sync>;
 /// A runtime step no host request expects, such as a `hostAwait` suspension.
 const UNEXPECTED: &str = "lua-unexpected-step";
 /// A test-only host function whose call panics, to exercise panic containment.
@@ -1023,9 +1028,16 @@ impl LuaHost {
         Ok(engine)
     }
 
+    #[cfg(test)]
     pub(super) fn run(&mut self, batch: Batch<'_>) -> Result<EditOutcome, EditFailure> {
+        self.run_with_notice(batch, None)
+    }
+
+    fn run_with_notice(&mut self, batch: Batch<'_>, notice: Option<&RequestListenerNoticeSink>) -> Result<EditOutcome, EditFailure> {
         let mut edits = Vec::new();
         let journal = Journal::new(batch.budget);
+        let notice = notice.filter(|_| matches!(batch.mode, EditMode::Request | EditMode::Output));
+        let report = |kind| { if let Some(notice) = notice { notice(kind); } };
         let result = (|| {
             let ir = |error: IrError| format!("ir: {error:?}");
             let budget = batch.budget;
@@ -1068,7 +1080,7 @@ impl LuaHost {
                 for code in engine.dropped.take() { note(code, name); }
                 let status = match run? {
                     Run::Listener(None) => continue,
-                    Run::Failed(_) => { note("lua-listener-error", name); continue }
+                    Run::Failed(_) => { note("lua-listener-error", name); report(RequestListenerNotice::Error); continue }
                     Run::Listener(Some(result)) if display => { data = Value::Text(Text::from_units(&result, budget).map_err(ir)?); continue }
                     Run::Listener(Some(result)) => {
                         let text = Text::from_units(&result, budget).map_err(ir)?;
@@ -1076,7 +1088,7 @@ impl LuaHost {
                             Ok(Value::Null | Value::Undefined) => continue,
                             Ok(value) => { data = value; continue }
                             // `JSON.parse` threw after `res` held the string, and the batch keeps it.
-                            Err(IrError::Syntax { .. }) => { data = Value::Text(text); continue }
+                            Err(IrError::Syntax { .. }) => { report(RequestListenerNotice::Error); data = Value::Text(text); continue }
                             Err(_) => Status::Declined("lua-edit-limit".into()),
                         }
                     }
@@ -1085,6 +1097,7 @@ impl LuaHost {
                     Run::Terminal(Terminal::Deadline) => {
                         self.engines.remove(&key);
                         note("lua-listener-timeout", name);
+                        report(RequestListenerNotice::Timeout);
                         continue
                     }
                     Run::Declined(label) => Status::Declined(label),
@@ -1247,16 +1260,23 @@ pub(super) struct Context<'a> {
 fn unsupported(label: Cow<'static, str>) -> HostReply { HostReply::Unsupported(label) }
 
 /// The one seam from this host's types to the IR host protocol.
+#[cfg(test)]
 pub(super) fn answer(host: &mut LuaHost, request: HostRequest, context: Context<'_>) -> Result<HostReply, EditFailure> {
-    answer_boundary(host, request, context, None)
+    answer_with_notice(host, request, context, None)
+}
+
+pub(super) fn answer_with_notice(host: &mut LuaHost, request: HostRequest, context: Context<'_>,
+    notice: Option<&RequestListenerNoticeSink>) -> Result<HostReply, EditFailure> {
+    answer_boundary(host, request, context, None, notice)
 }
 
 pub(super) fn answer_owned(host: &mut LuaHost, request: HostRequest, context: Context<'_>, finish: VariableFinish)
     -> Result<HostReply, EditFailure> {
-    answer_boundary(host, request, context, Some(finish))
+    answer_boundary(host, request, context, Some(finish), None)
 }
 
-fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_>, finish: Option<VariableFinish>)
+fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_>, finish: Option<VariableFinish>,
+    notice: Option<&RequestListenerNoticeSink>)
     -> Result<HostReply, EditFailure> {
     let HostRequest::Lua { trigger, mode, payload, view } = request else { return Ok(unsupported(Cow::Borrowed("lua-request"))) };
     let index = match trigger {
@@ -1279,7 +1299,7 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
     let raw = matches!(context.records, Records::Snapshot(_) | Records::ProcessedSnapshot(_, _));
     let batch = Batch { owner: context.owner, mode, content: payload, index, triggers: context.triggers, source: &source,
         cancellation: context.cancellation, budget: context.budget };
-    let result = host.run(batch);
+    let result = host.run_with_notice(batch, notice);
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(mut failure) => {

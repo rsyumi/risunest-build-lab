@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/ollama-memory-send.oracle.test.ts",
-  "fixtureSha256": "de312cb6372bf7be8661be45a47956c4b1d3ba6ecf6b96fdaf70e8ae2c0fb883",
+  "fixtureSha256": "bde11b01e774975d5d394015f01eee956aff7c6ddb0c777d0a2a8c9402cfeaee",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "3fdad048a21632a94ed65621417de0cbff55f9fbc78738e737ae92628a80281b",
     "src/ts/process/memory/supaMemory.ts": "6bb15d32e97c79bd61358143453702a058192685337baf32ea8d91bbd7329c5d",
@@ -19,7 +19,7 @@
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
     "src/ts/storage/persistentDataRuntime.svelte.ts": "d484851ef584a95274db867482b51378dbcccc2060cbae6b211eba40e7b36b5b",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
-    "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "a886fbc8a1c818ecb53303d0c429b4d8bf48448421ebf0dbebb695e512076068"
+    "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "04c8aa7129820407eb4a9cf66de6b963d85c725eba1e89e9efd7fcdb281e69b8"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -5808,6 +5808,288 @@
           "1547a3e8c9e00ed62a0481cf127d64bcba83a077fba37fdb3a08cbac2b250704",
           "600c86c869763a749f833c396b9103b79d77f5cc129149162b7d88e0972f121a",
           "ae9b3ffb135de16049b69c602ab64bf7bfbb3f1fb69bbb91f16792251e8c58b0"
+        ],
+        "violations": []
+      }
+    },
+    {
+      "id": "legacy-hypa-ranked-stored-resume",
+      "result": {
+        "id": "legacy-hypa-ranked-stored-resume",
+        "trace": [
+          {
+            "phase": "embedding",
+            "url": "http://127.0.0.1/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"input\":[\"Copper lighthouse\",\"Basalt observatory\",\"Glass greenhouse\",\"Wooden clocktower\"],\"model\":\"synthetic-legacy-hypa-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "embedding",
+            "url": "http://127.0.0.1/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"input\":\"Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\\n\\nTurn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\\n\\nTurn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\\n\\nTurn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\\n\\nSynthetic character:\",\"model\":\"synthetic-legacy-hypa-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "summary",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Synthetic character: Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\\n\\nSynthetic user: Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\\n\\nSynthetic character: Turn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\\n\\n\"},{\"role\":\"system\",\"content\":\"Summarize the synthetic history.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "main",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"system\",\"content\":\"<Previous Conversation>past events: Basalt observatory,Copper lighthouse,Wooden clocktower</Previous Conversation>\"},{\"role\":\"system\",\"content\":\"<Previous Conversation>The traveller keeps a small map.\\n\\nSynthetic summary A.</Previous Conversation>\"},{\"role\":\"user\",\"content\":\"Turn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"user\",\"content\":\"Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-5\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\",\n      \"Synthetic summary A.\"\n    ],\n    \"supa\": \"The traveller keeps a small map.\\n\\nSynthetic summary A.\"\n  },\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "memory-message-5"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-5\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\",\n      \"Synthetic summary A.\"\n    ],\n    \"supa\": \"The traveller keeps a small map.\\n\\nSynthetic summary A.\"\n  },\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "memory-message-5"
+              }
+            }
+          }
+        ],
+        "before": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "historyTextTokens": [
+          {
+            "id": "memory-message-1",
+            "count": 25
+          },
+          {
+            "id": "memory-message-2",
+            "count": 25
+          },
+          {
+            "id": "memory-message-3",
+            "count": 25
+          },
+          {
+            "id": "memory-message-4",
+            "count": 25
+          },
+          {
+            "id": "memory-message-5",
+            "count": 25
+          },
+          {
+            "id": "memory-message-6",
+            "count": 25
+          },
+          {
+            "id": "memory-message-7",
+            "count": 25
+          },
+          {
+            "id": "memory-message-8",
+            "count": 25
+          }
+        ],
+        "outcome": {
+          "kind": "returned",
+          "value": true
+        },
+        "alerts": [],
+        "afterFlush": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-5\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\",\n      \"Synthetic summary A.\"\n    ],\n    \"supa\": \"The traveller keeps a small map.\\n\\nSynthetic summary A.\"\n  },\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "memory-message-5"
+          }
+        },
+        "output": {
+          "role": "char",
+          "data": "Synthetic final response.",
+          "inputTokens": 160,
+          "outputTokens": 8
+        },
+        "afterReload": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-5\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\",\n      \"Synthetic summary A.\"\n    ],\n    \"supa\": \"The traveller keeps a small map.\\n\\nSynthetic summary A.\"\n  },\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "memory-message-5"
+          }
+        },
+        "afterReloadStored": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "hypa:\n[\n  {\n    \"id\": \"memory-message-5\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\",\n      \"Synthetic summary A.\"\n    ],\n    \"supa\": \"The traveller keeps a small map.\\n\\nSynthetic summary A.\"\n  },\n  {\n    \"id\": \"memory-message-2\",\n    \"supa\": \"The traveller keeps a small map.\",\n    \"hypa\": [\n      \"Copper lighthouse\",\n      \"Basalt observatory\",\n      \"Glass greenhouse\",\n      \"Wooden clocktower\"\n    ]\n  }\n]"
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "memory-message-5"
+          }
+        },
+        "embeddingCache": [
+          "11f910cc097d8e128c393d43325807bba72fd6e6a0ad8912b299ad339cfd470a",
+          "3ec33a6e81337c2b3aa860fcf5a6d5a4f3aeca4883085cfde69fc270b6d2a3c1",
+          "71e9786aa79f855111bf4bc45a851c014a7cab7c8227e3f9b42ee4ccd08dafac",
+          "86369e92fee9b3e0dbf66321a22ec90cc0f4ccf13887984777055d549cec9ad4"
         ],
         "violations": []
       }

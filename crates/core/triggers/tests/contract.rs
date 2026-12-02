@@ -18,7 +18,7 @@ use risunest_regex::engine::JsPatternEngine;
 use risunest_tokenizer::counter::{ChatAccounting, Counter};
 use risunest_tokenizer::id::TokenizerId;
 use risunest_triggers::input::{MessageIds, RandomIds, TriggerInput};
-use risunest_triggers::runner::{admit, reaches_counts, Dependencies, TriggerRun};
+use risunest_triggers::runner::{admit, admit_buffered_output, reaches_counts, Dependencies, TriggerRun};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use support::*;
@@ -59,6 +59,43 @@ fn a_decline_the_run_itself_reaches_before_a_host_request_drops_its_effects() {
     let after_effects = start(&format!("{SET_A},{IMPERSONATE},{SET_NOTE},{log},{MAKE_PARSED}"), state);
     assert_eq!(after_effects.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("trigger-early-return")));
     assert!(after_effects.effects.is_empty() && after_effects.tokenizer.is_empty() && after_effects.console.is_empty());
+}
+
+#[test]
+fn buffered_output_failure_discards_message_edits_and_keeps_only_complete_chat_variable_writes() {
+    let edit = r#"{"type":"v2ModifyChat","indexType":"value","index":"0","valueType":"value","value":"edited","indent":0}"#;
+    let extract = r#"{"type":"extractRegex","value":"actual reply","regex":"^different$","flags":"","result":"$0","inputVar":"out"}"#;
+    let budget = budget();
+    let card_trigger = trigger("output", "t", &format!("{SET_A},{edit},{extract}"));
+    let database = case_database(&format!(r#"{{"character":{{"lowLevelAccess":true,"triggerscript":[{card_trigger}]}}}}"#), &budget);
+    let card = character(&database, &budget);
+    for keep_failed_variables in [true, false] {
+        let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
+        let request = request(TriggerMode::Output, None, None, &budget);
+        admit_buffered_output(&input, &request, &mut JsPatternEngine::default(), &budget).unwrap();
+        let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).for_buffered_output(keep_failed_variables);
+        assert_eq!(run.run(request, &budget).unwrap_err(), StageError::Invalid(Cow::Borrowed("trigger-extract-null")));
+        let effects = run.take_effects();
+        if keep_failed_variables {
+            assert!(matches!(effects.as_slice(), [Effect::ChatVariable { name, value: Value::Text(value) }]
+                if name.equals_ascii(b"a") && value.equals_ascii(b"1")), "{effects:?}");
+        } else {
+            assert!(effects.is_empty(), "{effects:?}");
+        }
+        assert!(run.take_effects().is_empty());
+    }
+    // Without low-level access the interpreter ignores the effect, so even an invalid pattern is not compiled.
+    let ignored = extract.replace("^different$", "(");
+    let card_trigger = trigger("output", "t", &format!("{SET_A},{ignored}"));
+    let database = case_database(&format!(r#"{{"character":{{"lowLevelAccess":false,"triggerscript":[{card_trigger}]}}}}"#), &budget);
+    let card = character(&database, &budget);
+    let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
+    let output = request(TriggerMode::Output, None, None, &budget);
+    admit_buffered_output(&input, &output, &mut JsPatternEngine::default(), &budget).unwrap();
+    let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).for_buffered_output(true);
+    let Step::Done(output) = run.run(output, &budget).unwrap() else { panic!("ignored effect must not reach the host") };
+    assert!(matches!(output.effects.as_slice(), [Effect::ChatVariable { name, value: Value::Text(value) }]
+        if name.equals_ascii(b"a") && value.equals_ascii(b"1")));
 }
 
 /// Runs the case's triggers in `Start` mode to the end, after its admission passed.

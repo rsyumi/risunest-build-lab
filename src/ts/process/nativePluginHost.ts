@@ -1,4 +1,5 @@
 import { get } from 'svelte/store'
+import { Buffer } from 'buffer'
 import { language } from 'src/lang'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { loadedStore } from '../stores.svelte'
@@ -11,6 +12,9 @@ import {
 const PART_UNITS = 262_144
 const ANSWER_BYTES = 16 * 1024 * 1024
 const DIAGNOSTIC_UNITS = 4_096
+const EMBEDDING_MAX_ROWS = 64
+const EMBEDDING_MAX_DIMENSIONS = 16_384
+const MAX_EMBEDDING_INPUT_UNITS = 9 * 1024 * 1024
 
 let consumer: string | undefined
 const documentConsumer = () => consumer ??= crypto.randomUUID()
@@ -18,6 +22,14 @@ const documentConsumer = () => consumer ??= crypto.randomUUID()
 interface NativePluginHost {
     stop(): void
     finished: Promise<void>
+}
+
+interface NativeEmbeddingPreparation {
+    assertCurrent(): void
+}
+
+interface NativeEmbeddingHost extends NativePluginHost {
+    release(): Promise<void>
 }
 
 const pumps = new Map<string, NativePluginHost>()
@@ -97,20 +109,67 @@ async function runReplacers<T>(
     return answer(value)
 }
 
-function runHostCall(call: NativeHostCall, signal: AbortSignal): Promise<string> {
+function runPluginCall(call: NativeHostCall, signal: AbortSignal): Promise<string> {
+    if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     return call.kind === 'replacerBeforeRequest'
         ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer)
         : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)
 }
 
-async function pumpHost(ticket: NativeGenerationTicket, controller: AbortController): Promise<void> {
+function embeddingAnswer(vectors: Float32Array[], expectedRows: number): string {
+    const dimensions = vectors[0]?.length
+    if (vectors.length !== expectedRows || !dimensions || dimensions > EMBEDDING_MAX_DIMENSIONS) {
+        throw new Error('Invalid MiniLM embedding dimensions')
+    }
+    const bytes = new ArrayBuffer(expectedRows * dimensions * Float32Array.BYTES_PER_ELEMENT)
+    const view = new DataView(bytes)
+    let offset = 0
+    for (const vector of vectors) {
+        if (!(vector instanceof Float32Array) || vector.length !== dimensions) {
+            throw new Error('Invalid MiniLM embedding dimensions')
+        }
+        for (const value of vector) {
+            if (!Number.isFinite(value)) throw new Error('Invalid MiniLM embedding value')
+            view.setFloat32(offset, value, true)
+            offset += Float32Array.BYTES_PER_ELEMENT
+        }
+    }
+    return JSON.stringify({ ok: true, value: { dimensions, data: Buffer.from(bytes).toString('base64') } })
+}
+
+async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, preparation: NativeEmbeddingPreparation): Promise<string> {
+    let units = 0
+    if (call.kind !== 'embed' || call.model !== 'MiniLM' || !Array.isArray(call.texts)
+        || !call.texts.length || call.texts.length > EMBEDDING_MAX_ROWS
+        || !call.texts.every(text => typeof text === 'string' && (units += text.length) <= MAX_EMBEDDING_INPUT_UNITS)) {
+        throw new Error('Invalid native preparation embedding call')
+    }
+    try {
+        const { runEmbedding } = await import('./transformers')
+        preparation.assertCurrent()
+        signal.throwIfAborted()
+        const vectors = await runEmbedding(call.texts, 'Xenova/all-MiniLM-L6-v2', 'wasm', signal)
+        signal.throwIfAborted()
+        return embeddingAnswer(vectors, call.texts.length)
+    } catch (error) {
+        signal.throwIfAborted()
+        preparation.assertCurrent()
+        return failureAnswer(error instanceof Error ? error.message : String(error))
+    }
+}
+
+async function pumpHost(ticket: NativeGenerationTicket, controller: AbortController, preparation?: NativeEmbeddingPreparation): Promise<void> {
     const { signal } = controller
     let holding: NativeGenerationDecimal | undefined
     let watching = false
     let watchFailure: { error: unknown } | undefined
     const exchange = (serve: boolean, answer?: NativeHostAnswerPart) => {
-        const request = { ticket, consumer: documentConsumer(), serve, holding, answer, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS }
-        return waitWhileLive(retryNativeGenerationRead(() => nativeGenerationHostExchange(request), signal), signal)
+        const request = { ticket, consumer: documentConsumer(), serve, holding, answer, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
+            ...(preparation && { preparation: true as const }) }
+        return waitWhileLive(retryNativeGenerationRead(() => {
+            if (serve) preparation?.assertCurrent()
+            return nativeGenerationHostExchange(request)
+        }, signal), signal)
     }
     const watchCancellation = async () => {
         if (watching) return
@@ -143,7 +202,9 @@ async function pumpHost(ticket: NativeGenerationTicket, controller: AbortControl
             }
             holding = reply.id
             void watchCancellation()
-            const json = await waitWhileLive(runHostCall(reply.call, signal), signal)
+            preparation?.assertCurrent()
+            const work = preparation ? runEmbeddingCall(reply.call, signal, preparation) : runPluginCall(reply.call, signal)
+            const json = await waitWhileLive(work, signal)
             const parts = encodeAnswer(holding, json)
             for (const part of parts) {
                 reply = await exchange(true, part)
@@ -183,7 +244,31 @@ export async function handoffNativePluginHost(ticket: NativeGenerationTicket, si
 
 /** Starts the main-frame exchange for one live generation ticket. */
 export function startNativePluginHost(ticket: NativeGenerationTicket, signal?: AbortSignal): NativePluginHost {
-    const key = JSON.stringify([ticket.epoch, ticket.sequence])
+    return startHost(ticket, signal)
+}
+
+/** Serves only the built-in Wasm embedding request while the initiating Send owns preparation. */
+export function startNativeEmbeddingHost(
+    ticket: NativeGenerationTicket,
+    preparation: NativeEmbeddingPreparation,
+    signal?: AbortSignal,
+): NativeEmbeddingHost {
+    return {
+        ...startHost(ticket, signal, preparation),
+        async release() {
+            await retryNativeGenerationRead(() => nativeGenerationHostExchange({
+                ticket, consumer: documentConsumer(), serve: false, waitMs: 0, preparation: true, releasePreparation: true,
+            }))
+        },
+    }
+}
+
+function startHost(
+    ticket: NativeGenerationTicket,
+    signal: AbortSignal | undefined,
+    preparation?: NativeEmbeddingPreparation,
+): NativePluginHost {
+    const key = JSON.stringify([ticket.epoch, ticket.sequence, !!preparation])
     const active = pumps.get(key)
     if (active) return active
     const controller = new AbortController()
@@ -191,7 +276,7 @@ export function startNativePluginHost(ticket: NativeGenerationTicket, signal?: A
     if (signal?.aborted) stop()
     else signal?.addEventListener('abort', stop, { once: true })
     const finished = Promise.resolve().then(() => {
-        if (!controller.signal.aborted) return pumpHost(ticket, controller)
+        if (!controller.signal.aborted) return pumpHost(ticket, controller, preparation)
     }).finally(() => {
         stop()
         signal?.removeEventListener('abort', stop)

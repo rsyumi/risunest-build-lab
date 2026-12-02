@@ -2426,7 +2426,6 @@
     },
     {
       "id": "trigger-decline-output-type",
-      "decline": "triggers",
       "observeTriggers": true,
       "character": {
         "triggerscript": [
@@ -2851,7 +2850,6 @@
     },
     {
       "id": "lua-edit-request-listener",
-      "decline": "lua-edit-request",
       "observeTriggers": true,
       "character": {
         "triggerscript": [

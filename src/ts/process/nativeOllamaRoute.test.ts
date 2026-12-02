@@ -6,6 +6,7 @@ import { bootChatInteractionApp, interactionCharacterId as characterId, interact
 import type { Message } from '../storage/database.svelte'
 import type { NativeGenerationFailure, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket, NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
+import { deferred } from '../storage/saveCoordinator.testSupport'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
 import type { OpenAIChat } from './index.svelte'
@@ -14,6 +15,12 @@ import { nativeTokenizeAnswer } from '../tokenizer.testSupport'
 import { LLMFormat } from '../model/types'
 
 const boundary = vi.hoisted(() => ({ native: false, mobile: false, invoke: vi.fn() }))
+const transformer = vi.hoisted(() => ({ pipeline: vi.fn(), env: {} }))
+vi.mock('@huggingface/transformers', () => transformer)
+const cachesDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'caches')
+function stubEmbeddingCache() {
+    Object.defineProperty(globalThis, 'caches', { configurable: true, value: { open: async () => ({}) } })
+}
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
     runtime: boundary.native ? 'tauri' : 'web', os: boundary.mobile ? 'android' : 'windows',
 })))
@@ -57,6 +64,7 @@ beforeEach(() => {
     boundary.native = false
     boundary.mobile = false
     boundary.invoke.mockReset()
+    transformer.pipeline.mockReset()
     vi.mocked(tauriFetch).mockReset()
     diagnostics.events.length = 0
 })
@@ -74,6 +82,8 @@ afterEach(async () => {
         mounted = undefined; popupMounted = undefined; app = undefined
         document.body.replaceChildren()
         boundary.native = false
+        if (cachesDescriptor) Object.defineProperty(globalThis, 'caches', cachesDescriptor)
+        else Reflect.deleteProperty(globalThis, 'caches')
         vi.restoreAllMocks()
     }
     expect(navigationAllowed).toBe(false)
@@ -136,10 +146,15 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const options = { holdCancellation: false, unsupported: '', lostExecuteReply: false, proofFailure: false, rejectExecute: false, preparationFailure: false,
         triggerStop: false, cancelBeforeExecution: false, failure: undefined as NativeGenerationFailure | undefined,
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
+        onEmbeddingPreparation: undefined as undefined | (() => Promise<void>),
+        onIssued: undefined as undefined | (() => Promise<void>),
+        luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
         onProof: undefined as undefined | (() => Promise<void>),
         onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
-        onHostExchange: undefined as undefined | ((request: { serve: boolean; answer: NativeHostAnswerPart | null }) => NativeHostExchange | Promise<NativeHostExchange>),
+        onHostExchange: undefined as undefined | ((request: { serve: boolean; preparation: boolean; releasePreparation: boolean;
+            answer: NativeHostAnswerPart | null }) => NativeHostExchange | Promise<NativeHostExchange>),
     }
+    let reportActive = false
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
     boundary.invoke.mockImplementation(async (command: string, args: Record<string, any> = {}) => {
         // The tokenizer's own command, answered as the device answers it and kept out of the route's log.
@@ -175,14 +190,16 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     spans: count ? [{ originalStart: 0, currentStart: 0, count }] : [] } satisfies ConversationHistoryMapping
             }
             case 'native_generation_host_init': return
-            case 'native_generation_active': return []
+            case 'native_generation_active': return reportActive ? [status] : []
             case 'native_generation_host_exchange':
                 if (!options.onHostExchange) throw new Error('Unexpected host exchange with no sampled hook')
-                return options.onHostExchange({ serve: args.serve, answer: args.answer })
+                return options.onHostExchange({ serve: args.serve, preparation: args.preparation === true,
+                    releasePreparation: args.releasePreparation === true, answer: args.answer })
             case 'native_generation_reserve_ollama':
                 reserveRequests.push(args.request)
                 await options.onReserve?.()
-                return options.unsupported ? { unsupported: options.unsupported } : { ticket }
+                return options.unsupported ? { unsupported: options.unsupported }
+                    : { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }) }
             case 'native_generation_capture_witness': {
                 const original = leaseRegistry.get(args.original.token)
                 if (!original || original.store !== fixtureStore || original.revision !== args.original.revision
@@ -201,6 +218,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 try {
                     options.onExecute?.()
                     if (options.rejectExecute) throw new Error('Synthetic execute not delivered')
+                    if (options.onEmbeddingPreparation) {
+                        status = { ...status, phase: 'running' }
+                        await options.onEmbeddingPreparation()
+                    }
                     const { revision } = await current.raw.commit({ expectedRevision: (await current.raw.readRoot()).revision,
                         unitMutations: [{ type: 'set', key: '["root","statics"]', value: { ...database.statics, messages: 73 } }] })
                     effectsCommitted = true
@@ -210,9 +231,11 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     // A start trigger's stop keeps its writes and ends the send before dispatch, with no cancel reason.
                     if (options.triggerStop) return status = { ...status, phase: 'cancelled', stopped: true }
                     status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true,
-                        streaming: !!options.onStream, deferStreamingDisplay: !!options.onStream && database.streamingDeferDisplayProcessing }
+                        streaming: !!options.onStream, deferStreamingDisplay: !!options.onStream && database.streamingDeferDisplayProcessing,
+                        luaRequestNotice: options.luaRequestNotice }
                     if (options.preparationFailure) status = { ...status, phase: 'failed', dispatch: 'none',
                         failure: { category: 'sdk', stage: 'prepare', field: null, httpStatus: null, sdkMessage: 'Synthetic preparation failure' } }
+                    if (status.phase === 'running' && options.onIssued) await options.onIssued()
                     if (options.lostExecuteReply) throw new Error('Synthetic lost execute response')
                     return status
                 } finally {
@@ -251,6 +274,18 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, options, ticket,
         executionFinished: () => executionFinished,
         status: () => status,
+        publishLuaNotice(phase: 'request' | 'output', kind: 'error' | 'timeout') {
+            status = { ...status, ...(phase === 'request' ? { luaRequestNotice: { kind } } : { luaOutputNotice: { kind } }) }
+            publish()
+        },
+        async restoreRunningTicketWithLuaNotices() {
+            status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true,
+                luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind: 'error' } }
+            current.stores.selectedCharID.set(-1)
+            reportActive = true
+            try { await runtime.initializeActiveWorkingSet(database) }
+            finally { reportActive = false }
+        },
         releaseCancellation: () => { for (const release of cancellationWaiters.splice(0)) release() },
         pending: () => vi.waitFor(() => expect(wake.length).toBeGreaterThan(0)),
         async finish(failed = false, withOutput = true, content = 'Synthetic native reply') {
@@ -385,6 +420,306 @@ function stubClaudeProvider(content = 'Synthetic TS reply') {
 }
 
 describe('ordinary native Send', () => {
+    it('serves negotiated Wasm MiniLM before Issued and sends the tensor width and ordered values', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const prepared = deferred<void>()
+        const watcher = deferred<NativeHostExchange>()
+        const documentTexts = ['first synthetic memory', 'middle synthetic memory', 'last synthetic memory']
+        const queryTexts = ['synthetic query']
+        const requests = [documentTexts, queryTexts].map((texts, index) => ({
+            state: 'call', id: String(index + 1), call: { kind: 'embed', model: 'MiniLM', texts },
+        }) satisfies NativeHostExchange)
+        const vectors = [[0, 1, 1, 0, -1, 0], [1, 0]]
+        const extract = vi.fn()
+            .mockResolvedValueOnce({ data: new Float32Array(vectors[0]) })
+            .mockResolvedValueOnce({ data: new Float32Array(vectors[1]) })
+        transformer.pipeline.mockResolvedValue(extract)
+        stubEmbeddingCache()
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onEmbeddingPreparation = () => prepared.promise
+        h.options.onHostExchange = ({ preparation, serve, answer }) => {
+            expect(preparation).toBe(true)
+            if (!serve) return watcher.promise
+            expect(h.status().dispatch).toBe('none')
+            expect(h.runtime.getNativeGenerationGuards()).toMatchObject([{ ticket: h.ticket, characterId, conversationId, state: 'holding' }])
+            if (!answer) return requests[0]
+            answers.push(answer)
+            if (answers.length < requests.length) return requests[answers.length]
+            prepared.resolve()
+            return { state: 'closed' }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            expect(h.reserveRequests[0].host.localMiniLM).toBe(true)
+            expect(h.commands.indexOf('native_generation_capture_witness')).toBeLessThan(h.commands.indexOf('native_generation_host_exchange'))
+            expect(extract.mock.calls).toEqual(
+                [documentTexts, queryTexts].map(texts => [texts, { pooling: 'mean', normalize: true }]),
+            )
+            expect(transformer.pipeline).toHaveBeenCalledExactlyOnceWith('feature-extraction', 'Xenova/all-MiniLM-L6-v2',
+                expect.objectContaining({ dtype: 'q8', device: 'wasm' }))
+            expect(answers).toHaveLength(2)
+            for (const [index, answer] of answers.entries()) {
+                expect(answer).toMatchObject({ id: requests[index].id, index: 0, last: true })
+                const buffer = Buffer.alloc(vectors[index].length * Float32Array.BYTES_PER_ELEMENT)
+                vectors[index].forEach((value, offset) => buffer.writeFloatLE(value, offset * Float32Array.BYTES_PER_ELEMENT))
+                expect(JSON.parse(answer.text)).toEqual({ ok: true, value: { dimensions: 2, data: buffer.toString('base64') } })
+            }
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            prepared.resolve()
+            watcher.resolve({ state: 'closed' })
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
+    it.each(['Stop', 'renderer loss'] as const)('cancels held MiniLM inference on %s and drops the late answer', async action => {
+        const h = await fixture({ messageCount: 2 })
+        const prepared = deferred<void>()
+        const watcher = deferred<NativeHostExchange>()
+        const inference = deferred<{ data: Float32Array }>()
+        const extract = vi.fn(() => inference.promise)
+        transformer.pipeline.mockResolvedValue(extract)
+        stubEmbeddingCache()
+        h.options.onEmbeddingPreparation = () => prepared.promise
+        const answers: NativeHostAnswerPart[] = []
+        let releaseAttempts = 0
+        h.options.onHostExchange = ({ preparation, releasePreparation, serve, answer }) => {
+            expect(preparation).toBe(true)
+            if (releasePreparation) {
+                expect(serve).toBe(false)
+                if (++releaseAttempts === 1) throw new Error('Synthetic release IPC lost before delivery')
+                h.options.preparationFailure = true
+                prepared.resolve()
+                watcher.resolve({ state: 'closed' })
+                return { state: 'closed' }
+            }
+            if (!serve) return watcher.promise
+            if (answer) { answers.push(answer); return { state: 'closed' } }
+            return { state: 'call', id: '1', call: { kind: 'embed', model: 'MiniLM', texts: ['held synthetic query'] } }
+        }
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce())
+            if (action === 'Stop') {
+                controller.abort()
+                await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+                prepared.resolve()
+                await expect(sending).resolves.toBe(false)
+            } else {
+                const lost = expect(sending).rejects.toThrow('Synthetic preparation failure')
+                window.dispatchEvent(new Event('pagehide'))
+                await vi.waitFor(() => expect(releaseAttempts).toBe(2))
+                await lost
+                expect(h.cancelReasons).toEqual([])
+            }
+            inference.resolve({ data: new Float32Array([1, 0]) })
+            // A second inference must leave the shared mutex before checking the late answer.
+            const { runEmbedding } = await import('./transformers')
+            await runEmbedding(['synthetic next query'], 'Xenova/all-MiniLM-L6-v2', 'wasm')
+            expect(answers).toEqual([])
+            expect(await h.storedReply()).toBeUndefined()
+            expect(h.runtime.getNativeGenerationGuards()).toEqual([])
+        } finally {
+            controller.abort()
+            prepared.resolve()
+            inference.resolve({ data: new Float32Array([1, 0]) })
+            watcher.resolve({ state: 'closed' })
+            await sending.catch(() => {})
+        }
+    })
+
+    it('preserves an Issued reply when the MiniLM preparation port closed before renderer loss', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const returnIssued = deferred<void>()
+        let acknowledgedRelease = false
+        h.options.onEmbeddingPreparation = async () => {}
+        h.options.onIssued = () => returnIssued.promise
+        h.options.onHostExchange = ({ preparation, releasePreparation, serve }) => {
+            expect(preparation).toBe(true)
+            if (releasePreparation) {
+                expect(serve).toBe(false)
+                acknowledgedRelease = true
+            }
+            return { state: 'closed' }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await vi.waitFor(() => expect(h.status().dispatch).toBe('issued'))
+            expect(h.executionFinished()).toBe(false)
+            window.dispatchEvent(new Event('pagehide'))
+            await vi.waitFor(() => {
+                expect(h.cancelReasons).toEqual([])
+                expect(acknowledgedRelease).toBe(true)
+            })
+            returnIssued.resolve()
+            await h.pending()
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(transformer.pipeline).not.toHaveBeenCalled()
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            returnIssued.resolve()
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
+    it.each(['inference error', 'nonfinite tensor'] as const)('returns a bounded MiniLM failure to native for %s', async scenario => {
+        const h = await fixture({ messageCount: 2 })
+        const prepared = deferred<void>()
+        const watcher = deferred<NativeHostExchange>()
+        const message = scenario === 'inference error' ? 'Synthetic model unavailable' : 'Invalid MiniLM embedding value'
+        const extract = vi.fn()
+        if (scenario === 'inference error') extract.mockRejectedValue(new Error(message))
+        else extract.mockResolvedValue({ data: new Float32Array([1, Number.NaN]) })
+        transformer.pipeline.mockResolvedValue(extract)
+        stubEmbeddingCache()
+        h.options.onEmbeddingPreparation = () => prepared.promise
+        const answers: unknown[] = []
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return watcher.promise
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'embed', model: 'MiniLM', texts: ['synthetic query'] } }
+            answers.push(JSON.parse(answer.text))
+            h.options.preparationFailure = true
+            prepared.resolve()
+            return { state: 'closed' }
+        }
+        const provider = h.stubProvider()
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        const failed = expect(sending).rejects.toThrow('Synthetic preparation failure')
+        try {
+            await failed
+            expect(answers).toEqual([{ ok: false, message }])
+            expect(h.status().dispatch).toBe('none')
+            expect(await h.storedReply()).toBeUndefined()
+            expect(provider).not.toHaveBeenCalled()
+        } finally {
+            prepared.resolve()
+            watcher.resolve({ state: 'closed' })
+            await sending.catch(() => {})
+        }
+    })
+
+    it.each([
+        { kind: 'error', delivery: 'issued' },
+        { kind: 'error', delivery: 'status poll' },
+        { kind: 'timeout', delivery: 'terminal execute response' },
+    ] as const)('shows one nonfatal Lua request notice for $kind from the $delivery', async ({ kind, delivery }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
+        const expected = kind === 'error'
+            ? { type: 'error', msg: language.risuNest.luaRequestError }
+            : { type: 'toast', msg: language.risuNest.scriptTimeout }
+        const alerts = h.current.stores.alertStore
+        alerts.set({ type: 'none', msg: '' })
+        const seen: unknown[] = []
+        const unsubscribe = alerts.subscribe(alert => { if (alert.msg === expected.msg) seen.push(alert) })
+        const rapid = delivery === 'terminal execute response'
+        if (delivery !== 'status poll') h.options.luaRequestNotice = { kind }
+        if (rapid) h.options.onIssued = () => h.finish()
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            if (!rapid) {
+                await h.pending()
+                if (delivery === 'status poll') h.publishLuaNotice('request', kind)
+                await vi.waitFor(() => expect(seen).toEqual([expected]))
+                await h.pending()
+                const polls = boundary.invoke.mock.calls.filter(([command]) => command === 'native_generation_status')
+                expect(polls.at(-1)?.[1]?.after?.luaRequestNotice).toEqual({ kind })
+                expect(await h.storedReply()).toBeUndefined()
+                alerts.set({ type: 'none', msg: '' })
+                await h.finish()
+            }
+            await expect(sending).resolves.toBe(true)
+            expect(seen).toEqual([expected])
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            unsubscribe()
+            alerts.set({ type: 'none', msg: '' })
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
+    it.each([
+        { kind: 'error', delivery: 'status poll' },
+        { kind: 'timeout', delivery: 'terminal execute response' },
+    ] as const)('shows the Lua output $kind once, independently of the request notice, from the $delivery', async ({ kind, delivery }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
+        const requestNotice = { type: 'error', msg: language.risuNest.luaRequestError }
+        const outputNotice = kind === 'error'
+            ? { type: 'error', msg: language.risuNest.luaOutputError }
+            : { type: 'toast', msg: language.risuNest.scriptTimeout }
+        const alerts = h.current.stores.alertStore
+        const dismiss = () => alerts.set({ type: 'none', msg: '' })
+        dismiss()
+        const seen: unknown[] = []
+        const unsubscribe = alerts.subscribe(alert => {
+            if (alert.msg === requestNotice.msg || alert.msg === outputNotice.msg) seen.push(alert)
+        })
+        const rapid = delivery === 'terminal execute response'
+        h.options.luaRequestNotice = { kind: 'error' }
+        if (rapid) h.options.onIssued = async () => {
+            h.publishLuaNotice('output', kind)
+            await h.finish()
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            if (rapid) await expect(sending).resolves.toBe(true)
+            else await h.pending()
+            await vi.waitFor(() => expect(seen).toEqual([requestNotice]))
+            dismiss()
+            if (!rapid) h.publishLuaNotice('output', kind)
+            await vi.waitFor(() => expect(seen).toEqual([requestNotice, outputNotice]))
+            dismiss()
+            if (!rapid) {
+                await h.pending()
+                const polls = boundary.invoke.mock.calls.filter(([command]) => command === 'native_generation_status')
+                expect(polls.at(-1)?.[1]?.after).toMatchObject({ luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind } })
+                await h.finish()
+                await expect(sending).resolves.toBe(true)
+            }
+            expect(seen).toEqual([requestNotice, outputNotice])
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            unsubscribe()
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+            while (alerts.hasDialogs()) {
+                await vi.waitFor(() => expect(alerts.dialogVisible()).toBe(true))
+                dismiss()
+            }
+            alerts.clearStatus()
+        }
+    })
+
+    it('adopts a restored native ticket without replaying its Lua request or output notice', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const alerts = h.current.stores.alertStore
+        alerts.set({ type: 'none', msg: '' })
+        const seen: unknown[] = []
+        const unsubscribe = alerts.subscribe(alert => { if (alert.type !== 'none') seen.push(alert) })
+        try {
+            await h.restoreRunningTicketWithLuaNotices()
+            await h.pending()
+            const polls = boundary.invoke.mock.calls.filter(([command]) => command === 'native_generation_status')
+            expect(polls.at(-1)?.[1]?.after).toMatchObject({ luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind: 'error' } })
+            await h.finish()
+            await vi.waitFor(() => expect(h.runtime.getNativeGenerationGuards()).toEqual([]))
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+            expect(seen).toEqual([])
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            unsubscribe()
+        }
+    })
+
     it('resumes the visible preview from the last applied cursor and keeps it until the reply projects', async () => {
         const h = await fixture({ messageCount: 2 })
         const { acknowledgeNativeLiveReply, getNativeLiveReply, watchNativeLiveReplyTarget } = await import('./nativeLiveReply.svelte')
@@ -1172,6 +1507,7 @@ describe('ordinary native Send', () => {
             timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
             hanuraiContextLimitError,
+            localMiniLM: true,
             plugins: {
                 settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
@@ -1306,6 +1642,8 @@ describe('ordinary native Send', () => {
 
     it.each([true, false])('Stop cancels without fallback (before execute=%s)', async before => {
         const h = await fixture()
+        const alerts = h.current.stores.alertStore
+        alerts.set({ type: 'none', msg: '' })
         const events = await observeChatOutput()
         const controller = new AbortController()
         if (before) h.options.onReserve = () => controller.abort()
@@ -1316,6 +1654,7 @@ describe('ordinary native Send', () => {
         expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(before ? 0 : 1)
         expect(await h.storedReply()).toBeUndefined()
         expect(events).toEqual([])
+        expect(get(alerts).type).toBe('none')
     })
 
     it('closes a running native owner and clears its navigation allowance after settlement', async () => {

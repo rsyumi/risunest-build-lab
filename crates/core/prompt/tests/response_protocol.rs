@@ -7,7 +7,7 @@ use response_support::*;
 use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
 use risunest_ir::rng::Tape;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, LuaReply, MessageEdit, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TriggerOutput,
+    Effect, HostReply, HostRequest, LuaMode, LuaReply, LuaTrigger, MessageEdit, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TriggerOutput,
     TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, Value};
@@ -202,6 +202,49 @@ fn streamed_output_script_failure_leaves_the_durable_prefix_available_for_closin
     assert!(stage.take_effects().is_empty(), "failed candidate must not replace the previous publication");
     let rows = values(field(stage.conversation(), "message", &budget).unwrap());
     assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn buffered_output_keeps_lua_edits_when_later_processing_fails() {
+    let budget = budget();
+    let fixture = entry(CHARACTER, ONE, PLAIN, 1, &budget);
+    let mut inputs = inputs(&fixture, &budget);
+    inputs.input.reply = Reply::Success(text("  Answer.  ", &budget));
+    inputs.input.history_start = 1007;
+    inputs.lua_listeners = true;
+    let stages = stages(&mut inputs, None, &budget);
+    let mut stage = ResponseStage::new(inputs.input, stages);
+    assert!(matches!(stage.start(&budget), Ok(Step::NeedsHost(HostRequest::Lua {
+        mode: LuaMode::Script(ScriptMode::EditOutput), trigger: LuaTrigger::Edit { index: Some(1008) },
+        payload: Value::Text(input), ..
+    })) if input.as_unicode() == Some("Answer.")));
+
+    let listener = HostReply::Lua(LuaReply {
+        value: Value::Text(text("Listener output.", &budget)),
+        effects: vec![
+            Effect::Message(MessageEdit::SetData { index: -1.0, data: Value::Text(text("Edited question.", &budget)) }),
+            Effect::Message(MessageEdit::SetData { index: 1008.0, data: Value::Text(text("Ignore the future row.", &budget)) }),
+            Effect::ChatVariable { name: text("mood", &budget), value: Value::Text(text("bright", &budget)) },
+        ],
+        stop_sending: false,
+    });
+    assert!(matches!(stage.resume_buffered_edit(listener, &budget), Ok(Step::NeedsHost(HostRequest::PluginHook {
+        payload: Value::Text(input), ..
+    })) if input.as_unicode() == Some("Listener output.")));
+    let error = HostReply::Failed { message: text("Output hook failed.", &budget) };
+    assert!(matches!(stage.resume(error, &budget), Err(StageError::Host(_))));
+    let rows = values(field(stage.conversation(), "message", &budget).unwrap());
+    let data = |index: usize| field(&rows[index], "data", &budget).unwrap().to_text(&budget).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(data(0).as_unicode(), Some("Edited question."));
+    assert_eq!(data(1).as_unicode(), Some("Answer."));
+    let state = field(stage.conversation(), "scriptstate", &budget).unwrap();
+    assert_eq!(field(state, "$mood", &budget).unwrap().to_text(&budget).unwrap().as_unicode(), Some("bright"));
+    assert!(matches!(stage.take_effects().as_slice(), [
+        ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index: 1007.0, .. })),
+        ResponseEffect::Conversation(Effect::ChatVariable { .. }),
+        ResponseEffect::AppendMessage(_),
+    ]));
 }
 
 #[test]
@@ -562,7 +605,7 @@ struct Triggers { decline: Option<&'static str>, run_error: Option<&'static str>
 struct FakeRunner { prefix: Vec<Effect>, suffix: Option<String>, run_error: Option<&'static str>, requested: Option<TriggerRequest> }
 
 impl OutputTriggers for Triggers {
-    fn admit(&mut self, _: &Value, _: &[Value], _: &Budget) -> Result<(), StageError> {
+    fn admit(&mut self, _: &Value, _: &Value, _: &[Value], _: &Budget) -> Result<(), StageError> {
         match self.decline { Some(name) => Err(StageError::Unsupported(Cow::Borrowed(name))), None => Ok(()) }
     }
     fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError> {

@@ -152,7 +152,7 @@ impl ScriptRunner for RouteScripts {
             Ok(Step::Done(output)) => output,
             // The route does not read the conversation for a `@@repeat_back` source.
             Ok(Step::NeedsHost(HostRequest::Conversation(_))) => return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))),
-            // editoutput can call Lua; reservation refuses every active Lua trigger, module and plugin.
+            // Prompt regex does not have any live script or plugin callbacks.
             Ok(Step::NeedsHost(_)) => return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))),
             Err(error) => return Err(script_error(error)),
         };
@@ -177,6 +177,12 @@ impl ScriptRunner for ResponseScripts {
 
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
         self.0.resume(reply, budget)
+    }
+}
+
+impl ResponseScripts {
+    pub(super) fn enable_lua_output(&mut self) {
+        self.0.config_mut().expect("response script runner has not started").lua_listeners = true;
     }
 }
 

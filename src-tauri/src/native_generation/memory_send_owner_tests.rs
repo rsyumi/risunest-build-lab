@@ -1,5 +1,5 @@
 use super::*;
-use crate::native_generation::{memory_http::OPENAI_MEMORY_LOOPBACK, prepare::route_admission_host_requests};
+use crate::native_generation::{cbs::HostCapture, memory_http::OPENAI_MEMORY_LOOPBACK, prepare::route_admission_host_requests};
 
 const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
 const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
@@ -142,6 +142,7 @@ fn verify_refusal(server: &loopback::Server, mut harness: Harness, name: &str, i
     assert_eq!(harness.store.revision().unwrap(), revision, "{id}");
     assert_eq!(harness.conversation(), before, "{id}");
     assert!(server.requests().is_empty(), "{id}");
+    assert_eq!(harness.cache_opens(), 0, "{id}: refusal does not open the cache");
 }
 
 async fn prepare_completion(harness: &Harness, ticket: &Ticket, server: &loopback::Server) -> ReadyPreparation {
@@ -463,7 +464,7 @@ async fn compare_hypav2_send(base: &Value, entry: &Value, observation: &Value, f
     assert_eq!(harness.conversation(), before);
     let origin = url::Url::parse(&server.origin).unwrap();
     let preparing = tokio::spawn(OPENAI_MEMORY_LOOPBACK.scope(origin,
-        service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(), Arc::default())));
+        service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(), Arc::default(), None)));
     for index in 0..auxiliary {
         while server.requests().len() <= index { server.seen().await; }
         assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
@@ -531,9 +532,9 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let entries = cases["cases"].as_array().unwrap();
     let observations = expected["cases"].as_array().unwrap();
-    assert_eq!(entries.len(), 23);
+    assert_eq!(entries.len(), 24);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 19);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 20);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
         if let Some(reason) = entry["nativeDecline"].as_str() {
@@ -882,6 +883,110 @@ async fn memory_send_does_not_require_the_default_auxiliary_model_until_it_summa
     let server = serve(Vec::new()).await;
     let harness = setup_database(database(&base, &entry, &server.origin));
     verify_refusal(&server, harness, "memory-model", "default auxiliary model");
+}
+
+#[tokio::test]
+async fn memory_send_legacy_hypa_qualifies_only_needed_remote_memory_work() {
+    let (cases, _) = buffered_oracle(CASES, CAPTURE);
+    let id = "legacy-hypa-ranked-stored-resume";
+    let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
+    let refuse = serve(Vec::new()).await;
+    let mut remote = database(&cases["base"], &entry, &refuse.origin);
+    remote["hypaCustomSettings"]["url"] = json!(format!("{}/v1", refuse.origin));
+    let mut local = remote.clone();
+    local["hypaModel"] = json!("MiniLM");
+    verify_refusal(&refuse, setup_database(local), "memory-local-embedding", id);
+    let mut unsupported_summary = remote.clone();
+    unsupported_summary["botPresets"][0]["subModel"] = json!("gpt4om");
+    verify_refusal(&refuse, setup_database(unsupported_summary), "memory-model", id);
+    let mut chatml = remote.clone();
+    chatml["supaMemoryPrompt"] = json!("<|im_start|>system<|im_sep|>{{random::x::y}}<|im_end|>");
+    verify_refusal(&refuse, setup_database(chatml), "memory", id);
+    let mut hooks = setup_database(remote);
+    let stamp = i64::try_from(now_millis()).unwrap();
+    let mut host = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
+    host.plugins = Some(crate::native_generation::cbs::PluginCapture {
+        settled: true, replacer_after_request: 1, ..Default::default()
+    });
+    hooks.intent.host = Some(host);
+    verify_refusal(&refuse, hooks, "memory-request-hooks", id);
+
+    let main = entry["steps"].as_array().unwrap().last().unwrap();
+    let server = serve(vec![response(main)]).await;
+    entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
+    entry["preset"]["subModel"] = json!("gpt4om");
+    entry["root"]["hypaModel"] = json!("MiniLM");
+    let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
+    let before = harness.conversation();
+    verify_admission(&mut harness, Ok(()), id);
+    let device_revision = harness.store.device_store().unwrap().revision().unwrap();
+    let ticket = harness.reserve();
+    let ReadyPreparation::Ready(ready) = harness.prepare(&ticket).await.unwrap() else { panic!("under-limit Send is ready") };
+    assert!(server.requests().is_empty(), "unused memory providers never receive a request");
+    assert_eq!(harness.cache_opens(), 0);
+    assert_eq!(harness.store.device_store().unwrap().revision().unwrap(), device_revision);
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed);
+    assert_eq!(memory(&harness.conversation()), memory(&before));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/api/chat");
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert!(!body["messages"].as_array().unwrap().iter().any(|message|
+        message["content"].as_str().is_some_and(|content| content.contains("<Previous Conversation>"))),
+        "under-limit Send leaves the saved Hypa records out of the prompt");
+}
+
+#[tokio::test]
+async fn memory_send_legacy_hypa_keeps_documents_and_honors_stop_when_a_query_fails() {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    let id = "legacy-hypa-ranked-stored-resume";
+    let entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+    let result = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
+    let steps = &entry["steps"].as_array().unwrap()[..2];
+    let trace = &result["trace"].as_array().unwrap()[..2];
+    let query_error = json!({"error":"Synthetic legacy Hypa query failure."});
+    for stops in [false, true] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![response(&steps[0]), gated(&release,
+            response(&json!({"phase":"embedding", "status":503, "reply":query_error})))])
+            .await;
+        let mut database = database(&cases["base"], entry, &server.origin);
+        database["hypaCustomSettings"]["url"] = json!(format!("{}/v1", server.origin));
+        let mut harness = setup_database(database);
+        let before = harness.conversation();
+        let ticket = harness.reserve();
+        let preparing = harness.preparing(&ticket);
+        while server.requests().len() < steps.len() { server.seen().await; }
+        assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), (4, 32));
+        assert_eq!(harness.conversation(), before);
+        assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
+        if stops {
+            assert_eq!(service::cancel_generation(&mut harness.store, &ticket).unwrap().phase, Phase::Running);
+            assert_eq!(harness.evidence(&ticket).cancel_decision, Some(CancelReason::User));
+            assert!(!preparing.is_finished(), "Legacy Hypa waits for the held query after Stop");
+        }
+        release.notify_one();
+        let expected_phase = if stops { Phase::Cancelled } else { Phase::Failed };
+        match prepared(preparing).await.unwrap() {
+            ReadyPreparation::Existing(status) if stops => {
+                assert_eq!(status.phase, expected_phase);
+                assert!(status.preparation_error.is_none(), "Stop suppresses the thrown embedding error");
+            }
+            ReadyPreparation::Failed { status, error } if !stops => {
+                assert_eq!(status.phase, expected_phase);
+                assert_eq!(status.preparation_error, Some(PreparationError::MemoryFailed));
+                assert_eq!(error, PreparationError::Memory(query_error.to_string()));
+            }
+            other => panic!("unexpected legacy Hypa query outcome: {other:?}"),
+        }
+        assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
+        let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
+        assert_eq!(stored_conversation(&reopened, "conversation"), before);
+        assert_eq!(reopened.device_store().unwrap().hypa_embedding_usage().unwrap(), (4, 32));
+        assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, expected_phase);
+        verify_requests(&server.requests(), trace, steps, id);
+    }
 }
 
 #[tokio::test]

@@ -739,7 +739,7 @@ async fn real_hypa_v3_keeps_new_summaries_for_product_dependency_failures_and_re
             "credentials" => format!("http://name:password@{}/v1", server.url.trim_start_matches("http://")), _ => format!("{}/v1", server.url) };
         let settings = defaults();
         if kind == "header" { settings.lock().unwrap().key = Some("\u{100}".into()); }
-        let retrieval = PolicyRetrieval::new(target(&endpoint, &budget), fixture.cache(None, None), capture(settings), 2, &operation).unwrap();
+        let retrieval = PolicyRetrieval::new(target(&endpoint, &budget), fixture.cache(None, None), capture(settings), 2, &operation, false).unwrap();
         let summary = Summary::hypa_v3(&Text::from_str("subModel", &budget).unwrap(), &Text::from_str("", &budget).unwrap(),
             Processor::new(Snapshot::default(), Tape::new(Vec::new())), &budget).unwrap();
         let config = HypaV3Config { max_response: 0.0, memory_tokens_ratio: 0.5, extra_summarization_ratio: 0.0,
@@ -811,7 +811,7 @@ async fn real_hypa_v2_sends_a_later_summary_batch_after_an_ordinary_http_failure
         let mut server = Loopback::new(vec![first, Reply::plain(200, br#"{"choices":[{"text":"successful later batch"}]}"#)]).await;
         let (operation, budget, slots) = operation();
         let endpoint = format!("{}/v1", server.url);
-        let retrieval = PolicyRetrieval::new(target(&endpoint, &budget), fixture.cache(None, None), capture(defaults()), 2, &operation).unwrap();
+        let retrieval = PolicyRetrieval::new(target(&endpoint, &budget), fixture.cache(None, None), capture(defaults()), 2, &operation, false).unwrap();
         let summary = Summary::hypa_v2(&Text::from_str("curie", &budget).unwrap(), &Text::from_str("", &budget).unwrap(), None,
             Processor::new(Snapshot::default(), Tape::new(Vec::new())), &budget).unwrap();
         let stage = HypaV2::new(HypaV2Config { max_response: 0.0, allocated_tokens: 0.0, chunk_size: 3.0 }, None, HostTokens, retrieval, summary);
@@ -898,12 +898,12 @@ async fn product_policy_reserves_cached_duplicates_and_surplus_before_query_and_
         let (operation, budget, slots) = operation();
         let endpoint = format!("{}/v1", server.url);
         let mut executor = PolicyHttp::new(operation.clone(), limits()).unwrap();
-        let cold = PolicyRetrieval::new(target(&endpoint, &budget), fixture.cache(None, None), capture(defaults()), 64, &operation).unwrap();
+        let cold = PolicyRetrieval::new(target(&endpoint, &budget), fixture.cache(None, None), capture(defaults()), 64, &operation, false).unwrap();
         let (cold, step) = policy_retrieval_call(cold, RetrievalCall::Prepare(vec![Text::from_str("cached", &budget).unwrap()]), &budget).await;
         let (cold, output) = settle_policy_retrieval(cold, step, &mut executor, &budget).await;
         assert!(matches!(output, Ok(RetrievalOutput::Prepared))); drop(cold); server.captured().await;
         let documents = (0..1024).map(|_| Text::from_str("cached", &budget).unwrap()).chain(std::iter::once(Text::from_str("fresh", &budget).unwrap())).collect();
-        let retrieval = PolicyRetrieval::new(target(&endpoint, &budget), fixture.cache(None, None), capture(defaults()), 64, &operation).unwrap();
+        let retrieval = PolicyRetrieval::new(target(&endpoint, &budget), fixture.cache(None, None), capture(defaults()), 64, &operation, false).unwrap();
         let (retrieval, step) = policy_retrieval_call(retrieval, RetrievalCall::Prepare(documents), &budget).await;
         let (mut retrieval, output) = settle_policy_retrieval(retrieval, step, &mut executor, &budget).await;
         assert!(matches!(output, Ok(RetrievalOutput::Prepared))); server.captured().await;
@@ -1019,7 +1019,7 @@ async fn product_policy_cache_and_embedding_adapter_match_actual_typescript_retr
         seed_observation(&fixture, input, &budget).await;
         let settings = Arc::new(Mutex::new(Settings { model: input["target"]["customModel"].as_str().map(str::to_owned), key: None }));
         let retrieval = PolicyRetrieval::new(observation_target(input, &budget), fixture.cache(None, None), capture(settings),
-            input["target"]["cacheBatchLimit"].as_u64().unwrap() as usize, &operation).unwrap();
+            input["target"]["cacheBatchLimit"].as_u64().unwrap() as usize, &operation, false).unwrap();
         let mut executor = PolicyHttp::new(operation.clone(), limits()).unwrap();
         let mut http = ObservationHttp::new(expected, server.url.clone());
         let docs = input["documents"].as_array().unwrap().iter().map(|value| Text::from_str(value.as_str().unwrap(), &budget).unwrap()).collect();
@@ -1054,7 +1054,7 @@ async fn actual_typescript_hanurai_three_queries_compose_with_the_product_policy
     let fixture = StoreFixture::new(); let mut server = Loopback::new(observation_replies(input)).await;
     let (operation, budget, slots) = operation();
     let settings = Arc::new(Mutex::new(Settings { model: input["target"]["customModel"].as_str().map(str::to_owned), key: None }));
-    let retrieval = PolicyRetrieval::new(observation_target(input, &budget), fixture.cache(None, None), capture(settings), 64, &operation).unwrap();
+    let retrieval = PolicyRetrieval::new(observation_target(input, &budget), fixture.cache(None, None), capture(settings), 64, &operation, false).unwrap();
     let args = &input["hanurai"];
     let config = HanuraiConfig { split: args["split"].as_bool().unwrap(), reserve_tokens: args["reserve"].as_f64().unwrap(),
         context_limit_error: Text::from_str(expected["contextLimitError"].as_str().unwrap(), &budget).unwrap() };
