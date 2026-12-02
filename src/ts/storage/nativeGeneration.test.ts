@@ -18,7 +18,9 @@ import {
     nativeGenerationProof,
     nativeGenerationReserveOllama,
     nativeGenerationStatus,
+    nativeGenerationStream,
     type NativeGenerationStatus,
+    type NativeGenerationStreamUpdate,
     type NativeGenerationReserveRequest,
 } from './nativeGeneration'
 
@@ -30,7 +32,7 @@ const ticket = { epoch: '18446744073709551615', sequence: '9007199254740993' }
 function routeStatus(overrides: Partial<NativeGenerationStatus> = {}): NativeGenerationStatus {
     return {
         ticket, characterId: 'c', conversationId: 'v', phase: 'running', messageId: 'm', checkpoint: '9007199254740993',
-        committedRevision: 7, pendingCommit: false, preparationReady: true, preparationError: null,
+        committedRevision: 7, pendingCommit: false, streaming: false, preparationReady: true, preparationError: null,
         dispatch: 'issued', output: 'none', cancelDecision: null, failure: null, diagnosticsAvailable: false,
         ...overrides,
     }
@@ -45,7 +47,7 @@ describe('native generation facade', () => {
     it('hands decimal-string epochs, sequences and checkpoints back exactly as the command returned them', async () => {
         const status = {
             ticket, characterId: 'c', conversationId: 'v', phase: 'running', messageId: 'm', checkpoint: '9007199254740993',
-            committedRevision: 7, pendingCommit: false, preparationReady: true, preparationError: null,
+            committedRevision: 7, pendingCommit: false, streaming: false, preparationReady: true, preparationError: null,
             dispatch: 'issued', output: 'none', cancelDecision: null, failure: null, diagnosticsAvailable: false,
         } satisfies NativeGenerationStatus
         mocks.invoke.mockResolvedValue(status)
@@ -100,6 +102,7 @@ describe('native generation facade', () => {
             libraryIdentity: 'lib', bindingAuthority: '1', effectivePresetId: 'p', intent: { kind: 'ordinary' },
         })).rejects.toThrow('requires Tauri')
         await expect(nativeGenerationStatus(ticket, 10)).rejects.toThrow('requires Tauri')
+        await expect(nativeGenerationStream(ticket, undefined, 0)).rejects.toThrow('requires Tauri')
         await expect(nativeGenerationHostInit('agent')).rejects.toThrow('requires Tauri')
 
         expect(mocks.invoke).not.toHaveBeenCalled()
@@ -126,6 +129,20 @@ describe('native generation facade', () => {
             for (const reason of ['user', 'edit', 'plugin', 'authority', 'lifecycle'] as const) {
                 expect(await port.cancel(ticket, reason)).toMatchObject({ ticket, cancelDecision: reason })
             }
+        })
+
+        it('reads stream updates with an optional decimal cursor and a bounded wait', async () => {
+            const reset = { sequence: '9007199254740993', keep: 0, append: '🦊', closed: false } satisfies NativeGenerationStreamUpdate
+            const delta = { sequence: '9007199254740994', keep: 2, append: '!', closed: false } satisfies NativeGenerationStreamUpdate
+            mocks.invoke.mockResolvedValueOnce(reset).mockResolvedValueOnce(delta)
+            const port = createNativeGenerationPort()
+
+            expect(await port.stream(ticket, undefined, -5)).toEqual(reset)
+            expect(await port.stream(ticket, reset.sequence, 60_000)).toEqual(delta)
+            expect(mocks.invoke.mock.calls).toEqual([
+                ['native_generation_stream', { ticket, waitMs: 0 }],
+                ['native_generation_stream', { ticket, have: reset.sequence, waitMs: 25_000 }],
+            ])
         })
 
         it('returns a newly observed or settled ticket immediately before polling again', async () => {
@@ -155,7 +172,7 @@ describe('native generation facade', () => {
         })
 
         it('long polls an unchanged running ticket after checking its current status', async () => {
-            const running = routeStatus()
+            const running = routeStatus({ streaming: true })
             const completed = routeStatus({ phase: 'completed', output: 'committed' })
             mocks.invoke.mockResolvedValueOnce([running]).mockResolvedValueOnce(running).mockResolvedValueOnce(completed)
             const port = createNativeGenerationPort()
@@ -166,7 +183,7 @@ describe('native generation facade', () => {
                 ['native_generation_status', { ticket, waitMs: null }],
                 ['native_generation_status', { ticket, waitMs: 25_000, after: {
                     phase: 'running', dispatch: 'issued', checkpoint: '9007199254740993', committedRevision: 7,
-                    pendingCommit: false, preparationReady: true, output: 'none', cancelDecision: null, diagnosticsAvailable: false,
+                    pendingCommit: false, streaming: true, preparationReady: true, output: 'none', cancelDecision: null, diagnosticsAvailable: false,
                 } }],
             ])
         })

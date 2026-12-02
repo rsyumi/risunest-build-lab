@@ -288,7 +288,10 @@ impl Lifecycle {
     }
     pub(super) fn release(mut self) {
         self.live = None;
-        registry().entries.retain(|entry| !self.owns(entry));
+        let mut registry = registry();
+        if let Some(index) = registry.entries.iter().position(|entry| self.owns(entry)) {
+            if let Some(stream) = registry.entries.remove(index).stream { stream.close(); }
+        }
     }
     pub(super) fn retain_joined_preparing_hard(&self) {
         if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
@@ -306,7 +309,7 @@ impl Lifecycle {
     fn defer(mut self, pending: Pending) {
         if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
             entry.pending = Some(pending);
-            entry.stream = None;
+            if let Some(stream) = entry.stream.take() { stream.close(); }
         }
         self.live = None;
     }
@@ -317,7 +320,7 @@ impl Drop for Lifecycle {
     fn drop(&mut self) {
         if self.live.take().is_some() {
             if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
-                if let Some(stream) = &entry.stream { stream.freeze(); }
+                if let Some(stream) = &entry.stream { stream.close(); }
                 if let LifecyclePhase::Preparing { hard, .. } = &entry.phase { hard.cancel_as(CancelOrigin::Owner); }
             }
             self.cancel.cancel_as(CancelOrigin::Owner);
@@ -697,7 +700,6 @@ struct StreamingOutput {
     worker_done: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
-#[cfg(test)]
 pub(super) fn stream_output(scope: &str, ticket: &Ticket) -> Option<Arc<LiveOutput>> {
     registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket)?.stream.clone()
 }

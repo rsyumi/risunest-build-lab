@@ -121,7 +121,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const ticket: NativeGenerationTicket = { epoch: '1', sequence: '1' }
     let status: NativeGenerationStatus = {
         ...{ characterId, conversationId }, ticket, phase: 'reserved', messageId: 'native-answer',
-        checkpoint: '0', committedRevision: null, pendingCommit: false, preparationReady: false,
+        checkpoint: '0', committedRevision: null, pendingCommit: false, streaming: false, preparationReady: false,
         preparationError: null, stopped: false, dispatch: 'none', output: 'none', cancelDecision: null,
         failure: null, diagnosticsAvailable: false,
     }

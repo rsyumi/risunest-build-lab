@@ -448,11 +448,33 @@ fn assigned_row(value: &Value, budget: &StageBudget) -> Result<Arc<Row>, StageEr
     Ok(row_from_fields(json_fields(fields), value.object().is_some(), Some(time_text), Some(held)))
 }
 
-// Message rows are shared until one changes. Only the pointer array and changed or added rows are copied; captured
-// searches are dropped because the edited rows can answer them without stale results. An assigned value
-// that is not an array leaves an empty history.
+// The edited view owns its complete row list with no prepared overrides or search results. When no snapshot shares
+// it, a text edit can replace one row without copying the list again. `history` keeps the view across set_call.
+fn set_edited_data(host: &mut Host, index: f64, data: &Value, budget: &StageBudget) -> Result<bool, StageError> {
+    let Some(call) = Arc::get_mut(&mut host.call) else { return Ok(false) };
+    let Some(access) = call.access.as_mut().filter(|access|
+        host.history.as_ref().is_some_and(|history| Arc::ptr_eq(access, history))) else { return Ok(false) };
+    host.history = None;
+    let result = (|| {
+        let Some(view) = Arc::get_mut(access) else { return Ok(false) };
+        let start = if view.absolute { 0 } else { host.data.character.as_ref().and_then(|c| c.window_start).unwrap_or_default() };
+        let rows = view.complete.as_mut().expect("complete edited history");
+        if let Some(at) = window_at_index(index, start, rows.len()).filter(|&at| rows[at].writable) {
+            rows[at] = edited_row(&rows[at], data, budget)?;
+        }
+        Ok(true)
+    })();
+    host.history = Some(access.clone());
+    result
+}
+
+// Message rows are shared until one changes. The first edit copies the pointer array and drops captured searches.
+// An assigned value that is not an array leaves an empty history.
 pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageBudget) -> Result<(), StageError> {
     budget.check()?;
+    if let MessageEdit::SetData { index, data } = edit {
+        if set_edited_data(host, *index, data, budget)? { return Ok(()); }
+    }
     let character = host.data.character.as_ref().ok_or_else(|| unsupported("character"))?;
     let access = host.call.access.as_deref();
     let source = match access {

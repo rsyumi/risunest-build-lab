@@ -4,7 +4,7 @@ use crate::items::{closing, Template};
 use crate::machine::{js, message, unsupported, Ctx, Prompt};
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::chat_ml::take_thoughts;
-use risunest_ir::stage::{CbsConditions, ScriptMode, ScriptRequest, StageError, TextContext};
+use risunest_ir::stage::{CbsConditions, Effect, MessageEdit, ScriptMode, ScriptRequest, StageError, TextContext};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::character::Character;
 use risunest_records::conversation::Conversation;
@@ -12,18 +12,23 @@ use risunest_records::message::{Disabled, Message};
 use risunest_records::root::{is_text, Fields};
 use risunest_records::settings::Settings;
 
-/// The current chat parser pass (`runCurrentChatParserPass`): CBS with `runVar` over every stored message, disabled
-/// ones included. TS stores what it returns and the chat variables it writes; a message the pass would rewrite, or a
-/// write it makes, is declined.
-pub(crate) fn parse_current_chat(ctx: &mut Ctx, rows: &[Message<'_>]) -> Result<(), StageError> {
+/// CBS runs over all loaded rows, including disabled ones. A complete chat exposes each changed row to the next
+/// parse. A history window keeps the original rows visible until its range edit, while variables are live in both.
+pub(crate) fn parse_current_chat(ctx: &mut Ctx, rows: &[Message<'_>], history_start: Option<usize>) -> Result<(), StageError> {
     let budget = ctx.budget();
-    for row in rows {
+    let mut pending = Vec::new();
+    for (local_index, row) in rows.iter().enumerate() {
+        if row.fields().value().object().is_none() { continue; }
         let data = js::stored_units(row.data(&budget)?, &budget)?;
-        let written = ctx.effects.len();
         let parsed = ctx.parse(&data, TextContext { run_var: true, ..TextContext::default() })?;
-        if parsed != data || ctx.effects.len() != written { return Err(unsupported("historyRewrite")); }
+        if parsed == data { continue; }
+        let index = history_start.unwrap_or_default().checked_add(local_index)
+            .ok_or_else(|| crate::machine::invalid("history-start"))?;
+        let edit = Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(js::text(&parsed, &budget)?) });
+        if history_start.is_some() { pending.push(edit); }
+        else { ctx.absorb(Some(edit), false)?; }
     }
-    Ok(())
+    ctx.absorb(pending, false)
 }
 
 /// `selectPromptHistory`: the history after the last `allBefore` message, without disabled messages.

@@ -23,7 +23,7 @@ use risunest_ir::budget::{Budget, OwnedVec};
 use risunest_ir::chat::Role;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{
-    Effect, HostReply, InjectOperation, LoreFragment, LoreInject, LoreMatch, LoreOutput, LoreSelector, Pattern, PatternEngine,
+    Effect, HostReply, InjectOperation, LoreFragment, LoreInject, LoreMatch, LoreOutput, LoreSelector, MessageEdit, Pattern, PatternEngine,
     StageError, Step, TextContext, TextProcessor, TokenCounter, TokenInput,
 };
 use risunest_ir::text::Text;
@@ -882,6 +882,18 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
 
 impl<P, C, E, R> LoreSelector for LoreSelection<P, C, E, R>
 where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
+    fn apply_preparation_effect(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+        if self.started { return Err(invalid("lore-apply")); }
+        if let Effect::Message(MessageEdit::SetData { index, data }) = effect {
+            let messages = &mut self.input.messages;
+            if let Some(at) = risunest_records::edits::window_at_index(*index, self.input.history_start, messages.len()) {
+                messages[at].data = stored_text(data, budget)?;
+            }
+            return Ok(());
+        }
+        Self::observe(&mut self.input.variables, effect, budget)
+    }
+
     fn take_effects(&mut self) -> Vec<Effect> { LoreSelection::take_effects(self) }
 
     fn select(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError> {

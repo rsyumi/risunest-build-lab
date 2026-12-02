@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/prompt.oracle.test.ts",
-  "fixtureSha256": "08eba1d43ec373bb49c121165dc9b4f4125cf3822e42da14a0086588a9cd3c5f",
+  "fixtureSha256": "d3da3fb19f1b1e3c28da3478147ae4f3b5b2431b3896cc88cd04ec85be6e44ef",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "4266e824998bd77b64ab8e7265e273e147c0553ed9e8bf7314bc770258eadf1d",
     "src/ts/process/promptHistory.ts": "c750415b271386a17aeddf25542e92d45561b184c4bc55f38ba54d48071f8548",

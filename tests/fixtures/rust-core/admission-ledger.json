@@ -28,7 +28,6 @@
     "historyReadLimit": { "lane": "history U1", "reason": "The complete conversation exceeds the native reservation row or byte cap, including assigned message IDs. TypeScript can send it with the complete conversation." },
     "historyWindowLimit": { "lane": "history U2", "reason": "The selected suffix exceeds the native history row or byte cap, including assigned message IDs. TypeScript can send it with its history window." },
     "header-name-non-ascii": { "lane": "L17", "reason": "An Anthropic Custom API header name contains characters outside ASCII." },
-    "historyRewrite": { "lane": "L03/L07", "reason": "The current-chat parser would rewrite a stored message or store a chat variable." },
     "historySpeakerLookup": { "lane": "L29", "reason": "A character message spoken by another character." },
     "hostRequest": { "lane": "L13", "reason": "A sub-request host callback the owner does not answer yet." },
     "hypaV3": { "lane": "L12/L14", "reason": "HypaV3 memory." },

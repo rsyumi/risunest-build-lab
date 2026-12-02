@@ -66,6 +66,10 @@ impl<C: TokenCounter> Selection<C> {
     }
 }
 impl<C: TokenCounter> LoreSelector for Selection<C> {
+    fn apply_preparation_effect(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+        if let Some(selector) = &mut self.selector { selector.apply_preparation_effect(effect, budget)?; }
+        Ok(())
+    }
     fn select(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError> {
         let result = match self.selector.as_mut() {
             Some(selector) => selector.select(budget),
