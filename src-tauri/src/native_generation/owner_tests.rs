@@ -30,7 +30,7 @@ mod loopback {
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, sync::Notify, task::{JoinHandle, JoinSet}};
 
     #[derive(Debug, Clone)]
-    pub struct Request { pub path: String, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
+    pub struct Request { pub method: String, pub path: String, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
     impl Request {
         pub fn header(&self, name: &str) -> Option<&str> { self.headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str()) }
     }
@@ -94,7 +94,9 @@ mod loopback {
         };
         let text = std::str::from_utf8(&data[..head]).ok()?;
         let mut lines = text.split("\r\n");
-        let path = lines.next()?.split(' ').nth(1)?.to_owned();
+        let mut request_line = lines.next()?.split(' ');
+        let method = request_line.next()?.to_owned();
+        let path = request_line.next()?.to_owned();
         let headers = lines.filter_map(|line| line.split_once(':'))
             .map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned())).collect::<Vec<_>>();
         let length = headers.iter().find(|(name, _)| name == "content-length").map_or(Some(0), |(_, value)| value.parse::<usize>().ok())?;
@@ -104,7 +106,7 @@ mod loopback {
             if read == 0 { return None; }
             body.extend_from_slice(&block[..read]);
         }
-        Some(Request { path, headers, body })
+        Some(Request { method, path, headers, body })
     }
 }
 
@@ -441,6 +443,178 @@ fn assert_output_row(harness: &Harness, ticket: &Ticket, execution: &OwnerExecut
     assert_eq!(harness.evidence(ticket).output, OutputState::Committed(receipt));
 }
 
+fn openai_oracle(definitions: &[u8], expected: &[u8]) -> (Value, Value) {
+    use sha2::{Digest, Sha256};
+    let oracle: Value = serde_json::from_slice(expected).unwrap();
+    assert_eq!(oracle["fixtureSha256"], hex::encode(Sha256::digest(definitions)));
+    let definitions: Value = serde_json::from_slice(definitions).unwrap();
+    assert_eq!(definitions["schema"], oracle["schema"]);
+    assert_eq!(definitions["cases"].as_array().unwrap().len(), oracle["cases"].as_array().unwrap().len());
+    (definitions, oracle)
+}
+
+fn openai_database(first: &Value, result: &Value, origin: &str) -> Value {
+    let mut database = first["database"]["root"].clone();
+    let root = database.as_object_mut().expect("first capture contains the common root");
+    let changes = &result["database"]["rootChanges"];
+    if let Some(removed) = changes["removed"].as_array() {
+        for key in removed { root.remove(key.as_str().unwrap()); }
+    }
+    if let Some(set) = changes["set"].as_object() { root.extend(set.clone()); }
+    let mut preset = result["database"]["preset"].clone();
+    for url in [&mut database["forceReplaceUrl"], &mut preset["forceReplaceUrl"]] {
+        if let Some(text) = url.as_str() { *url = json!(text.replace("{origin}", origin)); }
+    }
+    database["botPresets"] = json!([preset]);
+    database["characters"] = json!([result["database"]["character"]]);
+    database
+}
+
+fn assert_openai_output(harness: &Harness, execution: &OwnerExecution, expected: &Value, id: &str) {
+    if let Some(text) = expected["text"].as_str() {
+        assert_eq!(phase(execution), Phase::Completed, "{id}: {execution:?}");
+        let rows = harness.messages();
+        assert_eq!(rows.len(), harness.message_count + 1, "{id}");
+        let row = rows.last().unwrap();
+        assert_eq!(row["data"], text, "{id}");
+        for field in ["role", "saying", "promptInfo"] { assert_eq!(row[field], expected[field], "{id}: {field}"); }
+        for field in ["model", "inputTokens", "outputTokens", "maxContext"] {
+            assert_eq!(row["generationInfo"][field], expected["generationInfo"][field], "{id}: {field}");
+        }
+        let receipt = execution.output.as_ref().expect("buffered reply receipt");
+        assert_eq!(receipt.output_hash, risunest_sync_wire::hash(text.as_bytes()), "{id}");
+    } else {
+        assert!(execution.output.is_none(), "{id}");
+        assert_eq!(harness.messages().len(), harness.message_count, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn buffered_openai_reserved_send_matches_the_typescript_request_oracle() {
+    let (_, oracle) = openai_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.expected.json"),
+    );
+    let first = &oracle["cases"][0]["result"];
+    for record in oracle["cases"].as_array().unwrap() {
+        let id = record["id"].as_str().unwrap();
+        let result = &record["result"];
+        let server = serve(vec![Reply::Respond { status: "200 OK", body: super::openai_transport::tests::completion() }]).await;
+        let mut database = openai_database(first, result, &server.origin);
+        // Provider selection comes from the stored preset, even when the root mirror is stale.
+        database["aiModel"] = json!("ollama-hosted");
+        database["customAPIFormat"] = json!(2);
+        let mut harness = setup_database(database);
+        let ready = harness.ready().await;
+        assert!(server.requests().is_empty(), "{id}: probing or preparing sent a request");
+        let execution = finish(harness.execute(ready)).await;
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{id}: {execution:?}");
+        let wire = &result["wire"];
+        let request = &requests[0];
+        assert_eq!(Some(request.method.as_str()), wire["method"].as_str(), "{id}");
+        assert_eq!(Some(request.path.as_str()), wire["path"].as_str(), "{id}");
+        assert_eq!(request.body, wire["body"].as_str().unwrap().as_bytes(), "{id}");
+        let headers = wire["headers"].as_array().unwrap();
+        for pair in headers {
+            assert_eq!(request.header(pair[0].as_str().unwrap()), pair[1].as_str(), "{id}");
+        }
+        let authorization = headers.iter().find(|pair| pair[0] == "authorization").and_then(|pair| pair[1].as_str());
+        assert_eq!(request.header("authorization"), authorization, "{id}");
+        assert_openai_output(&harness, &execution, &result["output"], id);
+    }
+}
+
+fn openai_oracle_reply(value: &Value) -> Reply {
+    let status = match value["status"].as_u64().unwrap_or(200) {
+        200 => "200 OK", 400 => "400 Bad Request", 401 => "401 Unauthorized", 429 => "429 Too Many Requests",
+        500 => "500 Internal Server Error", 503 => "503 Service Unavailable", other => panic!("unexpected status {other}"),
+    };
+    let body = match value["kind"].as_str().unwrap() {
+        "completion" => {
+            let mut message = json!({"role":"assistant", "content":value["content"]});
+            if let Some(reasoning) = value.get("reasoning") { message["reasoning_content"] = reasoning.clone(); }
+            json!({"choices":[{"message":message}]}).to_string().into_bytes()
+        }
+        "json" => value["body"].to_string().into_bytes(),
+        "error" => json!({"error":{"message":value["message"]}}).to_string().into_bytes(),
+        "text" => value["body"].as_str().unwrap().as_bytes().to_vec(),
+        "empty" => Vec::new(),
+        other => panic!("unexpected response kind {other}"),
+    };
+    Reply::Respond { status, body }
+}
+
+#[tokio::test]
+async fn buffered_openai_reserved_send_matches_the_typescript_owner_oracle() {
+    let (definitions, oracle) = openai_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/owner-response.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/owner-response.expected.json"),
+    );
+    let first = &oracle["cases"][0]["result"];
+    for (definition, record) in definitions["cases"].as_array().unwrap().iter().zip(oracle["cases"].as_array().unwrap()) {
+        assert_eq!(definition["id"], record["id"]);
+        let id = record["id"].as_str().unwrap();
+        let result = &record["result"];
+        let count = result["requests"]["count"].as_u64().unwrap() as usize;
+        let cancelled = definition["action"] == "cancel-held";
+        let replies = if cancelled { vec![Reply::HoldBody(b"{".to_vec())] } else {
+            let scripted = definition["replies"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            (0..count).map(|index| openai_oracle_reply(scripted.get(index).unwrap_or(&definition["defaultReply"]))).collect()
+        };
+        let server = serve(replies).await;
+        let mut harness = setup_database(openai_database(first, result, &server.origin));
+        if id == "empty-url" {
+            assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
+                Err(GenerationError::Preparation(PreparationError::Unsupported(ref field))) if field == "url-form"));
+            assert!(service::active_generations(&harness.store).unwrap().is_empty());
+            assert!(server.requests().is_empty());
+            continue;
+        }
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let execution = harness.execute(ready);
+        if cancelled {
+            server.seen().await;
+            service::cancel_generation(&mut harness.store, &ticket).unwrap();
+        }
+        let execution = finish(execution).await;
+        let expected = &result["stored"]["output"];
+        let expected_phase = if cancelled { Phase::Cancelled } else if expected.is_null() { Phase::Failed } else { Phase::Completed };
+        assert_eq!(phase(&execution), expected_phase, "{id}: {execution:?}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), count, "{id}");
+        for (request, attempt) in requests.iter().zip(result["requests"]["attempts"].as_array().unwrap()) {
+            assert_eq!(Some(request.method.as_str()), attempt["method"].as_str(), "{id}");
+            assert_eq!(Some(request.path.as_str()), attempt["path"].as_str(), "{id}");
+        }
+        assert!(requests.windows(2).all(|attempts| attempts[0].body == attempts[1].body), "{id}");
+        assert_openai_output(&harness, &execution, expected, id);
+        let alerts = result["alerts"].as_array().unwrap();
+        if let Some(alert) = alerts.first() {
+            assert_eq!(alerts.len(), 1, "{id}");
+            let diagnostic = execution.diagnostic.as_ref().expect("an error alert has a diagnostic");
+            assert_eq!(diagnostic.prefix, alert["prefix"].as_str(), "{id}");
+            let message = String::from_utf16_lossy(diagnostic.message.as_deref().expect("provider error text"));
+            match alert["comparison"].as_str().unwrap() {
+                "exact" => {
+                    let expected = alert["rest"].as_str().unwrap()
+                        .replace(super::openai_transport::tests::KEY, "[redacted]");
+                    assert_eq!(message, expected, "{id}");
+                }
+                "engine-error-text" => {
+                    let text: String = serde_json::from_str(&message).unwrap();
+                    let status = definition["replies"][0]["status"].as_u64().unwrap_or(200);
+                    let prefix = format!("HTTP {status} returned invalid JSON: ");
+                    let sample = text.strip_prefix(&prefix).expect("bounded native JSON diagnostic");
+                    assert!(sample.encode_utf16().count() <= 200, "{id}");
+                }
+                other => panic!("unexpected diagnostic comparison {other}"),
+            }
+        } else { assert!(execution.diagnostic.is_none(), "{id}"); }
+    }
+}
+
 #[tokio::test]
 async fn succ_buffered_literals_store_the_trimmed_row_under_its_exact_receipt() {
     let cases: Vec<_> = response_cases().into_iter().filter(|case| case.route == "success" && !case.id.starts_with("output-")).collect();
@@ -490,6 +664,87 @@ async fn succ_buffered_literals_store_the_trimmed_row_under_its_exact_receipt() 
 }
 
 #[tokio::test]
+async fn before_request_owner_matches_the_typescript_ollama_oracle() {
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+    use super::{cbs::PluginCapture, host_port::{HostExchange, HostPort}};
+
+    let oracle: Value = match std::env::var_os("RISUNEST_OLLAMA_PLUGIN_ORACLE") {
+        Some(path) => serde_json::from_slice(&std::fs::read(path).unwrap()),
+        None => serde_json::from_slice(include_bytes!("../../../tests/fixtures/rust-core/provider/ollama-plugin.expected.json")),
+    }.unwrap();
+    let definitions = include_bytes!("../../../tests/fixtures/rust-core/provider/ollama-plugin.cases.json");
+    assert_eq!(oracle["generator"], "benchmarks/generation-send/ollama-plugin-oracle.test.ts");
+    assert_eq!(oracle["fixtureSha256"], hex::encode(Sha256::digest(definitions)));
+    let cases: Value = serde_json::from_slice(definitions).unwrap();
+    assert_eq!(oracle["schema"], cases["schema"]);
+    let definitions = cases["cases"].as_array().unwrap();
+    let recordings = oracle["cases"].as_array().unwrap();
+    assert_eq!(recordings.len(), definitions.len());
+    let baseline = &recordings[0]["result"]["database"];
+    assert!(baseline.is_object());
+    for (definition, recording) in definitions.iter().zip(recordings) {
+        assert_eq!(definition["id"], recording["id"]);
+        let id = definition["id"].as_str().unwrap();
+        let expected = &recording["result"];
+        let server = serve(vec![reply(r#""Synthetic plugin oracle reply.""#, None)]).await;
+        let mut database = expected.get("database").unwrap_or(baseline).clone();
+        database["ollamaURL"] = json!(server.origin);
+        let mut harness = setup_database(database);
+        let sample = u32::try_from(definition["hooks"].as_array().unwrap().len()).unwrap();
+        let mut capture = output_host(false);
+        capture.plugins = Some(PluginCapture { settled: true, replacer_before_request: sample, chat_output: 1, ..Default::default() });
+        harness.intent.host = Some(capture);
+        let before = harness.messages();
+        let mut ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let port = Arc::<HostPort>::default();
+        ready.attach_host_port(|| {
+            assert_ne!(sample, 0, "{id}: unsampled send must not access an exchange port");
+            Some(port.clone())
+        });
+        let owner = harness.execute(ready);
+        if sample != 0 {
+            let consumer = uuid::Uuid::new_v4();
+            let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+            let HostExchange::Call { id: call_id, .. } = call else { panic!("{id}: no callback"); };
+            let wire = serde_json::to_value(&call).unwrap();
+            assert_eq!(wire["call"]["kind"], "replacerBeforeRequest", "{id}");
+            assert_eq!(wire["call"]["mode"], expected["mode"], "{id}");
+            assert_eq!(wire["call"]["messages"], expected["prompt"], "{id}");
+            assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::Issued, "{id}");
+            assert!(server.requests().is_empty(), "{id}");
+            let answer = serde_json::from_value(json!({ "id": call_id, "index": 0, "last": true,
+                "text": serde_json::to_string(&expected["answer"]).unwrap() })).unwrap();
+            let next = port.exchange(consumer, true, Some(call_id), Some(answer), Duration::ZERO).await.unwrap();
+            assert!(matches!(next, HostExchange::Idle), "{id}: {next:?}");
+        }
+
+        let execution = finish(owner).await;
+        let requests = server.requests();
+        let expected_requests = expected["requests"].as_array().unwrap();
+        let actual: Vec<_> = requests.iter().map(|request| std::str::from_utf8(&request.body).unwrap()).collect();
+        let expected_bodies: Vec<_> = expected_requests.iter().map(|body| body.as_str().unwrap()).collect();
+        assert_eq!(actual, expected_bodies, "{id}");
+        if let Some(result) = expected["reply"].as_str() {
+            assert_eq!(phase(&execution), Phase::Completed, "{id}");
+            assert_output_row(&harness, &ticket, &execution, result);
+        } else {
+            assert_eq!(phase(&execution), Phase::Failed, "{id}");
+            assert_eq!(harness.messages(), before, "{id}");
+            let detail = if id == "throw" { "thrown" } else { "result" };
+            let diagnostic = execution.diagnostic.as_ref().unwrap();
+            assert_eq!(Some(&diagnostic.failure), failure("plugin", Some(detail), Some("replacer-before")).as_ref(), "{id}");
+            if id == "throw" {
+                assert_eq!(diagnostic.message.as_deref().map(String::from_utf16_lossy).as_deref(), expected["error"].as_str(), "{id}");
+            } else {
+                assert!(expected["error"].is_string() && diagnostic.message.is_none(), "{id}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn wire_request_matches_the_typescript_oracle_and_ignores_settings_changed_after_ready() {
     let server = serve(vec![reply(r#""Synthetic response.""#, None)]).await;
     let mut harness = setup(&server.origin, json!({}), None);
@@ -513,23 +768,35 @@ async fn the_openai_owner_commits_the_provider_label_and_keeps_failure_text_live
     use super::openai_transport::tests::{completion, config, messages, KEY};
     use super::ollama_decode::{tests as wire, Cancellation};
 
-    for (response, expected) in [
-        (Reply::Respond { status: "200 OK", body: completion() }, Phase::Completed),
-        (Reply::Respond { status: "401 Unauthorized", body: json!({"error": {"message": format!("Invalid key: {KEY}")}}).to_string().into_bytes() }, Phase::Failed),
+    let good = || Reply::Respond { status: "200 OK", body: completion() };
+    let unavailable = || Reply::Respond { status: "503 Service Unavailable", body: br#"{"error":{"message":"Synthetic unavailable."}}"#.to_vec() };
+    let invalid_json = || Reply::Respond { status: "502 Bad Gateway", body: b"Synthetic invalid JSON.".to_vec() };
+    let rejected = || Reply::Respond { status: "401 Unauthorized", body: json!({"error": {"message": format!("Invalid key: {KEY}")}}).to_string().into_bytes() };
+    for (replies, retries, expected_requests, expected) in [
+        (vec![good()], 2, 1, Phase::Completed),
+        (vec![unavailable(), invalid_json(), good()], 2, 3, Phase::Completed),
+        (vec![unavailable(), invalid_json(), rejected()], 2, 3, Phase::Failed),
+        (vec![rejected()], 0, 1, Phase::Failed),
     ] {
-        let server = serve(vec![response]).await;
+        let server = serve(replies).await;
         let mut harness = setup(&server.origin, json!({}), None);
         let mut ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let budget = wire::budget(&Cancellation::new());
-        ready.set_openai_config(config(&format!("{}{}", server.origin, "/v1/chat/completions"), json!({}), &budget), messages(&budget));
+        ready.set_openai_config(config(&format!("{}{}", server.origin, "/v1/chat/completions"), json!({"requestRetrys": retries}), &budget), messages(&budget));
         let before = harness.messages();
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), expected);
         let requests = server.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].path, "/v1/chat/completions");
-        assert_eq!(requests[0].header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+        assert_eq!(requests.len(), expected_requests);
+        for request in &requests {
+            assert_eq!(request.path, "/v1/chat/completions");
+            assert_eq!(request.header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+            assert_eq!(request.body, requests[0].body);
+        }
+        let stored = harness.store.generation_execution(&ticket).unwrap().unwrap();
+        assert_eq!(stored.dispatch_attempts as usize, expected_requests);
+        assert_eq!(stored.dispatch_id, execution.dispatch_id);
         if expected == Phase::Completed {
             let rows = harness.messages();
             assert_eq!(&rows[..before.len()], before);
@@ -553,6 +820,92 @@ async fn the_openai_owner_commits_the_provider_label_and_keeps_failure_text_live
         for text in [KEY, &server.origin, "Invalid key", "httpError"] {
             assert!(!journal.contains(text));
         }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_between_openai_attempts_sends_no_next_request() {
+    use super::openai_transport::tests::{config, messages};
+    use super::ollama_decode::{tests as wire, Cancellation};
+
+    let server = serve(vec![Reply::Respond { status: "503 Service Unavailable",
+        body: br#"{"error":{"message":"Synthetic unavailable."}}"#.to_vec() }]).await;
+    let mut harness = setup(&server.origin, json!({}), None);
+    let mut ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let budget = wire::budget(&Cancellation::new());
+    ready.set_openai_config(config(&format!("{}/v1/chat/completions", server.origin), json!({}), &budget), messages(&budget));
+    let (retrying, release) = hold_preparation(&harness, 2);
+    let original = harness.messages();
+    let task = harness.execute(ready);
+    tokio::time::timeout(std::time::Duration::from_secs(30), retrying).await.unwrap().unwrap();
+    assert_eq!(server.requests().len(), 1);
+    let first = harness.store.generation_execution(&ticket).unwrap().unwrap();
+    assert_eq!(first.dispatch_attempts, 1);
+    assert!(matches!(owner::signal(&owner::scope(&harness.store).unwrap(), &ticket, CancelReason::User), owner::Presence::Live));
+    release.send(()).unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled);
+    let stored = harness.store.generation_execution(&ticket).unwrap().unwrap();
+    assert_eq!((stored.dispatch_id, stored.dispatch_attempts), (first.dispatch_id, 1));
+    assert_eq!(harness.messages(), original);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn openai_retry_uses_the_previous_replacer_result_after_each_claim() {
+    use super::{cbs::PluginCapture, host_port::{HostExchange, HostPort}, openai_transport::tests::completion};
+    use std::time::Duration;
+
+    let server = serve(vec![Reply::Respond { status: "503 Service Unavailable", body: br#"{"error":{"message":"retry"}}"#.to_vec() },
+        Reply::Respond { status: "200 OK", body: completion() }]).await;
+    let (_, oracle) = openai_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.expected.json"),
+    );
+    let mut database = openai_database(&oracle["cases"][0]["result"], &oracle["cases"][0]["result"], &server.origin);
+    database["usePlainFetch"] = json!(true);
+    let mut harness = setup_database(database);
+    let mut capture = output_host(false);
+    capture.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1, ..Default::default() });
+    harness.intent.host = Some(capture);
+    let mut ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let port = Arc::<HostPort>::default();
+    ready.attach_host_port(|| Some(port.clone()));
+    let task = harness.execute(ready);
+    let consumer = uuid::Uuid::new_v4();
+    let previous = ["Second question.", "First replacement \u{e9b8}."];
+    let supplied = ["First replacement \u{e9b8}.", "Cumulative replacement."];
+    let mut first_dispatch = None;
+    for (index, text) in supplied.into_iter().enumerate() {
+        let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+        let HostExchange::Call { id, .. } = call else { panic!("missing beforeRequest call"); };
+        let wire = serde_json::to_value(&call).unwrap();
+        let journal = harness.store.generation_execution(&ticket).unwrap().unwrap();
+        assert_eq!(journal.dispatch_attempts, index as u32 + 1);
+        assert!(journal.dispatch_id.is_some());
+        assert_ne!(journal.dispatch_id, first_dispatch);
+        first_dispatch = journal.dispatch_id;
+        assert_eq!(server.requests().len(), index);
+        let mut prompt = wire["call"]["messages"].clone();
+        let last = prompt.as_array_mut().unwrap().last_mut().unwrap();
+        assert_eq!(last["content"], previous[index]);
+        if index == 0 { last["multimodals"] = json!([]); }
+        else { assert_eq!(last["multimodals"], json!([])); }
+        last["content"] = json!(text);
+        let answer = serde_json::from_value(json!({ "id": id, "index": 0, "last": true,
+            "text": json!({"ok": true, "value": prompt}).to_string() })).unwrap();
+        assert!(matches!(port.exchange(consumer, true, Some(id), Some(answer), Duration::ZERO).await.unwrap(), HostExchange::Idle));
+    }
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Completed);
+    assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic reply.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    for (request, expected) in requests.iter().zip(supplied) {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["messages"].as_array().unwrap().last().unwrap()["content"], expected);
     }
 }
 

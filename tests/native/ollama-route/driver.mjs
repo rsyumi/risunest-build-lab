@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assertNoJsProcessing } from '../execution-profile/profile.mjs'
+import { CHAT_COMPLETIONS_PATH } from '../openaiFixture.mjs'
 import { hasStatusAfterIssuedProof } from './commandWitness.mjs'
 import { nativeGateCases, nativeEntryScenarios, verifyNativeGateOutcome, verifyStaleNativeToken, cancelAtNativeGate } from './nativeControls.mjs'
 
@@ -42,20 +43,76 @@ const responseScenarios = {
 const moodRowId = 'message-b'
 const moodPrefix = 'Synthetic mood: '
 const pluginOracleScenarios = ['PLUGIN-JS', 'PLUGIN-NATIVE', 'PLUGIN-EDITOUTPUT']
+const pluginRoundTripScenarios = {
+    'PLUG-REPL': 'forward',
+    'PLUG-REPL-STOP': 'hang',
+    'PLUG-REPL-THROW': 'throw',
+    'PLUG-REPL-RELOAD': 'hang',
+}
 const pluginSuffix = ' [synthetic editoutput]'
-const pluginFixture = editOutput => ({
+const replacerFailure = 'Synthetic beforeRequest failure.'
+const replacerLost = 'Plugin sandbox terminated'
+const pluginFixture = (editOutput, extra = '') => ({
     name: 'ollama-route-plugin-fixture', version: '3.0', enabled: true,
     arguments: {}, realArg: {}, customLink: [], argMeta: {},
     script: [
         "await Risuai.registerButton({ name: 'Synthetic plugin button', icon: '', iconType: 'none', id: 'ollama-route-test-button' }, () => {});",
         "await Risuai.registerSetting('Synthetic plugin setting', () => {}, '', 'none', 'ollama-route-test-setting');",
         ...(editOutput ? ["await Risuai.addRisuScriptHandler('editoutput', text => text + " + q(pluginSuffix) + ");"] : []),
-    ].join('\n'),
+        extra,
+    ].filter(Boolean).join('\n'),
 })
+function pluginRoundTripFixture(name) {
+    return pluginFixture(false, `
+const mode = ${q(pluginRoundTripScenarios[name])};
+const composer = ${q(input)};
+const key = 'ollama-route-x1';
+async function record(update) {
+    const previous = await Risuai.pluginStorage.getItem(key) ?? {};
+    await Risuai.pluginStorage.setItem(key, update(previous));
+}
+function append(messages, expected, suffix) {
+    const match = messages.findLastIndex(message => message.role === 'user' && message.content === expected);
+    if (match < 0) throw new Error('Synthetic replacer input mismatch');
+    return messages.map((message, index) => index === match
+        ? { ...message, content: message.content + suffix } : message);
+}
+await Risuai.addRisuReplacer('beforeRequest', async (messages, requestMode) => {
+    if (requestMode !== 'model') throw new Error('Synthetic model mode mismatch');
+    let database;
+    if (mode === 'forward') {
+        const db = await Risuai.getDatabase(['characters']);
+        const owner = db?.characters.find(character => character.chaId === ${q(characterId)});
+        const chat = owner?.chats.find(chat => chat.id === ${q(conversationId)});
+        database = { characterId: owner?.chaId, conversationId: chat?.id, composer: chat?.message.at(-1)?.data };
+    }
+    await record(previous => ({ ...previous, entries: (previous.entries ?? 0) + 1, ...(database ? { database } : {}) }));
+    if (mode === 'hang') return new Promise(() => {});
+    if (mode === 'throw') throw new Error(${q(replacerFailure)});
+    return append(messages, composer, ' [first]');
+});
+await Risuai.addRisuReplacer('beforeRequest', async messages => {
+    return append(messages, composer + ' [first]', ' [second]');
+});
+await Risuai.addRisuChatListener('output', async ({ char, chat, messageIndex }) => {
+    const reply = chat.message[messageIndex];
+    await record(previous => ({
+        ...previous, listenerCalls: (previous.listenerCalls ?? 0) + 1,
+        output: { characterId: char.chaId, conversationId: chat.id, messageIndex,
+            messageId: reply?.chatId, text: reply?.data },
+    }));
+}, { history: 'current' });
+`)
+}
+const openAiScenarios = ['OPENAI-JS', 'OPENAI-NATIVE', 'OPENAI-HTTP', 'OPENAI-CANCEL', 'OPENAI-STREAM']
+export const isOpenAiScenario = name => openAiScenarios.includes(name)
+const openAiHeader = 'x-synthetic-header'
+const openAiHeaderValue = 'a5-loopback'
+
 const viewportBudget = 64
 const noPromotionHistoryRows = 96
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'UNSUPPORTED-CONTINUE', 'LORE', 'MODULE', 'LORE-MODULE',
-    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...pluginOracleScenarios, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON and numeric content',
@@ -325,14 +382,14 @@ export class UiDriver {
     invoke(command, args = {}) {
         return this.evaluate(`globalThis.__risunestOllamaUi.witness.inspect(${q(command)}, ${q(args)})`)
     }
-    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null) {
+    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null, seedFixture = null) {
         this.diagnostic({ event: 'seed-started' })
         await this.invoke('native_startup_status')
         this.diagnostic({ event: 'native-startup-ready' })
         const opened = await this.invoke('pds_open')
         assert.equal(opened.revision, 0, 'Only a fresh store can be seeded')
         this.diagnostic({ event: 'fresh-store-confirmed' })
-        const base = structuredClone(fixtureData)
+        const base = structuredClone(seedFixture ?? fixtureData)
         if (triggerscript) base.character.triggerscript = structuredClone(triggerscript)
         if (responseVariables) {
             base.conversation.scriptstate = structuredClone(responseVariables)
@@ -359,13 +416,14 @@ export class UiDriver {
             botPresetsId: base.preset.id, selectedPersona: lore ? base.root.selectedPersona : base.root.personas[0].id,
             characterOrder: [base.character.chaId],
             language: 'en', theme: '', didFirstSetup: true, ollamaURL: origin,
-            risunestChatEditPopup: false, showMenuChatList: true, requestRetrys: 0,
+            risunestChatEditPopup: false, showMenuChatList: true, requestRetrys: seedFixture?.root.requestRetrys ?? 0,
         }
         if (plugin) root.plugins = [plugin]
         delete root.id
         delete root.name
         const character = { ...base.character, chats: [
             { ...base.conversation, message: lore ? base.conversation.message.slice(0, -1)
+                : seedFixture ? base.messages.slice(0, -1)
                 : historyCharacters ? Array.from({ length: historyRows }, (_, index) => {
                     const text = `Synthetic history turn ${index}: Plain text for the same local comparison. `
                     return {
@@ -582,10 +640,11 @@ export class UiDriver {
         return this.evaluate(`[...document.querySelectorAll('.z-modal h2')].filter(e => e.getClientRects().length
             && e.textContent === 'Error').map(e => e.parentElement.innerText.replace(/\\s+/g, ' ').trim().slice(0, 256))`)
     }
-    async error(text) {
+    async error(text, { exact = false } = {}) {
         await until(() => this.evaluate(`[...document.querySelectorAll('.z-modal h2')].some(e =>
             e.getClientRects().length && e.textContent === 'Error' &&
-            e.parentElement.innerText.includes(${q(text)}))`), Boolean, 'visible error dialog')
+            (${exact} ? e.nextElementSibling?.innerText.trim() === ${q(text)} : e.parentElement.innerText.includes(${q(text)})))`),
+        Boolean, 'visible error dialog')
     }
     async captureFailure(fixture) {
         const response = await this.page.send('Runtime.evaluate', { expression: `(() => {
@@ -604,6 +663,7 @@ export class UiDriver {
                     unsupported: scalar(event.result?.unsupported), intentKind: scalar(event.intentKind),
                 }))
                 evidence.omittedCommands = Math.max(0, witness.events.length - 32)
+                evidence.pluginCalls = witness.pluginCalls
             } catch { evidence.commandCaptureFailed = true }
             try {
                 const snapshot = globalThis.__risunestExecutionProfile.snapshot(${q(this.manifest.identity)})
@@ -703,11 +763,7 @@ export function verifyRecoveryWitness(before, recovered, ticket, phase, { commit
     return 'active-ticket recovery'
 }
 
-export async function verifyRestart(driver, manifest, sendSnapshot, checkRows) {
-    await driver.begin()
-    await driver.startApp()
-    await checkRows(driver)
-    const snapshot = await driver.profile(true)
+function verifyRestartProfile(snapshot, manifest, sendSnapshot) {
     assert.equal(snapshot.counts['send.entry']['allowed-webview'], 0, 'Restart never enters Send')
     assertNoJsProcessing(sendSnapshot, manifest)
     for (const counts of Object.values(snapshot.counts)) {
@@ -719,6 +775,14 @@ export async function verifyRestart(driver, manifest, sendSnapshot, checkRows) {
         for (const [engine, value] of Object.entries(counts)) combined.counts[id][engine] += value
     }
     assertNoJsProcessing(combined, manifest)
+}
+
+export async function verifyRestart(driver, manifest, sendSnapshot, checkRows) {
+    await driver.begin()
+    await driver.startApp()
+    await checkRows(driver)
+    const snapshot = await driver.profile(true)
+    verifyRestartProfile(snapshot, manifest, sendSnapshot)
     const witness = await driver.witness()
     assert.equal(executes(witness).length, 0, 'Restart never executes generation')
     return { snapshot, witness }
@@ -740,7 +804,7 @@ function verifyIssued(proof) {
     for (const key of [['root', 'statics'], ['character', characterId, 'lastInteraction'],
         ['conversation', characterId, conversationId, 'lastMemory']]) assert.ok(proof.affectedUnitKeys.includes(JSON.stringify(key)))
 }
-export function verifyJsControl(snapshot, manifest, { historyLimit = false } = {}) {
+export function verifyJsControl(snapshot, manifest, { historyLimit = false, openAi = false } = {}) {
     // Reuse all observer identity/shape checks with a copy whose processing entries are zero.
     const zero = structuredClone(snapshot)
     for (const counts of Object.values(zero.counts)) {
@@ -754,9 +818,11 @@ export function verifyJsControl(snapshot, manifest, { historyLimit = false } = {
         counterIds.map(id => [id, snapshot.counts[id]['must-be-native']]))))
     if (historyLimit) assert.ok(snapshot.counts['send.history-window']['must-be-native'] > 0, 'JS history-window positive control')
     else assert.equal(snapshot.counts['send.history-window']['must-be-native'], 0, 'JS fixture leaves generation history limit disabled')
-    for (const id of ['send.preparation', 'request.wrapper', 'request.main', 'request.ollama', 'response.application']) {
+    for (const id of ['send.preparation', 'request.wrapper', 'request.main', 'response.application']) {
         assert.ok(snapshot.counts[id]['must-be-native'] > 0, `JS positive control: ${id}`)
     }
+    if (openAi) assert.equal(snapshot.counts['request.ollama']['must-be-native'], 0, 'OpenAI Send never uses the Ollama request')
+    else assert.ok(snapshot.counts['request.ollama']['must-be-native'] > 0, 'JS positive control: request.ollama')
     assert.ok(['tokenizer.encode', 'tokenizer.explicit', 'tokenizer.chat', 'tokenizer.chats']
         .some(id => snapshot.counts[id]['must-be-native'] > 0), 'JS tokenizer positive control')
 }
@@ -825,9 +891,39 @@ export async function runHistoryComparison({ name, driver, fixture, manifest, na
     }
 }
 
+function openAiSetup(name, origin) {
+    const folder = '../../fixtures/rust-core/native-generation/openai-compatible/'
+    const corpus = JSON.parse(readFileSync(new URL(folder + 'owner-response.cases.json', import.meta.url), 'utf8'))
+    const seed = corpus.base
+    const caseId = name === 'OPENAI-HTTP' ? 'retries-2-failing' : name === 'OPENAI-CANCEL' ? 'cancel-held' : 'reply-text'
+    const entry = corpus.cases.find(value => value.id === caseId)
+    assert.ok(entry, 'OpenAI fixture case exists')
+    const baseUrl = new URL(origin)
+    assert.equal(baseUrl.origin, origin)
+    assert.equal(baseUrl.protocol, 'http:')
+    assert.equal(baseUrl.hostname, '127.0.0.1')
+    assert.ok(baseUrl.port, 'Use only the owned loopback fixture')
+    seed.preset.forceReplaceUrl = 'risu::' + origin + CHAT_COMPLETIONS_PATH
+    seed.preset.customAPIFormat = 0
+    Object.assign(seed.root, entry.root, {
+        useStreaming: name === 'OPENAI-STREAM',
+        usePlainFetch: false,
+        additionalParams: [['header::X-Synthetic-Header', openAiHeaderValue], ['nested.option', 'json::{"sample":true}']],
+    })
+    const expected = JSON.parse(readFileSync(new URL(folder + 'owner-response.expected.json', import.meta.url), 'utf8'))
+        .cases.find(value => value.id === caseId).result
+    return {
+        seed, entry, expected, origin, input: seed.messages.at(-1).data,
+        model: seed.preset.customProxyRequestModel, key: seed.preset.proxyKey,
+    }
+}
+
 export async function startScenario(driver, name, origin) {
     assert.ok(scenarios.includes(name))
-    if (Object.hasOwn(triggerScenarios, name)) {
+    if (isOpenAiScenario(name)) {
+        driver.openAi = openAiSetup(name, origin)
+        await driver.seed(origin, name !== 'OPENAI-JS', false, false, null, null, 2, null, 0, null, driver.openAi.seed)
+    } else if (Object.hasOwn(triggerScenarios, name)) {
         driver.trigger = loadTriggerOracle(name)
         // The stop row is an effect row with its own history; its trigger is seeded over the ordinary synthetic history.
         if (driver.trigger.triggerscript) await driver.seed(origin, true, false, false, null, driver.trigger.triggerscript)
@@ -846,6 +942,15 @@ export async function startScenario(driver, name, origin) {
         await driver.seed(origin, true, false, false, null, null, 2, null, 0, driver.response.scriptstate?.before)
     } else if (pluginOracleScenarios.includes(name)) {
         await driver.seed(origin, name !== 'PLUGIN-JS', false, false, null, null, 2, pluginFixture(name === 'PLUGIN-EDITOUTPUT'))
+    } else if (Object.hasOwn(pluginRoundTripScenarios, name)) {
+        const plugin = pluginRoundTripFixture(name)
+        await driver.seed(origin, true, false, false, null, null, 2, plugin)
+        const codeHash = sha256(plugin.script)
+        // These grants belong to this exact synthetic script in its fresh agent profile.
+        for (const permission of name === 'PLUG-REPL' ? ['replacer', 'db'] : ['replacer']) {
+            await driver.invoke('pds_write_plugin_permission', { codeHash, permission, granted: true })
+            await driver.invoke('pds_write_plugin_permission_grant', { pluginName: plugin.name, permission, lastGrantAt: Date.now() })
+        }
     } else if (name === 'NATIVE-NO-PROMOTION') {
         await driver.seed(origin, true, false, false, null, null, noPromotionHistoryRows)
     } else await driver.seed(origin, !isJsControl(name), name === 'UNSUPPORTED', hasHistoryLimit(name))
@@ -1146,13 +1251,20 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
         request: fixture.requests[0].json }
 }
 
+async function waitForSyntheticPlugin(driver, expected = {}) {
+    const registrations = { settled: true, button: true, setting: true, editProcess: 0, editOutput: 0,
+        replacerBeforeRequest: 0, replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0, ...expected }
+    const plugin = await until(() => driver.evaluate('globalThis.__risunestOllamaPluginWitness?.()'),
+        value => value?.settled && value.button && value.setting
+            && Object.entries(expected).every(([key, count]) => value[key] === count), 'synthetic plugin registrations')
+    assert.deepEqual(plugin, registrations, 'Only the synthetic plugin hooks are active')
+    return plugin
+}
+
 async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle }) {
     const native = name === 'PLUGIN-NATIVE'
     const editOutput = name === 'PLUGIN-EDITOUTPUT'
-    const plugin = await until(() => driver.evaluate('globalThis.__risunestOllamaPluginWitness?.()'),
-        value => value?.settled && value.button && value.setting && value.editOutput === Number(editOutput), 'synthetic plugin registrations')
-    assert.deepEqual(plugin, { settled: true, button: true, setting: true, editProcess: 0, editOutput: Number(editOutput),
-        replacerBeforeRequest: 0, replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0 })
+    const plugin = await waitForSyntheticPlugin(driver, { editOutput: Number(editOutput) })
     const before = await driver.messages()
     const outputText = editOutput ? reply + pluginSuffix : reply
     fixture.setReply({ content: reply })
@@ -1189,7 +1301,7 @@ async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle
     } else {
         verifyJsControl(snapshot, manifest)
         if (editOutput) {
-            verifyUnsupportedReservation(witness, 'plugins', name)
+            verifyUnsupportedReservation(witness, 'plugins.editOutput', name)
             verifyNativeEvents(witness, { execute: false })
             assert.ok(!witness.events.some(event => ['native_generation_capture_witness', 'native_generation_proof'].includes(event.command)))
         } else assert.deepEqual(witness.events, [], 'Opt-out uses no native generation commands')
@@ -1209,13 +1321,243 @@ async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle
     return { name, passed: true, witness, snapshot, plugin, observation, requests: fixture.requestCount }
 }
 
-export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle }) {
+function verifyReplacerDelivery(witness) {
+    verifyNativeEvents(witness)
+    assert.equal(witness.pluginCalls.count, 1, 'One call serves the entire native replacer chain')
+    const [call] = witness.pluginCalls.delivered
+    assert.match(call.id, /^[1-9][0-9]*$/)
+    assert.deepEqual({ kind: call.kind, mode: call.mode }, { kind: 'replacerBeforeRequest', mode: 'model' })
+}
+
+async function runPluginRoundTrip({ name, driver, fixture, manifest, crash, heap }) {
+    const plugin = await waitForSyntheticPlugin(driver, { replacerBeforeRequest: 2, chatOutput: 1 })
+    const observation = current => current.evaluate('globalThis.__risunestOllamaPluginRoundTrip()')
+    assert.equal(await observation(driver), null, 'Fresh plugin storage')
+    const before = await driver.messages()
+    const success = name === 'PLUG-REPL'
+    fixture.setReply({ content: reply })
+    if (success) fixture.hold()
+
+    await driver.begin()
+    await heap?.start()
+    await driver.send()
+    const ticket = await driver.ticket()
+    const started = await until(() => observation(driver), value => value?.entries >= 1, 'real plugin callback entered')
+    assert.equal(started.entries, 1)
+    assert.equal(started.listenerCalls, undefined, 'The listener waits for adopted output')
+
+    let beforeLoss = null
+    let beforeLossWitness = null
+    if (success) {
+        await fixture.waitForRequests(1)
+        await until(() => driver.witness(), hasStatusAfterIssuedProof, 'native Issued proof adopted before returning to the fixture')
+        const [request] = fixture.requests
+        assert.equal(request.method, 'POST')
+        assert.equal(request.url, '/api/chat')
+        assert.deepEqual(request.json.messages.filter(message => message.role === 'user' && message.content.includes(input)),
+            [{ role: 'user', content: input + ' [first] [second]' }], 'Provider receives both replacements in registration order')
+        assert.deepEqual(await observation(driver), { entries: 1, database: { characterId, conversationId, composer: input } },
+            'The replacer reads the actual stored composer row through the public DB API')
+        fixture.release()
+    } else {
+        assert.equal(fixture.requestCount, 0, 'The provider is untouched while the hook fails or waits')
+        if (name !== 'PLUG-REPL-THROW') {
+            const { phase, dispatch } = await driver.status(ticket)
+            assert.deepEqual({ phase, dispatch }, { phase: 'running', dispatch: 'issued' }, 'The delivered hook is still pending')
+        }
+        if (name === 'PLUG-REPL-STOP') await driver.stop()
+        if (name === 'PLUG-REPL-RELOAD') {
+            beforeLoss = await driver.profile(true)
+            assertNoJsProcessing(beforeLoss, manifest)
+            beforeLossWitness = await driver.witness()
+            verifyReplacerDelivery(beforeLossWitness)
+            driver = await crash(driver)
+            await driver.begin()
+            await driver.startApp()
+            await waitForSyntheticPlugin(driver, { replacerBeforeRequest: 2, chatOutput: 1 })
+        }
+    }
+
+    const status = await driver.settled(ticket)
+    const stopped = name === 'PLUG-REPL-STOP'
+    const phase = success ? 'completed' : stopped ? 'cancelled' : 'failed'
+    assert.equal(status.phase, phase)
+    assert.equal(status.output, success ? 'committed' : 'none')
+    if (stopped) assert.equal(status.cancelDecision, 'user')
+    if (phase === 'failed') {
+        const thrown = name === 'PLUG-REPL-THROW'
+        const text = thrown ? replacerFailure : replacerLost
+        const { category, stage, field, sdkMessage } = status.failure
+        assert.deepEqual({ category, stage, field, sdkMessage },
+            { category: 'plugin', stage: 'replacer-before', field: thrown ? 'thrown' : 'lost', sdkMessage: text })
+        await driver.error(text, { exact: true })
+    }
+
+    await driver.idle()
+    const stored = await driver.messages()
+    assert.equal(stored.length, before.length + (success ? 2 : 1))
+    assert.deepEqual(stored.slice(0, before.length), before, 'Synthetic history is preserved')
+    assert.deepEqual({ role: stored[before.length].role, data: stored[before.length].data }, { role: 'user', data: input })
+    const expectedObservation = { entries: 1 }
+    if (success) {
+        const result = stored.at(-1)
+        assert.deepEqual({ role: result.role, data: result.data, id: result.chatId },
+            { role: 'char', data: reply, id: status.messageId })
+        await driver.shown(result.chatId, reply, { exactBody: true })
+        await heap?.stop()
+        await until(() => observation(driver), value => value?.listenerCalls >= 1, 'public output listener received adopted reply')
+        Object.assign(expectedObservation, { database: { characterId, conversationId, composer: input }, listenerCalls: 1,
+            output: { characterId, conversationId, messageIndex: stored.length - 1, messageId: result.chatId, text: reply } })
+    }
+    const after = await observation(driver)
+    assert.deepEqual(after, expectedObservation, 'Plugin callbacks observe only this Send and its adopted reply')
+    assert.equal(fixture.requestCount, Number(success), 'The native route never replays the provider request')
+
+    const snapshot = await driver.profile(true)
+    const witness = await driver.witness()
+    if (beforeLossWitness) {
+        verifyRestartProfile(snapshot, manifest, beforeLoss)
+        assert.ok(!witness.events.some(event =>
+            ['native_generation_reserve_ollama', 'native_generation_execute'].includes(event.command)),
+        'Restored document never reserves or executes generation again')
+        assert.equal(witness.pluginCalls.count, 0, 'Restored document never receives the delivered call again')
+        assert.ok(witness.events.some(event => event.command === 'native_generation_active'
+            && event.result?.some(active => sameTicket(active.ticket, ticket))), 'Restored document follows the same ticket')
+    } else {
+        assertNoJsProcessing(snapshot, manifest)
+        verifyReplacerDelivery(witness)
+    }
+    verifyTerminalWitness(witness, ticket, phase)
+    return { name, passed: true, plugin, status, requests: fixture.requestCount, observation: after,
+        beforeLoss, beforeLossWitness, snapshot, witness }
+}
+
+export function captureOpenAiWire(request, { input, model, key, origin, streaming }) {
+    assert.ok(key.length > 0)
+    assert.ok(!request.path.includes(key) && !request.text.includes(key)
+        && request.rawHeaders.every(([name, value]) =>
+            !name.includes(key) && (name.toLowerCase() === 'authorization' || !value.includes(key))),
+    'OpenAI bearer stays in the Authorization header')
+    assert.deepEqual({ origin: request.origin, method: request.method, path: request.path },
+        { origin: 'primary', method: 'POST', path: CHAT_COMPLETIONS_PATH }, 'Owned OpenAI chat completions request')
+    assert.deepEqual({ model: request.json.model, stream: request.json.stream, composer: request.json.messages.at(-1) },
+        { model, stream: streaming, composer: { role: 'user', content: input } }, 'OpenAI request carries the selected model, mode and composer')
+    assert.deepEqual(request.json.nested, { option: { sample: true } }, 'OpenAI JSON parameter reaches the provider')
+    const headerCount = name => request.rawHeaders.filter(([header]) => header.toLowerCase() === name).length
+    assert.equal(headerCount('host'), 1, 'OpenAI sends one Host header')
+    assert.equal(request.headers.host, new URL(origin).host, 'OpenAI sets the owned fixture authority')
+    assert.equal(headerCount('authorization'), 1, 'OpenAI sends one Authorization header')
+    assert.ok(request.headers.authorization === 'Bearer ' + key, 'OpenAI sends the configured synthetic bearer')
+    assert.equal(request.headers['content-type'], 'application/json')
+    assert.equal(request.headers['x-proxy-risu'], 'RisuAI')
+    assert.equal(request.headers[openAiHeader], openAiHeaderValue)
+    const { host, authorization, ...headers } = request.headers
+    return { method: request.method, path: request.path, headers, body: request.text }
+}
+
+async function runOpenAiScenario({ name, driver, fixture, manifest, restart, openAiOracle }) {
+    const settings = driver.openAi
+    const streaming = name === 'OPENAI-STREAM'
+    const native = name !== 'OPENAI-JS' && !streaming
+    const failure = name === 'OPENAI-HTTP'
+    const cancel = name === 'OPENAI-CANCEL'
+    const before = await driver.messages()
+    const expectedReply = settings.expected.stored.output?.text
+    if (streaming) {
+        const chunk = content => 'data: ' + q({ choices: [{ index: 0, delta: { content } }] }) + '\n\n'
+        fixture.setReply({ kind: 'text', status: 200, contentType: 'text/event-stream',
+            body: chunk(expectedReply) + 'data: [DONE]\n\n' })
+    } else {
+        fixture.setReply(settings.entry.defaultReply ?? { kind: 'error', status: 418, message: 'Unexpected OpenAI request.' })
+        fixture.script(settings.entry.replies)
+        if (cancel) fixture.holdBody(32)
+        else if (native && !failure) fixture.hold()
+    }
+
+    await driver.begin()
+    await driver.send(false, settings.input)
+    let status = null
+    let bodyCancellation = null
+    const ticket = native ? await driver.ticket() : null
+    if (ticket && !failure) {
+        await fixture.waitForRequests(1)
+        await until(() => driver.witness(), hasStatusAfterIssuedProof, 'OpenAI Issued proof adopted')
+        if (cancel) bodyCancellation = await cancelHeldBody(driver, fixture, ticket)
+        else fixture.release()
+    }
+    if (ticket) {
+        status = await driver.settled(ticket)
+        assert.equal(status.phase, failure ? 'failed' : cancel ? 'cancelled' : 'completed')
+        assert.equal(status.output, failure || cancel ? 'none' : 'committed')
+        if (failure) {
+            const [expected] = settings.expected.alerts
+            const { category, httpStatus, prefix, sdkMessage } = status.failure
+            assert.deepEqual({ category, httpStatus, prefix, sdkMessage }, {
+                category: 'http', httpStatus: settings.entry.replies.at(-1).status, prefix: expected.prefix, sdkMessage: expected.rest,
+            })
+            await driver.error(expected.prefixText + expected.rest, { exact: true })
+        }
+    }
+
+    await driver.idle()
+    if (cancel) assert.deepEqual(await driver.errorDialogs(), [], 'OpenAI Stop ends without an error dialog')
+    assert.equal(fixture.requestCount, settings.expected.requests.count)
+    assert.equal(fixture.scriptLength, 0, 'Every scripted attempt is consumed')
+    const requests = fixture.requests.map(request => captureOpenAiWire(request, { ...settings, streaming }))
+    assert.ok(requests.every(request => isDeepStrictEqual(request, requests[0])), 'Retries send the same body and transport headers')
+    const witness = await driver.witness()
+    const snapshot = await driver.profile(true)
+    if (ticket) {
+        verifyNativeEvents(witness)
+        verifyTerminalWitness(witness, ticket, status.phase)
+        assertNoJsProcessing(snapshot, manifest)
+    } else {
+        verifyJsControl(snapshot, manifest, { openAi: true })
+        if (streaming) {
+            verifyUnsupportedReservation(witness, 'useStreaming', name)
+            verifyNativeEvents(witness, { execute: false })
+            assert.ok(!witness.events.some(event => ['native_generation_capture_witness', 'native_generation_proof'].includes(event.command)))
+            assert.equal(witness.pluginCalls.count, 0, 'No native host work precedes streaming fallback')
+        } else assert.deepEqual(witness.events, [], 'OpenAI opt-out uses no native generation commands')
+    }
+
+    const hasOutput = !failure && !cancel
+    const rows = await until(() => driver.messages(), value => value.length === before.length + (hasOutput ? 2 : 1)
+        && (!streaming || (value.at(-1)?.role === 'char' && value.at(-1)?.data === expectedReply)),
+    'OpenAI composer and reply persisted')
+    assert.deepEqual(rows.slice(0, before.length), before, 'OpenAI Send keeps existing history')
+    assert.deepEqual({ role: rows[before.length].role, data: rows[before.length].data }, { role: 'user', data: settings.input })
+    const observation = { wire: requests[0], output: null }
+    let restartEvidence = null
+    if (hasOutput) {
+        const output = rows.at(-1)
+        assert.deepEqual({ role: output.role, text: output.data }, { role: 'char', text: expectedReply })
+        await driver.shown(output.chatId, expectedReply, { exactBody: true })
+        observation.output = { role: output.role, text: output.data, model: output.generationInfo.model }
+        if (native) {
+            assert.equal(output.chatId, status.messageId)
+            assert.deepEqual(observation, openAiOracle, 'Native and real TypeScript Send agree on wire bytes, transport headers and reply')
+            const restarted = await restart(driver)
+            restartEvidence = await verifyRestart(restarted, manifest, snapshot, async current => {
+                assert.deepEqual(await current.messages(), rows, 'OpenAI Send rows survive process restart')
+                await current.shown(output.chatId, expectedReply, { exactBody: true })
+            })
+            assert.equal(fixture.requestCount, 1, 'OpenAI restart never redispatches')
+        }
+    }
+    return { name, passed: true, requests: fixture.requestCount, status, observation, witness, snapshot,
+        bodyCancellation, restartEvidence, restartVerified: restartEvidence !== null }
+}
+
+export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle, heap, openAiOracle }) {
     assert.ok(scenarios.includes(name))
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
     else assert.ok(!Object.hasOwn(nativeGateCases, name), 'Native gates require the explicit test executable')
+    if (isOpenAiScenario(name)) return runOpenAiScenario({ name, driver, fixture, manifest, restart, openAiOracle })
     if (name === 'LORE' || name === 'MODULE' || name === 'LORE-MODULE') return runLoreScenario({ name, driver, fixture, manifest, restart })
     if (Object.hasOwn(triggerScenarios, name)) return runTriggerScenario({ name, driver, fixture, manifest, restart })
     if (pluginOracleScenarios.includes(name)) return runPluginScenario({ name, driver, fixture, manifest, pluginOracle })
+    if (Object.hasOwn(pluginRoundTripScenarios, name)) return runPluginRoundTrip({ name, driver, fixture, manifest, crash, heap })
     const nativeGate = nativeControl ? nativeGateCases[name] ?? 'none' : null
     const response = driver.response
     fixture.setReply({ content: response?.content ?? reply })
@@ -1236,6 +1578,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     await driver.begin()
     if (name === 'CANB' || nativeControl) await driver.arm('before-execute')
     if (name === 'LOST-COMMIT') await driver.arm('terminal-proof')
+    await heap?.start()
     if (modeRefusal) await driver.continueResponse()
     else await driver.send(name === 'DUP-SEND')
     if (name === 'UNSUPPORTED' || modeRefusal) {
@@ -1444,6 +1787,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         assert.equal(proof.outputMessageId, status.messageId)
         assert.equal(rows.find(value => value.chatId === status.messageId).data, expectedOutput)
         if (name !== 'NAV') await driver.shown(status.messageId, expectedDisplayedOutput, outputDisplay)
+        await heap?.stop()
         if (response?.scriptstate) await verifyResponseVariables(driver, response.scriptstate.after)
     }
     const conversationReads = name === 'NATIVE-NO-PROMOTION' ? (await driver.witness()).conversationReads : null

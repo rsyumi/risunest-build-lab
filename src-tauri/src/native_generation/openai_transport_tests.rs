@@ -28,6 +28,7 @@ impl Source for TestSource {
 }
 
 pub(in crate::native_generation) fn config(url: &str, extra: Json, budget: &Budget) -> OpenAiConfig {
+    let retry_count = extra.get("requestRetrys").map_or(2, |value| u32::try_from(value.as_u64().unwrap()).unwrap());
     let mut settings = json!({
         "aiModel": "reverse_proxy",
         "customAPIFormat": 0,
@@ -51,7 +52,7 @@ pub(in crate::native_generation) fn config(url: &str, extra: Json, budget: &Budg
     let ai_model = Text::from_str("reverse_proxy", budget).unwrap();
     let mode = Text::from_str("model", budget).unwrap();
     let projected = project(&source, describe(&ai_model, &source, budget).unwrap(), &mode, budget).unwrap();
-    OpenAiConfig::new(projected, 2)
+    OpenAiConfig::new(projected, retry_count)
 }
 
 pub(in crate::native_generation) fn messages(budget: &Budget) -> Vec<PromptMessage> {

@@ -715,6 +715,27 @@ describe('native generation guard in the save path', () => {
             expect(backgroundErrors).toEqual([])
         })
 
+        it.each(['running', 'failed'] as const)('reports a recovered failure once only after following a running ticket (initial=%s)', async initial => {
+            const report = vi.fn()
+            const first = await nativeRuntime()
+            const { revision } = await first.store.readRoot()
+            const failed = routeStatus('failed', 'none', revision)
+            const { native, runtime } = await nativeRuntime({
+                store: first.store,
+                active: [initial === 'running' ? routeStatus('running', 'none') : failed],
+                prepare: (value) => {
+                    value.proofs.set('1', proofAt(revision, 'failed', []))
+                    value.port.reportRestoredHostFailure = report
+                },
+            })
+            if (initial === 'running') {
+                expect(report).not.toHaveBeenCalled()
+                native.publish(failed)
+            }
+            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
+            expect(report.mock.calls).toEqual(initial === 'running' ? [[failed]] : [])
+        })
+
         it('fences a reloaded ticket whose status stays unreadable, and reloads its target once native no longer knows it', async () => {
             const first = await nativeRuntime()
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({

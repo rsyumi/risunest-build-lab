@@ -289,7 +289,7 @@ export async function loadData() {
             nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal) => {
                 const { handoffNativePluginHost } = await import('./process/nativePluginHost')
                 await handoffNativePluginHost(ticket, signal)
-            }) : null,
+            }, alertError) : null,
         })
         const runtime = getPersistentDataRuntime()
         const { flush: flushLifecycle, flushForLifecycle } = createLifecycleFlush({

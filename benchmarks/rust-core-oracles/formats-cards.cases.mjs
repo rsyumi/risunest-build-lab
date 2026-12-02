@@ -258,6 +258,11 @@ const character = {
     chats: [{ message: [{ role: 'user', data: 'not exported' }] }], chaId: 'stored-id', image: 'stored-portrait',
 }
 exported('export-full', character)
+const updatedCharacter = {
+    name: 'Updated character', globalLore: [],
+    extentions: { custom: { color: 'blue' }, risunestUpdateBase: 'assets/synthetic-update-base.json' },
+}
+exported('export-update-base', updatedCharacter)
 exported('export-minimal', { name: 'Minimal', globalLore: [] })
 exported('export-empty-emotions', { name: 'Emotions', globalLore: [], emotionImages: [], additionalAssets: [] })
 exported('export-wrong-types', { name: 7, desc: null, tags: 'tags', globalLore: [lore({ selective: 1, secondkey: 'one,two' })], loreSettings: 'none', additionalData: 'none', loreExt: null, extentions: 0, ccAssets: null })
@@ -284,6 +289,7 @@ roundtrip('roundtrip-off-spec', tavern)
 
 // Stored characters exported as CCv2. `createBaseV2` never reads the asset lists, so shapes CCv3 declines export here.
 exportedV2('export-v2-full', character)
+exportedV2('export-v2-update-base', updatedCharacter)
 exportedV2('export-v2-minimal', { name: 'Minimal', globalLore: [] })
 exportedV2('export-v2-ignores-assets', { name: 'Assets', globalLore: [], ccAssets: {}, emotionImages: { a: 1 }, additionalAssets: ['ab'] })
 exportedV2('export-v2-wrong-types', {

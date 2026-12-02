@@ -219,6 +219,19 @@ describe('native generation facade', () => {
         })
     })
 
+    it('reports only a live lost beforeRequest failure on a followed ticket', () => {
+        const report = vi.fn()
+        const port = createNativeGenerationPort(undefined, report)
+        const failure = { category: 'plugin', stage: 'replacer-before', field: 'lost',
+            httpStatus: null, sdkMessage: 'Plugin sandbox terminated' } as const
+        port.reportRestoredHostFailure?.(routeStatus({ phase: 'failed', failure: { ...failure, sdkMessage: null } }))
+        port.reportRestoredHostFailure?.(routeStatus({ phase: 'failed', failure: { ...failure, field: 'thrown' } }))
+        port.reportRestoredHostFailure?.(routeStatus({ phase: 'running', failure }))
+        expect(report).not.toHaveBeenCalled()
+        port.reportRestoredHostFailure?.(routeStatus({ phase: 'failed', failure }))
+        expect(report.mock.calls).toEqual([['Plugin sandbox terminated']])
+    })
+
     it.each(['http', 'sdk', 'network', 'type', 'decode', 'plugin'] as const)('shows the trimmed thrown-error message for a %s failure', (category) => {
         const failure = { field: null, stage: 'body', httpStatus: null, sdkMessage: '  model x not found\n' }
 

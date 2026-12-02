@@ -61,6 +61,12 @@ pub(crate) struct HostCapture {
     pub(crate) plugins: Option<PluginCapture>,
 }
 
+impl HostCapture {
+    pub(super) fn has_before_request(&self) -> bool {
+        self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_before_request != 0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(Default))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -204,6 +210,21 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
             window_start: None,
         },
     };
+    let model_value = setting("aiModel")?;
+    let model = optional(model_value, budget)?;
+    let model_info = match model_value {
+        Some(Value::Text(id)) if id.equals_ascii(b"reverse_proxy") => {
+            let source = super::profile::ProviderSource::new(&settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
+            use risunest_providers::openai_compatible::BuildError;
+            Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {
+                BuildError::Budget(error) => StageError::from(error),
+                _ => StageError::Unsupported(std::borrow::Cow::Borrowed("model")),
+            })?)
+        }
+        Some(Value::Text(id)) if id.equals_ascii(b"ollama-hosted") && !settings.truthy("enableCustomFlags", budget)? =>
+            Some(parse_json(OLLAMA_HOSTED, budget)?),
+        _ => None,
+    };
     let database = Database {
         character: Some(card),
         persona_prompt,
@@ -213,13 +234,11 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
         author_notes,
         template_default_variables: setting_text("templateDefaultVariables")?.unwrap_or_default(),
         global_variables: strings(setting("globalChatVariables")?, budget)?,
-        model: setting_text("aiModel")?,
+        model,
         sub_model: setting_text("subModel")?,
         jailbreak_toggle: settings.truthy("jailbreakToggle", budget)?,
         max_context,
-        // `getModelInfo(db.aiModel)`, whose flags `enableCustomFlags` replaces.
-        model_info: (is_text(setting("aiModel")?, "ollama-hosted") && !settings.truthy("enableCustomFlags", budget)?)
-            .then(|| parse_json(OLLAMA_HOSTED, budget)).transpose()?,
+        model_info,
         local_time: host.and_then(HostCapture::time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() }),
         // The language and the platform are read only by `{{metadata}}`, which declines.
         ..Database::default()

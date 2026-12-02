@@ -1,6 +1,7 @@
-use super::{inputs::{effective_settings, text, truth, OllamaIntent, PreparationError, PreparationSnapshot}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
+use super::{inputs::{text, OllamaIntent, PreparationError, PreparationSnapshot}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
-use super::{ollama_transport::{Think, ThinkLevel}, owner::{self, Lifecycle, OwnerHost, ReadyOllama, ReadyOllamaConfig}};
+use super::{ollama_transport::{Think, ThinkLevel}, owner::{self, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
+use super::profile::{self, Profile};
 use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, sync_selection::SyncTarget, PersistentStore, StoreError, StoreResult};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -92,11 +93,40 @@ async fn preparing_segment<T: Send + 'static>(access: &Arc<dyn owner::OwnerStore
     result.map_err(|source| PreparationServiceError { source, diagnostic: known.or(discovered) })
 }
 
-struct CapturedSettings { host: String, model: String, think: Option<Think>, model_label: String }
+enum CapturedSettings {
+    Ollama(CapturedOllama),
+    OpenAiCompatible(Box<super::openai_transport::OpenAiConfig>),
+}
 
-// Ordinary Send requests streaming, so the effective value is `db.useStreaming`; this route refuses it rather than turning it off.
-fn capture_settings(settings: &Value) -> Result<CapturedSettings, PreparationError> {
-    if truth(&settings["useStreaming"]) { return Err(PreparationError::Unsupported("useStreaming".into())); }
+impl CapturedSettings {
+    fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
+        match Profile::select(&snapshot.preset)? {
+            Profile::Ollama => capture_ollama(&snapshot.root).map(Self::Ollama),
+            Profile::OpenAiCompatible => profile::capture_openai(snapshot).map(Box::new).map(Self::OpenAiCompatible),
+        }
+    }
+
+    fn ready(self, prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost) -> ReadyConfig {
+        match self {
+            Self::Ollama(config) => ReadyConfig::Ollama(config.ready(host)),
+            Self::OpenAiCompatible(config) => {
+                let messages = prepared.openai_messages.take().expect("OpenAI profile prepared a provider prompt");
+                let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
+                ReadyConfig::OpenAiCompatible { config, messages, before_request }
+            }
+        }
+    }
+}
+
+struct CapturedOllama { host: String, model: String, think: Option<Think>, model_label: String }
+
+impl CapturedOllama {
+    fn ready(self, host: &OwnerHost) -> ReadyOllamaConfig {
+        ReadyOllamaConfig::new(self.host, self.model, self.think, self.model_label, host)
+    }
+}
+
+fn capture_ollama(settings: &Value) -> Result<CapturedOllama, PreparationError> {
     let host = text(settings, "ollamaURL", "")?.to_owned();
     let model = text(settings, "ollamaModel", "")?.to_owned();
     let think = match settings["ollamaThinkingMode"].as_str() {
@@ -108,7 +138,7 @@ fn capture_settings(settings: &Value) -> Result<CapturedSettings, PreparationErr
         _ => None,
     };
     let model_label = match settings["ollamaModelName"].as_str() { Some(name) if !name.is_empty() => name.to_owned(), _ => model.clone() };
-    Ok(CapturedSettings { host, model, think, model_label })
+    Ok(CapturedOllama { host, model, think, model_label })
 }
 
 pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent) -> Result<Ticket, GenerationError> {
@@ -117,13 +147,13 @@ pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent)
     if matches!(store.external_selection()?.target, SyncTarget::Server(_) | SyncTarget::External(_)) {
         return Err(PreparationError::Unsupported("syncBinding".into()).into());
     }
-    let lease = store.acquire_revision(intent.target.expected_revision)?.lease;
-    let root = store.read_root(Some(&lease));
-    let released = store.release_revision(&lease);
-    let root = root?.value;
-    released?;
-    capture_settings(&root)?;
     store.generation_reserve_ollama(intent)
+}
+
+pub(crate) fn precheck_provider(root: &Value, preset: &Value) -> Result<(), GenerationError> {
+    Profile::check_streaming(root)?;
+    if Profile::select(preset)? == Profile::Ollama { capture_ollama(root)?; }
+    Ok(())
 }
 
 pub(crate) fn cancel_generation(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<Status> {
@@ -221,8 +251,8 @@ fn preparation_gate(ticket: &Ticket) -> StoreResult<Arc<Mutex<()>>> {
 // The request body the owner sends for `prepared`, configured from `snapshot` as `prepare_ready_ollama` configures it.
 #[cfg(test)]
 pub(crate) fn wire_body(snapshot: &PreparationSnapshot, prepared: &PreparedOllamaTurn) -> Vec<u8> {
-    let Ok(captured) = effective_settings(snapshot).and_then(|settings| capture_settings(&settings)) else { panic!("settings") };
-    let config = ReadyOllamaConfig::new(captured.host, captured.model, captured.think, captured.model_label, &OwnerHost::new("synthetic").unwrap());
+    let Ok(captured) = capture_ollama(&snapshot.root) else { panic!("settings") };
+    let config = captured.ready(&OwnerHost::new("synthetic").unwrap());
     let limits = owner::OwnerLimits::production();
     super::ollama_transport::request_bytes(prepared, &config.captured(), limits.transport, limits.compat)
 }
@@ -449,7 +479,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     };
     let outer_failed = matches!(&payload.value, CompletionValue::Failed { .. });
     let captured = if !outer_failed && matches!(&attempt.result, Ok(PreparedSend::Turn(_))) {
-        Some(effective_settings(snapshot).and_then(|settings| capture_settings(&settings)))
+        Some(CapturedSettings::capture(snapshot))
     } else { None };
     let error = match (&attempt.result, outer_failed, &captured) {
         (Err(error), _, _) => Some(error.clone()),
@@ -513,8 +543,8 @@ fn promote_completion(store: &mut PersistentStore, session: PreparingSession, pa
     }
     let PreparationPayload { value, retention } = payload;
     let super::preparation_owner::CompletionValue::Prepared { snapshot, attempt } = value else { unreachable!("failed carriers never promote") };
-    let Ok(PreparedSend::Turn(prepared)) = attempt.result else { unreachable!("only an actual turn promotes") };
-    let config = ReadyOllamaConfig::new(captured.host, captured.model, captured.think, captured.model_label, host);
+    let Ok(PreparedSend::Turn(mut prepared)) = attempt.result else { unreachable!("only an actual turn promotes") };
+    let config = captured.ready(&mut prepared, &snapshot, host);
     let mut ready = ReadyOllama::new(session.owner, session.lifecycle, prepared, config, status, snapshot, attempt.variables);
     ready.retain_preparation(retention);
     Ok(ReadyPreparation::Ready(ready))
@@ -607,12 +637,12 @@ pub(super) fn prepare_ready_ollama_limited(store: &mut PersistentStore, ticket: 
     // A ticket that already has a lifecycle answers through it and takes no new capacity.
     if owner::registered(&owner::scope(store)?, ticket) { return Ok(ReadyPreparation::Existing(owner::resolve_owner(store, ticket)?)); }
     let slot = owner::admit(store, limits.capacity)?;
-    let outcome = with_preparation(store, ticket, |store, owner, prepared, snapshot, variables| {
-        let captured = match effective_settings(&snapshot).and_then(|settings| capture_settings(&settings)) {
+    let outcome = with_preparation(store, ticket, |store, owner, mut prepared, snapshot, variables| {
+        let captured = match CapturedSettings::capture(&snapshot) {
             Ok(captured) => captured,
             Err(error) => return failed_with_variables(store, &owner, error, &variables),
         };
-        let config = ReadyOllamaConfig::new(captured.host, captured.model, captured.think, captured.model_label, host);
+        let config = captured.ready(&mut prepared, &snapshot, host);
         let Ok(lifecycle) = Lifecycle::register(slot, &owner) else {
             return failed_with_variables(store, &owner, PreparationError::Invalid("lifecycle".into()), &variables);
         };

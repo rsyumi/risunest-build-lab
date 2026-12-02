@@ -3,6 +3,7 @@ pub(crate) mod inputs;
 pub(crate) mod host_port;
 pub(crate) mod send_mode;
 pub(crate) mod prepare;
+mod profile;
 pub(crate) mod lua_admission;
 pub(crate) mod preparation_effects;
 pub(crate) mod preparation_owner;

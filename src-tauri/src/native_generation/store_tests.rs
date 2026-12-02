@@ -2203,7 +2203,7 @@ fn ready_owned(store: &mut PersistentStore, intent: &OllamaIntent) -> (Owner, St
     let lifecycle = uuid::Uuid::new_v4().to_string();
     let status = store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
     assert!(status.preparation_ready && status.phase == Phase::Running);
-    assert_eq!(execution(store, &owner.ticket), Execution { lifecycle_id: lifecycle.clone(), dispatch_id: None, cancel: None, terminal: None, output_receipt: None });
+    assert_eq!(execution(store, &owner.ticket), Execution { lifecycle_id: lifecycle.clone(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None });
     store.generation_send_variables(&owner, &lifecycle, &PreparedVariablePlan::default()).unwrap();
     store.generation_send_memory(&owner, &lifecycle, None).unwrap();
     (owner, lifecycle)
@@ -2213,7 +2213,8 @@ fn issued(store: &mut PersistentStore, intent: &OllamaIntent) -> (Owner, String)
     let (owner, lifecycle) = ready_owned(store, intent);
     let DispatchClaim::Issued { dispatch_id, status } = store.generation_claim_dispatch(&owner, &lifecycle).unwrap() else { panic!("dispatch not issued") };
     assert_eq!(status.phase, Phase::Running);
-    assert_eq!(execution(store, &owner.ticket).dispatch_id, Some(dispatch_id));
+    let execution = execution(store, &owner.ticket);
+    assert_eq!((execution.dispatch_id, execution.dispatch_attempts), (Some(dispatch_id), 1));
     (owner, lifecycle)
 }
 
@@ -2241,25 +2242,77 @@ fn dispatch_claim_is_one_compare_and_replace_per_lifecycle() {
     assert!(protected(&store, query).unwrap());
     let revision = store.revision().unwrap();
     assert_error(store.generation_claim_dispatch(&owner, &uuid::Uuid::new_v4().to_string()), "stale-lifecycle");
-    let barrier = Arc::new(Barrier::new(3));
-    let workers: Vec<_> = (0..2).map(|_| {
-        let mut worker = store.open_native_job_store().unwrap();
-        let (owner, lifecycle, barrier) = (owner.clone(), lifecycle.clone(), Arc::clone(&barrier));
-        thread::spawn(move || { barrier.wait(); worker.generation_claim_dispatch(&owner, &lifecycle) })
-    }).collect();
-    barrier.wait();
-    let results: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
-    let issued: Vec<_> = results.iter().filter_map(|result| match result {
-        Ok(DispatchClaim::Issued { dispatch_id, .. }) => Some(dispatch_id.clone()), _ => None,
-    }).collect();
-    assert_eq!(issued.len(), 1, "{results:?}");
-    assert!(results.iter().any(|result| matches!(result, Err(StoreError::Validation { message }) if message == "native-generation:dispatch-claimed")));
-    assert_eq!(execution(&store, &owner.ticket).dispatch_id.as_deref(), Some(issued[0].as_str()));
+    let compete = |previous: Option<&str>, rejected| {
+        let barrier = Arc::new(Barrier::new(3));
+        let workers: Vec<_> = (0..2).map(|_| {
+            let mut worker = store.open_native_job_store().unwrap();
+            let (owner, lifecycle, barrier) = (owner.clone(), lifecycle.clone(), Arc::clone(&barrier));
+            let previous = previous.map(str::to_owned);
+            thread::spawn(move || {
+                barrier.wait();
+                match previous {
+                    Some(id) => worker.generation_claim_retry(&owner, &lifecycle, &id),
+                    None => worker.generation_claim_dispatch(&owner, &lifecycle),
+                }
+            })
+        }).collect();
+        barrier.wait();
+        let results: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+        let issued: Vec<_> = results.iter().filter_map(|result| match result {
+            Ok(DispatchClaim::Issued { dispatch_id, .. }) => Some(dispatch_id.clone()), _ => None,
+        }).collect();
+        assert_eq!(issued.len(), 1, "{results:?}");
+        assert!(results.iter().any(|result| matches!(result, Err(StoreError::Validation { message })
+            if message == &format!("native-generation:{rejected}"))));
+        issued.into_iter().next().unwrap()
+    };
+    let first = compete(None, "dispatch-claimed");
+    let retry = compete(Some(&first), "stale-dispatch");
+    assert_ne!(retry, first);
+    let execution = execution(&store, &owner.ticket);
+    assert_eq!((execution.dispatch_id.as_deref(), execution.dispatch_attempts), (Some(retry.as_str()), 2));
     let before = journal_body(&store);
+    assert_error(store.generation_claim_retry(&owner, &lifecycle, &first), "stale-dispatch");
     assert_error(store.generation_claim_dispatch(&owner, &lifecycle), "dispatch-claimed");
     assert_eq!(journal_body(&store), before);
     assert_eq!(store.revision().unwrap(), revision);
     assert!(protected(&store, query).unwrap());
+}
+
+#[test]
+fn retry_claim_refuses_a_moved_fence_or_output_offer() {
+    for state in ["edited", "offered", "committed", "cancelled"] {
+        let (_directory, mut store, intents) = owned_fixture(1);
+        let (owner, lifecycle) = issued(&mut store, &intents[0]);
+        let first = execution(&store, &owner.ticket).dispatch_id.unwrap();
+        match state {
+            "offered" => { interrupt_after_reservation(&mut store, &owner); }
+            "committed" => { store.generation_checkpoint(&owner, &checkpoint(1, "Synthetic reply.")).unwrap(); }
+            "cancelled" => { store.generation_cancel(&owner.ticket).unwrap(); }
+            "edited" => {
+                let mut message = effects_conversation(&store)["message"][0].clone();
+                message["data"] = json!("Moved fence.");
+                store.commit(&WorkingSetCommit {
+                    expected_revision: store.revision().unwrap(),
+                    conversations: Some(vec![ConversationMutation::ReplaceRange {
+                        character_id: "character".into(), conversation_id: "conversation".into(), start: 0,
+                        delete_count: 1, messages: vec![message], conversation: None, configured_index: None,
+                    }]), ..Default::default()
+                }).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let before = journal_body(&store);
+        let result = store.generation_claim_retry(&owner, &lifecycle, &first);
+        match state {
+            "edited" => assert!(matches!(result.unwrap(), DispatchClaim::Refused(Status { phase: Phase::Stale, .. }))),
+            "cancelled" => assert!(matches!(result.unwrap(), DispatchClaim::Refused(Status { phase: Phase::Running, .. }))),
+            _ => assert_error(result, "retry-output-offered"),
+        }
+        let execution = execution(&store, &owner.ticket);
+        assert_eq!((execution.dispatch_id.as_deref(), execution.dispatch_attempts), (Some(first.as_str()), 1));
+        if state != "edited" { assert_eq!(journal_body(&store), before, "{state}"); }
+    }
 }
 
 #[test]
@@ -2283,6 +2336,9 @@ fn restart_settles_owned_records_by_dispatch_and_cancel_without_a_new_claim() {
             assert_error(store.generation_claim_dispatch(owner, lifecycle), "dispatch-claimed");
             assert_error(store.generation_checkpoint(owner, &checkpoint(1, "after restart")), "stale-owner");
         }
+        assert_eq!(before[2].dispatch_attempts, 2);
+        assert!(matches!(store.generation_claim_retry(&owners[2].0, &owners[2].1, before[2].dispatch_id.as_deref().unwrap()).unwrap(),
+            DispatchClaim::Refused(Status { phase: Phase::Interrupted, .. })));
         assert_eq!(owners.iter().map(|(owner, _)| execution(&store, &owner.ticket)).collect::<Vec<_>>(), before);
         assert_eq!(store.revision().unwrap(), revision);
         return;
@@ -2291,6 +2347,16 @@ fn restart_settles_owned_records_by_dispatch_and_cancel_without_a_new_claim() {
     let ready = ready_owned(&mut store, &intents[0]);
     let cancelled = issued(&mut store, &intents[1]);
     let running = issued(&mut store, &intents[2]);
+    let first = execution(&store, &running.0.ticket).dispatch_id.unwrap();
+    // Earlier version 1 journals had no attempt counter even when they had an issued dispatch.
+    let mut legacy: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
+    legacy["journal"]["records"][running.0.ticket.sequence.0.to_string()]["execution"]
+        .as_object_mut().unwrap().remove("dispatch_attempts").unwrap();
+    store.device_store().unwrap().connection().execute("UPDATE device_settings SET value=?1 WHERE key=?2",
+        params![legacy.to_string(), JOURNAL_KEY]).unwrap();
+    assert_eq!(execution(&store, &running.0.ticket).dispatch_attempts, 0);
+    assert!(matches!(store.generation_claim_retry(&running.0, &running.1, &first).unwrap(),
+        DispatchClaim::Issued { dispatch_id, .. } if dispatch_id != first));
     store.generation_cancel(&ready.0.ticket).unwrap();
     store.generation_cancel(&cancelled.0.ticket).unwrap();
     // A live runtime leaves dispatched owners to settle themselves.

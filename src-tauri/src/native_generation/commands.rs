@@ -608,7 +608,7 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let scope = owner::scope(store)?;
         let mut registry = registry();
         let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
-        if intent.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|sample| sample.replacer_before_request != 0) {
+        if intent.host.as_ref().is_some_and(HostCapture::has_before_request) {
             operation.host_port = Some(Arc::default());
         }
         Ok(Reservation::Ticket { ticket })
@@ -1049,9 +1049,11 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
     conclude_unstarted(&app, &ticket, &entered, claim, &release, source, false).await;
 }
 
-async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, ready: ReadyOllama, access: Arc<dyn OwnerStore>,
+async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut ready: ReadyOllama, access: Arc<dyn OwnerStore>,
     maintenance: Arc<AtomicBool>, lifecycle: bool, claim: RunClaim) {
     let scope = claim.scope.clone();
+    ready.attach_host_port(|| registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
+        .and_then(|operation| operation.host_port.clone()));
     let mut lifecycle = lifecycle || maintenance.load(Ordering::Acquire);
     if lifecycle { cancel_for_maintenance(&app, &scope, &ticket).await; }
     #[cfg(all(test, target_os = "windows"))]

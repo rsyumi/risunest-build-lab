@@ -2180,7 +2180,7 @@ export async function activatePresetOverride(id: string | null): Promise<void> {
 }
 
 /** The preset ID a conversation binds when it names a preset in the library; summary stubs carry no binding. */
-function resolveConversationPresetBinding(db: Database, chat: Chat | undefined): string | null {
+export function resolveConversationPresetBinding(db: Database, chat: Chat | undefined): string | null {
     const id = chat && !isConversationSummaryStub(chat) ? chat.promptPresetId : undefined
     return typeof id === 'string' && id && db.botPresets?.some(preset => preset?.id === id) ? id : null
 }

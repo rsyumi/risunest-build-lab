@@ -32,6 +32,22 @@ test('the witness preserves a readonly native invoke and keeps setup/readback ou
     assert.equal(witness.end().events[0].result.phase, 'running')
 })
 
+test('plugin exchange reports only a bounded delivery summary and returns the original call to the product', async () => {
+    const result = { state: 'call', id: '1', call: { kind: 'replacerBeforeRequest', mode: 'model', messages: ['synthetic prompt'] } }
+    const { witness } = boundary(async () => result)
+    witness.begin()
+    assert.throws(() => witness.inspect('native_generation_host_exchange', {}), /inspection-command-refused/)
+    for (let index = 0; index < 9; index++) {
+        assert.equal(await witness.invoke('native_generation_host_exchange', { holding: null, answer: 'synthetic answer' }), result)
+    }
+    const { events, pluginCalls } = witness.end()
+    assert.deepEqual(events, [])
+    assert.equal(pluginCalls.count, 9)
+    assert.deepEqual(pluginCalls.delivered, Array(8).fill({ id: '1', kind: 'replacerBeforeRequest', mode: 'model' }))
+    witness.begin()
+    assert.deepEqual(witness.end().pluginCalls, { count: 0, delivered: [] })
+})
+
 test('before-execute holds the real witness reply until the driver releases it', async () => {
     const nativeReply = { rows: [{ rowHash: 'synthetic-private-witness' }] }
     const { witness } = boundary(async () => nativeReply)

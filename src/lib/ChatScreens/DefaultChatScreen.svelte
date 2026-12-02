@@ -419,16 +419,20 @@
             }
             const selectedChat = currentCharacter?.chats[currentCharacter.chatPage]
             if (selectedChat && !submittedInput.startsWith('/') && submittedFiles.length === 0 && !hasCbsSyntax(submittedInput) &&
-                (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing)) &&
-                (canAppendNativeInput(submittedInput, continueResponse)
-                    || getSelectedBoundedGenerationFallbackReason() === null) &&
-                !pluginV2.editinput?.size &&
-                ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
-                    .some((script) => script.type === 'editinput')) {
-                const authority = persistentRuntime.captureSelectedConversationAuthority()
-                if (authority) {
-                    const target = persistentRuntime.captureSelectedConversationTarget()
-                    if (!target) return
+                (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing))) {
+                const target = persistentRuntime.captureSelectedConversationTarget()
+                const nativeRoute = target && submittedInput !== '' && !continueResponse &&
+                    await getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, selectedChat) === 'native'
+                if (generation.signal.aborted || (target && !isSelectedConversationTarget(target))) return
+                // Code triggers and Lua handlers can run for input regardless of their declared trigger type.
+                const nativeAppend = nativeRoute && ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()]
+                    .some(trigger => trigger.type === 'input' || trigger.effect[0]?.type === 'triggercode' || trigger.effect[0]?.type === 'triggerlua')
+                const authority = target && (nativeAppend || getSelectedBoundedGenerationFallbackReason() === null) &&
+                    !pluginV2.editinput?.size &&
+                    ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
+                        .some((script) => script.type === 'editinput') &&
+                    persistentRuntime.captureSelectedConversationAuthority()
+                if (target && authority) {
                     if (submittedInput !== '') {
                         const chat = { ...cloneConversationMetadata(selectedChat), message: [] } as ChatRecord
                         const controller = persistentRuntime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
@@ -455,14 +459,6 @@
             generation.release()
             sending = false
         }
-    }
-
-    function canAppendNativeInput(input: string, continued: boolean): boolean {
-        if (continued || !input ||
-            getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }) !== 'native') return false
-        // Code triggers and Lua handlers can run for input regardless of their declared trigger type.
-        return ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()].some((trigger) =>
-            trigger.type === 'input' || trigger.effect[0]?.type === 'triggercode' || trigger.effect[0]?.type === 'triggerlua')
     }
 
     function historyLimitApplies(): boolean {

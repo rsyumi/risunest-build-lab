@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "no-plugin",
+      "hooks": []
+    },
+    {
+      "id": "edit-content",
+      "hooks": [
+        "edit"
+      ]
+    },
+    {
+      "id": "chain-order",
+      "hooks": [
+        "first",
+        "second"
+      ]
+    },
+    {
+      "id": "add-remove",
+      "hooks": [
+        "append",
+        "remove"
+      ]
+    },
+    {
+      "id": "identity",
+      "hooks": [
+        "identity"
+      ]
+    },
+    {
+      "id": "fields",
+      "hooks": [
+        "fields",
+        "observe-fields"
+      ]
+    },
+    {
+      "id": "escaped",
+      "hooks": [
+        "identity"
+      ],
+      "escape": true
+    },
+    {
+      "id": "undefined",
+      "hooks": [
+        "undefined"
+      ]
+    },
+    {
+      "id": "null",
+      "hooks": [
+        "null"
+      ]
+    },
+    {
+      "id": "recover-undefined",
+      "hooks": [
+        "undefined",
+        "recover"
+      ]
+    },
+    {
+      "id": "recover-null",
+      "hooks": [
+        "null",
+        "recover"
+      ]
+    },
+    {
+      "id": "throw",
+      "hooks": [
+        "throw"
+      ]
+    }
+  ]
+}

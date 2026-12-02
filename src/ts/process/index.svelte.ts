@@ -6,8 +6,8 @@ import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
 import { get, writable } from "svelte/store";
-import { type character, type MessageGenerationInfo, type Chat, type MessagePresetInfo, activatePresetOverride, activateRequestPresetBinding, getEffectivePresetId, setCurrentChat, type Message } from "../storage/database.svelte";
-import { getEffectivePresetOverride } from '../storage/effectiveIdentityState'
+import { type character, type MessageGenerationInfo, type Chat, type MessagePresetInfo, activatePresetOverride, activateRequestPresetBinding, getEffectivePresetId, resolveConversationPresetBinding, setCurrentChat, type Message } from "../storage/database.svelte";
+import { getEffectivePresetOverride, isLoadedPreset, peekEffectivePresetId } from '../storage/effectiveIdentityState'
 import { DBState } from '../stores.svelte';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { ChatTokenizer, prefetchTokenIds, tokenCounter, tokenize, tokenizeNum } from "../tokenizer";
@@ -37,7 +37,7 @@ import { runImageEmbedding } from "./transformers";
 import { hanuraiMemory } from "./memory/hanuraiMemory";
 import { hypaMemoryV2 } from "./memory/hypav2";
 import { runLuaEditTrigger } from "./scriptings";
-import { getModelInfo, LLMFlags } from "../model/modellist";
+import { getModelInfo, LLMFlags, LLMFormat } from "../model/modellist";
 import { getCurrentHypaV3Preset, hypaMemoryV3 } from "./memory/hypav3";
 import { getModuleAssets, getModuleLorebooks, getModuleRegexScripts, getModuleToggles, getModuleTriggers } from "./modules";
 import { readImage } from "../globalApi.svelte";
@@ -764,12 +764,30 @@ type SendChatArgs = {
     historyLimit?:boolean
 }
 
-export function getNativeOllamaSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
+function hasNativeSendProfile({ aiModel, customAPIFormat }: { aiModel?: string, customAPIFormat?: LLMFormat }): boolean {
+    return aiModel === 'ollama-hosted'
+        || (aiModel === 'reverse_proxy' && (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible)
+}
+
+function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
     // Native reads the whole stored conversation, so an applied history window uses TypeScript.
-    if (!isTauri || DBState.db.aiModel !== 'ollama-hosted' || !getNativeOllamaGeneration()
+    if (!isTauri || !getNativeOllamaGeneration()
         || getHistoryWindowMemoryMode(arg.historyLimit) !== null) return 'unavailable'
     if (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt) return 'native-send-mode'
     return 'native'
+}
+
+/** Checks whether the chat screen can use its bounded input append for this target's preset. */
+export async function getNativeOllamaSendRoute(arg: SendChatArgs, chat: Chat): Promise<ReturnType<typeof getNativeSendRoute>> {
+    const route = getNativeSendRoute(arg)
+    if (route !== 'native') return route
+    const db = DBState.db
+    const presetId = resolveConversationPresetBinding(db, chat) ?? db.botPresets[db.botPresetsId]?.id
+    if (!presetId) return 'unavailable'
+    if (peekEffectivePresetId(db) === presetId) return hasNativeSendProfile(db) ? 'native' : 'unavailable'
+    const preset = isLoadedPreset(db, presetId) ? db.botPresets.find(preset => preset.id === presetId)
+        : (await getPersistentDataRuntime().store.readPreset(presetId).catch(() => null))?.value
+    return preset && hasNativeSendProfile(preset) ? 'native' : 'unavailable'
 }
 
 export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
@@ -860,8 +878,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             return 'unknown'
         },
     }
-    const nativeRoute = getNativeOllamaSendRoute(arg)
-    let nativeRouteSelected = nativeRoute === 'native'
+    const nativeRoute = getNativeSendRoute(arg)
+    let nativeRouteSelected = false
     diagnostics.phase('send-admitted', 'enter')
     diagnostics.admission(nativeRoute === 'native-send-mode'
         ? { ...lifecycle.admission, fallback: nativeRoute }
@@ -874,13 +892,13 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     let generationSignal: ReturnType<typeof joinGenerationSignal> | undefined
     const isCompletionCurrent = () => nativeRouteSelected ? isAuthorityCurrent() : lifecycle.isTargetCurrent()
     try {
-        if (nativeRouteSelected) {
-            if (!lifecycle.generationTarget || !initialConversation) throw new Error('No conversation selected for native generation')
+        if (nativeRoute === 'native' && lifecycle.generationTarget && initialConversation) {
+            // The target binding can change the model currently shown by the preset mirrors.
             const presetId = await activateNativeRoutePreset(lifecycle.generationTarget)
             if (typeof presetId !== 'string') {
-                nativeRouteSelected = false
                 diagnostics.admission({ ...lifecycle.admission, fallback: 'native-preset-unavailable' })
-            } else {
+            } else if (hasNativeSendProfile(DBState.db)) {
+                nativeRouteSelected = true
                 const runtime = getPersistentDataRuntime()
                 enteredGeneration = true
                 const restoreStarted = noteGenerationStarted(lifecycle.generationTarget)

@@ -44,6 +44,8 @@ export interface NativeGenerationPort {
     active(): Promise<readonly NativeGenerationRouteStatus[]>
     /** Lets a new document supersede the previous plugin consumer before serving any work. */
     handoffRestoredHost?(ticket: NativeGenerationGuardTicket, signal: AbortSignal): Promise<void>
+    /** Surfaces the live plugin failure of a current, newly followed ticket after adoption. */
+    reportRestoredHostFailure?(status: NativeGenerationRouteStatus): void
     /**
      * `native_generation_status`, returning after a phase or dispatch change or the wait. It
      * rejects with `NativeGenerationUnknownTicketError` when native no longer knows the ticket.

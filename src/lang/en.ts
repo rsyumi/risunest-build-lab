@@ -2824,9 +2824,9 @@ export const languageEnglish = {
             pluginOutputCurrentChatOnly: 'Send only the current chat to plugins',
             pluginOutputCurrentChatOnlyHelp:
                 "When a response is generated, plugins receive only the current chat without this character's other chats, which reduces memory use. Plugins that read other chats may not work correctly.",
-            nativeOllamaGeneration: 'Generate Ollama replies in the app',
+            nativeOllamaGeneration: 'Generate replies in the app',
             nativeOllamaGenerationHelp:
-                'Ollama replies are generated in the app. When a setting is not supported, sending a message fails.',
+                'Applies to supported settings for Ollama and OpenAI-compatible Custom API.',
         },
         ui: {
             title: 'UI',

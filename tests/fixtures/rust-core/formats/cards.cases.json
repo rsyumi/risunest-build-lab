@@ -8198,6 +8198,21 @@
       "now": 1767225600123
     },
     {
+      "id": "export-update-base",
+      "kind": "export",
+      "character": {
+        "name": "Updated character",
+        "globalLore": [],
+        "extentions": {
+          "custom": {
+            "color": "blue"
+          },
+          "risunestUpdateBase": "assets/synthetic-update-base.json"
+        }
+      },
+      "now": 1767225600123
+    },
+    {
       "id": "export-minimal",
       "kind": "export",
       "character": {
@@ -12660,6 +12675,20 @@
         ],
         "chaId": "stored-id",
         "image": "stored-portrait"
+      }
+    },
+    {
+      "id": "export-v2-update-base",
+      "kind": "export-v2",
+      "character": {
+        "name": "Updated character",
+        "globalLore": [],
+        "extentions": {
+          "custom": {
+            "color": "blue"
+          },
+          "risunestUpdateBase": "assets/synthetic-update-base.json"
+        }
       }
     },
     {

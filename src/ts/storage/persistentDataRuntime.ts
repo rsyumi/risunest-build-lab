@@ -1119,8 +1119,9 @@ export function createPersistentDataRuntime(
         pruneNativeTickets()
     }
     /** Drives a ticket native still lists after a reload until it settles. */
-    const resumeNativeGeneration = (initial: NativeGenerationRouteStatus) => {
+    const resumeNativeGeneration = (initial: NativeGenerationRouteStatus, newlyFollowed: boolean) => {
         const id = nativeTicketId(initial.ticket)
+        const authorityEpoch = coordinator.storageAuthorityEpoch
         const port = initial.phase === 'running' ? dependencies.getNativeGenerationPort?.() : undefined
         const host = port?.handoffRestoredHost ? new AbortController() : undefined
         if (host) void port?.handoffRestoredHost?.(initial.ticket, host.signal).catch(error => dependencies.onBackgroundError?.(error))
@@ -1128,7 +1129,14 @@ export function createPersistentDataRuntime(
             let status = initial
             let failures = 0
             while (nativeTickets.has(id)) {
-                if (await trackNative(nativeGuard.settle(status)) !== 'pending') return
+                const settled = await trackNative(nativeGuard.settle(status))
+                if (settled !== 'pending') {
+                    if (settled === 'released' && newlyFollowed && status.phase === 'failed'
+                        && coordinator.storageAuthorityEpoch === authorityEpoch) {
+                        port?.reportRestoredHostFailure?.(status)
+                    }
+                    return
+                }
                 try {
                     status = await requireNativePort().status(status.ticket, NATIVE_GENERATION_STATUS_WAIT_MS)
                     failures = 0
@@ -1164,9 +1172,10 @@ export function createPersistentDataRuntime(
         }
         if (!active) return false
         nativeReinstallFailure = null
+        const known = new Set(nativeTickets.keys())
         nativeGuard.reinstall(active.map((status) => ({ status, characterId: status.characterId, conversationId: status.conversationId })))
         for (const status of active) recordNativeTicket(status.ticket, status)
-        for (const status of active) resumeNativeGeneration(status)
+        for (const status of active) resumeNativeGeneration(status, !known.has(nativeTicketId(status.ticket)))
         return true
     }
     // Rendered messages read settings, presets, character and conversation fields when they are

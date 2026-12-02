@@ -1,18 +1,19 @@
 use super::{
+    host_port::{HostAnswer, HostCall, HostPort},
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
     operation::{Checkpoint, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Refusal},
-    preparation_effects::PreparedVariablePlan,
-    prepare::PreparedOllamaTurn,
+    preparation_effects::{saved_text, PreparedVariablePlan},
+    prepare::{lower_messages, unescape_text, PreparedOllamaTurn},
 };
 use crate::persistent_store::{
     generation::{CancelReason, DispatchClaim, FailureDescriptor, OutputInfo, OutputReceipt, OutputResolution, TerminalDecision},
     PersistentStore, StoreError, StoreResult,
 };
 use async_trait::async_trait;
-use risunest_ir::{self as ir, Budget, Error as CompatError, Text};
+use risunest_ir::{self as ir, chat::PromptMessage, Budget, Error as CompatError, Text};
 use std::{sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::Instant};
 use tokio::task::JoinHandle;
 
@@ -360,17 +361,17 @@ fn flush_preparing(store: &mut PersistentStore, scope: &str, ticket: &Ticket, id
     Ok(preparing)
 }
 
-enum ReadyConfig {
+pub(super) enum ReadyConfig {
     Ollama(ReadyOllamaConfig),
     #[cfg_attr(not(test), allow(dead_code))]
-    OpenAiCompatible(Box<OpenAiConfig>, Vec<ir::chat::PromptMessage>),
+    OpenAiCompatible { config: Box<OpenAiConfig>, messages: Vec<PromptMessage>, before_request: bool },
 }
 
 impl ReadyConfig {
     fn label(&self) -> String {
         match self {
             Self::Ollama(config) => format!("Ollama Local {}", config.model_label()),
-            Self::OpenAiCompatible(config, _) => config.model_label(),
+            Self::OpenAiCompatible { config, .. } => config.model_label(),
         }
     }
 }
@@ -384,6 +385,7 @@ pub(crate) struct ReadyOllama {
     status: Status,
     response: owner_response::Response,
     preparation_retention: Option<super::preparation_owner::PreparationRetention>,
+    host_port: Option<Arc<HostPort>>,
 }
 
 impl std::fmt::Debug for ReadyOllama {
@@ -393,15 +395,20 @@ impl std::fmt::Debug for ReadyOllama {
 }
 
 impl ReadyOllama {
-    pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyOllamaConfig, status: Status,
+    pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyConfig, status: Status,
         snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
-        Self { variables, owner, lifecycle, prepared, config: ReadyConfig::Ollama(config), status, response, preparation_retention: None }
+        Self { variables, owner, lifecycle, prepared, config, status, response, preparation_retention: None, host_port: None }
     }
     #[cfg(test)]
     pub(super) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }
     #[cfg(test)]
     pub(super) fn set_prepared_variables(&mut self, variables: super::preparation_effects::PreparedVariablePlan) { self.variables = variables; }
+    pub(super) fn attach_host_port(&mut self, port: impl FnOnce() -> Option<Arc<HostPort>>) {
+        if self.prepared.before_request.is_some() || matches!(self.config, ReadyConfig::OpenAiCompatible { before_request: true, .. }) {
+            self.host_port = port();
+        }
+    }
     pub(super) fn retain_preparation(&mut self, retention: super::preparation_owner::PreparationRetention) {
         self.preparation_retention = Some(retention);
     }
@@ -413,12 +420,13 @@ impl ReadyOllama {
     pub(crate) fn config(&self) -> &ReadyOllamaConfig {
         match &self.config {
             ReadyConfig::Ollama(config) => config,
-            ReadyConfig::OpenAiCompatible(..) => panic!("expected Ollama configuration"),
+            ReadyConfig::OpenAiCompatible { .. } => panic!("expected Ollama configuration"),
         }
     }
     #[cfg(test)]
     pub(super) fn set_openai_config(&mut self, config: OpenAiConfig, messages: Vec<ir::chat::PromptMessage>) {
-        self.config = ReadyConfig::OpenAiCompatible(Box::new(config), messages);
+        let before_request = self.prepared.before_request.take().is_some();
+        self.config = ReadyConfig::OpenAiCompatible { config: Box::new(config), messages, before_request };
     }
 }
 
@@ -745,8 +753,110 @@ async fn retained_segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, data:
     }
 }
 
+enum ReplacerFailure {
+    Cancelled,
+    Failed { detail: &'static str, message: Option<Vec<u16>> },
+}
+
+impl From<CompatError> for ReplacerFailure {
+    fn from(error: CompatError) -> Self {
+        match error {
+            CompatError::Cancelled => Self::Cancelled,
+            CompatError::Limit(_) | CompatError::Allocation => Self::Failed { detail: "limit", message: None },
+            _ => Self::Failed { detail: "result", message: None },
+        }
+    }
+}
+
+impl ReplacerFailure {
+    fn decision(self, lifecycle: &Lifecycle, diagnostic: &mut Option<Diagnostic>) -> TerminalDecision {
+        match self {
+            Self::Cancelled => TerminalDecision::Cancelled { reason: lifecycle.reason() },
+            Self::Failed { detail, message } => {
+                let failure = descriptor("plugin", Some(detail), Some("replacer-before"));
+                *diagnostic = Some(Diagnostic { failure: failure.clone(), message, prefix: None });
+                TerminalDecision::Failed { failure }
+            }
+        }
+    }
+}
+
+fn hook_messages(messages: &mut [PromptMessage], budget: &Budget, first: bool) -> Result<ir::Value, CompatError> {
+    let mut payload = ir::OwnedVec::new(budget)?;
+    for message in messages {
+        if first { message.content = unescape_text(&message.content, budget)?; }
+        payload.push(message.to_value(budget)?)?;
+    }
+    Ok(ir::Value::Array(payload))
+}
+
+async fn ask_before_request(messages: ir::Value, port: Option<&HostPort>, context: &TransportContext)
+    -> Result<Option<ir::Value>, ReplacerFailure> {
+    let lost = || ReplacerFailure::Failed { detail: "lost", message: Some("Plugin sandbox terminated".encode_utf16().collect()) };
+    let port = port.ok_or_else(lost)?;
+    let budget = &context.budget;
+    let call = HostCall::ReplacerBefore { mode: Text::from_str("model", budget)?, messages };
+    let reply = port.call(call, &context.cancel, budget).await;
+    budget.check()?;
+    match reply {
+        HostAnswer::Unchanged => Ok(None),
+        HostAnswer::Value(value @ ir::Value::Array(_)) => Ok(Some(value)),
+        HostAnswer::Failed { message } => Err(ReplacerFailure::Failed { detail: "thrown", message: Some(units(&message)) }),
+        HostAnswer::Lost => Err(lost()),
+        HostAnswer::Cancelled => Err(ReplacerFailure::Cancelled),
+        HostAnswer::Limit => Err(ReplacerFailure::Failed { detail: "limit", message: None }),
+        HostAnswer::Value(_) | HostAnswer::Invalid => Err(ReplacerFailure::Failed { detail: "result", message: None }),
+    }
+}
+
+fn read_replacer_messages(value: ir::Value, budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
+    let ir::Value::Array(mut values) = value else { return Err(CompatError::Type { operation: "prompt-messages" }) };
+    values.as_mut_slice().iter_mut().map(|value| PromptMessage::from_value(
+        std::mem::replace(value, ir::Value::Undefined), budget)).collect()
+}
+
+async fn replace_before_request(mut messages: Vec<PromptMessage>, port: Option<&HostPort>, context: &TransportContext)
+    -> Result<Vec<PromptMessage>, ReplacerFailure> {
+    let budget = &context.budget;
+    let payload = hook_messages(&mut messages, budget, true)?;
+    if let Some(replaced) = ask_before_request(payload, port, context).await? {
+        drop(messages);
+        return Ok(read_replacer_messages(replaced, budget)?);
+    }
+    Ok(messages)
+}
+
+fn retryable_before_offer(failure: &Failure, offered: bool) -> bool {
+    !offered && openai_transport::retryable(failure)
+}
+
+fn copy_attempt_messages(messages: &[PromptMessage], budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
+    // Formatting owns and can mutate its input.
+    messages.iter().map(|message| PromptMessage::from_value(message.to_value(budget)?, budget)).collect()
+}
+
+async fn openai_hook_attempt(messages: &mut Vec<PromptMessage>, previous: &mut Option<Text>, port: Option<&HostPort>,
+    context: &TransportContext, first: bool, retry_available: bool) -> Result<Vec<PromptMessage>, ReplacerFailure> {
+    let budget = &context.budget;
+    let payload = match previous {
+        Some(previous) => ir::json::parse_json_text(previous, budget)?,
+        None => hook_messages(messages, budget, first)?,
+    };
+    let replaced = ask_before_request(payload, port, context).await?;
+    if let Some(replaced) = replaced {
+        messages.clear();
+        // Keep the returned JSON shape for the next callback. The provider reader can normalize optional fields.
+        if retry_available { *previous = ir::json::stringify(&replaced, budget)?; }
+        return Ok(read_replacer_messages(replaced, budget)?);
+    }
+    if let Some(previous) = previous {
+        return Ok(read_replacer_messages(ir::json::parse_json_text(previous, budget)?, budget)?);
+    }
+    Ok(if retry_available { copy_attempt_messages(messages, budget)? } else { std::mem::take(messages) })
+}
+
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
-    let ReadyOllama { variables, owner, lifecycle, prepared, config, response, preparation_retention, .. } = ready;
+    let ReadyOllama { variables, owner, lifecycle, prepared, config, response, preparation_retention, host_port, .. } = ready;
     let data = PreparedData { variables, prepared, config, response, retention: preparation_retention };
     let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None };
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
@@ -814,7 +924,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut data = data.expect("issued dispatch task returned its actual data");
     // Created before the prompt and response bindings, so it survives every later consumer destruction.
     let _preparation_retention = data.retention.take();
-    let PreparedData { variables, prepared, config, response, .. } = data;
+    let PreparedData { variables, mut prepared, config, response, .. } = data;
     drop(variables);
     let info = OutputInfo { model: config.label(), input_tokens: prepared.input_tokens.clone(),
         output_tokens: prepared.output_tokens.clone(), max_context: prepared.max_context.clone(), stage3: 0, stage4_started: None };
@@ -822,6 +932,16 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         cancel: lifecycle.cancel.clone(), response: Some(response), max_output_bytes: limits.transport.max_output_bytes, state: OfferState::Idle, refusal: None, info, dispatched };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
+            if let Some(messages) = prepared.before_request.take() {
+                match replace_before_request(messages, host_port.as_deref(), &context).await {
+                    Ok(messages) => prepared.messages = lower_messages(&messages, saved_text),
+                    Err(refusal) => {
+                        let decision = refusal.decision(&lifecycle, &mut execution.diagnostic);
+                        execution.result = settle_now(&access, &owner, lifecycle, decision).await;
+                        return execution;
+                    }
+                }
+            }
             #[cfg(all(test, target_os = "windows"))]
             let mut observed = crate::ollama_ui_verification::adapters::ObservedSink::new(&mut sink);
             #[cfg(all(test, target_os = "windows"))]
@@ -830,8 +950,75 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let sink = &mut sink;
             Box::pin(transport::generate(&prepared, &config.captured(), limits.transport, &context, sink)).await
         }
-        ReadyConfig::OpenAiCompatible(config, messages) =>
-            Box::pin(openai_transport::generate(messages, &config, limits.transport, &context, &mut sink)).await,
+        ReadyConfig::OpenAiCompatible { config, mut messages, before_request } => {
+            if !before_request {
+                if let Err(error) = super::prepare::unescape_messages(&mut messages, &context.budget) {
+                    let failure = transport::at(Stage::Request, error);
+                    let decision = if matches!(failure, Failure::Cancelled) {
+                        TerminalDecision::Cancelled { reason: lifecycle.reason() }
+                    } else {
+                        let diagnostic = transport_failure(&failure);
+                        let decision = TerminalDecision::Failed { failure: diagnostic.failure.clone() };
+                        execution.diagnostic = Some(diagnostic);
+                        decision
+                    };
+                    execution.result = settle_now(&access, &owner, lifecycle, decision).await;
+                    return execution;
+                }
+            }
+            let mut remaining = config.retry_count();
+            let mut first = true;
+            let mut previous_hook_result = None;
+            loop {
+                let attempt = if before_request {
+                    match openai_hook_attempt(&mut messages, &mut previous_hook_result, host_port.as_deref(), &context, first, remaining != 0).await {
+                        Ok(prompt) => Ok(prompt),
+                        Err(refusal) => {
+                            let decision = refusal.decision(&lifecycle, &mut execution.diagnostic);
+                            execution.result = settle_now(&access, &owner, lifecycle, decision).await;
+                            return execution;
+                        }
+                    }
+                } else if remaining == 0 { Ok(std::mem::take(&mut messages)) }
+                else { copy_attempt_messages(&messages, &context.budget).map_err(|error| transport::at(Stage::Request, error)) };
+                first = false;
+                let outcome = match attempt {
+                    Ok(prompt) => Box::pin(openai_transport::generate(prompt, &config, limits.transport, &context, &mut sink)).await,
+                    Err(failure) => transport::Delivery::new(&context, &mut sink).settle(Err(failure)),
+                };
+                let offered = sink.response.is_none() || outcome.last_accepted.is_some() || outcome.in_flight.is_some();
+                if remaining == 0 || !matches!(&outcome.settlement, Settlement::Failed(failure) if retryable_before_offer(failure, offered)) {
+                    break outcome;
+                }
+                let failed_dispatch = execution.dispatch_id.clone().expect("request followed a dispatch claim");
+                let (claim_owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
+                let claim = joined(segment(&access, move |store| store.waiting_for_admission(|store| {
+                    if cancel.is_cancelled() { return Ok(None); }
+                    store.generation_claim_retry(&claim_owner, &id, &failed_dispatch).map(Some)
+                }))).await;
+                let decision = match claim {
+                    Ok(Some(DispatchClaim::Issued { dispatch_id, .. })) => {
+                        execution.dispatch_id = Some(dispatch_id);
+                        remaining -= 1;
+                        continue;
+                    }
+                    Ok(Some(DispatchClaim::Refused(status))) if status.phase.terminal() => {
+                        lifecycle.release();
+                        execution.result = Ok(status);
+                        return execution;
+                    }
+                    Ok(_) => TerminalDecision::Cancelled { reason: lifecycle.reason() },
+                    // A lost retry acknowledgement is never permission to send another request.
+                    Err(_) => {
+                        let failure = descriptor("interrupted", Some("retry-claim"), Some("dispatch"));
+                        execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
+                        TerminalDecision::Failed { failure }
+                    }
+                };
+                execution.result = settle_now(&access, &owner, lifecycle, decision).await;
+                return execution;
+            }
+        }
     };
     drop(context);
     drop(prepared);
@@ -972,4 +1159,30 @@ pub(super) fn reconcile_limited(store: &mut PersistentStore, pass: usize,
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn retry_policy_only_repeats_eligible_failures_before_any_offer() {
+        let provider = |category, detail| Failure::Provider {
+            category, stage: Stage::BufferedJson, detail, status: Some(503), message: None, prefix: None,
+        };
+        for (failure, eligible) in [
+            (provider("network", None), true),
+            (provider("http", None), true),
+            (provider("decode", Some("invalid-json")), true),
+            (provider("decode", Some("unsupported-reply")), false),
+            (Failure::Type { stage: Stage::Request, operation: "openai-request" }, false),
+            (Failure::Limit("response-body-bytes"), false),
+            (Failure::Cancelled, false),
+            (Failure::Consumer { stage: Stage::Offer }, false),
+            (Failure::DeliveryUnknown, false),
+        ] {
+            assert_eq!(retryable_before_offer(&failure, false), eligible, "{failure:?}");
+            assert!(!retryable_before_offer(&failure, true), "{failure:?}");
+        }
+    }
 }

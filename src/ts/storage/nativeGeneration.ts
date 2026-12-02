@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
+import { language } from '../../lang'
 import { isTauri } from '../platform'
 import type { OpenAIChat } from '../process/index.svelte'
-import { NativeGenerationUnknownTicketError, type NativeGenerationPort } from './nativeGenerationPort'
+import { NativeGenerationUnknownTicketError, type NativeGenerationPort, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 
 /** An unsigned 64-bit value as decimal text, so it never passes through a JS number. */
 export type NativeGenerationDecimal = string
@@ -85,6 +86,7 @@ export interface NativeGenerationFailure {
     stage: string | null
     httpStatus: number | null
     sdkMessage: string | null
+    prefix?: 'httpError' | null
 }
 
 export interface NativeGenerationStatus {
@@ -244,14 +246,13 @@ const providerErrorCategories: ReadonlySet<NativeGenerationFailureCategory> =
     new Set(['http', 'sdk', 'network', 'type', 'decode', 'plugin'])
 
 /**
- * The text the TS route shows for the same provider outcome. TS lets the thrown
- * SDK, fetch or parse error through to `alertError`, which shows the error's
- * message trimmed, with no prefix. Failures TS never words (unsupported, limit,
- * consumer, stale and similar) return null, so the caller chooses its own text.
+ * Applies the request's localized prefix when present. Failures the TS route
+ * does not word return null, so the caller chooses its own text.
  */
 export function nativeGenerationFailureMessage(failure: NativeGenerationFailure): string | null {
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
-    return failure.sdkMessage.trim()
+    const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''
+    return `${prefix}${failure.sdkMessage}`.trim()
 }
 
 export function isUnknownNativeGenerationTicket(error: unknown): error is { code: 'validation'; message: string } {
@@ -262,7 +263,10 @@ export function isUnknownNativeGenerationTicket(error: unknown): error is { code
 }
 
 /** Adapts the command facade to the storage runtime's recovery and adoption port. */
-export function createNativeGenerationPort(handoffRestoredHost?: NativeGenerationPort['handoffRestoredHost']): NativeGenerationPort {
+export function createNativeGenerationPort(
+    handoffRestoredHost?: NativeGenerationPort['handoffRestoredHost'],
+    reportError?: (message: string) => void,
+): NativeGenerationPort {
     const observed = new Map<string, string>()
     const key = (ticket: NativeGenerationTicket) => JSON.stringify([ticket.epoch, ticket.sequence])
     const remember = (status: NativeGenerationStatus) => {
@@ -283,6 +287,13 @@ export function createNativeGenerationPort(handoffRestoredHost?: NativeGeneratio
     }
     return {
         handoffRestoredHost,
+        reportRestoredHostFailure: reportError && ((status: NativeGenerationRouteStatus & { failure?: NativeGenerationFailure | null }) => {
+            const failure = status.failure
+            if (status.phase !== 'failed' || failure?.category !== 'plugin'
+                || failure.stage !== 'replacer-before' || failure.field !== 'lost') return
+            const message = nativeGenerationFailureMessage(failure)
+            if (message) reportError(message)
+        }),
         async active() {
             const statuses = await result(nativeGenerationActive())
             for (const status of statuses) remember(status)

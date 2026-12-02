@@ -115,11 +115,13 @@ describe('native plugin host exchange', () => {
         expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: [{ role: 'user', content: 'second replacement' }] })
     })
 
-    it.each(['empty', 'identity', 'throw', 'unencodable', 'oversize'] as const)('sends the expected %s reply through the native boundary', async result => {
+    it.each(['empty', 'identity', 'throw', 'undefined', 'null', 'unencodable', 'oversize'] as const)('sends the expected %s reply through the native boundary', async result => {
         const messages = request.call.messages
         const oversized = () => [{ role: 'user', content: '한'.repeat(6 * 1024 * 1024) }]
         if (result === 'identity') await api.addRisuReplacer('beforeRequest', (value: unknown) => value)
         if (result === 'throw') await api.addRisuReplacer('beforeRequest', () => { throw new Error('Synthetic plugin failure') })
+        if (result === 'undefined') await api.addRisuReplacer('beforeRequest', () => undefined)
+        if (result === 'null') await api.addRisuReplacer('beforeRequest', () => null)
         if (result === 'unencodable') await api.addRisuReplacer('beforeRequest', () => 1n)
         if (result === 'oversize') await api.addRisuReplacer('beforeRequest', oversized)
         const answers: NativeHostAnswerPart[] = []
@@ -134,10 +136,30 @@ describe('native plugin host exchange', () => {
             empty: { ok: true },
             identity: { ok: true, value: messages },
             throw: { ok: false, message: 'Synthetic plugin failure' },
-            unencodable: { ok: false, message: language.risuNest.plugins.generationPromptResult },
+            undefined: { ok: true, value: null },
+            null: { ok: true, value: null },
+            unencodable: { ok: true, value: null },
             oversize: { ok: false, message: language.risuNest.plugins.generationFailure },
         }
         expect(JSON.parse(answers[0].text)).toEqual(outcomes[result])
+    })
+
+    it.each([undefined, null])('lets a later v3 replacer recover an intermediate %s', async intermediate => {
+        const recovered = [{ role: 'user', content: 'Recovered synthetic prompt.' }]
+        await api.addRisuReplacer('beforeRequest', () => intermediate)
+        await api.addRisuReplacer('beforeRequest', (input: unknown) => {
+            expect(input).toBe(intermediate)
+            return recovered
+        })
+        const answers: NativeHostAnswerPart[] = []
+        await serve(args => {
+            if (!args.serve) return observation.promise
+            if (!args.answer) return request
+            answers.push(args.answer)
+            return closed
+        }).finished
+        expect(answers).toHaveLength(1)
+        expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: recovered })
     })
 
     it('cuts bounded reply parts before a surrogate pair and waits for an acknowledgement', async () => {

@@ -2,8 +2,10 @@ use super::cbs::{Draws, Entropy, HostCapture, Recorder};
 use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, PreparationError, PreparationSnapshot};
 use super::preparation_effects::{lua_preparation_variables, preparation_plan, preparation_variables, saved_text, PreparedVariablePlan};
 use super::modules::Evaluation;
+use super::profile::{self, Profile};
+use risunest_tokenizer::tiktoken::Encoding;
 use super::scripts::{edit_output_scripts, edit_process_scripts, RouteScripts, SharedText};
-use risunest_ir::chat::Role;
+use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::stage::{
     Effect, HostReply, HostRequest, LuaMode, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TokenCounter, TokenInput,
 };
@@ -48,6 +50,10 @@ pub(crate) struct PreparedMessage {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PreparedOllamaTurn {
     pub messages: Vec<PreparedMessage>,
+    #[serde(skip)]
+    pub(super) before_request: Option<Vec<PromptMessage>>,
+    #[serde(skip)]
+    pub(super) openai_messages: Option<Vec<PromptMessage>>,
     pub input_tokens: Number,
     pub output_tokens: Number,
     pub max_context: Number,
@@ -55,6 +61,11 @@ pub(crate) struct PreparedOllamaTurn {
     pub last_memory: Option<Option<Value>>,
     pub character_name: String,
     pub user_name: String,
+}
+
+#[cfg(test)]
+impl PreparedOllamaTurn {
+    pub(crate) fn openai_messages(&self) -> Option<&[PromptMessage]> { self.openai_messages.as_deref() }
 }
 
 /// What a preparation that did not fail sends: the request, or nothing when the start trigger set `stopSending`, after
@@ -97,15 +108,18 @@ fn active_triggers(value: &Value) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>) -> Result<(), PreparationError> {
-    let participates = match host.and_then(|host| host.plugins.as_ref()) {
-        // The hosted Ollama request path does not call the body interceptors.
-        Some(report) => !report.settled || report.edit_process != 0 || report.edit_output != 0
-            || report.replacer_before_request != 0 || report.replacer_after_request != 0 || report.chat_output != 0,
-        None => array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0"),
-    };
-    if participates { return Err(unsupported("plugins")); }
-    Ok(())
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, openai: bool) -> Result<(), PreparationError> {
+    match host.and_then(|host| host.plugins.as_ref()) {
+        Some(report) if !report.settled => Err(unsupported("plugins.starting")),
+        Some(report) if report.edit_process != 0 => Err(unsupported("plugins.editProcess")),
+        Some(report) if report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
+        Some(report) if report.replacer_after_request != 0 => Err(unsupported("plugins.afterRequest")),
+        // The OpenAI fetch uses the openai_basic label, which invokes the sampled body interceptor registry.
+        Some(report) if openai && report.body_intercepters != 0 => Err(unsupported("plugins")),
+        None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
+            Err(unsupported("plugins")),
+        _ => Ok(()),
+    }
 }
 
 fn admit_view_screen(chara: &Value) -> Result<(), PreparationError> {
@@ -130,13 +144,15 @@ fn admit_response_prompts(db: &Value) -> Result<(), PreparationError> {
 // runner yet. The machine refuses the inputs it does not prepare. Returns the `editprocess` scripts the send runs.
 fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids: bool) -> Result<Vec<&'a Value>, PreparationError> {
     let chara = &snapshot.history.character;
-    if db["aiModel"] != "ollama-hosted" { return Err(unsupported("model")); }
+    let profile = Profile::select(&snapshot.preset)?;
+    Profile::check_streaming(&snapshot.root)?;
+    profile.admit(snapshot, db)?;
     if truth(&db["seperateModelsForAxModels"]) && truth(&db["seperateModels"]["model"]) { return Err(unsupported("modelOverride")); }
     let scripts = edit_process_scripts(snapshot, db)?;
     if active_triggers(&chara["triggerscript"]) { return Err(unsupported("triggers")); }
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref())?;
+    plugin_participation(db, snapshot.host.as_ref(), profile == Profile::OpenAiCompatible)?;
     // The load sets a nullish `supaModelType` to `none`, and any other value is a memory model.
     if truth(&chara["supaMemory"]) && ((!db["supaModelType"].is_null() && db["supaModelType"] != "none")
         || truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) || truth(&db["hypaV3"])) { return Err(unsupported("memory")); }
@@ -145,7 +161,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     admit_response_prompts(db)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     if !array(&db["modelTools"]).is_empty() { return Err(unsupported("tools")); }
-    if truth(&db["applyAdditionalParamsToAll"]) && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
+    if profile == Profile::Ollama && truth(&db["applyAdditionalParamsToAll"])
+        && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
@@ -288,24 +305,24 @@ type TokenizerFailure = Arc<Mutex<Option<String>>>;
 /// `failure`. Probes whose lore or start trigger reads counts count exactly; other probes only screen capabilities.
 /// An editRequest probe also counts exactly so Lua sees the size after history trimming.
 /// Text counts have no message overhead, and supported tokenizer failures retain their production-boundary identity.
-struct Tokens { accounting: MessageAccounting, count: bool, screen: bool, failure: TokenizerFailure }
+struct Tokens { accounting: MessageAccounting, encoding: Encoding, count: bool, screen: bool, failure: TokenizerFailure }
 impl Tokens {
     fn encode(&self, text: &Text) -> Result<u32, StageError> {
-        use crate::native_tokenizer::{cl100k_declines, Cl100kDecline};
+        use crate::native_tokenizer::{generation_declines, GenerationDecline};
         let lossy;
         let text = match text.as_unicode() {
             Some(text) => text,
             None => { lossy = String::from_utf16_lossy(&text.units().collect::<Vec<_>>()); &lossy }
         };
         if self.screen {
-            match cl100k_declines(text) {
-                Some(Cl100kDecline::InputLimit) => return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))),
-                Some(Cl100kDecline::RegexLimit) => return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))),
+            match generation_declines(self.encoding, text) {
+                Some(GenerationDecline::InputLimit) => return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))),
+                Some(GenerationDecline::RegexLimit) => return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))),
                 None => {},
             }
         }
         if !self.count { return Ok(0); }
-        crate::native_tokenizer::count_cl100k_text(text).map_err(|error| {
+        crate::native_tokenizer::count_generation_text(self.encoding, text).map_err(|error| {
             *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.code);
             invalid("tokenizer")
         })
@@ -370,7 +387,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot) -> Result<Evaluatio
         if active_triggers(&chara["triggerscript"]) { return Err(unsupported("triggers")); }
         // The start trigger's Lua that passed the screen defines no output handler or listener, so this side runs none.
         super::lua_admission::screen_output(chara)?;
-        plugin_participation(&db, snapshot.host.as_ref())?;
+        plugin_participation(&db, snapshot.host.as_ref(), false)?;
         admit_view_screen(chara)?;
         admit_response_prompts(&db)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse", "promptInfoInsideChat"] {
@@ -444,11 +461,15 @@ fn probe_disposition(outcome: &Result<PromptOutcome, StageError>, failure: &Toke
     }
 }
 
-fn probe_result(machine: Machine) -> Result<(), PreparationError> {
+fn probe_result(machine: Machine) -> Result<Option<PromptOutput>, PreparationError> {
     match machine.probe {
         // A stopped send stores the writes its start trigger made, so they must be ones the send can store.
-        ProbeDisposition::Complete | ProbeDisposition::Stop | ProbeDisposition::RuntimeFailure => machine.stored,
-        ProbeDisposition::Decline => machine.outcome.and_then(refused).map(|_| ()),
+        ProbeDisposition::Complete => {
+            machine.stored?;
+            Ok(match machine.outcome { Ok(PromptOutcome::Ready(output)) => Some(output), _ => None })
+        }
+        ProbeDisposition::Stop | ProbeDisposition::RuntimeFailure => machine.stored.map(|_| None),
+        ProbeDisposition::Decline => machine.outcome.and_then(refused).map(|_| None),
     }
 }
 
@@ -569,6 +590,12 @@ fn build_machine(snapshot: &PreparationSnapshot, scripts: &[&Value], evaluation:
     admission: bool, draws: &Draws, memory: Box<dyn MemoryStage + Send>) -> Result<MachineCore, RawMachineCompletion> {
     let mut trace = MachineTrace { lua_served: draws.lua_served(), ..MachineTrace::default() };
     let build = || -> Result<PromptMachine, StageError> {
+        let to_stage = |error| match error {
+            PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
+            _ => invalid("provider-profile"),
+        };
+        let profile = Profile::select(&snapshot.preset).map_err(to_stage)?;
+        let encoding = profile.encoding(snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
         let Evaluation { input, modules } = evaluation;
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
@@ -584,7 +611,7 @@ fn build_machine(snapshot: &PreparationSnapshot, scripts: &[&Value], evaluation:
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?;
-        let tokens = || Tokens { accounting, count: !admission || trace.exact_counts, screen: admission || trace.exact_counts, failure: trace.failure.clone() };
+        let tokens = || Tokens { accounting, encoding, count: !admission || trace.exact_counts, screen: admission || trace.exact_counts, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone(), trace.lore_failure.clone());
         let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng, admission);
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
@@ -690,6 +717,15 @@ pub(super) fn unescape_text(text: &Text, budget: &Budget) -> Result<Text, risune
 }
 
 // `risuUnescape`, which `requestChatData` applies after the token recheck.
+pub(super) fn unescape_messages(messages: &mut [PromptMessage], budget: &Budget) -> Result<(), risunest_ir::Error> {
+    for message in messages {
+        if message.content.units().any(|unit| unescape_replacement(unit).is_some()) {
+            message.content = unescape_text(&message.content, budget)?;
+        }
+    }
+    Ok(())
+}
+
 fn unescape(text: &Text) -> String {
     saved_text(text).chars().map(|c| {
         match u16::try_from(c as u32).ok().and_then(unescape_replacement) {
@@ -698,16 +734,23 @@ fn unescape(text: &Text) -> String {
     }).collect()
 }
 
-fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: Names)
-    -> Result<PreparedOllamaTurn, PreparationError>
-{
-    let mut messages = Vec::with_capacity(output.messages.len());
-    for message in &output.messages {
+pub(super) fn lower_messages(messages: &[PromptMessage], content: impl Fn(&Text) -> String) -> Vec<PreparedMessage> {
+    messages.iter().map(|message| {
         let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
         let name = message.name.as_ref().map(saved_text);
-        messages.push(PreparedMessage { role: role.into(), content: unescape(&message.content), name });
-    }
-    Ok(PreparedOllamaTurn { messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
+        PreparedMessage { role: role.into(), content: content(&message.content), name }
+    }).collect()
+}
+
+fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: Names, profile: Profile, before_request: bool)
+    -> Result<PreparedOllamaTurn, PreparationError>
+{
+    let (messages, before_request, openai_messages) = match profile {
+        Profile::OpenAiCompatible => (Vec::new(), None, Some(output.messages)),
+        Profile::Ollama if before_request => (Vec::new(), Some(output.messages), None),
+        Profile::Ollama => (lower_messages(&output.messages, unescape), None, None),
+    };
+    Ok(PreparedOllamaTurn { messages, before_request, openai_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
         character_name: names.character_name, user_name: names.user_name })
@@ -727,20 +770,39 @@ fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, PreparationError> {
 // replay the same path up to the first Lua call the owned run serves. A run that reaches a start trigger's Lua may stop
 // where the probe's neutral reply did not.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
+    admit_with_probe(snapshot, |_| {})
+}
+
+fn admit_with_probe(snapshot: &PreparationSnapshot, observe: impl FnOnce(usize)) -> Result<Admission, PreparationError> {
     let db = effective_settings(snapshot)?;
     let scripts = admit(snapshot, &db, true)?;
     super::lua_admission::require_thread(&snapshot.history.character)?;
     let (budget, evaluation) = evaluation(snapshot)?;
+    let profile = Profile::select(&snapshot.preset)?;
+    let config = if profile == Profile::OpenAiCompatible {
+        Some(profile::openai_config(&evaluation.input.root, evaluation.input.preset.as_ref(), &snapshot.root, &budget)?)
+    } else { None };
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     let recorder = Recorder::new();
     let draws = snapshot.entropy.as_ref().map_or(Draws::Record(&recorder), Draws::Replay);
     let machine = run_machine(snapshot, &scripts, evaluation, &budget, true, &draws);
+    observe(machine.host_requests);
     let (exact_counts, stops) = (machine.exact_counts, machine.probe == ProbeDisposition::Stop || machine.lua_reached);
-    probe_result(machine)?;
+    let output = probe_result(machine)?;
+    if let (Some(config), Some(output)) = (config, output) {
+        super::openai_transport::dry_check(output.messages, &config)?;
+    }
     let entropy = snapshot.entropy.clone().unwrap_or_else(|| recorder.entropy());
     if !exact_counts && entropy.drew() && memory_card_repeats(snapshot, &db) { return Err(unsupported("cbs.random-draws")); }
     Ok(Admission { entropy, stops })
+}
+
+#[cfg(test)]
+pub(crate) fn route_admission_host_requests(snapshot: &PreparationSnapshot) -> (Result<(), PreparationError>, usize) {
+    let mut requests = 0;
+    let result = admit_with_probe(snapshot, |count| { requests = count; });
+    (result.map(|_| ()), requests)
 }
 
 // A memory card formats each memory chat the trimmed history keeps, so how often its CBS runs depends on token counts
@@ -761,7 +823,7 @@ pub(crate) fn admission_host_requests(snapshot: &PreparationSnapshot) -> (Result
     let machine = run_machine(snapshot, &scripts, evaluation, &budget, true,
         &snapshot.entropy.as_ref().map_or(Draws::Record(&recorder), Draws::Replay));
     let requests = machine.host_requests;
-    (probe_result(machine), requests)
+    (probe_result(machine).map(|_| ()), requests)
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
@@ -809,7 +871,12 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
         return Err(PreparationError::Invalid("stopSending".into()));
     }
     match outcome {
-        PromptOutcome::Ready(output) => { conversion?; prepared_turn(output, variables, names).map(PreparedSend::Turn) }
+        PromptOutcome::Ready(output) => {
+            conversion?;
+            let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
+            let profile = Profile::select(&snapshot.preset)?;
+            prepared_turn(output, variables, names, profile, before_request).map(PreparedSend::Turn)
+        }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }
         PromptOutcome::Failed { reason: PromptFailure::ContextLimit { .. }, .. } => Err(PreparationError::ContextLimit),
         PromptOutcome::Failed { .. } => Err(PreparationError::Invalid("outcome".into())),
