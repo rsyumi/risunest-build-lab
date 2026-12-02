@@ -332,6 +332,10 @@ jobs:
           if ($env:OLLAMA_STREAM_ORACLE_ENABLED -ceq 'true') {
             $comparators += 'native_generation::owner_tests::streamed_send_owner_matches_the_typescript_ollama_oracle'
           }
+          $panicSource = 'src[/\\](?:native_generation[/\\](?:owner_tests|prepare_tests|owner|owner_response)|persistent_store[/\\]generation)\.rs'
+          $panicHeader = '^\s*thread ''[^'']+''(?: \([0-9]+\))? panicked at '
+          $panicFormat = $panicHeader + '(?:[A-Za-z]:)?(?:[^:\r\n]*[/\\])?(?<source>' + $panicSource +
+            '):(?<line>[1-9][0-9]{0,9}):(?<column>[1-9][0-9]{0,9}):'
           foreach ($test in $comparators) {
             $name = ($test -split '::')[-1]
             $logPath = Join-Path $testTemp "$name.log"
@@ -345,11 +349,19 @@ jobs:
             } else {
               Write-Output "$name exit $code, test counts unavailable"
             }
-            if ($code -ne 0) {
+            $valid = $summary -and $counts[1].Value -ceq 'ok' -and $counts[2].Value -eq '1' -and
+              $counts[3].Value -eq '0' -and $counts[4].Value -eq '0'
+            if ($code -ne 0 -or !$valid) {
+              if ($code -eq 0) { Write-Output "Expected one passing comparator: $test" }
               $failed = $true
-            } elseif (!$summary -or $counts[1].Value -cne 'ok' -or $counts[2].Value -ne '1' -or $counts[3].Value -ne '0' -or $counts[4].Value -ne '0') {
-              Write-Output "Expected one passing comparator: $test"
-              $failed = $true
+              $header = Select-String -LiteralPath $logPath -CaseSensitive -Pattern $panicHeader -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+              if ($header -and $header.Line -cmatch $panicFormat) {
+                $sourcePath = $Matches.source.Replace('\', '/')
+                Write-Output ('{0} panic location {1}:{2}:{3}' -f $name, $sourcePath, $Matches.line, $Matches.column)
+              } else {
+                Write-Output "$name panic location unavailable"
+              }
             }
           }
           if ($failed) { exit 1 }
