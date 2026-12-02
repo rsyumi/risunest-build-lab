@@ -11,10 +11,10 @@
   "runtimeRegistrations": 150,
   "reachableKeys": 215,
   "registrationStatus": {
-   "native": 100,
+   "native": 101,
    "host": 59,
    "display": 16,
-   "unsupported": 1
+   "unsupported": 0
   },
   "structural": 107,
   "structuralStatus": {
@@ -1086,7 +1086,7 @@
     "isBlock": false
    },
    "status": "native",
-   "reason": "arithmetic expression port (cbs::calc); $name and @name references read the variable store and are refused"
+   "reason": "arithmetic expressions, including captured chat and global variables in the main parser"
   },
   {
    "id": "addvar",
@@ -1881,8 +1881,8 @@
     "name": "pow",
     "isBlock": false
    },
-   "status": "unsupported",
-   "reason": "Math.pow results are engine-approximated; native power is not assumed bit-exact (contract or tolerance candidate, see crate README)"
+   "status": "native",
+   "reason": "JavaScript numeric conversion and exponentiation. Finite native results may differ in the last bit."
   },
   {
    "id": "arrayelement",

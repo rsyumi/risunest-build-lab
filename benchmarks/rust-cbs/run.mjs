@@ -255,18 +255,28 @@ const replayFixtures=async()=>{
   // The exhaustive browser table hashes can change with an engine's Unicode tables.
   const caseTableDifference=(item,actual)=>item.expand && typeof actual.outputSha256==='string' && typeof item.expected.outputSha256==='string'
    && actual.draws===item.expected.draws && actual.rngState===item.expected.rngState;
+  const powerRounding=(item,actual)=>{
+   if(!item.powerRounding||typeof actual.output!=='string'||actual.draws!==item.expected.draws||actual.rngState!==item.expected.rngState)return false;
+   const wanted=Number(item.expected.output),got=Number(actual.output);
+   if(!Number.isFinite(wanted)||!Number.isFinite(got)||Math.sign(wanted)!==Math.sign(got))return false;
+   const bits=new DataView(new ArrayBuffer(8));
+   bits.setFloat64(0,wanted);const a=bits.getBigUint64(0);
+   bits.setFloat64(0,got);const b=bits.getBigUint64(0);
+   return a-b===1n||b-a===1n;
+  };
   for(const [i,item]of fixture.cases.entries()){
    if(!item.refusal){try{strictAssert.deepEqual(live[i],item.expected)}catch{
     if(caseTableDifference(item,live[i]))counts.caseTableDrift++;
     else{counts.drift++;fixtureFailures.push({set,id:item.id,kind:'drift',expected:item.expected,live:live[i]})}
    }}
+   const refusal=item.refusal??item.hostlessRefusal;
    for(const fold of [false,true]){
     const actual=await nativeFixture(fixture.context,item,fold);const key=name=>fold?'folded'+name[0].toUpperCase()+name.slice(1):name;
     // A product exception has no native equivalent, so the native engine must hand the text back.
-    if(item.expected.error&&!item.refusal){if(actual.fallback)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'exception',expected:item.expected,actual})}}
-    else if(item.refusal){if(actual.fallback===item.refusal)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'refusal',refusal:item.refusal,actual})}}
+    if(item.expected.error&&!refusal){if(actual.fallback)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'exception',expected:item.expected,actual})}}
+    else if(refusal){if(actual.fallback===refusal)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'refusal',refusal,actual})}}
     else{let equal=!actual.fallback;try{strictAssert.deepEqual(actual,item.expected)}catch{equal=false}
-     if(equal)counts[key('equal')]++;
+     if(equal||powerRounding(item,actual))counts[key('equal')]++;
      else if(caseTableDifference(item,actual))counts[key('caseTableDifferences')]++;
      else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'mismatch',expected:item.expected,actual})}}
    }

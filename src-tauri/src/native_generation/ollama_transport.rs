@@ -87,7 +87,7 @@ pub(super) fn at(stage: Stage, error: CompatError) -> Failure {
 fn text(value: &str, budget: &Budget, stage: Stage) -> Result<Text, Failure> { Text::from_str(value, budget).map_err(|error| at(stage, error)) }
 fn empty(budget: &Budget, stage: Stage) -> Result<Value, Failure> { Ok(Value::Text(text("", budget, stage)?)) }
 
-pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, _charge: Charge }
+pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, pub(super) buffered: bool, _charge: Charge }
 impl std::fmt::Debug for Snapshot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.debug_struct("Snapshot").field("sequence", &self.sequence).finish_non_exhaustive() }
 }
@@ -156,7 +156,15 @@ impl<'a> Delivery<'a> {
         Outcome { settlement, last_accepted: self.last, in_flight: self.in_flight }
     }
 
-    pub(super) async fn publish(&mut self, value: Value, limits: TransportLimits) -> Result<(), Failure> {
+    async fn publish(&mut self, value: Value, limits: TransportLimits) -> Result<(), Failure> {
+        self.publish_snapshot(value, limits, false).await
+    }
+
+    pub(super) async fn publish_buffered(&mut self, value: Value, limits: TransportLimits) -> Result<(), Failure> {
+        self.publish_snapshot(value, limits, true).await
+    }
+
+    async fn publish_snapshot(&mut self, value: Value, limits: TransportLimits, buffered: bool) -> Result<(), Failure> {
         self.budget.check().map_err(|error| at(Stage::Credit, error))?;
         output_value_units(&value, limits.max_output_value_units, self.budget)?;
         if let Value::Text(value) = &value {
@@ -165,7 +173,7 @@ impl<'a> Delivery<'a> {
             }
         }
         let charge = self.budget.reserve_owned(size_of::<Snapshot>() + 2 * size_of::<usize>()).map_err(|error| at(Stage::Credit, error))?;
-        let candidate = Arc::new(Snapshot { sequence: self.next, value, _charge: charge });
+        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, _charge: charge });
         tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
             result = self.sink.credit() => match result {
@@ -677,7 +685,7 @@ async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_
     let response = response_body(RequestPayload::Main(prepared), config, limits, delivery.budget, delivery.cancel).await?;
     if config.streaming { return stream(response.body, delivery, limits).await; }
     let value = buffered_body(response.body, ReplyNames::Main(prepared), limits, delivery.budget, delivery.cancel).await?;
-    delivery.publish(value, limits).await
+    delivery.publish_buffered(value, limits).await
 }
 
 pub(crate) struct TransportContext { pub(super) budget: Budget, pub(super) cancel: Cancellation }

@@ -4546,7 +4546,7 @@ fn generation_normalization_admission_busy_preserves_frozen_ids_until_retry_or_c
         owner.replace_add_characters(&stage.staging_id, &[character]).unwrap();
         owner.replace_commit(&stage.staging_id, Some(0)).unwrap();
         let revision = owner.revision().unwrap();
-        let intent = OllamaIntent { effective_preset_id: "preset-a".into(), mode: Default::default(), host: None, target: Target {
+        let intent = OllamaIntent { effective_preset_id: "preset-a".into(), mode: Default::default(), host: None, history_window: None, target: Target {
             character_id: "character".into(), conversation_id: "conversation".into(), expected_revision: revision,
             library_identity: owner.library_identity().unwrap(), binding_authority: owner.lww_binding_authority().unwrap(),
         }};

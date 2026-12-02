@@ -9,7 +9,7 @@ import {
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease,
-    type NativeGenerationWitness, type NativeGenerationStatusObservation, type NativeSendIntent,
+    type NativeGenerationWitness, type NativeGenerationStatusObservation, type NativeSendIntent, type NativeGenerationReserveRequest,
 } from '../storage/nativeGeneration'
 import { captureNativeHost } from './nativeHostCapture'
 import type { startNativePluginHost } from './nativePluginHost'
@@ -42,6 +42,9 @@ function failureMessage(status: NativeGenerationStatus): string {
             if (status.failure.stage === 'replacer-before' && status.failure.field === 'result') {
                 return language.risuNest.plugins.generationPromptResult
             }
+            if (status.failure.stage === 'replacer-after' && status.failure.field === 'result') {
+                return language.risuNest.plugins.generationTextResult
+            }
             return language.risuNest.plugins.generationFailure
         }
         return `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
@@ -54,6 +57,7 @@ export interface NativeOllamaRouteOptions {
     target: { characterId: string; conversationId: string }
     effectivePresetId: string
     intent: NativeSendIntent
+    historyWindow?: NativeGenerationReserveRequest['historyWindow']
     authorityEpoch: number
     signal?: AbortSignal
     /** Rechecked only before dispatch; navigation never revokes an executing owner. */
@@ -131,12 +135,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (signal?.aborted) return
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const host = captureNativeHost()
-            servePlugins = (host.plugins?.replacerBeforeRequest ?? 0) > 0
+            servePlugins = !!host.plugins && (host.plugins.replacerBeforeRequest > 0 || host.plugins.replacerAfterRequest > 0)
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
                 bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
                 intent: options.intent, host,
+                ...(options.historyWindow && { historyWindow: options.historyWindow }),
             })
             if ('unsupported' in reservation) {
                 refused = reservation.unsupported

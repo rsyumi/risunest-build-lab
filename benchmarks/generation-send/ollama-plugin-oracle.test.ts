@@ -1,8 +1,10 @@
 import { expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
+import { get } from 'svelte/store'
 import '../../src/ts/stores.svelte'
-import { selectedCharID } from '../../src/ts/stores.svelte'
+import { alertStore, selectedCharID } from '../../src/ts/stores.svelte'
+import { alertError } from '../../src/ts/alert'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../../src/ts/plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../../src/ts/plugins/plugins.svelte'
 import type { ChatOutputListenerArg } from '../../src/ts/plugins/pluginChatOutputListeners'
@@ -31,6 +33,7 @@ vi.runAllTicks()
 vi.useRealTimers()
 
 const thrown = 'Synthetic beforeRequest failure.'
+const afterThrown = 'Synthetic afterRequest failure.'
 const replyText = 'Synthetic plugin oracle reply.'
 const plugin: RisuPlugin = {
     name: 'synthetic-ollama-plugin-oracle', version: '3.0', enabled: true, script: '',
@@ -68,7 +71,21 @@ const handlers = {
     },
     throw: () => { throw new Error(thrown) },
 } satisfies Record<string, (input: Value) => Value>
-type Case = { id: string; hooks: (keyof typeof handlers)[]; escape?: boolean }
+const afterHandlers = {
+    edit: (input: unknown) => `${input} [after]`,
+    first: (input: unknown) => `${input} [first]`,
+    second: (input: unknown) => `${input} [second]`,
+    number: () => 42,
+    null: () => null,
+    undefined: () => undefined,
+    recover: (input: unknown) => {
+        expect(input).toBeNull()
+        return 'Synthetic reply recovered by afterRequest.'
+    },
+    throw: () => { throw new Error(afterThrown) },
+} satisfies Record<string, (input: unknown) => unknown>
+type Case = { id: string; hooks: (keyof typeof handlers)[]; escape?: boolean;
+    afterHooks?: (keyof typeof afterHandlers)[]; streaming?: boolean; outputScript?: boolean }
 const oracle = readOracleCases<Case>('provider', 'ollama-plugin')
 const base = JSON.parse(readFileSync('tests/fixtures/native-generation/ollama-text.json', 'utf8')) as {
     root: Record<string, unknown>; preset: Record<string, unknown>; character: Record<string, unknown>
@@ -76,14 +93,17 @@ const base = JSON.parse(readFileSync('tests/fixtures/native-generation/ollama-te
 }
 const canonical = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 
-async function prepare(escape: boolean, origin: string) {
+async function prepare(row: Case, origin: string) {
     id.value = 0
     const messages = structuredClone(base.messages)
-    if (escape) messages.at(-1)!.data = risuEscape('Synthetic {escaped} (input).')
+    if (row.escape) messages.at(-1)!.data = risuEscape('Synthetic {escaped} (input).')
+    const characterSeed = row.outputScript ? { ...base.character,
+        customscript: [{ type: 'editoutput', in: 'Synthetic', out: 'Processed' }],
+    } : base.character
     const database = normalizeDatabaseDefaults(structuredClone({
-        ...base.root, ollamaURL: origin,
+        ...base.root, ollamaURL: origin, ...(row.streaming ? { useStreaming: true } : {}),
         botPresets: [base.preset],
-        characters: [{ ...base.character, chats: [{ ...base.conversation, message: messages }] }],
+        characters: [{ ...characterSeed, chats: [{ ...base.conversation, message: messages }] }],
     }) as unknown as Database)
     characterFormatUpdate(database.characters[0])
     deriveEffectivePresetMirrors(database)
@@ -109,7 +129,7 @@ async function prepare(escape: boolean, origin: string) {
     }
 }
 
-it('captures real Ollama sends through the v3 beforeRequest chain', async () => {
+it('captures real Ollama sends through the v3 request replacer chains', async () => {
     const server = await startOllamaFixture({ corsOrigin: location.origin })
     const revoke = allowTestLoopbackOrigin(server.origin)
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 1))
@@ -123,9 +143,15 @@ it('captures real Ollama sends through the v3 beforeRequest chain', async () => 
     installPluginPermissionStore(permissions)
     const results = []
     try {
-        server.setReply({ content: replyText })
         for (const row of oracle.cases) {
-            const state = await prepare(row.escape ?? false, server.origin)
+            server.setReply(row.streaming ? {
+                headers: { 'content-type': 'application/x-ndjson' },
+                body: [
+                    { model: 'synthetic-model', done: false, message: { role: 'assistant', content: 'Synthetic ' } },
+                    { model: 'synthetic-model', done: true, message: { role: 'assistant', content: 'plugin oracle reply.' } },
+                ].map(frame => JSON.stringify(frame)).join('\n') + '\n',
+            } : { content: replyText, body: undefined, headers: {} })
+            const state = await prepare(row, server.origin)
             await executePluginV3(plugin)
             const { host } = getV3PluginInstance(plugin.name)!
             const api = Reflect.get(host, 'apiFactory') as RisuaiAPIV3
@@ -134,7 +160,13 @@ it('captures real Ollama sends through the v3 beforeRequest chain', async () => 
             let prompt: Prompt | null = null
             let mode: string | null = null
             let answer: { ok: true; value: Value } | { ok: false; message: string } | null = null
-            if (row.hooks.length > 0) await api.addRisuChatListener('output', (event: ChatOutputListenerArg) => { events.push(event) }, { history: 'current' })
+            const afterSeen: { hook: string; input: unknown; inputType: string }[] = []
+            let afterPrompt: string | null = null
+            let afterMode: string | null = null
+            let afterAnswer: { ok: true; value: unknown } | { ok: false; message: string } | null = null
+            if (row.hooks.length > 0 || row.afterHooks?.length) {
+                await api.addRisuChatListener('output', (event: ChatOutputListenerArg) => { events.push(event) }, { history: 'current' })
+            }
             for (const hook of row.hooks) {
                 await api.addRisuReplacer('beforeRequest', (input: Value, callbackMode: string) => {
                     if (seen.length === 0) {
@@ -153,13 +185,36 @@ it('captures real Ollama sends through the v3 beforeRequest chain', async () => 
                     }
                 })
             }
+            for (const hook of row.afterHooks ?? []) {
+                await api.addRisuReplacer('afterRequest', (input: unknown, callbackMode: string) => {
+                    if (afterSeen.length === 0) {
+                        expect(typeof input).toBe('string')
+                        afterPrompt = input as string
+                        afterMode = callbackMode
+                    }
+                    expect(callbackMode).toBe('model')
+                    afterSeen.push({ hook, input: input ?? null, inputType: typeof input })
+                    try {
+                        const output = afterHandlers[hook](input)
+                        afterAnswer = { ok: true, value: output ?? null }
+                        return output
+                    } catch (error) {
+                        afterAnswer = { ok: false, message: (error as Error).message }
+                        throw error
+                    }
+                })
+            }
             const previousRequests = server.requests.length
+            if (row.afterHooks) alertStore.set({ type: 'none', msg: '' })
             const reservation = reserveGeneration()
             expect(reservation, row.id).not.toBeNull()
             let error: string | null = null
             let completed = false
             try { completed = await sendChat({ historyLimit: false }, reservation!) }
-            catch (failure) { error = failure instanceof Error ? failure.message : String(failure) }
+            catch (failure) {
+                error = failure instanceof Error ? failure.message : String(failure)
+                if (row.afterHooks) alertError(failure instanceof Error ? failure : error)
+            }
             finally {
                 reservation!.release()
                 await loadV3Plugins([])
@@ -167,6 +222,29 @@ it('captures real Ollama sends through the v3 beforeRequest chain', async () => 
             await state.runtime.flushPendingDataLocally('synthetic-plugin-result')
             const saved = (await state.store.readConversation('character', 'conversation'))!.value
             const requests = server.requests.slice(previousRequests)
+            if (row.afterHooks) {
+                const reply = saved.message.length > state.originalCount ? saved.message.at(-1)!.data : null
+                const failed = ['after-invalid', 'after-null', 'after-undefined', 'after-throw'].includes(row.id)
+                expect(requests.map(({ method, url }) => [method, url]), row.id).toEqual([['POST', '/api/chat']])
+                expect(afterSeen.map(({ hook }) => hook), row.id).toEqual(row.streaming ? [] : row.afterHooks)
+                expect(requests[0].json.stream).toBe(row.streaming ?? false)
+                expect(completed, row.id).toBe(!failed)
+                expect(saved.message.length, row.id).toBe(state.originalCount + Number(row.id !== 'after-throw'))
+                expect(events, row.id).toHaveLength(failed ? 0 : 1)
+                if (events.length) expect(events[0].chat.message[events[0].messageIndex]).toMatchObject({ data: reply, chatId: saved.message.at(-1)!.chatId })
+                const alert = get(alertStore)
+                const visibleError = alert.type === 'error' ? alert.msg : null
+                if (failed) expect(visibleError, row.id).toEqual(expect.any(String))
+                else expect(visibleError, row.id).toBeNull()
+                if (row.id === 'after-throw') expect(visibleError).toBe(afterThrown)
+                results.push(canonical({
+                    ...(row.outputScript || row.streaming ? { database: state.database } : {}),
+                    prompt, mode, answer, seen, requests: requests.map(({ text }) => text), reply, error,
+                    afterPrompt, afterMode, afterAnswer, afterSeen, completed, outputListeners: events.length,
+                    visibleError,
+                }))
+                continue
+            }
             const success = !['undefined', 'null', 'throw'].includes(row.id)
             expect(completed, `${row.id}: ${error ?? "no error"}`).toBe(success)
             expect(seen.map(({ hook }) => hook), row.id).toEqual(row.hooks)
@@ -188,7 +266,8 @@ it('captures real Ollama sends through the v3 beforeRequest chain', async () => 
         expect(settleOracle(oracle, results, {
             generator: import.meta.url,
             tsSources: ['src/ts/process/index.svelte.ts', 'src/ts/process/request/request.ts', 'src/ts/plugins/apiV3/v3.svelte.ts',
-                'src/ts/plugins/plugins.svelte.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/plugins/pluginChatOutputListeners.ts'],
+                'src/ts/plugins/plugins.svelte.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/plugins/pluginChatOutputListeners.ts',
+                'src/ts/process/generationResponseApplication.ts', 'src/ts/alert.ts'],
         })).toMatch(/written|matched/)
     } finally {
         await loadV3Plugins([])

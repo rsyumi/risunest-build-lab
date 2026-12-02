@@ -1,6 +1,6 @@
 use super::{inputs::{text, OllamaIntent, PreparationError, PreparationSnapshot}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
-use super::{ollama_transport::{Think, ThinkLevel}, owner::{self, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
+use super::{ollama_transport::{Think, ThinkLevel}, owner::{self, BufferedProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::{self, Profile};
 use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, sync_selection::SyncTarget, PersistentStore, StoreError, StoreResult};
 use serde_json::Value;
@@ -112,7 +112,7 @@ impl CapturedSettings {
             Self::OpenAiCompatible(config) => {
                 let messages = prepared.openai_messages.take().expect("OpenAI profile prepared a provider prompt");
                 let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
-                ReadyConfig::OpenAiCompatible { config, messages, before_request }
+                ReadyConfig::Buffered { provider: BufferedProvider::OpenAiCompatible(config), messages, before_request }
             }
         }
     }
@@ -148,6 +148,58 @@ pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent)
         return Err(PreparationError::Unsupported("syncBinding".into()).into());
     }
     store.generation_reserve_ollama(intent)
+}
+
+pub(crate) fn history_window_selector(
+    snapshot: &PreparationSnapshot, total: usize, multiplier: f64,
+) -> Result<Option<(risunest_records::history_window::Selector, crate::native_tokenizer::GenerationCounter)>, PreparationError> {
+    use risunest_records::history_window::{admit_history_window, token_budget, HistoryMode, Selector, WindowAdmission};
+    use risunest_tokenizer::tiktoken::Encoding;
+    let db = super::inputs::effective_settings(snapshot)?;
+    let truth = super::inputs::truth;
+    let max_context = db["maxContext"].as_f64().unwrap_or_default();
+    match admit_history_window(&WindowAdmission {
+        requested: true, enabled: true, max_context, supa_memory: truth(&snapshot.history.character["supaMemory"]),
+        supa_model_none: db["supaModelType"] == "none", hanurai_enable: truth(&db["hanuraiEnable"]),
+        hypav2: truth(&db["hypav2"]), hypa_v3: truth(&db["hypaV3"]),
+    }) {
+        HistoryMode::Complete => return Ok(None),
+        HistoryMode::HypaV3 => return Err(super::inputs::unsupported("memory")),
+        HistoryMode::Window => {}
+    }
+    let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
+        .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
+    let counter = if truth(&db["googleClaudeTokenizing"]) {
+        crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::O200kBase)
+    } else {
+        super::profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), &budget)?
+    };
+    Ok(Some((Selector::new(total, token_budget(max_context, multiplier), 1.0), counter)))
+}
+
+pub(crate) fn history_window_row(
+    row: &Value, selector: &mut risunest_records::history_window::Selector, counter: &crate::native_tokenizer::GenerationCounter,
+) -> Result<(), PreparationError> {
+    use crate::native_tokenizer::GenerationCountError;
+    use risunest_ir::{stage::StageError, Text};
+    let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
+        .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
+    let row = super::prepare::ir_value(row, 0, &budget).map_err(|_| PreparationError::Invalid("history-window-row".into()))?;
+    let (disabled, text) = risunest_records::history_window::walk_row(&row, &budget)
+        .map_err(|_| PreparationError::Invalid("history-window-row".into()))?;
+    selector.push(disabled, || {
+        let empty;
+        let text = if let Some(text) = text { text } else {
+            empty = Text::from_str("", &budget).map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
+            &empty
+        };
+        counter.evaluate(text, &budget, true, true).map(u64::from).map_err(|error| match error {
+            GenerationCountError::Tokenizer(code) => PreparationError::Tokenizer(code),
+            GenerationCountError::Stage(StageError::Unsupported(name)) => PreparationError::Unsupported(name.into_owned()),
+            GenerationCountError::Stage(_) => PreparationError::Invalid("history-window-tokenizer".into()),
+        })
+    })?;
+    Ok(())
 }
 
 pub(crate) fn precheck_provider(root: &Value, preset: &Value) -> Result<(), GenerationError> {

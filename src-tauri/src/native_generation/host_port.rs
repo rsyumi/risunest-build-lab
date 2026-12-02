@@ -14,6 +14,7 @@ const MAX_CONSUMERS: usize = 64;
 
 pub(crate) enum HostCall {
     ReplacerBefore { mode: Text, messages: Value },
+    ReplacerAfter { mode: Text, text: Text },
 }
 
 impl fmt::Debug for HostCall {
@@ -21,6 +22,8 @@ impl fmt::Debug for HostCall {
         match self {
             Self::ReplacerBefore { mode, messages } => f.debug_struct("ReplacerBefore")
                 .field("mode_units", &mode.len_units()).field("messages", &messages.array().map(<[_]>::len)).finish(),
+            Self::ReplacerAfter { mode, text } => f.debug_struct("ReplacerAfter")
+                .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
         }
     }
 }
@@ -29,6 +32,7 @@ pub(crate) enum HostAnswer {
     Unchanged,
     Value(Value),
     Failed { message: Text },
+    Fallback { text: Text },
     Invalid,
     Limit,
     Lost,
@@ -41,6 +45,7 @@ impl fmt::Debug for HostAnswer {
             Self::Unchanged => f.write_str("Unchanged"),
             Self::Value(_) => f.write_str("Value"),
             Self::Failed { message } => f.debug_struct("Failed").field("message_units", &message.len_units()).finish(),
+            Self::Fallback { text } => f.debug_struct("Fallback").field("text_units", &text.len_units()).finish(),
             Self::Invalid => f.write_str("Invalid"),
             Self::Limit => f.write_str("Limit"),
             Self::Lost => f.write_str("Lost"),
@@ -63,7 +68,7 @@ pub(crate) struct WireCall(Text);
 
 impl fmt::Debug for WireCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReplacerBefore").field("json_units", &self.0.len_units()).finish()
+        f.debug_struct("WireCall").field("json_units", &self.0.len_units()).finish()
     }
 }
 
@@ -130,8 +135,9 @@ impl AnswerParts {
         let mut value = json::parse_json(&self.text, budget)?;
         match value.get(b"ok", budget)? {
             Some(Value::Bool(true)) => Ok(value.take(b"value", budget)?.map_or(HostAnswer::Unchanged, HostAnswer::Value)),
-            Some(Value::Bool(false)) => match value.take(b"message", budget)? {
-                Some(Value::Text(message)) => Ok(HostAnswer::Failed { message }),
+            Some(Value::Bool(false)) => match (value.take(b"message", budget)?, value.take(b"fallbackText", budget)?) {
+                (Some(Value::Text(message)), _) => Ok(HostAnswer::Failed { message }),
+                (None, Some(Value::Text(text))) => Ok(HostAnswer::Fallback { text }),
                 _ => Err(HostAnswer::Invalid),
             },
             _ => Err(HostAnswer::Invalid),
@@ -252,11 +258,14 @@ impl HostPort {
     }
 
     fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
-        let HostCall::ReplacerBefore { mode, messages } = call;
+        let (kind, mode, name, value) = match call {
+            HostCall::ReplacerBefore { mode, messages } => ("replacerBeforeRequest", mode, "messages", messages),
+            HostCall::ReplacerAfter { mode, text } => ("replacerAfterRequest", mode, "text", Value::Text(text)),
+        };
         let mut payload = Value::Object(OwnedVec::new(budget)?);
-        payload.define(Text::from_str("kind", budget)?, Value::Text(Text::from_str("replacerBeforeRequest", budget)?), budget)?;
+        payload.define(Text::from_str("kind", budget)?, Value::Text(Text::from_str(kind, budget)?), budget)?;
         payload.define(Text::from_str("mode", budget)?, Value::Text(mode), budget)?;
-        payload.define(Text::from_str("messages", budget)?, messages, budget)?;
+        payload.define(Text::from_str(name, budget)?, value, budget)?;
         let payload = json::stringify(&payload, budget)?.ok_or(HostAnswer::Invalid)?;
         if payload.as_unicode().is_none_or(|json| json.len() > MAX_REQUEST_BYTES) { return Err(HostAnswer::Limit); }
         let mut state = self.state();

@@ -815,7 +815,7 @@ fn ir_cancellation_during_record_and_scalar_reads_keeps_the_acknowledged_prefix_
 
 // The oracle's character and database hold empty default variables.
 fn snapshot(rows: &Json, scriptstate: &Json) -> Arc<ConversationSnapshot> {
-    Arc::new(ConversationSnapshot { character: json!({ "defaultVariables": "" }), conversation: json!({ "scriptstate": scriptstate }),
+    Arc::new(ConversationSnapshot { history_start: 0, character: json!({ "defaultVariables": "" }), conversation: json!({ "scriptstate": scriptstate }),
         messages: rows.as_array().unwrap().clone(), root: json!({ "templateDefaultVariables": "" }) })
 }
 
@@ -1195,7 +1195,7 @@ fn author_note_reads_resolve_links_without_materializing_snapshot_or_store_recor
     ];
     for (index, (note, expected)) in cases.into_iter().enumerate() {
         let budget = budget();
-        let mut records = ConversationSnapshot { character: json!({}), conversation: json!({}), messages: vec![], root: json!({}) };
+        let mut records = ConversationSnapshot { history_start: 0, character: json!({}), conversation: json!({}), messages: vec![], root: json!({}) };
         for (field, input) in [("note", "note"), ("authorNotePreset", "link")] {
             if let Some(value) = note.get(input) { records.conversation[field] = value.clone(); }
         }
@@ -1232,7 +1232,7 @@ fn detached_author_notes_skip_oversized_presets_and_charged_reads_release_their_
         ("😀", json!({"id":"p","fingerprint":"2:cb31c4b8"}), None)] {
         let budget = Budget::new(risunest_ir::Limits {max_owned_bytes:16<<10,..ir_limits()},Default::default()).unwrap();
         let note = json!({"note":raw,"link":link,"presets":[{"id":"p","name":"Synthetic preset","text":"x".repeat(64<<10)}]});
-        let records = Arc::new(ConversationSnapshot { character:json!({"name":"charged name"}), messages:vec![],
+        let records = Arc::new(ConversationSnapshot { history_start: 0, character:json!({"name":"charged name"}), messages:vec![],
             conversation:json!({"note":raw,"authorNotePreset":link}), root:json!({"authorNotePresets":note["presets"]}) });
         let overlay = Overlay::new(records,&LuaView::default(),true,&budget).unwrap();
         let (_directory,store) = fixture_records(&json!([]),&json!({}),None,Some(&note));
@@ -1289,7 +1289,7 @@ fn scalar_history_outputs_retain_both_the_ir_value_and_utf8_until_the_caller_rel
 fn malformed_author_note_lists_read_as_empty_and_preserve_writes_before_and_after_the_read() {
     let budget = budget();
     let note = json!({"note":"😀","link":{"id":"p","fingerprint":"2:cb31c4b8"},"presets":{}});
-    let records = Arc::new(ConversationSnapshot { character:json!({}), messages:vec![],
+    let records = Arc::new(ConversationSnapshot { history_start: 0, character:json!({}), messages:vec![],
         conversation:json!({"note":note["note"],"authorNotePreset":note["link"]}), root:json!({"authorNotePresets":{}}) });
     let code = "function onStart(id) setChatVar(id,'before','kept'); local ok,note=pcall(getAuthorsNote,id); setChatVar(id,'after','kept'); return tostring(ok)..'|'..note..'|'..getChatVar(id,'before')..'|'..getChatVar(id,'after') end";
     let request = || trigger_request(code,"start",false,LuaDeadline::Listener,LuaView::default(),&budget);
@@ -1324,7 +1324,7 @@ fn author_note_reads_follow_prior_view_note_and_link_assignments_and_the_persona
         ("😀", "😀", Some(json!({"id":"q", "fingerprint":"2:cb31c4b8"})), "other note"),
     ] {
         let budget = budget();
-        let records = Arc::new(ConversationSnapshot { character:json!({}), messages:vec![],
+        let records = Arc::new(ConversationSnapshot { history_start: 0, character:json!({}), messages:vec![],
             conversation:json!({"note":raw,"authorNotePreset":{"id":"p","fingerprint":"2:cb31c4b8"}}),
             root:json!({"authorNotePresets":[{"id":"p","name":"Synthetic preset","text":"current note"},
                 {"id":"q","name":"Other synthetic preset","text":"other note"}], "personaPrompt":"{{authornote}}"}) });
@@ -1359,7 +1359,7 @@ fn author_note_reads_follow_prior_view_note_and_link_assignments_and_the_persona
 #[test]
 fn d5_record_reads_follow_the_view_and_the_typescript_key_checks() {
     let budget = budget();
-    let records = Arc::new(ConversationSnapshot {
+    let records = Arc::new(ConversationSnapshot { history_start: 0,
         character: json!({"name":"stored", "desc":"old description", "firstMessage":"old greeting", "defaultVariables":"fallback=old"}),
         conversation: json!({"note":"old note", "scriptstate":{"$discarded":"old"}, "GLGlobalVariables":{"g":"local"}}),
         messages: vec![json!({"role":"user","data":"user tail","chatId":"u"}), json!({"role":"char","data":"char tail","chatId":"c"})],
@@ -1439,7 +1439,7 @@ fn cut_and_add_chat_preserve_metadata_and_report_the_actual_message_edits() {
         addChat(id,'user','last user')
         return getFullChatMain(id)
     end"#;
-    let records = Arc::new(ConversationSnapshot { character: json!({"firstMessage":"greeting"}),
+    let records = Arc::new(ConversationSnapshot { history_start: 0, character: json!({"firstMessage":"greeting"}),
         conversation: json!({}), messages: rows.as_array().unwrap().clone(), root: json!({}) });
     let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
     let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
@@ -1464,6 +1464,38 @@ fn cut_and_add_chat_preserve_metadata_and_report_the_actual_message_edits() {
     assert_eq!(stored["message"][0], rows[0]);
     assert_eq!(stored["message"][1], rows[1]);
     assert_eq!(stored["message"][2]["data"], "appended");
+}
+
+#[test]
+fn windowed_lua_trigger_reads_absolute_positions_and_replaces_only_loaded_rows() {
+    let budget = budget();
+    let mut records = snapshot(&json!([
+        {"role":"user","data":"visible earlier","chatId":"early"},
+        {"role":"user","data":"visible next","chatId":"next"},
+    ]), &json!({}));
+    let history = Arc::get_mut(&mut records).unwrap();
+    history.history_start = 1007;
+    history.character["firstMessage"] = json!("greeting");
+    let code = r#"function onStart(id)
+        assert(getChatLength(id)==1009)
+        assert(getChatData(id,1006)=='' and getChatData(id,1007)=='visible earlier')
+        assert(getChatData(id,-1)=='visible next' and getCharacterLastMessage(id)=='greeting')
+        local rows = getFullChat(id)
+        assert(#rows==2 and rows[1].chatId=='early')
+        setChat(id,1006,'hidden edit')
+        cutChat(id,1008)
+        assert(getChatLength(id)==1008 and getChatData(id,-1)=='visible next')
+        rows[2].data='changed'
+        setFullChat(id,{rows[2]})
+        assert(getChatLength(id)==1008 and getChatData(id,1007)=='changed')
+        return getFullChatMain(id)
+    end"#;
+    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
+    let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
+    let result: Json = serde_json::from_str(text_of(&reply.value).unwrap()).unwrap();
+    assert_eq!(result.as_array().unwrap().len(), 1);
+    assert_eq!(result[0]["data"], "changed");
+    assert!(matches!(reply.effects.last(), Some(Effect::Message(MessageEdit::Replace { .. }))));
 }
 
 #[test]
@@ -1581,7 +1613,7 @@ fn persona_description_uses_the_real_scoped_parser_with_current_variables() {
     use risunest_ir::rng::Tape;
     use super::lua_view::PersonaProcessor;
     let budget=budget();
-    let records=Arc::new(ConversationSnapshot {character:json!({}),conversation:json!({"scriptstate":{"$stored":3}}),messages:vec![],
+    let records=Arc::new(ConversationSnapshot { history_start: 0,character:json!({}),conversation:json!({"scriptstate":{"$stored":3}}),messages:vec![],
         root:json!({"username":"User","personaPrompt":"{{getvar::scope}}/{{getvar::pending}}/{{getvar::stored}}"})});
     let processor:PersonaProcessor=Rc::new(RefCell::new(Box::new(Processor::new(Snapshot::default(),Tape::new(Vec::new())))));
     let text=|value| Text::from_str(value,&budget).unwrap();
@@ -1626,7 +1658,7 @@ fn the_persona_processor_starts_after_the_view_and_reads_current_call_message_ed
     let budget=budget();
     let text=|value| Text::from_str(value,&budget).unwrap();
     let row=json!({"role":"char","data":"view row","chatId":"v"});
-    let records=Arc::new(ConversationSnapshot {character:json!({"name":"old"}),conversation:json!({}),
+    let records=Arc::new(ConversationSnapshot { history_start: 0,character:json!({"name":"old"}),conversation:json!({}),
         messages:vec![json!({"role":"user","data":"old row","chatId":"old"})],
         root:json!({"personaPrompt":"{{char}}|{{previouschatlog::0}}|{{previouschatlog::1}}|{{getvar::pending}}|{{setvar::x::bad}}"})});
     let view=LuaView {effects:vec![
@@ -1985,7 +2017,7 @@ fn overlay_raw_keys_and_direct_operations_do_not_materialize_unused_defaults() {
     use super::lua_view::Overlay;
     for policy in [BindingPolicy::AccessScope,BindingPolicy::DirectOperation]{
         let job=Budget::new(risunest_ir::Limits {max_owned_bytes:64<<10,..ir_limits()},Default::default()).unwrap();
-        let records=Arc::new(ConversationSnapshot {character:json!({"defaultVariables":format!("7={}","x".repeat(128<<10))}),
+        let records=Arc::new(ConversationSnapshot { history_start: 0,character:json!({"defaultVariables":format!("7={}","x".repeat(128<<10))}),
             conversation:json!({"scriptstate":{"$7":"B"}}),messages:vec![],root:json!({"templateDefaultVariables":""})});
         let live:Rc<dyn Conversation>=Rc::new(Overlay::new(records,&LuaView::default(),true,&job).unwrap().with_binding_policy(policy).unwrap());
         let expected=if policy==BindingPolicy::AccessScope{"A"}else{"B"};
@@ -2051,7 +2083,7 @@ fn a_retained_persona_source_starts_each_call_at_its_current_message_journal() {
         let first_budget=budget();
         let rows=json!([{"role":"user","data":"original","chatId":"m1"}]);
         let prompt="{{previouschatlog::0}}|{{getvar::state}}";
-        let records=Arc::new(ConversationSnapshot {character:json!({"name":"Beta"}),conversation:json!({"scriptstate":{}}),
+        let records=Arc::new(ConversationSnapshot { history_start: 0,character:json!({"name":"Beta"}),conversation:json!({"scriptstate":{}}),
             messages:rows.as_array().unwrap().clone(),root:json!({"personaPrompt":prompt})});
         let parser=Snapshot {source:Source::Database(Box::new(Database {character:Some(Character {name:units("Beta"),
             chat:Chat {messages:vec![json::parse_json(&rows[0].to_string(),&first_budget).unwrap()],..Chat::default()},

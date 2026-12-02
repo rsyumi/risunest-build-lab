@@ -9,7 +9,7 @@ use risunest_providers::{
     openai_compatible::{project, BuildError},
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
-use risunest_tokenizer::{id::{self, ModelTokenizer, TokenizerId, TokenizerSettings}, tiktoken::Encoding};
+use risunest_tokenizer::id::{self, ModelTokenizer, TokenizerId, TokenizerSettings};
 use serde_json::Value;
 use std::sync::{atomic::AtomicBool, Arc};
 
@@ -46,19 +46,38 @@ impl Profile {
         Ok(())
     }
 
-    pub(super) fn encoding(self, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<Encoding, PreparationError> {
-        if self == Self::Ollama { return Ok(Encoding::Cl100kBase); }
-        let invalid = |_| unsupported("requestBudget");
-        let model = Text::from_str("reverse_proxy", budget).map_err(invalid)?;
-        let custom_tokenizer = custom_tokenizer.map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
-        let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: custom_tokenizer.as_ref(),
-            google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::Unknown, plugin: None };
-        match id::select(&settings) {
-            Ok(TokenizerId::Cl100kBase) => Ok(Encoding::Cl100kBase),
-            Ok(TokenizerId::O200kBase) => Ok(Encoding::O200kBase),
-            _ => Err(unsupported("tokenizer")),
-        }
+}
+
+pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<TokenizerId, PreparationError> {
+    let model = model.as_str().ok_or_else(|| unsupported("model"))?;
+    let invalid = |_| unsupported("requestBudget");
+    let model = Text::from_str(model, budget).map_err(invalid)?;
+    let model_tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
+    let custom_tokenizer = custom_tokenizer.filter(|_| model.equals_ascii(b"reverse_proxy"))
+        .map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
+    let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: custom_tokenizer.as_ref(),
+        google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::from_number(f64::from(model_tokenizer)), plugin: None };
+    match id::select(&settings) {
+        Ok(id @ (TokenizerId::Cl100kBase | TokenizerId::O200kBase)) => Ok(id),
+        Ok(TokenizerId::Claude) => Ok(TokenizerId::Claude),
+        _ => Err(unsupported("tokenizer")),
     }
+}
+
+pub(super) fn route_counter(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget)
+    -> Result<crate::native_tokenizer::GenerationCounter, PreparationError>
+{
+    let id = route_tokenizer(model, custom_tokenizer, budget)?;
+    crate::native_tokenizer::GenerationCounter::resolve(id).map_err(|_| unsupported("tokenizerModel"))
+}
+
+#[cfg(test)]
+#[test]
+fn direct_sonnet_has_a_counter_while_provider_admission_stays_closed() {
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let preset = serde_json::json!({"aiModel":"claude-sonnet-4-6"});
+    assert_eq!(route_tokenizer(&preset["aiModel"], None, &budget).unwrap(), TokenizerId::Claude);
+    assert!(matches!(Profile::select(&preset), Err(PreparationError::Unsupported(name)) if name == "model"));
 }
 
 // The catalog and projector read only a small list of resolved settings. Keep failures budgeted while

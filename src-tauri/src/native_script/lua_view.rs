@@ -10,7 +10,7 @@ use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, LuaView, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextScope, TextVariables};
 use risunest_ir::{json, Budget, Charge, Error as IrError, OwnedVec, Text, Value};
 use risunest_native_lua_experimental::{Scalar, ValueLimits, VariableValue, ValueEvent, ValueVisitor};
-use risunest_records::edits::{at_index, relative_index};
+use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use risunest_records::modules::strict_equals;
 use serde_json::{Map, Value as Json};
 use std::{cell::{Cell, RefCell}, collections::HashMap, sync::Arc, rc::Rc};
@@ -22,6 +22,7 @@ pub(crate) struct ConversationSnapshot {
     /// The chat object. Its `message` is not read: `messages` holds the rows.
     pub conversation: Json,
     pub messages: Vec<Json>,
+    pub history_start: usize,
     pub root: Json,
 }
 
@@ -246,6 +247,7 @@ pub(super) trait Conversation {
     fn persona_description(&self, _effects: &[Effect]) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String>;
     fn length(&self) -> Result<i64, String>;
+    fn first_loaded_index(&self) -> i64 { 0 }
     /// `field` of the message `at(index)` finds.
     fn message_field(&self, index: f64, field: &str) -> Result<Option<Json>, String>;
     fn message_value(&self, index: f64, field: &str, budget: &Budget) -> Result<Option<Value>, String>;
@@ -559,7 +561,7 @@ impl Overlay {
     }
 
     fn set_field(&self, state: &mut State, index: f64, field: &str, value: Option<Json>) -> Result<(), String> {
-        let Some(at) = at_index(index, self.len(state)) else { return Ok(()); };
+        let Some(at) = window_at_index(index, self.snapshot.history_start, self.len(state)) else { return Ok(()); };
         let mut message = self.row(state, at).clone();
         let Json::Object(object) = &mut message else { return Err("message is not an object".into()) };
         match value { Some(value) => { object.insert(field.to_owned(), value); } None => { object.remove(field); } }
@@ -571,12 +573,12 @@ impl Overlay {
     }
 
     fn remove_at(&self, state: &mut State, index: f64) -> Result<(), String> {
-        let at = relative_index(index, self.len(state));
+        let Some(at) = window_splice_index(index, self.snapshot.history_start, self.len(state)) else { return Ok(()); };
         self.restructure(state, 0, |rows| { if at < rows.len() { rows.remove(at); } Ok(()) })
     }
 
     fn insert_at(&self, state: &mut State, index: f64, message: Json) -> Result<(), String> {
-        let at = relative_index(index, self.len(state));
+        let Some(at) = window_splice_index(index, self.snapshot.history_start, self.len(state)) else { return Ok(()); };
         let row = self.owned(message)?;
         self.restructure(state, 1, |rows| { rows.insert(at, row); Ok(()) })
     }
@@ -595,10 +597,8 @@ impl Overlay {
             MessageEdit::SetData { index, data } => self.set_field(state, *index, "data", stored(data)?),
             MessageEdit::SetRole { index, role: name } => self.set_field(state, *index, "role", Some(role(*name))),
             MessageEdit::Cut { start, end } => {
-                let length = self.len(state);
-                let from = relative_index(*start, length);
-                let to = end.map_or(length, |end| relative_index(end, length)).max(from);
-                self.restructure(state, 0, |rows| { rows.truncate(to); rows.drain(..from); Ok(()) })
+                let range = window_slice(*start, *end, self.snapshot.history_start, self.len(state));
+                self.restructure(state, 0, |rows| { rows.truncate(range.end); rows.drain(..range.start); Ok(()) })
             }
             MessageEdit::Remove { index } => self.remove_at(state, *index),
             MessageEdit::Append { role, data, chat_id } => {
@@ -986,20 +986,22 @@ impl Conversation for Overlay {
     }
 
     fn length(&self) -> Result<i64, String> {
-        i64::try_from(self.len(&self.state.borrow())).map_err(|_| "history length exceeds the index range".into())
+        i64::try_from(self.snapshot.history_start + self.len(&self.state.borrow())).map_err(|_| "history length exceeds the index range".into())
     }
+
+    fn first_loaded_index(&self) -> i64 { self.snapshot.history_start as i64 }
 
     fn message_field(&self, index: f64, field: &str) -> Result<Option<Json>, String> {
         let state = self.state.borrow();
-        Ok(at_index(index, self.len(&state)).and_then(|at| self.row(&state, at).get(field).cloned()))
+        Ok(window_at_index(index, self.snapshot.history_start, self.len(&state)).and_then(|at| self.row(&state, at).get(field).cloned()))
     }
 
     fn message_value(&self, index: f64, field: &str, budget: &Budget) -> Result<Option<Value>, String> {
         let state = self.state.borrow();
-        at_index(index, self.len(&state)).and_then(|at| self.row(&state, at).get(field)).map(|value| ir_value(value, budget)).transpose()
+        window_at_index(index, self.snapshot.history_start, self.len(&state)).and_then(|at| self.row(&state, at).get(field)).map(|value| ir_value(value, budget)).transpose()
     }
 
-    // `ScriptConversationAccess.readChat` over the whole history, which an overlay never windows.
+    // Single-row reads use absolute indices. Recent and full reads see the physical rows.
     fn history(&self, selection: HistorySelection, full: bool, limits: ValueLimits) -> Result<HistoryText, String> {
         let state = self.state.borrow();
         let total = self.len(&state);
@@ -1007,7 +1009,7 @@ impl Conversation for Overlay {
             HistorySelection::One(NumberArgument::Invalid) | HistorySelection::Recent(NumberArgument::Invalid) =>
                 return Err("script access: HistoryCoercion".into()),
             HistorySelection::One(NumberArgument::Value(index)) =>
-                project_rows(Rows::One(at_index(index, total).map(|at| self.row(&state, at))), full, limits, &self.budget()),
+                project_rows(Rows::One(window_at_index(index, self.snapshot.history_start, total).map(|at| self.row(&state, at))), full, limits, &self.budget()),
             HistorySelection::Recent(NumberArgument::Value(count)) => {
                 // The count already holds JS max(0, floor(count || 0)); NaN reaches slice as zero.
                 let start = if count.is_nan() || count >= total as f64 { 0 } else if count <= 0.0 { total } else { total - count as usize };

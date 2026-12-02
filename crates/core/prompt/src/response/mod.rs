@@ -84,8 +84,10 @@ pub struct ResponseInput {
     pub character: Value,
     /// `getModuleTriggers()`.
     pub module_triggers: Vec<Value>,
-    /// The selected chat as stored, with its complete `message` array.
+    /// The selected chat with the physically loaded rows.
     pub conversation: Value,
+    /// Absolute index of its first loaded row.
+    pub history_start: usize,
     pub reply: Reply,
     pub continue_generation: bool,
     /// The send's `generationId`, the output message's `chatId`.
@@ -216,6 +218,7 @@ pub struct ResponseStage {
     character: Value,
     module_triggers: Vec<Value>,
     conversation: Value,
+    history_start: usize,
     outputs: Vec<(MessageRole, Text)>,
     multiline: bool,
     continue_generation: bool,
@@ -257,13 +260,13 @@ fn concat(left: &Text, right: &Text, budget: &Budget) -> Result<Text, StageError
 
 impl ResponseStage {
     pub fn new(input: ResponseInput, stages: ResponseStages) -> Self {
-        let ResponseInput { character, module_triggers, conversation, reply, continue_generation, generation_id, saying,
+        let ResponseInput { character, module_triggers, conversation, history_start, reply, continue_generation, generation_id, saying,
             generation_info, prompt_info, settings } = input;
         let (outputs, multiline) = match reply {
             Reply::Success(text) => (vec![(MessageRole::Char, text)], false),
             Reply::Multiline(outputs) => (outputs, true),
         };
-        Self { character, module_triggers, conversation, outputs, multiline, continue_generation, generation_id, saying,
+        Self { character, module_triggers, conversation, history_start, outputs, multiline, continue_generation, generation_id, saying,
             generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
             progressed: false, next: 0, target: None, base: None, variants: Vec::new(), result: None, emotion_changed: false,
             resend_chat: false, deferred: None }
@@ -350,7 +353,7 @@ impl ResponseStage {
                 }
                 Event::Script(step) => match step {
                     Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index }))) => {
-                        let reply = conversation::repeat_back_source(&self.conversation, &self.character, chat_index, budget)?;
+                        let reply = conversation::repeat_back_source(&self.conversation, &self.character, chat_index - self.history_start as i64, budget)?;
                         Event::Script(self.stages.scripts.resume(reply, budget))
                     }
                     Ok(Step::NeedsHost(request)) => return Ok(Step::NeedsHost(request)),
@@ -391,13 +394,13 @@ impl ResponseStage {
             self.target = Some(Target { index, id });
         }
         let input = self.outputs[output].1.trim(budget)?;
-        self.run_script(output, false, input, length as i64, budget)
+        self.run_script(output, false, input, (self.history_start + length) as i64, budget)
     }
 
     /// Only the run's own errors are `processOutput` throws: the stage's are returned without the fallback commit.
     fn run_script(&mut self, output: usize, second: bool, input: Text, chat_index: i64, budget: &Budget) -> Result<Event, StageError> {
         let count = messages(&self.conversation, budget)?.len();
-        if !self.stages.scripts.set_message_count(count) { return Err(invalid("response-scripts-busy")); }
+        if !self.stages.scripts.set_message_count(self.history_start + count) { return Err(invalid("response-scripts-busy")); }
         self.phase = Phase::Script { output, second };
         let request = ScriptRequest { mode: ScriptMode::EditOutput, input, chat_index, conditions: CbsConditions::default() };
         Ok(Event::Script(self.stages.scripts.run(request, budget)))
@@ -419,7 +422,7 @@ impl ResponseStage {
             if !self.owned(budget)? { return Ok(Event::Stale); }
             let target = self.target.as_ref().expect("continued message").index;
             let input = concat(self.base.as_ref().expect("base"), &self.outputs[0].1, budget)?.trim(budget)?;
-            return self.run_script(0, true, input, target as i64, budget);
+            return self.run_script(0, true, input, (self.history_start + target) as i64, budget);
         }
         let mut data = text;
         if self.settings.remove_incomplete_response { data = trim_until_punctuation(&data, budget)?; }
@@ -525,7 +528,7 @@ impl ResponseStage {
             };
             for effect in output.effects { self.record(ResponseEffect::Conversation(effect), budget)?; }
             if !output.text.equals(&data) {
-                let edit = Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(output.text) });
+                let edit = Effect::Message(MessageEdit::SetData { index: (self.history_start + index) as f64, data: Value::Text(output.text) });
                 self.stages.text.apply(&edit, budget)?;
                 self.record(ResponseEffect::Conversation(edit), budget)?;
             }
@@ -605,14 +608,14 @@ impl ResponseStage {
         let mut edits = Vec::new();
         if let Some(Value::Text(data)) = message.get(b"data", budget)? {
             if !matches!(current.get(b"data", budget)?, Some(Value::Text(stored)) if stored.equals(data)) {
-                edits.push(Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(data.copy(budget)?) }));
+                edits.push(Effect::Message(MessageEdit::SetData { index: (self.history_start + index) as f64, data: Value::Text(data.copy(budget)?) }));
             }
         }
         let role = message.get(b"role", budget)?;
         let same_role = matches!((role, current.get(b"role", budget)?), (Some(Value::Text(next)), Some(Value::Text(stored))) if next.equals(stored));
         if role.is_some() && !same_role {
             let role = if is_text(role, "user") { MessageRole::User } else { MessageRole::Char };
-            edits.push(Effect::Message(MessageEdit::SetRole { index: index as f64, role }));
+            edits.push(Effect::Message(MessageEdit::SetRole { index: (self.history_start + index) as f64, role }));
         }
         for edit in &edits { self.share(edit, budget)?; }
         let id = message_id(&message, budget)?.map(|id| id.copy(budget)).transpose()?;
@@ -636,7 +639,7 @@ impl ResponseStage {
     }
 
     fn record(&mut self, effect: ResponseEffect, budget: &Budget) -> Result<(), StageError> {
-        apply_effect(&mut self.conversation, &effect, budget)?;
+        conversation::apply_window_effect(&mut self.conversation, self.history_start, &effect, budget)?;
         self.pending.push(effect);
         self.progressed = true;
         Ok(())

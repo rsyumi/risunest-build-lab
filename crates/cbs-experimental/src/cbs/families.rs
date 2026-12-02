@@ -44,8 +44,17 @@ pub(super) struct Env<'a> {
     // Math.random; without one the verification LCG in the context draws.
     pub rng: Option<&'a mut dyn Rng>,
     pub scope: Option<&'a mut dyn Scope>,
+    pub arithmetic_reads: bool,
 }
 impl Env<'_> {
+    fn arithmetic(&mut self, text: &[u16]) -> Result<Out, String> {
+        // The main calculator uses the captured store even when getvar is bound to a trigger scope.
+        let variables = self.arithmetic_reads.then_some(&*self.context);
+        Ok(match calc::calc_string_with_variables(text, variables, self.budget)? {
+            Some(n) => Out::Text(calc::js_string(n)),
+            None => Out::Preserve,
+        })
+    }
     pub fn chat_var(&mut self, key: Option<&[u16]>) -> Result<ChatVar, String> {
         match self.scope.as_deref_mut() {
             Some(scope) => scope.get(key),
@@ -308,10 +317,12 @@ fn return_(c: &mut Call) -> Result<Out, String> {
 }
 fn calc(c: &mut Call) -> Result<Out, String> {
     let Some(a) = c.arg(0).cloned() else { return Ok(Out::Preserve) };
-    Ok(match calc::calc_string(&a, c.env.budget)? {
-        Some(n) => Out::Text(calc::js_string(n)),
-        None => Out::Preserve,
-    })
+    c.env.arithmetic(&a)
+}
+fn pow(c: &mut Call) -> Result<Out, String> {
+    let base = c.number(0)?;
+    let exponent = c.number(1)?;
+    ok(calc::js_string(calc::power(base, exponent)))
 }
 fn button(c: &mut Call) -> Result<Out, String> {
     ok(cat(&[&units("<button class=\"button-default\" risu-trigger=\""), &c.shown(1), &units("\">"), &c.shown(0), &units("</button>")]))
@@ -759,19 +770,21 @@ fn snapshot_read(map: &HashMap<Units, Units>, key: &[u16]) -> Result<Units, Stri
 // property 'undefined', which no default line names. Against a database the stored keys carry a '$' prefix, so no
 // key meets a prototype name, and no selected character reads 'null'.
 pub(super) fn chat_var(context: &Context, key: Option<&[u16]>) -> Result<Units, String> {
+    if context.host.is_none() && listed(OBJECT_PROTO, key.unwrap_or(UNDEFINED)) {
+        return Err("variable-prototype-key".into());
+    }
+    Ok(stored_chat_var(context, key).map_or_else(|| units("null"), <[u16]>::to_vec))
+}
+pub(super) fn stored_chat_var<'a>(context: &'a Context, key: Option<&[u16]>) -> Option<&'a [u16]> {
+    if context.host.as_ref().is_some_and(|host| !host.has_character()) {
+        return None;
+    }
     let name = key.unwrap_or(UNDEFINED);
-    match &context.host {
-        Some(host) if !host.has_character() => return Ok(units("null")),
-        Some(_) => {}
-        None if listed(OBJECT_PROTO, name) => return Err("variable-prototype-key".into()),
-        None => {}
-    }
-    // A stored value `toString()` throws on is an object, which reads as empty text.
+    // A stored value whose JS toString() throws reads as empty text.
     if context.unreadable.contains(name) {
-        return Ok(Vec::new());
+        return Some(&[]);
     }
-    let value = context.variables.get(name).or_else(|| key.and_then(|k| context.defaults.get(k)));
-    Ok(value.cloned().unwrap_or_else(|| units("null")))
+    context.variables.get(name).or_else(|| key.and_then(|k| context.defaults.get(k))).map(Vec::as_slice)
 }
 pub(super) fn global_var(context: &Context, key: &[u16]) -> Result<Units, String> {
     snapshot_read(&context.globals, key)
@@ -1010,7 +1023,7 @@ fn build() -> Vec<Entry> {
         native!("remaind", ["remaind"], |c| scalar_op(c, "remaind", false)),
         host!("previouschatlog", ["previouschatlog"], host::previouschatlog),
         native!("tonumber", ["tonumber"], |c| scalar_op(c, "tonumber", true)),
-        refused!("pow", ["pow"]),
+        native!("pow", ["pow"], pow),
         native!("arrayelement", ["arrayelement"], arrayelement),
         native!("dictelement", ["dictelement", "objectelement"], dictelement),
         native!("objectassert", ["objectassert", "dictassert"], objectassert),
@@ -1161,10 +1174,7 @@ fn arguments(dat: &[u16]) -> (&[u16], Vec<Units>) {
 // callStack and functions.
 pub(super) fn matcher(dat: &[u16], env: &mut Env, temp: &mut Temp, root: &mut Units, arg: &mut ArgState) -> Result<Out, String> {
     if dat.starts_with(&[63, 32]) {
-        return Ok(match calc::calc_string(&dat[2..], env.budget)? {
-            Some(n) => Out::Text(calc::js_string(n)),
-            None => Out::Preserve,
-        });
+        return env.arithmetic(&dat[2..]);
     }
     let (name, args) = arguments(dat);
     let Some(entry) = find_entry(name) else { return Ok(Out::Preserve) };

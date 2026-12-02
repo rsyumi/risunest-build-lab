@@ -11,6 +11,7 @@ export function installCommandWitness(internals) {
     let blocked = null
     let active = false
     let order = 0
+    let blockTokenizer = false
     const clone = value => value === undefined ? null : JSON.parse(JSON.stringify(value))
     const observed = new Set([
         'native_generation_host_init', 'native_generation_reserve_ollama', 'native_generation_execute',
@@ -18,6 +19,7 @@ export function installCommandWitness(internals) {
         'native_generation_capture_witness', 'native_generation_active',
     ])
     const invoke = async (command, args, options) => {
+        if (blockTokenizer && command === 'tokenize_batch') throw new Error('Command tokenize_batch not found')
         if (!active) return original(command, args, options)
         if (command === 'native_generation_host_exchange') {
             const result = await original(command, args, options)
@@ -42,6 +44,8 @@ export function installCommandWitness(internals) {
         if (command === 'native_generation_reserve_ollama') {
             const kind = args?.request?.intent?.kind
             event.intentKind = kind === 'ordinary' || kind === 'continue' ? kind : null
+            const multiplier = args?.request?.historyWindow?.multiplier
+            event.historyWindowMultiplier = Number.isFinite(multiplier) ? multiplier : null
         }
         events.push(event)
         try {
@@ -78,6 +82,7 @@ export function installCommandWitness(internals) {
     ])
     return Object.freeze({
         invoke,
+        blockTokenizeBatch() { blockTokenizer = true },
         inspect(command, args) {
             if (!inspectionCommands.has(command)) throw new Error('ollama-ui:inspection-command-refused')
             return original(command, args)

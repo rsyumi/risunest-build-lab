@@ -34,6 +34,10 @@ const request = {
     state: 'call', id: '9007199254740994',
     call: { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic' }] },
 } satisfies NativeHostExchange
+const afterRequest = {
+    state: 'call', id: '9007199254740995',
+    call: { kind: 'replacerAfterRequest', mode: 'model', text: 'Synthetic provider text.' },
+} satisfies NativeHostExchange
 const closed = { state: 'closed' } satisfies NativeHostExchange
 
 type ExchangeArgs = {
@@ -160,6 +164,54 @@ describe('native plugin host exchange', () => {
         }).finished
         expect(answers).toHaveLength(1)
         expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: recovered })
+    })
+
+    it('passes an intermediate non-string to the next afterRequest callback before validating the final result', async () => {
+        const seen: unknown[] = []
+        await api.addRisuReplacer('afterRequest', (text: string, mode: string) => {
+            seen.push([text, mode])
+            return 42
+        })
+        await api.addRisuReplacer('afterRequest', (text: unknown, mode: string) => {
+            seen.push([text, mode])
+            return 'Synthetic recovered text.'
+        })
+        const answers: NativeHostAnswerPart[] = []
+        await serve(args => {
+            if (!args.serve) return observation.promise
+            if (!args.answer) return afterRequest
+            answers.push(args.answer)
+            return closed
+        }).finished
+        expect(seen).toEqual([['Synthetic provider text.', 'model'], [42, 'model']])
+        expect(answers).toHaveLength(1)
+        expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: 'Synthetic recovered text.' })
+    })
+
+    it('sends an invalid afterRequest result when the final value only serializes as a string', async () => {
+        await api.addRisuReplacer('afterRequest', () => new Date('2026-01-01T00:00:00Z'))
+        const answers: NativeHostAnswerPart[] = []
+        await serve(args => {
+            if (!args.serve) return observation.promise
+            if (!args.answer) return afterRequest
+            answers.push(args.answer)
+            return closed
+        }).finished
+        expect(answers).toHaveLength(1)
+        expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: null })
+    })
+
+    it.each([42, false, null, undefined])('sends the bounded fallback text for final afterRequest primitive %s', async result => {
+        await api.addRisuReplacer('afterRequest', () => result)
+        const answers: NativeHostAnswerPart[] = []
+        await serve(args => {
+            if (!args.serve) return observation.promise
+            if (!args.answer) return afterRequest
+            answers.push(args.answer)
+            return closed
+        }).finished
+        expect(answers).toHaveLength(1)
+        expect(JSON.parse(answers[0].text)).toEqual({ ok: false, fallbackText: String(result) })
     })
 
     it('cuts bounded reply parts before a surrogate pair and waits for an acknowledgement', async () => {

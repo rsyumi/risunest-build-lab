@@ -87,7 +87,7 @@ pub(crate) fn stored(database: &Value) -> (tempfile::TempDir, PersistentStore, O
     store.replace_put_presets(&stage.staging_id, presets.as_array().unwrap()).unwrap();
     store.replace_add_characters(&stage.staging_id, characters.as_array().unwrap()).unwrap();
     store.replace_commit(&stage.staging_id, Some(0)).unwrap();
-    let intent = OllamaIntent { effective_preset_id: "preset-a".into(), mode: Default::default(), host: None, target: Target {
+    let intent = OllamaIntent { effective_preset_id: "preset-a".into(), mode: Default::default(), host: None, history_window: None, target: Target {
         character_id: "character".into(), conversation_id: "conversation".into(),
         expected_revision: store.revision().unwrap(), library_identity: store.library_identity().unwrap(),
         binding_authority: store.lww_binding_authority().unwrap(),
@@ -282,6 +282,7 @@ fn the_selected_persona_is_the_one_a_load_selects() {
 fn special_tokens_text_limits_and_insufficient_context_are_observable_errors() {
     for (data, expected) in [
         ("<|endoftext|>".to_owned(), "disallowed_special_token"),
+        (format!("<|endoftext|>{}x", " ".repeat(900_001)), "disallowed_special_token"),
         ("x".repeat(1_048_577), "aggregate_input_limit_exceeded"),
         // `prepare_ollama` skips the machine admission, so this is the path of text only the counting run builds.
         (format!("a{}x", " ".repeat(900_001)), "tokenizer_regex_limit"),
@@ -695,7 +696,7 @@ fn buffered_openai_default_counts_with_o200k_and_exposes_catalog_model_info() {
 
     let prepare = |greeting: &str| {
         let card = database(&json!({ "root":{"customTokenizer":"tik", "bias":[["stale root bias",3]]}, "character":{"firstMessage":greeting},
-            "preset":{"aiModel":"reverse_proxy", "bias":null, "mainPrompt":"{{modelname}}", "forceReplaceUrl":"http://127.0.0.1:1/"}}));
+            "preset":{"aiModel":"reverse_proxy", "bias":null, "mainPrompt":"Prefill {{prefillsupported}}.", "forceReplaceUrl":"http://127.0.0.1:1/"}}));
         let (_directory, mut store, intent) = stored(&card);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert!(crate::native_generation::prepare::admit_ollama(&snapshot).is_ok());
@@ -706,7 +707,40 @@ fn buffered_openai_default_counts_with_o200k_and_exposes_catalog_model_info() {
     let actual = prepare(text);
     let expected = control.input_tokens.as_u64().unwrap() + counts[0] as u64 - Encoding::O200kBase.count(short).unwrap() as u64;
     assert_eq!(actual.input_tokens.as_u64(), Some(expected));
-    assert!(actual.openai_messages().unwrap().iter().any(|message| message.content.as_unicode() == Some("Custom API")));
+    let system = &actual.openai_messages().unwrap()[0];
+    assert_eq!(system.role, risunest_ir::chat::Role::System);
+    assert_eq!(system.content.as_unicode(), Some("Prefill 0.\n\nSynthetic description.\n\nSynthetic persona."));
+}
+
+#[test]
+fn claude_model_availability_is_checked_before_reverse_proxy_reservation() {
+    use crate::native_generation::service::{self, GenerationError};
+    use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
+
+    let data = database(&json!({
+        "root": {"customTokenizer": "claude"},
+        "preset": {"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"},
+    }));
+    for assets in [(|_| None) as fn(&str) -> Option<Vec<u8>>, |_| Some(b"not a Claude model".to_vec())] {
+        with_generation_assets(assets, || {
+            let (_directory, mut store, intent) = stored(&data);
+            let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+            let (probe, requests) = crate::native_generation::prepare::route_admission_host_requests(&snapshot);
+            let expected = PreparationError::Unsupported("tokenizerModel".into());
+            assert_eq!(probe, Err(expected.clone()));
+            assert_eq!(requests, 0);
+            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == expected));
+            assert!(service::active_generations(&store).unwrap().is_empty());
+        });
+    }
+    with_generation_assets(public_asset, || {
+        let (_directory, mut store, intent) = stored(&data);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let (probe, requests) = crate::native_generation::prepare::route_admission_host_requests(&snapshot);
+        assert_eq!(probe, Ok(()));
+        assert_eq!(requests, 0);
+        service::reserve_ollama(&mut store, &intent).unwrap();
+    });
 }
 
 #[test]
@@ -720,7 +754,7 @@ fn buffered_openai_refuses_unserved_settings_and_request_builds_before_reservati
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
-        ("tokenizer", json!({"root":{"customTokenizer":"claude"}})),
+        ("tokenizer", json!({"root":{"customTokenizer":"mistral"}})),
         ("plugins", json!({})),
         ("additional-parameter-prototype-key", json!({"root":{"additionalParams":[["constructor.x","true"]]}})),
         ("additional-parameter-receiver", json!({"root":{"additionalParams":[["model.x","true"]]}})),
@@ -768,7 +802,7 @@ fn plugin_participation_uses_the_reservation_capture_before_the_prompt_probe() {
         ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), Some("plugins.editProcess")),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
         ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), None),
-        ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), Some("plugins.afterRequest")),
+        ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), None),
         ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), None),
         ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), None),
         ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), Some("plugins.editProcess")),
@@ -994,7 +1028,7 @@ fn every_admission_refusal_is_in_the_ledger() {
         r#"\bto_number\([^;\n]*?, "([A-Za-z-]+)", budget\)"#, r#"\.truthy_text\("([A-Za-z-]+)"\)"#]
         .map(|pattern| regex::Regex::new(pattern).unwrap());
     // The buffered reverse proxy also forwards the shared request parameter and URL refusals.
-    let mut sources = vec![manifest.join("src/persistent_store/generation.rs"),
+    let mut sources = vec![manifest.join("src/persistent_store/generation.rs"), manifest.join("src/native_tokenizer.rs"),
         manifest.join("../crates/core/providers/src/common/params.rs"),
         manifest.join("../crates/core/providers/src/common/url.rs")];
     for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {

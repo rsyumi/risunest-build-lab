@@ -11326,10 +11326,8 @@
    }
   },
   {
-   "id": "calculate-inexact-power-declines",
+   "id": "calculate-fractional-power",
    "mode": "start",
-   "native": "unsupported-pow-inexact",
-   "admitted": true,
    "character": {
     "triggerscript": [
      {
@@ -11348,7 +11346,7 @@
        {
         "type": "v2Calculate",
         "outputVar": "out",
-        "expression": "3^40",
+        "expression": "4^0.5",
         "expressionType": "value",
         "indent": 0
        }

@@ -1,6 +1,7 @@
 // Port of calculateCbsExpression (src/ts/process/cbsArithmetic.ts) over UTF-16 code units.
 // A value of None is JavaScript undefined, which the shunting-yard stack can produce.
-use super::{number_string, units, ws, Budget, Units};
+use super::{number_string, units, ws, Budget, Context, Units};
+use std::borrow::Cow;
 
 const OPERATORS: [u16; 15] = [43, 45, 42, 47, 94, 37, 60, 62, 124, 38, 0x2264, 0x2265, 61, 0x2260, 33];
 fn operator(c: u16) -> bool {
@@ -81,86 +82,39 @@ fn bit(v: bool) -> Option<f64> {
 fn odd_integer(n: f64) -> bool {
     n.fract() == 0.0 && (n / 2.0).fract() != 0.0
 }
-// A finite nonzero value as odd * 2^exponent.
-fn odd_scaled(n: f64) -> (i64, i32) {
-    let bits = n.to_bits();
-    let raw = ((bits >> 52) & 0x7ff) as i32;
-    let fraction = (bits & ((1 << 52) - 1)) as i64;
-    let (mut odd, mut exponent) = if raw == 0 { (fraction, -1074) } else { (fraction | 1 << 52, raw - 1075) };
-    let shift = odd.trailing_zeros();
-    odd >>= shift;
-    exponent += shift as i32;
-    (if n < 0.0 { -odd } else { odd }, exponent)
-}
-// 2^exponent for a normal exponent.
-fn two_to(exponent: i32) -> f64 {
-    f64::from_bits(((exponent + 1023) as u64) << 52)
-}
-// Number::exponentiate, admitted only where the result is exact: the specified special cases,
-// an integer to a positive integer power with a representable result, and a power of two to an
-// integer power within the normal range. Engines only approximate every other power.
-pub(super) fn power(a: f64, b: f64) -> Result<f64, String> {
+// Number::exponentiate special cases differ from the platform pow for NaN and infinite exponents.
+pub(super) fn power(a: f64, b: f64) -> f64 {
     if b.is_nan() {
-        return Ok(f64::NAN);
+        return f64::NAN;
     }
     if b == 0.0 {
-        return Ok(1.0);
+        return 1.0;
     }
     if a.is_nan() {
-        return Ok(f64::NAN);
+        return f64::NAN;
     }
     if a.is_infinite() || a == 0.0 {
-        let positive = b > 0.0;
-        let negative_base = a.is_sign_negative();
-        let huge = a.is_infinite() == positive;
-        let sign = negative_base && odd_integer(b);
+        let huge = a.is_infinite() == (b > 0.0);
         let magnitude = if huge { f64::INFINITY } else { 0.0 };
-        return Ok(if sign { -magnitude } else { magnitude });
+        return if a.is_sign_negative() && odd_integer(b) { -magnitude } else { magnitude };
     }
     if b.is_infinite() {
         let m = a.abs();
-        return Ok(if m == 1.0 { f64::NAN } else if (m > 1.0) == (b > 0.0) { f64::INFINITY } else { 0.0 });
+        return if m == 1.0 { f64::NAN } else if (m > 1.0) == (b > 0.0) { f64::INFINITY } else { 0.0 };
     }
     if a < 0.0 && b.fract() != 0.0 {
-        return Ok(f64::NAN);
+        return f64::NAN;
     }
-    if b.fract() != 0.0 {
-        return Err("pow-inexact".into());
-    }
-    let (odd, exponent) = odd_scaled(a);
-    if odd.abs() == 1 {
-        // A power of two stays a power of two; every double this large is an even integer.
-        let scale = f64::from(exponent) * b;
-        if !(-1022.0..=1023.0).contains(&scale) {
-            return Err("pow-inexact".into());
-        }
-        let value = two_to(scale as i32);
-        return Ok(if odd < 0 && b % 2.0 != 0.0 { -value } else { value });
-    }
-    if !(0.0..=64.0).contains(&b) || exponent < 0 {
-        return Err("pow-inexact".into());
-    }
-    let mut magnitude: i128 = 1;
-    for _ in 0..b as u32 {
-        magnitude = match magnitude.checked_mul(i128::from(odd)) {
-            Some(m) if m.unsigned_abs() < 1 << 53 => m,
-            _ => return Err("pow-inexact".into()),
-        };
-    }
-    let scale = i64::from(exponent) * b as i64;
-    if scale + 127 - i64::from(magnitude.unsigned_abs().leading_zeros()) > 1023 {
-        return Err("pow-inexact".into());
-    }
-    Ok(magnitude as f64 * two_to(scale as i32))
+    a.powf(b)
 }
-fn apply(op: u16, a: Option<f64>, b: Option<f64>) -> Result<Option<f64>, String> {
+fn apply(op: u16, a: Option<f64>, b: Option<f64>) -> Option<f64> {
     let n = |v: Option<f64>| v.unwrap_or(f64::NAN);
-    Ok(match op {
+    match op {
         43 => Some(n(a) + n(b)),
         45 => Some(n(a) - n(b)),
         42 => Some(n(a) * n(b)),
         47 => Some(n(a) / n(b)),
-        94 => Some(power(n(a), n(b))?),
+        94 => Some(power(n(a), n(b))),
         37 => Some(n(a) % n(b)),
         60 => bit(n(a) < n(b)),
         62 => bit(n(a) > n(b)),
@@ -171,8 +125,8 @@ fn apply(op: u16, a: Option<f64>, b: Option<f64>) -> Result<Option<f64>, String>
         61 => bit(match (a, b) { (Some(x), Some(y)) => x == y, (None, None) => true, _ => false }),
         0x2260 => bit(!match (a, b) { (Some(x), Some(y)) => x == y, (None, None) => true, _ => false }),
         33 => bit(!truthy(b)),
-        _ => return Ok(None),
-    })
+        _ => None,
+    }
 }
 fn replace_pairs(s: &[u16]) -> Units {
     let mut s = s.to_vec();
@@ -193,14 +147,53 @@ fn replace_pairs(s: &[u16]) -> Units {
     }
     out
 }
-fn execute(text: &[u16], budget: &mut Budget) -> Result<Option<f64>, String> {
-    budget.tick()?;
-    let word = |c: Option<&u16>| c.is_some_and(|&c| c == 95 || (c < 128 && (c as u8).is_ascii_alphanumeric()));
-    // $name and @name read the database variable store, not the invocation snapshot.
-    if text.iter().enumerate().any(|(i, &c)| (c == 36 || c == 64) && word(text.get(i + 1))) {
-        return Err("calc-variable".into());
+fn substitute<'a>(
+    text: &'a [u16], marker: u16, variables: Option<&Context>, budget: &mut Budget,
+) -> Result<Cow<'a, [u16]>, String> {
+    let Some(start) = text.iter().position(|&c| c == marker) else { return Ok(Cow::Borrowed(text)) };
+    let word = |c: u16| c == 95 || (c < 128 && (c as u8).is_ascii_alphanumeric());
+    let max_units = budget.max_output;
+    let mut out = Vec::with_capacity(text.len().min(max_units));
+    let mut append = |part: &[u16]| {
+        if part.len() > max_units.saturating_sub(out.len()) {
+            return Err("output-limit".to_owned());
+        }
+        out.extend_from_slice(part);
+        Ok(())
+    };
+    append(&text[..start])?;
+    let mut rest = &text[start..];
+    while let Some(i) = rest.iter().position(|&c| c == marker) {
+        append(&rest[..i])?;
+        let after = &rest[i + 1..];
+        let end = after.iter().position(|&c| !word(c)).unwrap_or(after.len());
+        if end == 0 {
+            append(&[marker])?;
+        } else {
+            budget.tick()?;
+            let context = variables.ok_or("calc-variable")?;
+            let key = &after[..end];
+            let value = if marker == 36 {
+                super::families::stored_chat_var(context, Some(key))
+            } else {
+                context.globals.get(key).map(Vec::as_slice)
+            }.unwrap_or_default();
+            for _ in value.chunks(256) {
+                budget.tick()?;
+            }
+            let value = parse_float(value);
+            append(&js_string(if value.is_nan() { 0.0 } else { value }))?;
+        }
+        rest = &after[end..];
     }
-    let expression: Units = replace_pairs(text).into_iter().filter(|&c| !ws(c)).collect();
+    append(rest)?;
+    Ok(Cow::Owned(out))
+}
+fn execute(text: &[u16], variables: Option<&Context>, budget: &mut Budget) -> Result<Option<f64>, String> {
+    budget.tick()?;
+    let chat = substitute(text, 36, variables, budget)?;
+    let globals = substitute(&chat, 64, variables, budget)?;
+    let expression: Units = replace_pairs(&globals).into_iter().filter(|&c| !ws(c)).collect();
     let mut tokens: Vec<Units> = Vec::new();
     let mut last: Units = Vec::new();
     for (i, &c) in expression.iter().enumerate() {
@@ -248,7 +241,7 @@ fn execute(text: &[u16], budget: &mut Budget) -> Result<Option<f64>, String> {
         }
         let b = values.pop().flatten();
         let a = values.pop().flatten();
-        if let Some(v) = apply(token[0], a, b)? {
+        if let Some(v) = apply(token[0], a, b) {
             values.push(Some(v));
         } else if matches!(token[0], 124 | 38) {
             values.push(None);
@@ -268,24 +261,40 @@ pub fn js_string(n: f64) -> Units {
 }
 // calcString(text); None means the result is undefined and `.toString()` would throw.
 pub fn calc_string(text: &[u16], budget: &mut Budget) -> Result<Option<f64>, String> {
+    calc_string_with_variables(text, None, budget)
+}
+
+pub(super) fn calc_string_with_variables(
+    text: &[u16], variables: Option<&Context>, budget: &mut Budget,
+) -> Result<Option<f64>, String> {
     let mut depth: Vec<Units> = vec![Vec::new()];
+    let mut pending_units = 0;
     for &c in text {
         if c == 40 {
             depth.push(Vec::new());
         } else if c == 41 && depth.len() > 1 {
             let inner = depth.pop().unwrap();
-            let value = execute(&inner, budget)?;
+            let value = execute(&inner, variables, budget)?;
             let rendered = match value {
                 Some(n) => js_string(n),
                 None => units("undefined"),
             };
+            pending_units -= inner.len();
+            if rendered.len() > budget.max_output.saturating_sub(pending_units) {
+                return Err("output-limit".into());
+            }
+            pending_units += rendered.len();
             depth.last_mut().unwrap().extend(rendered);
         } else {
+            if pending_units >= budget.max_output {
+                return Err("output-limit".into());
+            }
+            pending_units += 1;
             depth.last_mut().unwrap().push(c);
         }
     }
     let joined: Units = depth.concat();
-    execute(&joined, budget)
+    execute(&joined, variables, budget)
 }
 
 #[cfg(test)]
@@ -303,7 +312,6 @@ mod tests {
         assert_eq!(calc("!0"), Ok(Some(1.0)));
         assert_eq!(calc("0||0||7"), Ok(Some(7.0)));
         assert_eq!(calc("2^3^2"), Ok(Some(64.0)));
-        assert_eq!(calc("2^0.5"), Err("pow-inexact".into()));
         assert_eq!(calc("abc"), Ok(Some(0.0)));
         assert_eq!(calc("$x+1"), Err("calc-variable".into()));
         assert!(calc("$ +1").unwrap().unwrap().is_nan());

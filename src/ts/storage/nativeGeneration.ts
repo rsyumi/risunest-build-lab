@@ -29,6 +29,7 @@ export interface NativeGenerationReserveRequest {
     bindingAuthority: NativeGenerationDecimal
     effectivePresetId: string
     intent: NativeSendIntent
+    historyWindow?: { multiplier: number }
     /** WebView state sampled at reservation. */
     host?: NativeGenerationHost
 }
@@ -51,11 +52,9 @@ export interface NativePluginParticipation {
     bodyIntercepters: number
 }
 
-export interface NativeHostCall {
-    kind: 'replacerBeforeRequest'
-    mode: string
-    messages: OpenAIChat[]
-}
+export type NativeHostCall =
+    | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
+    | { kind: 'replacerAfterRequest'; mode: string; text: string }
 
 export interface NativeHostAnswerPart {
     id: NativeGenerationDecimal
@@ -250,6 +249,9 @@ const providerErrorCategories: ReadonlySet<NativeGenerationFailureCategory> =
  * does not word return null, so the caller chooses its own text.
  */
 export function nativeGenerationFailureMessage(failure: NativeGenerationFailure): string | null {
+    if (failure.category === 'decode' && failure.field === 'unexpected-tool-use') {
+        return language.errors.unexpectedToolUse
+    }
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''
     return `${prefix}${failure.sdkMessage}`.trim()
@@ -289,8 +291,8 @@ export function createNativeGenerationPort(
         handoffRestoredHost,
         reportRestoredHostFailure: reportError && ((status: NativeGenerationRouteStatus & { failure?: NativeGenerationFailure | null }) => {
             const failure = status.failure
-            if (status.phase !== 'failed' || failure?.category !== 'plugin'
-                || failure.stage !== 'replacer-before' || failure.field !== 'lost') return
+            if (status.phase !== 'failed' || failure?.category !== 'plugin' || failure.field !== 'lost'
+                || (failure.stage !== 'replacer-before' && failure.stage !== 'replacer-after')) return
             const message = nativeGenerationFailureMessage(failure)
             if (message) reportError(message)
         }),

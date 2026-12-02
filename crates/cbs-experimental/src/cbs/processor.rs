@@ -430,7 +430,7 @@ impl<R: Rng + Send> Processor<R> {
             Some(scope) => Some(&mut **scope),
             None => None,
         };
-        let evaluated = parser::run_scoped(&prepared, &mut self.context, &mut local, Some(&mut self.rng), &mut arg, scope)
+        let evaluated = parser::run_main(&prepared, &mut self.context, &mut local, Some(&mut self.rng), &mut arg, scope)
             .map_err(stage_error);
         let settled = local.settle().map_err(stage_error);
         // Keep terminal evaluation errors. A recovery from a row-local error must still account for its work.
@@ -561,6 +561,22 @@ mod tests {
     }
 
     #[test]
+    fn calculator_bounds_expanded_variable_text() {
+        let reads = Reads {
+            chat_variables: pairs(&[("number", "123456789012345.67")]),
+            ..Reads::default()
+        };
+        let snapshot = Snapshot { source: Source::Reads(reads), ..Snapshot::default() };
+        let mut p = Processor::new(snapshot, Tape::new(Vec::new()));
+        let (b, _) = budget(Limits { max_text_units: 32, ..limits() });
+        let context = TextContext::default();
+        for source in ["{{? $number+$number}}", "{{? ($number)+($number)}}"] {
+            assert_eq!(process(&mut p, source, &context, &b), Err(StageError::Limit("text-units".into())), "{source}");
+        }
+        assert_eq!(process(&mut p, "{{? $number}}", &context, &b).unwrap(), "123456789012345.67");
+    }
+
+    #[test]
     fn applied_writes_feed_later_reads() {
         let (b, _) = budget(limits());
         let mut p = Processor::new(snapshot(), Tape::new(Vec::new()));
@@ -575,17 +591,14 @@ mod tests {
     }
 
     #[test]
-    fn host_only_registrations_and_inexact_forms_decline() {
+    fn host_only_registrations_decline_without_database() {
         let (b, _) = budget(limits());
         let mut p = Processor::new(snapshot(), Tape::new(Vec::new()));
         let context = TextContext { run_var: true, ..TextContext::default() };
         for (text, reason) in [
             ("{{char}}", "unsupported-operator"),
             ("{{setvar::x::1}}", "unsupported-operator"),
-            ("{{pow::2::3}}", "unsupported-operator"),
-            ("{{? 3^40}}", "pow-inexact"),
             ("{{getvar::constructor}}", "variable-prototype-key"),
-            ("{{calc::$score+1}}", "calc-variable"),
         ] {
             assert_eq!(process(&mut p, text, &context, &b), Err(StageError::Unsupported(reason.into())), "{text}");
         }
@@ -748,12 +761,12 @@ mod tests {
         let mut vars = Variables::new(&base, &b);
         let id = Text::from_str("inner", &b).unwrap();
         let input = Text::from_str(concat!("{{setvar::mood::local}}{{addvar::level::2}}{{setdefaultvar::new::x}}",
-            "{{#when::mood::vis::local}}Y{{:else}}N{{/when}}|{{getvar::level}}|{{description}}|",
+            "{{#when::mood::vis::local}}Y{{:else}}N{{/when}}|{{getvar::level}}|{{calc::$level}}|{{description}}|",
             "{{#func f}}{{getvar::new}}/{{triggerid}}{{/func}}{{call::f}}"), &b).unwrap();
         let run = TextContext { run_var: true, ..TextContext::default() };
         let output = (&mut p as &mut dyn ScopedTextProcessor).process_scoped(&input, &run,
             TextScope { variables: &mut vars, trigger_id: Some(&id) }, &b).unwrap();
-        assert_eq!(output.as_unicode(), Some("Y|42|Dlocal/inner|x/inner"));
+        assert_eq!(output.as_unicode(), Some("Y|42|1|Dlocal/inner|x/inner"));
         assert_eq!(vars.writes.as_slice().len(), 4);
         assert_eq!(base.get(&units("mood")), Some(&units("bound")));
         assert_eq!(process(&mut p, "{{getvar::mood}}|{{getvar::inside}}|{{triggerid}}", &TextContext::default(), &b).unwrap(), "calm|null|outer");

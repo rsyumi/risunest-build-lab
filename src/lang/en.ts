@@ -226,6 +226,7 @@ export const languageEnglish = {
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
+        unexpectedToolUse: 'The model requested a tool that was not provided.',
         noData: "The file is invalid, or it's data is corrupted.",
         onlyOneChat: "There must be least one chat",
         noUserIcon: "You must set your icon first.",

@@ -23,6 +23,7 @@ import {
 } from './nativeGeneration'
 
 import { NativeGenerationUnknownTicketError } from './nativeGenerationPort'
+import { changeLanguage, language } from '../../lang'
 
 const ticket = { epoch: '18446744073709551615', sequence: '9007199254740993' }
 
@@ -219,10 +220,10 @@ describe('native generation facade', () => {
         })
     })
 
-    it('reports only a live lost beforeRequest failure on a followed ticket', () => {
+    it.each(['replacer-before', 'replacer-after'] as const)('reports only a live lost %s failure on a followed ticket', stage => {
         const report = vi.fn()
         const port = createNativeGenerationPort(undefined, report)
-        const failure = { category: 'plugin', stage: 'replacer-before', field: 'lost',
+        const failure = { category: 'plugin', stage, field: 'lost',
             httpStatus: null, sdkMessage: 'Plugin sandbox terminated' } as const
         port.reportRestoredHostFailure?.(routeStatus({ phase: 'failed', failure: { ...failure, sdkMessage: null } }))
         port.reportRestoredHostFailure?.(routeStatus({ phase: 'failed', failure: { ...failure, field: 'thrown' } }))
@@ -237,6 +238,19 @@ describe('native generation facade', () => {
 
         expect(nativeGenerationFailureMessage({ ...failure, category })).toBe('model x not found')
         expect(nativeGenerationFailureMessage({ ...failure, category, sdkMessage: null })).toBeNull()
+    })
+
+    it('shows the localized failure for an unrequested tool call', () => {
+        const failure = { category: 'decode', field: 'unexpected-tool-use', stage: 'buffered-json', httpStatus: 200, sdkMessage: null } as const
+        expect(nativeGenerationFailureMessage(failure)).toBe(language.errors.unexpectedToolUse)
+        const english = language.errors.unexpectedToolUse
+        try {
+            changeLanguage('ko')
+            expect(language.errors.unexpectedToolUse).not.toBe(english)
+            expect(nativeGenerationFailureMessage(failure)).toBe(language.errors.unexpectedToolUse)
+        } finally {
+            changeLanguage('en')
+        }
     })
 
     it.each(['unsupported', 'invalid', 'tokenizer', 'context-limit', 'limit', 'compat', 'consumer', 'unsupported-output', 'stale', 'interrupted'] as const)(

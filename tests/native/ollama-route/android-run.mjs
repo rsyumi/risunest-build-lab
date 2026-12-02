@@ -63,6 +63,36 @@ async function connect(port) {
     }
 }
 
+class AndroidUiDriver extends UiDriver {
+    async click(selector) {
+        const character = '[data-char-id="character"]'
+        if (selector !== character || !await this.evaluate(`(() => {
+            const items = document.querySelectorAll(${JSON.stringify(character)});
+            return items.length === 1 && items[0].getClientRects().length === 0;
+        })()`)) return super.click(selector)
+
+        await super.click('button[aria-label="Menu"]')
+        await super.click(character)
+        await this.idle()
+
+        const backdrop = '[role="button"].sidebar-dark-animation'
+        const composerHit = `(() => {
+            const composer = document.querySelector('textarea.text-input-area');
+            if (!composer?.getClientRects().length) return null;
+            const rect = composer.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            if (hit === composer) return 'composer';
+            const overlay = document.querySelector(${JSON.stringify(backdrop)});
+            if (hit && overlay?.getClientRects().length && overlay.parentElement?.contains(hit)) return 'sidebar';
+            return null;
+        })()`
+        if (await until(() => this.evaluate(composerHit), Boolean, 'responsive composer hit target') === 'sidebar') {
+            await super.click(backdrop)
+            await until(() => this.evaluate(composerHit), hit => hit === 'composer', 'composer exposed after sidebar closes')
+        }
+    }
+}
+
 async function main() {
     if (process.argv.length === 3 && process.argv[2] === '--help') {
         console.log('Usage: node tests/native/ollama-route/android-run.mjs --serial=<emulator> --avd=<owned-synthetic-avd> --adb-port=<port> --cdp-port=<port> --health=<fresh-health.json> --apk=<witness.apk> --apk-sha256=<hash> --package=<unique-witness-id> --revision=<host-sha> --build-manifest=<build.json> --execution-manifest=<profile.json> --output=<new-report.json> [--apk-revision=<apk-source-sha>] [--adb=<path>] [--aapt=<path>]')
@@ -163,7 +193,7 @@ async function main() {
         })()`)
         assert.deepEqual(probe, { status: 200, requestCount: 0 }, 'Owned reverse socket must work with the guest network cut')
         assert.equal(fixture.requestCount, 0)
-        const driver = new UiDriver(page, manifest)
+        const driver = new AndroidUiDriver(page, manifest)
         await startScenario(driver, scenario, fixture.origin)
         result = await runScenario({ name: scenario, driver, fixture, manifest })
     } finally {

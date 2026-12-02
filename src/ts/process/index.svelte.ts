@@ -770,9 +770,8 @@ function hasNativeSendProfile({ aiModel, customAPIFormat }: { aiModel?: string, 
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
-    // Native reads the whole stored conversation, so an applied history window uses TypeScript.
-    if (!isTauri || !getNativeOllamaGeneration()
-        || getHistoryWindowMemoryMode(arg.historyLimit) !== null) return 'unavailable'
+    if (!isTauri || !getNativeOllamaGeneration()) return 'unavailable'
+    if (arg.continue && getHistoryWindowMemoryMode(arg.historyLimit) !== null) return 'unavailable'
     if (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt) return 'native-send-mode'
     return 'native'
 }
@@ -908,6 +907,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 const result = await runNativeOllamaRoute({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens } : { kind: 'ordinary' },
+                    historyWindow: !arg.continue && arg.historyLimit === true && deviceSettings.generationHistoryLimitEnabled
+                        ? { multiplier: deviceSettings.generationHistoryLimitMultiplier } : undefined,
                     signal: generationSignal.signal, isPreparationTargetCurrent: isTargetCurrent,
                     residentNullishIndices: () => {
                         const needsHistoryId = (message: unknown) => isStoredMessageRow(message) && message.chatId == null

@@ -501,6 +501,210 @@ fn projection_lease(store: &mut PersistentStore) -> GenerationLease {
     GenerationLease { token: store.acquire_revision(revision).unwrap().lease, revision }
 }
 
+fn over_cap_window_fixture() -> (tempfile::TempDir, PersistentStore, OllamaIntent, StoredWindow) {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    let prefix = MAX_HISTORY_MESSAGES as usize + 2;
+    let mut messages: Vec<_> = (0..prefix).map(|index| json!({
+        "role":"user", "data":format!("prefix {index}"), "futureMessage":{"keep":true}
+    })).collect();
+    messages.extend([
+        json!({"role":"user","data":"reset","disabled":"allBefore","chatId":"reset"}),
+        json!({"role":"char","data":"recent response","chatId":"recent"}),
+        json!({"role":"user","data":"recent question","chatId":null}),
+    ]);
+    let (directory, store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+        "messages":messages,
+    })));
+    intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+    (directory, store, intent, StoredWindow { start: prefix, ended_at_all_before: true })
+}
+
+fn raw_window_prefix(store: &PersistentStore, target: &Target, end: usize) -> Vec<Vec<u8>> {
+    let mut statement = store.connection.prepare("SELECT CAST(value AS BLOB) FROM messages
+        WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND message_index<?4 ORDER BY message_index").unwrap();
+    let rows = statement.query_map(params![target.library_identity, target.character_id, target.conversation_id, end as i64], |row| row.get(0)).unwrap();
+    rows.collect::<Result<Vec<_>, _>>().unwrap()
+}
+
+#[test]
+fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows() {
+    let (directory, mut store, intent, expected) = over_cap_window_fixture();
+    let before = effects_conversation(&store);
+    let rows = before["message"].as_array().unwrap();
+    let raw_prefix = raw_window_prefix(&store, &intent.target, expected.start);
+    assert_eq!(raw_prefix.len(), expected.start);
+    let whole = OllamaIntent { history_window: None, ..intent.clone() };
+    assert!(matches!(store.generation_reserve_ollama(&whole),
+        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyReadLimit"));
+    assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+
+    let ticket = store.generation_reserve_ollama(&intent).unwrap();
+    drop(store);
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let original = projection_lease(&mut store);
+    let witness = service::capture_normalization_witness(&store, &ticket, &original, &[0, expected.start + 2]).unwrap();
+    assert_eq!(witness.original_count, rows.len());
+    assert_eq!(witness.rows[0].original_index, 0);
+
+    let Start::Started { owner, history, .. } = store.generation_resume_preparation(&ticket).unwrap() else {
+        panic!("reopened reservation lost its history");
+    };
+    assert_eq!(history.window, Some(expected));
+    assert_eq!(history.messages, rows[expected.start..]);
+    store.generation_ensure_history_ids(&owner).unwrap();
+
+    let after = effects_conversation(&store);
+    let saved = after["message"].as_array().unwrap();
+    assert_eq!(raw_window_prefix(&store, &intent.target, expected.start), raw_prefix);
+    assert!(canonical_uuid(saved[expected.start + 2]["chatId"].as_str().unwrap()));
+    assert_eq!(&saved[expected.start..expected.start + 2], &rows[expected.start..expected.start + 2]);
+    let current = projection_lease(&mut store);
+    let mapping = mapped(projected(&store, &ticket, &witness, &original, &current));
+    assert_eq!(mapping.rows.len(), 1);
+    assert_eq!(mapping.rows[0].original_index, expected.start + 2);
+}
+
+#[test]
+fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
+    let (_directory, mut store, intent, expected) = over_cap_window_fixture();
+    let ticket = store.generation_reserve_ollama(&intent).unwrap();
+    let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else {
+        panic!("reservation refused to start");
+    };
+    let record = store.generation_record(&ticket).unwrap();
+    store.generation_send_interaction(&owner, record, None).unwrap();
+    let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
+    for issued in [false, true] {
+        let row = journal.records.get_mut(&ticket.sequence.0).unwrap();
+        row.preparation.as_mut().unwrap().normalization = Normalization::Pending { assignments: Some(vec![
+            IdAssignment { index: expected.start, original_hash: "0".repeat(64), id: uuid::Uuid::new_v4().to_string() },
+        ]) };
+        row.attempt = issued.then(|| Attempt {
+            request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
+            intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false,
+        });
+        validate_protection_journal(&journal).unwrap();
+        let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&ticket.sequence.0)
+            .unwrap().preparation.as_mut().unwrap().normalization else { unreachable!() };
+        assignments[0].index = expected.start - 1;
+        assert_error(validate_protection_journal(&journal), "protection-attempt");
+    }
+}
+
+#[test]
+fn windowed_reservation_becomes_stale_after_a_prefix_insert() {
+    let (_directory, mut store, mut intent, expected) = over_cap_window_fixture();
+    // Place the reset exactly one native window ago. A prefix insert makes the old
+    // start point to a cap-plus-one suffix, so the fence has to win over the cap.
+    edit_effect_history(&mut store, expected.start as i64 + 1, 0,
+        vec![json!({"role":"user","data":"","disabled":true}); MAX_WINDOW_MESSAGES - 3]);
+    intent.target.expected_revision = store.revision().unwrap();
+    let ticket = store.generation_reserve_ollama(&intent).unwrap();
+    let mut writer = store.open_native_job_store().unwrap();
+    edit_effect_history(&mut writer, 0, 0, vec![json!({"role":"user","data":"concurrent prefix insert"})]);
+    let owner = Owner { ticket: ticket.clone(), session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
+    assert!(matches!(store.generation_begin_preparing(&owner, &uuid::Uuid::new_v4().to_string()).unwrap(),
+        Start::Existing(Status { phase: Phase::Stale, .. })));
+}
+
+#[test]
+fn bounded_history_walk_stops_at_token_budget_or_extension_reset() {
+    use risunest_records::history_window::Selector;
+    use risunest_tokenizer::tiktoken::Encoding;
+
+    let (_directory, mut store, intent, expected) = over_cap_window_fixture();
+    let lease = projection_lease(&mut store);
+    let total = expected.start + 3;
+    let mut selector = Selector::new(total, 1.0, 1.0);
+    let (window, rows) = store.generation_walk_history(&intent.target, &lease.token, selector.clone(), crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::Cl100kBase)).unwrap();
+    assert_eq!(window, StoredWindow { start: total - 1, ended_at_all_before: false });
+    assert_eq!(rows[0]["data"], "recent question");
+    selector.extend_to(expected.start - 1);
+    let (window, rows) = store.generation_walk_history(&intent.target, &lease.token, selector, crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::Cl100kBase)).unwrap();
+    assert_eq!(window, expected);
+    assert_eq!(rows[0]["disabled"], "allBefore");
+}
+
+#[test]
+fn reserve_window_uses_the_global_o200k_override_on_each_native_profile() {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    use crate::native_tokenizer::count_generation_text;
+    use risunest_tokenizer::tiktoken::Encoding;
+
+    let text = "\u{304a}\u{8a95}\u{751f}\u{65e5}\u{304a}\u{3081}\u{3067}\u{3068}\u{3046}";
+    let cl100k = count_generation_text(Encoding::Cl100kBase, text).unwrap();
+    let o200k = count_generation_text(Encoding::O200kBase, text).unwrap();
+    assert!(cl100k > o200k);
+    for (model, configured, overridden, expected_start) in [
+        ("ollama-hosted", "tik", false, Some(1)),
+        ("ollama-hosted", "tik", true, Some(0)),
+        ("reverse_proxy", "tik", false, Some(0)),
+        ("reverse_proxy", "mistral", false, None),
+        ("reverse_proxy", "mistral", true, Some(0)),
+    ] {
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+            "root":{"maxContext":4000,"googleClaudeTokenizing":overridden,"customTokenizer":configured},
+            "preset":{"aiModel":model,"maxContext":cl100k},
+            "messages":[{"role":"user","data":"earlier","chatId":"earlier"},{"role":"user","data":text,"chatId":"newest"}],
+        })));
+        intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+        let snapshot = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES);
+        if let Some(expected_start) = expected_start {
+            assert_eq!(snapshot.unwrap().0.history.offset(), expected_start, "{model}, override={overridden}");
+        } else {
+            assert!(matches!(snapshot, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "tokenizer"));
+        }
+    }
+}
+
+#[test]
+fn reserve_window_counts_the_anthropic_capture_with_claude_unless_the_global_override_applies() {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
+
+    let cases = include_str!("../../../tests/fixtures/rust-core/native-generation/anthropic/send.cases.json");
+    let expected = include_str!("../../../tests/fixtures/rust-core/native-generation/anthropic/send.expected.json");
+    let case = |source| {
+        let parsed: Value = serde_json::from_str(source).unwrap();
+        parsed["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == "claude-token-budget").unwrap().clone()
+    };
+    let record = case(cases);
+    let expected = case(expected);
+    let history = &record["history"];
+    let repetitions = history["repetitions"].as_u64().unwrap() as usize;
+    let older = format!("Old question marker. {}", history["oldQuestion"].as_str().unwrap().repeat(repetitions));
+    let newest = format!("Old reply marker. {}", history["oldReply"].as_str().unwrap().repeat(repetitions));
+    let claude = expected["result"]["historyTokenizer"]["claude"][1].as_u64().unwrap();
+    let o200k = crate::native_tokenizer::count_generation_text(risunest_tokenizer::tiktoken::Encoding::O200kBase, &newest).unwrap();
+    assert!(claude > u64::from(o200k));
+    for use_override in [false, true] {
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+            "root":{"googleClaudeTokenizing":use_override,"customTokenizer":"claude"},
+            "preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions","maxContext":claude},
+            "messages":[{"role":"user","data":older,"chatId":"earlier"},{"role":"char","data":newest,"chatId":"newest"}],
+        })));
+        intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+        with_generation_assets(public_asset, || {
+            let (snapshot, _) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
+            assert_eq!(snapshot.history.offset(), usize::from(!use_override));
+        });
+    }
+}
+
+#[test]
+fn selected_history_row_cap_declines_before_creating_a_ticket() {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    let messages: Vec<_> = (0..=MAX_WINDOW_MESSAGES).map(|_| json!({"role":"user","data":"skipped","disabled":true})).collect();
+    let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+        "messages":messages,
+    })));
+    intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+    assert!(matches!(store.generation_reserve_ollama(&intent),
+        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyWindowLimit"));
+    assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+    assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+}
+
 fn projection_reserved(patch: Value) -> (tempfile::TempDir, PersistentStore, Ticket, GenerationLease, NormalizationWitness) {
     let (directory, mut store, intent) = effects_fixture(patch);
     let ticket = service::reserve_ollama(&mut store, &intent).unwrap();

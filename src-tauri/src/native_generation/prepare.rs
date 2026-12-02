@@ -3,7 +3,7 @@ use super::inputs::{array, effective_settings, selected_persona, truth, unsuppor
 use super::preparation_effects::{lua_preparation_variables, preparation_plan, preparation_variables, saved_text, PreparedVariablePlan};
 use super::modules::Evaluation;
 use super::profile::{self, Profile};
-use risunest_tokenizer::tiktoken::Encoding;
+use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::scripts::{edit_output_scripts, edit_process_scripts, RouteScripts, SharedText};
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::stage::{
@@ -113,7 +113,6 @@ fn plugin_participation(db: &Value, host: Option<&HostCapture>, openai: bool) ->
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
         Some(report) if report.edit_process != 0 => Err(unsupported("plugins.editProcess")),
         Some(report) if report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
-        Some(report) if report.replacer_after_request != 0 => Err(unsupported("plugins.afterRequest")),
         // The OpenAI fetch uses the openai_basic label, which invokes the sampled body interceptor registry.
         Some(report) if openai && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
@@ -285,7 +284,8 @@ pub(super) fn prompt_input(snapshot: &PreparationSnapshot, budget: &Budget) -> R
         character.define(Text::from_str("triggerscript", budget)?, Ir::Array(OwnedVec::new(budget)?), budget)?;
     }
     Ok(PromptInput { root: ir_value(&snapshot.root, 0, budget)?, preset: Some(ir_value(&snapshot.preset, 0, budget)?), character,
-        conversation, history_start: None, history_ended_at_all_before: false })
+        conversation, history_start: snapshot.history.window.map(|window| window.start),
+        history_ended_at_all_before: snapshot.history.window.is_some_and(|window| window.ended_at_all_before) })
 }
 
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
@@ -301,43 +301,32 @@ impl MemoryStage for NoMemory {
 
 type TokenizerFailure = Arc<Mutex<Option<String>>>;
 
-/// `tokenizeChat` under cl100k, the tokenizer `ollama-hosted` counts with; a tokenizer error leaves its code in
+/// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in
 /// `failure`. Probes whose lore or start trigger reads counts count exactly; other probes only screen capabilities.
 /// An editRequest probe also counts exactly so Lua sees the size after history trimming.
 /// Text counts have no message overhead, and supported tokenizer failures retain their production-boundary identity.
-struct Tokens { accounting: MessageAccounting, encoding: Encoding, count: bool, screen: bool, failure: TokenizerFailure }
+struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, count: bool, screen: bool, failure: TokenizerFailure }
 impl Tokens {
-    fn encode(&self, text: &Text) -> Result<u32, StageError> {
-        use crate::native_tokenizer::{generation_declines, GenerationDecline};
-        let lossy;
-        let text = match text.as_unicode() {
-            Some(text) => text,
-            None => { lossy = String::from_utf16_lossy(&text.units().collect::<Vec<_>>()); &lossy }
-        };
-        if self.screen {
-            match generation_declines(self.encoding, text) {
-                Some(GenerationDecline::InputLimit) => return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))),
-                Some(GenerationDecline::RegexLimit) => return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))),
-                None => {},
+    fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
+        self.counter.evaluate(text, budget, self.count, self.screen).map_err(|error| match error {
+            GenerationCountError::Stage(error) => error,
+            GenerationCountError::Tokenizer(code) => {
+                *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
+                invalid("tokenizer")
             }
-        }
-        if !self.count { return Ok(0); }
-        crate::native_tokenizer::count_generation_text(self.encoding, text).map_err(|error| {
-            *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.code);
-            invalid("tokenizer")
         })
     }
 }
 impl TokenCounter for Tokens {
-    fn count(&mut self, input: TokenInput<'_>, _: &Budget) -> Result<Step<u32>, StageError> {
+    fn count(&mut self, input: TokenInput<'_>, budget: &Budget) -> Result<Step<u32>, StageError> {
         let message = match input {
-            TokenInput::Text(text) => return self.encode(text).map(Step::Done),
+            TokenInput::Text(text) => return self.encode(text, budget).map(Step::Done),
             TokenInput::Message(message) => message,
             TokenInput::Messages(_) => return Err(invalid("token-input")),
         };
-        let mut total = self.accounting.additional_tokens.saturating_add(self.encode(&message.content)?);
+        let mut total = self.accounting.additional_tokens.saturating_add(self.encode(&message.content, budget)?);
         if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
-            total = total.saturating_add(self.encode(name)?).saturating_add(1);
+            total = total.saturating_add(self.encode(name, budget)?).saturating_add(1);
         }
         Ok(Step::Done(if self.count { total } else { 0 }))
     }
@@ -426,7 +415,7 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
         && !array(&chara["additionalAssets"]).is_empty() { return Err(unsupported("regex.dynamicAssets")); }
     let run = || -> Result<(), StageError> {
         let mut scripts = output_scripts(snapshot, evaluation, budget, &Draws::Fresh)?;
-        scripts.admit_output(snapshot.history.messages.len() as i64, budget, |replacement| {
+        scripts.admit_output(snapshot.history.total() as i64, budget, |replacement| {
             super::cbs::admit_output_replacement(&evaluation.input, snapshot.host.as_ref(), replacement, budget)
         })
     };
@@ -594,8 +583,7 @@ fn build_machine(snapshot: &PreparationSnapshot, scripts: &[&Value], evaluation:
             PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
             _ => invalid("provider-profile"),
         };
-        let profile = Profile::select(&snapshot.preset).map_err(to_stage)?;
-        let encoding = profile.encoding(snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
+        let counter = profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
         let Evaluation { input, modules } = evaluation;
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
@@ -611,7 +599,7 @@ fn build_machine(snapshot: &PreparationSnapshot, scripts: &[&Value], evaluation:
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?;
-        let tokens = || Tokens { accounting, encoding, count: !admission || trace.exact_counts, screen: admission || trace.exact_counts, failure: trace.failure.clone() };
+        let tokens = || Tokens { accounting, counter: counter.clone(), count: !admission || trace.exact_counts, screen: admission || trace.exact_counts, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone(), trace.lore_failure.clone());
         let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng, admission);
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,

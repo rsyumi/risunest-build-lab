@@ -65,6 +65,12 @@ impl HostCapture {
     pub(super) fn has_before_request(&self) -> bool {
         self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_before_request != 0)
     }
+
+    pub(super) fn has_after_request(&self) -> bool {
+        self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
+    }
+
+    pub(super) fn needs_exchange(&self) -> bool { self.has_before_request() || self.has_after_request() }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,7 +213,7 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
             local_variables: strings(conversation.get("GLGlobalVariables", budget)?, budget)?,
             messages,
             local_lore: Vec::new(),
-            window_start: None,
+            window_start: input.history_start,
         },
     };
     let model_value = setting("aiModel")?;
@@ -438,4 +444,23 @@ mod tests {
         let output = processor.process(&source, &TextContext::default(), &budget).unwrap();
         assert_eq!(output.text.as_unicode(), Some("null||root|root|local"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reverse_proxy_cbs_reads_the_catalog_model_name() {
+    use super::prepare::{prompt_input, PREPARATION_LIMITS};
+    use crate::persistent_store::generation::preparation_tests::{database, stored};
+
+    let card = database(&serde_json::json!({ "preset": { "aiModel": "reverse_proxy" } }));
+    let (_directory, mut store, intent) = stored(&card);
+    let captured = store.generation_preparation_snapshot(&intent).unwrap();
+    let budget = Budget::new(PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
+    let input = prompt_input(&captured, &budget).unwrap();
+    let Source::Database(database) = snapshot(&input, &budget, captured.host.as_ref()).unwrap().source else {
+        panic!("CBS database missing");
+    };
+    let model = database.model_info.unwrap();
+    let Some(Value::Text(name)) = model.get(b"name", &budget).unwrap() else { panic!("model name missing") };
+    assert_eq!(name.as_unicode(), Some("Custom API"));
 }

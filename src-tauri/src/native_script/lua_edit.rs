@@ -512,7 +512,7 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
             }
             "getCharacterLastMessage" | "getUserLastMessage" => {
                 let role = if name == "getCharacterLastMessage" { "char" } else { "user" };
-                for index in (0..source.length()?).rev() {
+                for index in (source.first_loaded_index()..source.length()?).rev() {
                     if matches!(source.message_value(index as f64, "role", &budget)?, Some(Value::Text(text)) if text.equals_ascii(role.as_bytes())) {
                         return source.message_value(index as f64, "data", &budget)?
                             .map(|value| variable_input(&value, limits, &budget)).transpose();

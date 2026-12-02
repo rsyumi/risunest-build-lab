@@ -33,6 +33,7 @@ pub(super) fn input(input: &PromptInput, modules: &SelectedModules, budget: &Bud
         root.define(Text::from_str("templateDefaultVariables", budget)?, copy(template, budget)?, budget)?;
     }
     let mut triggers = TriggerInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?;
+    triggers.history_start = input.history_start.unwrap_or_default();
     triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
     Ok(triggers)
 }

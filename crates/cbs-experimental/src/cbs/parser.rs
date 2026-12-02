@@ -657,7 +657,7 @@ fn fold_candidates(source: &[u16], options: Options) -> Vec<Fold> {
             if eligible {
                 let mut context = Context::default();
                 let mut budget = Budget::default();
-                let mut env = Env { context: &mut context, budget: &mut budget, options, rng: None, scope: None };
+                let mut env = Env { context: &mut context, budget: &mut budget, options, rng: None, scope: None, arithmetic_reads: false };
                 let mut root = Vec::new();
                 let value = match families::matcher(dat, &mut env, &mut Temp::default(), &mut root, &mut ArgState::default()) {
                     Ok(Out::Text(v)) => Some(v),
@@ -694,10 +694,12 @@ pub fn run_with<'a>(
     rng: Option<&'a mut dyn Rng>,
     arg: &mut ArgState,
 ) -> Result<Units, String> {
-    run_scoped(prepared, context, budget, rng, arg, None)
+    run_engine(prepared, Env {
+        context, budget, options: prepared.options, rng, scope: None, arithmetic_reads: false,
+    }, arg)
 }
 
-pub(super) fn run_scoped<'a>(
+pub(super) fn run_main<'a>(
     prepared: &Prepared,
     context: &'a mut Context,
     budget: &'a mut Budget,
@@ -705,7 +707,12 @@ pub(super) fn run_scoped<'a>(
     arg: &mut ArgState,
     scope: Option<&'a mut dyn families::Scope>,
 ) -> Result<Units, String> {
-    let env = Env { context, budget, options: prepared.options, rng, scope };
+    run_engine(prepared, Env {
+        context, budget, options: prepared.options, rng, scope, arithmetic_reads: true,
+    }, arg)
+}
+
+fn run_engine(prepared: &Prepared, env: Env<'_>, arg: &mut ArgState) -> Result<Units, String> {
     let (bound, functions) = (arg.functions.is_some(), arg.functions.clone().unwrap_or_default());
     let mut engine = Engine { env, functions, bound, call_stack: arg.call_stack };
     let output = engine.parse(Cow::Borrowed(&prepared.source), &prepared.folds, true)?;
@@ -732,7 +739,7 @@ pub(super) fn reparse(env: &mut Env, arg: &mut ArgState, text: Option<&[u16]>) -
         Some(scope) => Some(&mut **scope),
         None => None,
     };
-    let env = Env { context: &mut *env.context, budget: &mut *env.budget, options, rng, scope };
+    let env = Env { context: &mut *env.context, budget: &mut *env.budget, options, rng, scope, arithmetic_reads: env.arithmetic_reads };
     let (bound, functions) = (arg.functions.is_some(), arg.functions.clone().unwrap_or_default());
     let mut engine = Engine { env, functions, bound, call_stack: arg.call_stack };
     let output = engine.parse(Cow::Borrowed(text), &[], false);

@@ -152,9 +152,9 @@ fn projected_anthropic_requests_and_retries_match_oracle() {
         assert_eq!(actual_key, key, "{id} key selection");
         assert_eq!(projected.label.as_unicode(), Some(expected.need("label").string().as_str()), "{id} label");
         let call = ProviderCall {
-            model: describe_for_call(&projected, &b),
+            model: projected.model_copy(&b).unwrap(),
             messages,
-            sampling: projected.sampling.iter().map(|(key, value)| (key.copy(&b).unwrap(), crate::stored::copy(value, 0, &b).unwrap())).collect(),
+            sampling: projected.sampling_copy(&b).unwrap(),
             bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: t("model", &b),
         };
         let request = build_request(&call, &inputs, &mut |_| Ok(None), &b).unwrap_or_else(|error| panic!("{id}: {error:?}"));
@@ -179,18 +179,6 @@ fn projected_anthropic_requests_and_retries_match_oracle() {
         }
         let expected_wire = match key { "claude" => CLAUDE, "proxy" => PROXY, "primitive" => "42", _ => "" };
         assert!(sent_key == expected_wire, "{id}: built request changed the projected key");
-    }
-}
-
-fn describe_for_call(projected: &super::project::Projected, b: &Budget) -> risunest_ir::provider::ModelDescriptor {
-    let model = &projected.descriptor;
-    risunest_ir::provider::ModelDescriptor {
-        id: model.id.copy(b).unwrap(),
-        internal_id: model.internal_id.as_ref().map(|id| id.copy(b).unwrap()),
-        format: model.format,
-        flags: model.flags.clone(),
-        parameters: model.parameters.iter().map(|name| name.copy(b).unwrap()).collect(),
-        endpoint: None,
     }
 }
 

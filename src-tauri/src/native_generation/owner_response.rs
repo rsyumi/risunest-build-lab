@@ -93,6 +93,13 @@ impl Response {
         }
     }
 
+    pub(super) fn apply_after_request_fallback(self, mut snapshot: PreparationSnapshot, text: Text,
+        budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
+        self.refresh_host(&mut snapshot)?;
+        let failure = descriptor("plugin", Some("result"), Some("replacer-after"));
+        raw_fallback(&Value::Text(text), failure, budget, cancel, max_bytes)
+    }
+
     fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: &Text,
         budget: &Budget, max_bytes: usize) -> Result<StorageText, Refusal> {
         let draws = Draws::Fresh;
@@ -111,6 +118,7 @@ impl Response {
         let mut stage = ResponseStage::new(ResponseInput {
             character,
             conversation,
+            history_start: snapshot.history.offset(),
             module_triggers: Vec::new(),
             reply: Reply::Success(reply.copy(budget).map_err(|error| compat(error, "output"))?),
             continue_generation: false,

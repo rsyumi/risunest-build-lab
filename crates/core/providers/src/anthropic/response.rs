@@ -62,9 +62,9 @@ pub(crate) fn overloaded(text: &Text) -> bool {
     }))
 }
 
-fn failure(value: &J, budget: &Budget) -> Result<Buffered, BuildError> {
+fn failure(value: &J, check_overload: bool, budget: &Budget) -> Result<Buffered, BuildError> {
     let text = stringify(value, budget)?;
-    let server_error = overloaded(&text);
+    let server_error = check_overload && overloaded(&text);
     Ok(Buffered::Fail { text, server_error })
 }
 
@@ -139,19 +139,19 @@ pub fn parse_buffered(ok: bool, data: &Value, context: &ParseContext<'_>, budget
 
 fn parse_inner(ok: bool, data: &Value, context: &ParseContext<'_>, budget: &Budget) -> Result<Buffered, BuildError> {
     let dat = js::from_value(data, budget)?;
-    if !ok { return failure(&dat, budget); }
+    if !ok { return failure(&dat, true, budget); }
     let root = Some(&dat);
     if nullish(root) {
         let what = if matches!(dat, J::Undefined) { "undefined (reading 'error')" } else { "null (reading 'error')" };
         return Err(thrown_read(what, budget));
     }
     let error = read(root, "error").map_err(|Thrown| BuildError::Unsupported("thrown"))?;
-    if truthy(error) { return failure(error.expect("truthy"), budget); }
+    if truthy(error) { return failure(error.expect("truthy"), true, budget); }
     let contents = read(root, "content").map_err(|Thrown| BuildError::Unsupported("thrown"))?;
     let blocks: &[J] = match contents {
-        None | Some(J::Undefined | J::Null) => return failure(&dat, budget),
-        Some(value) if !truthy(Some(value)) => return failure(&dat, budget),
-        Some(J::Arr(items)) if items.is_empty() => return failure(&dat, budget),
+        None | Some(J::Undefined | J::Null) => return failure(&dat, false, budget),
+        Some(value) if !truthy(Some(value)) => return failure(&dat, false, budget),
+        Some(J::Arr(items)) if items.is_empty() => return failure(&dat, false, budget),
         Some(J::Arr(items)) => items,
         // `for (const content of 'text')` visits characters, none of which has a `type`.
         Some(J::Str(_)) if context.bedrock => &[],

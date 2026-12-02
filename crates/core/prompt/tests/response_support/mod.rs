@@ -176,7 +176,7 @@ pub fn inputs(entry: &Value, budget: &Budget) -> Inputs {
     let scriptstate = field(&conversation, "scriptstate", budget).map(|state| copy(state, budget));
     let id = |key: &str| match field(entry, key, budget) { Some(Value::Text(value)) => value.copy(budget).unwrap(), _ => panic!("{key}") };
     let input = ResponseInput {
-        character, module_triggers: Vec::new(), conversation, reply,
+        character, module_triggers: Vec::new(), conversation, history_start: 0, reply,
         continue_generation: flag(field(entry, "continue", budget)),
         generation_id: id("generationId"), saying: id("saying"),
         generation_info: copy(field(entry, "generationInfo", budget).unwrap(), budget),

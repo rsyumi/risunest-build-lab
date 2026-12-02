@@ -413,10 +413,7 @@
         const submittedFiles = [...fileInput]
         let windowed = false
         try {
-            if (!submittedInput.startsWith('/') && historyLimitApplies()) {
-                windowed = true
-                return await sendMainWindowed(continueResponse, submittedInput, submittedFiles, submittedComposer, generation)
-            }
+            const useInputWindow = !submittedInput.startsWith('/') && historyLimitApplies()
             const selectedChat = currentCharacter?.chats[currentCharacter.chatPage]
             if (selectedChat && !submittedInput.startsWith('/') && submittedFiles.length === 0 && !hasCbsSyntax(submittedInput) &&
                 (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing))) {
@@ -427,7 +424,7 @@
                 // Code triggers and Lua handlers can run for input regardless of their declared trigger type.
                 const nativeAppend = nativeRoute && ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()]
                     .some(trigger => trigger.type === 'input' || trigger.effect[0]?.type === 'triggercode' || trigger.effect[0]?.type === 'triggerlua')
-                const authority = target && (nativeAppend || getSelectedBoundedGenerationFallbackReason() === null) &&
+                const authority = target && (nativeAppend || (!useInputWindow && getSelectedBoundedGenerationFallbackReason() === null)) &&
                     !pluginV2.editinput?.size &&
                     ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
                         .some((script) => script.type === 'editinput') &&
@@ -447,6 +444,10 @@
                     updateInputSizeAll()
                     return await sendChatMainRaw(continueResponse, generation)
                 }
+            }
+            if (useInputWindow) {
+                windowed = true
+                return await sendMainWindowed(continueResponse, submittedInput, submittedFiles, submittedComposer, generation)
             }
             return await runSelectedConversationOperation(
                 continueResponse ? 'continue-response' : 'send-message',
