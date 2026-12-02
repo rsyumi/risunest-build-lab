@@ -2,9 +2,33 @@ use super::cbs::{Continued, Draws, Recording, MAX_DRAWS};
 use risunest_ir::clock::{Clock, Fixed, System};
 use risunest_ir::rng::{OsEntropy, Rng, Tape};
 use risunest_ir::Error;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 
-struct Cursor { rng: Box<dyn Rng + Send>, draws: usize }
+#[derive(Clone, Default)]
+pub(super) struct DependencyCut(Arc<CutState>);
+
+#[derive(Default)]
+struct CutState { started: AtomicBool, drew: AtomicBool, pending: AtomicBool, hypa_v3: AtomicBool }
+
+impl DependencyCut {
+    pub(super) fn wait(&self) {
+        self.0.started.store(true, Ordering::Release);
+        self.0.pending.store(true, Ordering::Release);
+    }
+    pub(super) fn wait_hypa_v3(&self) {
+        self.0.hypa_v3.store(true, Ordering::Release);
+        self.wait();
+    }
+    pub(super) fn pending_hypa_v3(&self) -> bool {
+        self.pending() && self.0.hypa_v3.load(Ordering::Acquire)
+    }
+    pub(super) fn resumed(&self) { self.0.pending.store(false, Ordering::Release); }
+    pub(super) fn pending(&self) -> bool { self.0.pending.load(Ordering::Acquire) }
+    pub(super) fn started(&self) -> bool { self.0.started.load(Ordering::Acquire) }
+    pub(super) fn drew(&self) -> bool { self.0.drew.load(Ordering::Acquire) }
+}
+
+struct Cursor { rng: Box<dyn Rng + Send>, draws: usize, cut: DependencyCut, probe: bool }
 
 #[derive(Clone)]
 pub(super) struct SharedRng(Arc<Mutex<Cursor>>);
@@ -12,17 +36,34 @@ pub(super) struct SharedRng(Arc<Mutex<Cursor>>);
 impl Rng for SharedRng {
     fn random(&mut self) -> Result<f64, Error> {
         let mut cursor = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let after_summary = cursor.cut.started();
+        if after_summary { cursor.cut.0.drew.store(true, Ordering::Release); }
         if cursor.draws == MAX_DRAWS { return Err(Error::Limit("cbs-draws")); }
-        let value = cursor.rng.random()?;
+        let value = if after_summary {
+            // Any draw beyond the stand-in boundary declines admission, so it stays off the recorded tape.
+            if cursor.probe { 0.5 } else { OsEntropy.random()? }
+        } else { cursor.rng.random()? };
         cursor.draws += 1;
         Ok(value)
     }
 }
 
-pub(super) struct RunEntropy { pub rng: SharedRng, pub clock: Arc<dyn Clock + Send + Sync> }
+struct DependencyClock { fixed: Fixed, cut: DependencyCut }
+
+impl Clock for DependencyClock {
+    fn now_ms(&self) -> f64 {
+        if self.cut.started() { System.now_ms() } else { self.fixed.now_ms() }
+    }
+}
+
+pub(super) struct RunEntropy {
+    pub rng: SharedRng,
+    pub clock: Arc<dyn Clock + Send + Sync>,
+    pub cut: DependencyCut,
+}
 
 impl RunEntropy {
-    pub(super) fn new(draws: &Draws) -> Self {
+    pub(super) fn new(draws: &Draws, probe: bool) -> Self {
         let (rng, now): (Box<dyn Rng + Send>, f64) = match draws {
             Draws::Record(recorder) => (Box::new(Recording(recorder.draws.clone())), recorder.now),
             Draws::Replay(entropy) => (Box::new(Tape::new(entropy.draws.iter().map(|draw| f64::from_bits(*draw)).collect())),
@@ -30,6 +71,9 @@ impl RunEntropy {
             Draws::ReplayThenFresh { entropy, served } => (Box::new(Continued::new(entropy, served)), f64::from_bits(entropy.now)),
             Draws::Fresh => (Box::new(OsEntropy), System.now_ms()),
         };
-        Self { rng: SharedRng(Arc::new(Mutex::new(Cursor { rng, draws: 0 }))), clock: Arc::new(Fixed(now)) }
+        let cut = DependencyCut::default();
+        let clock: Arc<dyn Clock + Send + Sync> = if probe { Arc::new(Fixed(now)) }
+            else { Arc::new(DependencyClock { fixed: Fixed(now), cut: cut.clone() }) };
+        Self { rng: SharedRng(Arc::new(Mutex::new(Cursor { rng, draws: 0, cut: cut.clone(), probe }))), clock, cut }
     }
 }

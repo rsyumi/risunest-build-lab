@@ -25,6 +25,9 @@ const ORACLE_REQUEST: &str = concat!(r#"{"model":"synthetic-model","messages":["
     r#"{"role":"assistant","content":"First answer."},{"role":"user","content":"Second question."},"#,
     r#"{"role":"system","content":"Synthetic global note."},{"role":"system","content":"Synthetic author note."}],"stream":false}"#);
 
+#[path = "memory_send_owner_tests.rs"]
+mod memory_send;
+
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, sync::Notify, task::{JoinHandle, JoinSet}};
@@ -720,10 +723,15 @@ async fn request_replacers_owner_matches_the_typescript_ollama_oracle() {
         assert_eq!(definition["id"], recording["id"]);
         let id = definition["id"].as_str().unwrap();
         let expected = &recording["result"];
-        let server = serve(vec![reply(r#""Synthetic plugin oracle reply.""#, None)]).await;
+        let streaming = definition["streaming"] == true;
+        let response = if streaming {
+            Reply::Stream(vec![(stream_line(&json!({"message":{"content":"Synthetic plugin oracle reply."},"done":true})), None)])
+        } else {
+            reply(r#""Synthetic plugin oracle reply.""#, None)
+        };
+        let server = serve(vec![response]).await;
         let mut database = expected.get("database").unwrap_or(baseline).clone();
         database["ollamaURL"] = json!(server.origin);
-        let streaming = definition["streaming"] == true;
         if streaming { database["useStreaming"] = json!(true); }
         let mut harness = setup_database(database);
         let before_sample = u32::try_from(definition["hooks"].as_array().unwrap().len()).unwrap();
@@ -734,17 +742,13 @@ async fn request_replacers_owner_matches_the_typescript_ollama_oracle() {
         harness.intent.host = Some(capture);
         if streaming {
             assert!(expected["afterPrompt"].is_null(), "{id}: TypeScript called a hook for a stream");
-            assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
-                Err(GenerationError::Preparation(PreparationError::Unsupported(ref field))) if field == "useStreaming"), "{id}");
-            assert!(server.requests().is_empty(), "{id}");
-            continue;
         }
         let before = harness.messages();
         let mut ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let port = Arc::<HostPort>::default();
         ready.attach_host_port(|| {
-            assert!(before_sample != 0 || after_sample != 0, "{id}: unsampled send must not access an exchange port");
+            assert!(before_sample != 0 || (!streaming && after_sample != 0), "{id}: a send without an eligible hook opened an exchange port");
             Some(port.clone())
         });
         let owner = harness.execute(ready);
@@ -766,7 +770,7 @@ async fn request_replacers_owner_matches_the_typescript_ollama_oracle() {
 
         let invalid_after = after_sample != 0 && expected["afterAnswer"]["ok"] == true
             && expected["afterAnswer"].get("value").is_some_and(|value| !value.is_string());
-        if after_sample != 0 {
+        if after_sample != 0 && !streaming {
             let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
             let HostExchange::Call { id: call_id, .. } = call else { panic!("{id}: no afterRequest call"); };
             assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({"kind":"replacerAfterRequest",
@@ -837,6 +841,21 @@ fn stream_line(value: &Value) -> Vec<u8> {
     bytes
 }
 
+async fn wait_for_partial(store: &PersistentStore, ticket: &Ticket, sequence: u64) -> String {
+    use std::time::Duration;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some((stored_sequence, text)) = store.generation_stream_partial(ticket).unwrap() {
+                if stored_sequence >= sequence {
+                    assert_eq!(stored_sequence, sequence);
+                    return text;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("the stream did not checkpoint its published preview")
+}
+
 #[tokio::test]
 async fn stream_read_command_delivers_deltas_resets_and_closure() {
     use super::commands;
@@ -855,11 +874,10 @@ async fn stream_read_command_delivers_deltas_resets_and_closure() {
         (stream_line(&json!({"message":{"content":" rewrite"},"done":false})), Some(rewrite.clone())),
         (stream_line(&json!({"message":{"content":""},"done":true})), Some(Arc::new(Notify::new()))),
     ])]).await;
-    let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[
+    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},"character":{"customscript":[
         output_rule(r"^A🙂 tail shifted$", "A🙃 shifted"), output_rule(r"^.* rewrite$", "Rewritten.")
     ]}}));
-    let mut ready = harness.ready().await;
-    ready.set_streaming();
+    let ready = harness.ready().await;
     let ticket = ready.ticket().clone();
     let app = crate::test_app::mock_app();
     app.manage(PersistentStoreState::with_test_store(PersistentStore::open(harness.directory.path()).unwrap()));
@@ -1012,6 +1030,44 @@ async fn streamed_send_keeps_one_dispatch_and_skips_buffered_after_request() {
 }
 
 #[tokio::test]
+async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provider_is_held() {
+    use std::time::Duration;
+    let tail = Arc::new(Notify::new());
+    let terminal = Arc::new(Notify::new());
+    let server = serve(vec![Reply::Stream(vec![
+        (stream_line(&json!({"message":{"content":"Raw opening."},"done":false})), None),
+        (stream_line(&json!({"message":{"content":" More."},"done":false})), Some(tail.clone())),
+        (stream_line(&json!({"message":{"content":" Done."},"done":true})), Some(terminal.clone())),
+    ])]).await;
+    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},
+        "character":{"customscript":[output_rule("^Raw", "Processed")]}}));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let mut limits = OwnerLimits::production();
+    limits.stream_checkpoint_interval = Duration::from_secs(3);
+    let task = harness.execute_with(ready, limits);
+    server.seen().await;
+    let (revision, messages) = (harness.store.revision().unwrap(), harness.messages());
+    assert_eq!(wait_for_partial(&harness.store, &ticket, 1).await, "Processed opening.");
+    tail.notify_one();
+    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+    assert_eq!(&*wait_for_live_text(&live, |text| text.ends_with("More.")).await, "Processed opening. More.");
+    assert_eq!(harness.store.generation_stream_partial(&ticket).unwrap(), Some((1, "Processed opening.".into())));
+    assert_eq!(wait_for_partial(&harness.store, &ticket, 2).await, "Processed opening. More.");
+    let status = harness.store.generation_status(&ticket).unwrap();
+    assert_eq!((status.phase, status.checkpoint.0), (Phase::Running, 0));
+    assert_eq!((harness.store.revision().unwrap(), harness.messages()), (revision, messages));
+
+    terminal.notify_one();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+    assert_output_row(&harness, &ticket, &execution, "Processed opening. More. Done.");
+    assert_eq!(harness.store.revision().unwrap(), revision + 1);
+    assert!(harness.store.generation_stream_partial(&ticket).unwrap().is_none());
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn streamed_send_distinguishes_an_empty_preview_from_no_preview_when_stopped() {
     let first = Arc::new(Notify::new());
     let terminal = Arc::new(Notify::new());
@@ -1019,23 +1075,30 @@ async fn streamed_send_distinguishes_an_empty_preview_from_no_preview_when_stopp
         (stream_line(&json!({"message":{"content":""},"done":false})), Some(first.clone())),
         (stream_line(&json!({"message":{"content":"Never sent."},"done":true})), Some(terminal)),
     ])]).await;
-    let mut harness = setup(&server.origin, json!({}), None);
-    let mut ready = harness.ready().await;
-    ready.set_streaming();
+    let mut harness = setup(&server.origin, json!({"useStreaming":true}), None);
+    let ready = harness.ready().await;
     let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
+    let mut limits = OwnerLimits::production();
+    limits.stream_checkpoint_interval = std::time::Duration::from_millis(10);
+    let task = harness.execute_with(ready, limits);
     server.seen().await;
     let scope = owner::scope(&harness.store).unwrap();
     let live = owner::stream_output(&scope, &ticket).unwrap();
     assert!(live.newest().is_none());
+    assert!(harness.store.generation_stream_partial(&ticket).unwrap().is_none());
+    // The response context opens normally. The first private write cannot open the store.
+    harness.faults(vec![None, Some(Fault::Unavailable)]);
     first.notify_one();
     assert_eq!(&*live_text(&live).await, "");
     let revision = harness.store.revision().unwrap();
+    assert_eq!(wait_for_partial(&harness.store, &ticket, 1).await, "");
+    assert_eq!(harness.store.revision().unwrap(), revision);
     service::cancel_generation(&mut harness.store, &ticket).unwrap();
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Cancelled);
     assert_output_row(&harness, &ticket, &execution, "");
     assert_eq!(harness.store.revision().unwrap(), revision + 1);
+    assert!(harness.store.generation_stream_partial(&ticket).unwrap().is_none());
     assert!(owner::stream_output(&scope, &ticket).is_none());
     assert_eq!(server.requests().len(), 1);
 }
@@ -2390,7 +2453,7 @@ async fn binding_change_during_the_operation_ends_stale() {
 }
 
 #[tokio::test]
-async fn sync_binding_and_effective_streaming_are_refused_before_dispatch() {
+async fn sync_binding_is_refused_before_dispatch() {
     let server = serve(Vec::new()).await;
     let mut harness = setup(&server.origin, json!({}), None);
     for target in [SyncTarget::Server("synthetic-server".into()), SyncTarget::External("synthetic-external".into())] {
@@ -2399,22 +2462,71 @@ async fn sync_binding_and_effective_streaming_are_refused_before_dispatch() {
         assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
             Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "syncBinding"));
     }
-    let selection = harness.store.external_selection().unwrap();
-    harness.store.external_select(&selection.epoch, &SyncTarget::None).unwrap();
-    let streaming = |value: bool| WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "useStreaming".into(), value: json!(value) }]), ..Default::default() };
-    harness.commit(streaming(true));
-    harness.intent.target.expected_revision = harness.store.revision().unwrap();
-    assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
-        Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "useStreaming"));
     assert!(service::active_generations(&harness.store).unwrap().is_empty());
     assert!(server.requests().is_empty());
-    // The owner also checks the settings it reads after a successful reservation.
-    harness.commit(streaming(false));
-    let ticket = harness.reserve();
-    harness.commit(streaming(true));
-    assert!(matches!(harness.prepare(&ticket).await.unwrap(),
-        ReadyPreparation::Failed { error: PreparationError::Unsupported(field), status } if field == "useStreaming" && status.phase == Phase::Failed));
-    assert_eq!(server.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn ordinary_ollama_send_keeps_its_reserved_delivery_and_history_rewrite() {
+    use super::inputs::HistoryWindowRequest;
+
+    for (streaming, windowed) in [(true, false), (true, true), (false, false), (false, true)] {
+        let release = Arc::new(Notify::new());
+        let response = if streaming {
+            Reply::Stream(vec![(stream_line(&json!({"message":{"content":"Synthetic response."},"done":true})), None)])
+        } else {
+            reply(r#""Synthetic response.""#, None)
+        };
+        let server = serve(vec![gated(&release, response)]).await;
+        let mut messages = text_fixture()["messages"].clone();
+        if windowed { messages[1]["disabled"] = json!("allBefore"); }
+        messages[2]["data"] = json!("{{addvar::n::1}}Question {{getvar::n}}.");
+        let use_streaming = if streaming && windowed { json!("enabled") } else { json!(streaming) };
+        let mut harness = output_harness(&server.origin, &json!({
+            "root":{"useStreaming":use_streaming},
+            "conversation":{"scriptstate":{"$n":"2","preserve":"value"}},
+            "messages":messages
+        }));
+        harness.intent.history_window = windowed.then_some(HistoryWindowRequest { multiplier: 1.0 });
+        let before = harness.messages();
+        let ticket = harness.reserve();
+        assert!(server.requests().is_empty());
+        assert_eq!(harness.messages(), before);
+        harness.commit(WorkingSetCommit { root_mutations: Some(vec![
+            RootMutation::Set { key: "useStreaming".into(), value: json!(!streaming) }
+        ]), ..Default::default() });
+        let before_preparation = harness.store.revision().unwrap();
+        let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+        let task = harness.execute(ready);
+        server.seen().await;
+
+        let evidence = harness.evidence(&ticket);
+        assert_eq!((evidence.dispatch, evidence.output), (DispatchState::Issued, OutputState::None));
+        let revision = harness.store.revision().unwrap();
+        let receipts = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap().receipts;
+        assert_eq!(receipts.iter().map(|receipt| receipt.revision).collect::<Vec<_>>(), [before_preparation + 1, before_preparation + 2]);
+        assert_eq!(revision, before_preparation + 2);
+        let mut rewritten = before;
+        rewritten[2]["data"] = json!("Question 3.");
+        assert_eq!(harness.messages(), rewritten);
+        assert_eq!(harness.conversation()["scriptstate"], json!({"$n":"3","preserve":"value"}));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        let request: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(request["stream"], streaming);
+        let sent = request["messages"].as_array().unwrap();
+        assert!(sent.iter().any(|message| message["content"] == "Question 3."));
+        assert_eq!(sent.iter().any(|message| message["content"] == "First question."), !windowed);
+        assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == Phase::Running));
+
+        release.notify_one();
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+        assert_output_row(&harness, &ticket, &execution, "Synthetic response.");
+        assert_eq!(harness.store.revision().unwrap(), revision + 1);
+        assert_eq!(&harness.messages()[..rewritten.len()], rewritten.as_slice());
+        assert_eq!(server.requests().len(), 1);
+    }
 }
 
 fn is_code<T>(result: &StoreResult<T>, code: &str) -> bool {

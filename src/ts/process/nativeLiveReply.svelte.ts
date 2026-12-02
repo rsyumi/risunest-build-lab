@@ -1,0 +1,170 @@
+import { tick } from 'svelte'
+import { SvelteMap } from 'svelte/reactivity'
+import type { StreamingDisplayOptimizationMode } from '../storage/database.svelte'
+import type { NativeGenerationDecimal } from '../storage/nativeGeneration'
+import {
+    NATIVE_GENERATION_STATUS_WAIT_MS, NativeGenerationUnknownTicketError,
+    type NativeGenerationLiveReplyStatus, type NativeGenerationPort,
+} from '../storage/nativeGenerationPort'
+import type { NativeGenerationGuardTicket } from '../storage/nativeGenerationGuard'
+import { registerNativeStreamingConversation } from '../storage/streamingConversationRegistry'
+import { STREAMING_DISPLAY_INTERVAL_MS } from './streamingDisplayScheduler'
+
+export interface NativeLiveReply extends NativeGenerationLiveReplyStatus {
+    readonly text: string
+    readonly mode: StreamingDisplayOptimizationMode
+    readonly sequence: NativeGenerationDecimal
+}
+
+interface ReplyReader {
+    readonly key: string
+    readonly read: NativeGenerationPort['stream']
+    readonly release: () => void
+    reply: NativeLiveReply
+    have?: NativeGenerationDecimal
+    closed: boolean
+    display?: { sequence: NativeGenerationDecimal; appliedAt: number; acknowledged: boolean }
+    readBackoff: boolean
+}
+
+const replies = new SvelteMap<string, NativeLiveReply>()
+const readers = new Map<string, ReplyReader>()
+const watchedTargets = new Map<string, { mounts: number }>()
+let visibilityGeneration = 0
+let readInFlight = false
+
+const targetKey = (characterId: string, conversationId: string) => JSON.stringify([characterId, conversationId])
+const visible = () => typeof document !== 'undefined' && document.visibilityState === 'visible'
+
+export function getNativeLiveReply(characterId?: string, conversationId?: string): NativeLiveReply | undefined {
+    if (characterId && conversationId) return replies.get(targetKey(characterId, conversationId))
+}
+
+function visibilityChanged(): void {
+    visibilityGeneration++
+    if (visible()) requestLatest()
+    else for (const reader of readers.values()) finishDisplay(reader)
+}
+
+/** Called by a mounted chat view for its currently displayed conversation. */
+export function watchNativeLiveReplyTarget(characterId?: string, conversationId?: string): () => void {
+    if (!characterId || !conversationId || typeof document === 'undefined') return () => {}
+    const key = targetKey(characterId, conversationId)
+    if (watchedTargets.size === 0) document.addEventListener('visibilitychange', visibilityChanged)
+    const scope = watchedTargets.get(key) ?? { mounts: 0 }
+    scope.mounts++
+    watchedTargets.set(key, scope)
+    requestLatest()
+    let watching = true
+    return () => {
+        if (!watching) return
+        watching = false
+        if (--scope.mounts === 0) {
+            watchedTargets.delete(key)
+            const reader = readers.get(key)
+            if (reader) finishDisplay(reader)
+        }
+        if (watchedTargets.size === 0) document.removeEventListener('visibilitychange', visibilityChanged)
+    }
+}
+
+/** Attaches for the lifetime of the guarded ticket, including its final projection. */
+export function startNativeLiveReply(
+    status: NativeGenerationLiveReplyStatus,
+    mode: StreamingDisplayOptimizationMode,
+    read: NativeGenerationPort['stream'],
+): () => void {
+    const { characterId, conversationId } = status
+    const key = targetKey(characterId, conversationId)
+    readers.get(key)?.release()
+    const releaseResidency = registerNativeStreamingConversation(conversationId)
+    const reader: ReplyReader = {
+        key, read, closed: false, readBackoff: false,
+        reply: { ...status, text: '', mode, sequence: '0' },
+        release() {
+            if (readers.get(key) !== reader) return
+            readers.delete(key)
+            replies.delete(key)
+            releaseResidency()
+            requestLatest()
+        },
+    }
+    readers.set(key, reader)
+    replies.set(key, reader.reply)
+    requestLatest()
+    return reader.release
+}
+
+/** A prepared preview has reached the chat display, or its view can no longer render it. */
+export function acknowledgeNativeLiveReply(
+    characterId: string,
+    conversationId: string,
+    ticket: NativeGenerationGuardTicket,
+    sequence: NativeGenerationDecimal,
+): void {
+    const reader = readers.get(targetKey(characterId, conversationId))
+    if (reader?.display?.sequence === sequence &&
+        reader.reply.ticket.epoch === ticket.epoch && reader.reply.ticket.sequence === ticket.sequence) finishDisplay(reader)
+}
+
+function requestLatest(): void {
+    if (readInFlight || !visible()) return
+    for (const [key, scope] of watchedTargets) {
+        const reader = readers.get(key)
+        if (!reader || reader.closed || reader.display || reader.readBackoff) continue
+        readInFlight = true
+        void readLatest(reader, scope, visibilityGeneration)
+        return
+    }
+}
+
+async function readLatest(reader: ReplyReader, scope: { mounts: number }, visibility: number): Promise<void> {
+    const isCurrent = () => readers.get(reader.key) === reader
+        && watchedTargets.get(reader.key) === scope && visibilityGeneration === visibility && visible()
+    try {
+        const update = await reader.read(reader.reply.ticket, reader.have, NATIVE_GENERATION_STATUS_WAIT_MS)
+        if (!isCurrent()) return
+        reader.closed = update.closed
+        // Sequence zero also represents a closed stream whose last frame is no longer available.
+        if (update.sequence === '0' && update.closed) return
+        reader.have = update.sequence
+        if (update.sequence === reader.reply.sequence) return
+        if (!reader.closed) reader.display = { sequence: update.sequence, appliedAt: performance.now(), acknowledged: false }
+        reader.reply = {
+            ...reader.reply,
+            sequence: update.sequence,
+            text: reader.reply.text.slice(0, update.keep) + update.append,
+        }
+        replies.set(reader.key, reader.reply)
+    } catch (error) {
+        if (!isCurrent()) return
+        if (error instanceof NativeGenerationUnknownTicketError) reader.closed = true
+        else retryReadAfterDelay(reader)
+    } finally {
+        readInFlight = false
+        requestLatest()
+    }
+}
+
+function finishDisplay(reader: ReplyReader): void {
+    const display = reader.display
+    if (!display || display.acknowledged) return
+    display.acknowledged = true
+    const remainingMs = Math.max(0, Math.ceil(display.appliedAt + STREAMING_DISPLAY_INTERVAL_MS - performance.now()))
+    const ready = reader.reply.mode === 'off'
+        ? tick().then(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+        : Promise.all([tick(), new Promise<void>(resolve => setTimeout(resolve, remainingMs))])
+    void ready.then(() => {
+        reader.display = undefined
+        requestLatest()
+    })
+}
+
+function retryReadAfterDelay(reader: ReplyReader): void {
+    // A lost display reply never changes the generation. Read again with the last applied cursor.
+    reader.readBackoff = true
+    setTimeout(() => {
+        reader.readBackoff = false
+        requestLatest()
+    }, STREAMING_DISPLAY_INTERVAL_MS)
+}

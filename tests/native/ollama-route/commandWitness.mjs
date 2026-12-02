@@ -16,7 +16,7 @@ export function installCommandWitness(internals) {
     const observed = new Set([
         'native_generation_host_init', 'native_generation_reserve_ollama', 'native_generation_execute',
         'native_generation_cancel', 'native_generation_status', 'native_generation_proof',
-        'native_generation_capture_witness', 'native_generation_active',
+        'native_generation_capture_witness', 'native_generation_active', 'native_generation_stream',
     ])
     const invoke = async (command, args, options) => {
         if (blockTokenizer && command === 'tokenize_batch') throw new Error('Command tokenize_batch not found')
@@ -46,6 +46,9 @@ export function installCommandWitness(internals) {
             event.intentKind = kind === 'ordinary' || kind === 'continue' ? kind : null
             const multiplier = args?.request?.historyWindow?.multiplier
             event.historyWindowMultiplier = Number.isFinite(multiplier) ? multiplier : null
+        }
+        if (command === 'native_generation_stream') {
+            event.streamRequest = { ticket: clone(args?.ticket), have: args?.have ?? null }
         }
         events.push(event)
         try {
@@ -77,7 +80,7 @@ export function installCommandWitness(internals) {
         'native_startup_status', 'pds_open', 'pds_replace_begin', 'pds_replace_put_root', 'pds_replace_put_presets',
         'pds_replace_add_characters', 'pds_replace_commit', 'pds_set_device_setting',
         'pds_write_plugin_permission', 'pds_write_plugin_permission_grant',
-        'pds_read_conversation', 'native_generation_status', 'native_generation_proof', 'native_generation_active',
+        'pds_read_conversation', 'pds_read_revision', 'pds_read_root', 'native_generation_status', 'native_generation_proof', 'native_generation_active',
         'ollama_ui_arm', 'ollama_ui_snapshot', 'ollama_ui_release', 'ollama_ui_retire',
     ])
     return Object.freeze({

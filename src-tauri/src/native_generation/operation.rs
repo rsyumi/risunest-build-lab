@@ -52,6 +52,10 @@ pub(crate) struct Status {
     // phase alone; a shape without it was not stopped.
     #[serde(default)]
     pub stopped: bool,
+    #[serde(skip)]
+    pub defer_streaming_display: bool,
+    #[serde(skip)]
+    pub message_time: u64,
 }
 
 pub(crate) fn runtime_session_id() -> &'static str {

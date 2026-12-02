@@ -44,6 +44,19 @@ test('reserve records the ordinary intent and history multiplier without retaini
     assert.equal(JSON.stringify(events).includes('unobserved payload'), false)
 })
 
+test('the product stream read exposes its real cursor and delta without an inspection path', async () => {
+    const ticket = { epoch: '1', sequence: '2' }
+    const update = { sequence: '4', keep: 5, append: ' second', closed: false }
+    const { witness } = boundary(async () => update)
+    witness.begin()
+    assert.throws(() => witness.inspect('native_generation_stream', { ticket, have: '3' }), /inspection-command-refused/)
+    assert.equal(await witness.invoke('native_generation_stream', { ticket, have: '3' }), update)
+    const { events } = witness.end()
+    assert.equal(events.length, 1)
+    assert.deepEqual(events[0].streamRequest, { ticket, have: '3' })
+    assert.deepEqual(events[0].result, update)
+})
+
 test('a cold Send witness blocks the UI tokenizer before startup and keeps native Send available', async () => {
     const calls = []
     const { witness } = boundary(async command => { calls.push(command); return command })

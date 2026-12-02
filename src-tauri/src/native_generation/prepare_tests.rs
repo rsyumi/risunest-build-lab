@@ -115,7 +115,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
         (json!({"root":{"plugins":[{"name":"synthetic-enabled-plugin","enabled":true,"version":"3.0"}]}}), "plugins"),
         (json!({"root":{"enabledModules":["active"],"modules":[{"id":"active","regex":[{"type":"editprocess"}],"trigger":[{"type":"start","effect":[{"type":"v2StopTrigger"}]}]}]}}), "modules"),
-        (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory"),
+        (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory-local-embedding"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"character":{"inlayViewScreen":true,"viewScreen":"emotion"}}), "inlayViewScreen"),
@@ -1089,9 +1089,10 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The Anthropic dry build also forwards reachable core errors for Custom API parameter overrides.
-    const BUILT: [&str; 17] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
+    const BUILT: [&str; 22] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
-        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form"];
+        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
+        "hanurai-memory", "hypa-v2-memory", "legacy-hypa-memory", "memory-local-embedding", "hypaV3"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1101,7 +1102,7 @@ fn every_admission_refusal_is_in_the_ledger() {
     let tests = regex::Regex::new(r"(?m)^#\[cfg\(test\)\]\r?\n(?:pub(?:\(crate\))? )?mod \w+ \{").unwrap();
     // Each form separately, since a field-named `literal` call can hold an `unsupported` call. The prompt helpers that
     // convert a stored value take the name they refuse with as an argument.
-    let refusals = [r#"unsupported\("([^"]+)"\)"#, r#"Unsupported\("([^"]+)""#, r#"Unsupported\(Cow::Borrowed\("([^"]+)"\)\)"#,
+    let refusals = [r#"unsupported\("([^"]+)"\)"#, r#"Unsupported\("([^"]+)""#, r#"Unsupported\(Cow::Borrowed\("([^"]+)"\)\)"#, r#"\bdecline\("(memory[^"]*)"\)"#,
         r#"\bliteral\([^;\n]*?, "([A-Za-z]+)"\)\?"#, r#"\b(?:js::string|js::number|text_or)\([^;\n]*?, "([A-Za-z.]+)", &?budget\)"#,
         r#"\bto_number\([^;\n]*?, "([A-Za-z-]+)", budget\)"#, r#"\.truthy_text\("([A-Za-z-]+)"\)"#]
         .map(|pattern| regex::Regex::new(pattern).unwrap());
@@ -1278,6 +1279,79 @@ fn a_random_branch_declines_in_admission_and_preparation_alike() {
     let (_directory, mut store, intent) = stored(&database(&memory("Memory: {{slot}}")));
     let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
     assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }));
+}
+
+
+// Each summary prerequisite belongs to the first real dependency. The same provider, fallback and hooks can stay
+// configured when exact history counts make the dependency unnecessary. Lua can change those counts after reservation.
+#[test]
+fn supa_admission_checks_summary_capabilities_at_demand_without_serving_a_host() {
+    use crate::native_generation::{cbs::PluginCapture, inputs::HistoryWindowRequest, operation::{Phase, Start},
+        prepare::route_admission_host_requests, service};
+    let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
+    let (_directory, mut store, mut intent) = stored(&database(&fixture["base"]));
+    intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+    let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+    let Start::Started { owner, .. } = store.generation_start(&ticket).unwrap() else { panic!("reserved send did not start") };
+    assert_eq!(store.generation_ensure_history_ids(&owner).unwrap().phase, Phase::Running);
+    let mut snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    assert_eq!(snapshot.history.messages.len(), fixture["base"]["messages"].as_array().unwrap().len());
+    assert!(snapshot.history.window.is_none());
+    let refuse = |name: &str| (Err(PreparationError::Unsupported(name.to_owned())), 0);
+
+    // A missing or inherited default sub-model is irrelevant below the summary threshold.
+    snapshot.preset.as_object_mut().unwrap().remove("subModel");
+    snapshot.root.as_object_mut().unwrap().remove("subModel");
+    assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
+    snapshot.preset["maxContext"] = json!(280);
+    assert_eq!(route_admission_host_requests(&snapshot), refuse("memory-model"));
+    snapshot.root["subModel"] = json!("ollama-hosted");
+    assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
+
+    snapshot.preset["seperateModelsForAxModels"] = json!(true);
+    snapshot.preset["seperateModels"]["memory"] = json!("gpt4om");
+    assert_eq!(route_admission_host_requests(&snapshot), refuse("memory-model"));
+    snapshot.preset["maxContext"] = json!(4000);
+    assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
+    snapshot.preset["seperateModels"]["memory"] = json!("ollama-hosted");
+
+    let now = i64::try_from(now()).unwrap();
+    let mut host = HostCapture::new(vec![(now - 400 * 86_400_000, 0)], now + 86_400_000).with_regex_excluded(false);
+    host.plugins = Some(PluginCapture { settled: true, replacer_after_request: 1, ..PluginCapture::default() });
+    snapshot.host = Some(host);
+    assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
+    snapshot.preset["maxContext"] = json!(280);
+    assert_eq!(route_admission_host_requests(&snapshot), refuse("memory-request-hooks"));
+    snapshot.host = None;
+
+    snapshot.root["supaModelType"] = json!("distilbart");
+    assert_eq!(route_admission_host_requests(&snapshot), refuse("memory-local-summary"));
+    snapshot.preset["maxContext"] = json!(4000);
+    assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    snapshot.history.character["triggerscript"] = json!([{"comment":"","type":"start","conditions":[],"effect":[
+        {"type":"triggerlua","code":"function onStart(id) setChat(id, 0, string.rep('synthetic ', 9999)) end"}]}]);
+    assert_eq!(route_admission_host_requests(&snapshot), refuse("memory-local-summary"));
+}
+
+#[test]
+fn admission_screens_memory_cards_without_serving_summary_requests() {
+    use crate::native_generation::prepare::route_admission_host_requests;
+    let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
+    let rows = fixture["cases"].as_array().unwrap();
+    let cards = rows.iter().find(|row| row["id"] == "decline-memory-card-draws").unwrap();
+    let hypa_v3 = rows.iter().find(|row| row["id"] == "hypav3-summary-success").unwrap();
+    for (mode, root, context) in [("SupaMemory", &Value::Null, 280), ("HypaV3", &hypa_v3["root"], 180)] {
+        let mut base = fixture["base"].clone();
+        if root.is_object() { base["root"] = merge(&base["root"], root); }
+        base["preset"] = merge(&base["preset"], &cards["preset"]);
+        base["preset"]["maxContext"] = json!(context);
+        let (_directory, mut store, intent) = stored(&database(&base));
+        let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(route_admission_host_requests(&snapshot), (Err(PreparationError::Unsupported("memory-draws".into())), 0), "{mode}");
+        snapshot.preset["promptTemplate"][1]["innerFormat"] = json!("Memory: {{slot}}");
+        assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0), "{mode}");
+    }
 }
 
 // Stored fields use the same defaults and normalization as the prompt and CBS readers.
@@ -2064,7 +2138,7 @@ fn variable_plan_rejects_unrepresentable_effects_without_losing_completed_prefix
         (note(Ir::Null), "effect.note"),
         (note(Ir::Bool(true)), "effect.note"),
         (note(Ir::Number(1.0)), "effect.note"),
-        (Effect::ChatField { field: Text::from_str("hypaV3Data", &budget).unwrap(), value: Ir::Null }, "effect"),
+        (Effect::ChatField { field: Text::from_str("hypaV2Data", &budget).unwrap(), value: Ir::Null }, "effect"),
         (Effect::Message(MessageEdit::Replace { messages: Ir::Number(1.0) }), "effect.message"),
         (Effect::Message(MessageEdit::SetData { index: 0.0, data: Ir::Number(1.0) }), "effect.message"),
         (Effect::CharacterField { field: Text::from_str("name", &budget).unwrap(), value: Text::from_str("Renamed", &budget).unwrap() }, "effect"),
@@ -2163,7 +2237,7 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     for (reason, expected) in [
         (PromptFailure::ContextLimit { required_tokens: 5000.0, recheck: true }, PreparationError::ContextLimit),
         (PromptFailure::Unsupported("original-refusal".into()), PreparationError::Unsupported("original-refusal".into())),
-        (PromptFailure::Memory(Text::from_str("memory-error", &budget).unwrap()), PreparationError::Invalid("memory".into())),
+        (PromptFailure::Memory(Text::from_str("memory-error", &budget).unwrap()), PreparationError::Memory("memory-error".into())),
         // A stop the admission that reserved the send did not reach.
         (PromptFailure::StopSending, PreparationError::Invalid("stopSending".into())),
     ] {

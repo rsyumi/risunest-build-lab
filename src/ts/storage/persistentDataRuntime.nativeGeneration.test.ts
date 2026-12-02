@@ -4,6 +4,7 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { selectedCharID } from '../stores.svelte'
 import { captureNativeGenerationMessageEdit, doingChat, reserveGeneration } from '../process/generationState'
+import { getNativeLiveReply, startNativeLiveReply } from '../process/nativeLiveReply.svelte'
 import type { Database, Message } from './database.svelte'
 import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
 import type { ConversationHistoryMapping } from './conversationJournalRebase'
@@ -15,6 +16,7 @@ import { createPersistentDataRuntime, type PersistentDataRuntime } from './persi
 import { registerGeneratingConversation } from './generatingConversationRegistry'
 import { createProductionStateAdapter } from './persistentDataRuntime.svelte'
 import { PersistentMutationFencedError } from './saveCoordinator'
+import { deferred } from './saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from './workingSetCatalog'
 import { workingSetResidency } from './workingSetResidency'
 
@@ -138,6 +140,7 @@ async function nativeRuntime(options: {
         onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
         onBackgroundError: (error) => backgroundErrors.push(error),
         getNativeGenerationPort: () => native.port,
+        startNativeLiveReply: (status, read) => startNativeLiveReply(status, 'off', read),
         nativeGenerationRetry: { attempts: 2, delayMs: 0 },
     })
     await runtime.initializeActiveWorkingSet(getDatabase())
@@ -400,6 +403,44 @@ describe('native generation guard in the save path', () => {
         expect(native.cancels).toEqual([])
         expect(saveFailures).toEqual([])
         expect(backgroundErrors).toEqual([])
+    })
+
+    it.each([
+        { field: 'supaMemoryData', terminal: 'cancelled', windowed: false },
+        { field: 'supaMemoryData', terminal: 'cancelled', windowed: true },
+        { field: 'hypaV3Data', terminal: 'cancelled', windowed: false },
+        { field: 'hypaV3Data', terminal: 'cancelled', windowed: true },
+        { field: 'hypaV3Data', terminal: 'failed', windowed: false },
+        { field: 'hypaV3Data', terminal: 'failed', windowed: true },
+    ] as const)('keeps Send $field through the next conversation save after $terminal (windowed=$windowed)', async ({ field, terminal, windowed }) => {
+        const { store, runtime, native } = await nativeRuntime({ windowed })
+        const key = JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, field])
+        const summary = field === 'hypaV3Data' ? {
+            summaries: [{ text: 'new summary', chatMemos: ['m1'], isImportant: true, tags: ['synthetic'] }],
+            extension: { enabled: true },
+        } : 'new summary'
+        if (field === 'hypaV3Data') liveConversation().hypaV3Data = { summaries: [] }
+        else liveConversation().supaMemoryData = 'old summary'
+        liveConversation().lastMemory = 'old marker'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('before-native-summary')
+        await runtime.withPausedPersistentWrites('native-summary', async (token) => {
+            runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const { revision } = await store.commit({ expectedRevision: token.revision,
+                unitMutations: [{ type: 'set', key, value: summary }],
+            })
+            native.proofs.set('1', proofAt(revision, terminal, [key]))
+        })
+        const { revision } = await store.readRoot()
+        await expect(runtime.settleNativeGeneration(routeStatus(terminal, 'none', revision))).resolves.toBe('released')
+        expect(liveConversation()[field]).toEqual(summary)
+        expect(liveConversation().lastMemory).toBe('old marker')
+        liveConversation().note = 'Edited after settlement'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('after-native-summary')
+        const saved = (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
+        expect(saved[field]).toEqual(summary)
+        expect(saved).toMatchObject({ lastMemory: 'old marker', note: 'Edited after settlement' })
     })
 
     describe('race loser', () => {
@@ -716,6 +757,105 @@ describe('native generation guard in the save path', () => {
             expect(runtime.getNativeGenerationGuards()).toEqual([])
             expect(saveFailures).toEqual([])
             expect(backgroundErrors).toEqual([])
+        })
+
+        it.each([false, true])('projects a reply recovered after the startup working set was loaded (windowed=%s)', async windowed => {
+            const { store } = await nativeRuntime({ windowed })
+            const { revision } = await store.readRoot()
+            const recovering = deferred<void>()
+            const allowRecovery = deferred<void>()
+            const { runtime, native, backgroundErrors } = await nativeRuntime({
+                store, windowed, active: [routeStatus('running', 'none')], settle: false,
+                prepare(native) {
+                    native.port.status = async () => {
+                        recovering.resolve()
+                        await allowRecovery.promise
+                        const recovered = await commitNativeRow(store)
+                        native.proofs.set('1', proofAt(recovered, 'interrupted'))
+                        return routeStatus('interrupted', 'committed', recovered)
+                    }
+                },
+            })
+            try {
+                await recovering.promise
+                expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding' }])
+                expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS.slice(0, -1))
+            } finally {
+                allowRecovery.resolve()
+            }
+            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
+            expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS)
+            expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
+            expect(native.cancels).toEqual([])
+            expect(backgroundErrors).toEqual([])
+            expect(runtime.revision).toBe(revision + 1)
+            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+
+            const reopened = await nativeRuntime({ store, windowed })
+            expect(reopened.runtime.revision).toBe(revision + 1)
+            expect(await selectedRows(reopened.runtime)).toEqual(OUTPUT_ROWS)
+            expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
+        })
+
+        it('reattaches a running stream on reload and releases it when Stop stored no reply', async () => {
+            const first = await nativeRuntime()
+            const { revision } = await first.store.readRoot()
+            const active: NativeGenerationRouteStatus = {
+                ...routeStatus('running', 'none'),
+                streaming: true, dispatch: 'issued', messageId: NATIVE_ROW.chatId,
+                messageTime: 1_760_000_000_000, deferStreamingDisplay: true,
+            }
+            const { runtime, native, store } = await nativeRuntime({ store: first.store, initialSelection: false, active: [active] })
+            const reply = () => getNativeLiveReply(TARGET.characterId, TARGET.conversationId)
+            try {
+                expect(reply()).toMatchObject({
+                    messageId: NATIVE_ROW.chatId, time: active.messageTime, sequence: '0', deferDisplay: true,
+                })
+                expect(runtime.captureSelectedConversationTarget()).toBeNull()
+            } finally {
+                native.proofs.set('1', proofAt(revision, 'cancelled', []))
+                native.publish(routeStatus('cancelled', 'none', revision))
+                await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
+            }
+            expect(reply()).toBeUndefined()
+            expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
+            expect(native.cancels).toEqual([])
+        })
+
+        it.each(['replacement', 'activation', 'external refresh'] as const)('drops the old preview on library %s with the same conversation IDs', async operation => {
+            const first = await nativeRuntime()
+            let library = 'synthetic-native-library'
+            first.store.readLibraryIdentity = async () => library
+            const active: NativeGenerationRouteStatus = {
+                ...routeStatus('running', 'none'), streaming: true, dispatch: 'issued', messageId: NATIVE_ROW.chatId,
+            }
+            const { runtime, native, store } = await nativeRuntime({ store: first.store, initialSelection: false, active: [active] })
+            const reply = () => getNativeLiveReply(TARGET.characterId, TARGET.conversationId)
+            try {
+                expect(reply()?.messageId).toBe(NATIVE_ROW.chatId)
+                const replacement = await store.materializeDatabase()
+                replacement.characters[1].chats[0].message[0].data = 'Replacement library message'
+                if (operation === 'replacement') {
+                    await expect(runtime.replacePersistentDatabase(replacement, 'synthetic-library-replacement', { authoritative: true }))
+                        .resolves.toMatchObject({ projection: 'applied' })
+                } else if (operation === 'activation') {
+                    await runtime.withPausedPersistentWrites('synthetic-library-activation', async token => {
+                        const guard = runtime.beginActivatedLibraryGuard(token)
+                        await store.replaceFromDatabase(replacement, token.revision)
+                        await expect(runtime.refreshActivatedLibraryUnderPause(token)).resolves.toMatchObject({ projection: 'applied' })
+                        guard.complete()
+                    })
+                } else {
+                    const { revision } = await store.replaceFromDatabase(replacement)
+                    library = 'synthetic-replacement-library'
+                    await expect(runtime.refreshActiveWorkingSetFromStore(revision)).resolves.toMatchObject({ projection: 'applied' })
+                }
+                expect(await storedRows(store)).toEqual([['m1', 'Replacement library message'], ['m2', 'm2 row']])
+                expect(reply()).toBeUndefined()
+            } finally {
+                native.publish(routeStatus('cancelled', 'none'))
+                await vi.waitFor(() => expect(runtime.getNativeGenerationGuards().every(guard => guard.state === 'fenced')).toBe(true))
+            }
         })
 
         it.each(['running', 'failed'] as const)('reports a recovered failure once only after following a running ticket (initial=%s)', async initial => {

@@ -24,6 +24,7 @@ use tokio::task::JoinHandle;
 pub(crate) const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_REQUEST_BYTES: usize = 9 * 1024 * 1024;
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const OLLAMA_MODEL_LABEL_PREFIX: &str = "Ollama Local ";
 pub(crate) const MAX_DECODED_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_VALUE_UNITS: usize = 4 * 1024 * 1024;
@@ -42,6 +43,7 @@ const MAX_LIFECYCLES: usize = 64;
 const MAX_RECONCILED: usize = 16;
 const MAX_DIAGNOSTIC_UNITS: usize = 4096;
 const STREAM_IDLE_INTERVAL: Duration = Duration::from_secs(2);
+const STREAM_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
 
 fn invalid(code: &str) -> StoreError {
     StoreError::Validation { message: format!("native-generation:{code}") }
@@ -57,6 +59,7 @@ pub(crate) struct OwnerLimits {
     pub(super) compat: ir::Limits,
     // Response application work and the storage copy, separate from the transport's operation budget.
     pub(super) response: ir::Limits,
+    pub(super) stream_checkpoint_interval: Duration,
 }
 
 impl OwnerLimits {
@@ -74,6 +77,7 @@ impl OwnerLimits {
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
             response: ir::Limits { max_owned_bytes: MAX_RESPONSE_OWNED_BYTES, max_json_bytes: MAX_BODY_BYTES, max_text_units: MAX_TEXT_UNITS,
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
+            stream_checkpoint_interval: STREAM_CHECKPOINT_INTERVAL,
         }
     }
 }
@@ -83,6 +87,8 @@ impl OwnerLimits {
 pub(crate) struct OwnerHost { user_agent: Arc<str> }
 
 impl OwnerHost {
+    pub(super) fn user_agent(&self) -> &str { &self.user_agent }
+
     pub(crate) fn new(user_agent: &str) -> StoreResult<Self> {
         if user_agent.len() > MAX_USER_AGENT_BYTES || reqwest::header::HeaderValue::from_str(user_agent).is_err() {
             return Err(invalid("user-agent"));
@@ -101,8 +107,8 @@ pub(crate) struct ReadyOllamaConfig {
 }
 
 impl ReadyOllamaConfig {
-    pub(super) fn new(host: String, model: String, think: Option<Think>, model_label: String, owner: &OwnerHost) -> Self {
-        Self { host, model, streaming: false, think, model_label, user_agent: owner.user_agent.clone() }
+    pub(super) fn new(host: String, model: String, streaming: bool, think: Option<Think>, model_label: String, owner: &OwnerHost) -> Self {
+        Self { host, model, streaming, think, model_label, user_agent: owner.user_agent.clone() }
     }
     pub(crate) fn model_label(&self) -> &str { &self.model_label }
     pub(crate) fn captured(&self) -> CapturedOllamaConfig<'_> {
@@ -151,7 +157,7 @@ impl Pending {
 
 #[derive(Clone)]
 enum LifecyclePhase {
-    Preparing { hard: Cancellation },
+    Preparing { hard: Cancellation, user_stop: Cancellation },
     Ready,
 }
 
@@ -188,7 +194,7 @@ impl RegistryLimits {
 #[cfg(test)]
 pub(super) fn preparation_control(scope: &str, ticket: &Ticket) -> Option<(Weak<()>, Cancellation)> {
     registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket).map(|entry| {
-        let control = match &entry.phase { LifecyclePhase::Preparing { hard } => hard.clone(), LifecyclePhase::Ready => entry.cancel.clone() };
+        let control = match &entry.phase { LifecyclePhase::Preparing { hard, .. } => hard.clone(), LifecyclePhase::Ready => entry.cancel.clone() };
         (entry.live.clone(), control)
     })
 }
@@ -248,7 +254,7 @@ impl Lifecycle {
         Self::register_with(slot, owner, Arc::new(()), LifecyclePhase::Ready)
     }
     pub(super) fn register_preparing(slot: Slot, owner: &Owner, live: Arc<()>, hard: Cancellation) -> StoreResult<Self> {
-        Self::register_with(slot, owner, live, LifecyclePhase::Preparing { hard })
+        Self::register_with(slot, owner, live, LifecyclePhase::Preparing { hard, user_stop: Cancellation::new() })
     }
     fn register_with(mut slot: Slot, owner: &Owner, live: Arc<()>, phase: LifecyclePhase) -> StoreResult<Self> {
         let scope = slot.scope.take().ok_or_else(|| invalid("lifecycle-slot"))?;
@@ -273,6 +279,13 @@ impl Lifecycle {
     }
     pub(super) fn preparing_guard(&self) -> Arc<AtomicBool> { self.cancel.flag() }
     pub(super) fn preparing_cancel(&self) -> Cancellation { self.cancel.clone() }
+    pub(super) fn preparing_user_stop(&self) -> Option<Cancellation> {
+        let registry = registry();
+        match &registry.entries.iter().find(|entry| self.owns(entry))?.phase {
+            LifecyclePhase::Preparing { user_stop, .. } => Some(user_stop.clone()),
+            LifecyclePhase::Ready => None,
+        }
+    }
     pub(super) fn id(&self) -> &str { &self.id }
     fn owns(&self, entry: &Entry) -> bool { entry.scope == self.scope && entry.owner.ticket == self.ticket && entry.lifecycle_id == self.id }
     fn start_stream(&self, info: OutputInfo) -> Arc<LiveOutput> {
@@ -357,7 +370,7 @@ fn signal_from(scope: &str, ticket: &Ticket, reason: CancelReason, live_only: bo
     entry.reason.get_or_insert(reason);
     let origin = if reason == CancelReason::Lifecycle { CancelOrigin::Owner } else { CancelOrigin::Caller };
     match &mut entry.phase {
-        LifecyclePhase::Preparing { hard } if reason != CancelReason::User => {
+        LifecyclePhase::Preparing { hard, .. } if reason != CancelReason::User => {
             entry.requested_hard.get_or_insert(reason);
             hard.cancel_as(origin);
             entry.cancel.cancel_as(origin);
@@ -366,6 +379,15 @@ fn signal_from(scope: &str, ticket: &Ticket, reason: CancelReason, live_only: bo
         LifecyclePhase::Ready => entry.cancel.cancel_as(origin),
     }
     (if live { Presence::Live } else { Presence::Abandoned }, closing)
+}
+
+// A soft signal follows the durable User decision, so the driver can commit partial preparation.
+pub(super) fn signal_preparing_user_stop(scope: &str, ticket: &Ticket) {
+    let registry = registry();
+    if let Some(Entry { phase: LifecyclePhase::Preparing { user_stop, .. }, .. }) =
+        registry.entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket) {
+        user_stop.cancel();
+    }
 }
 
 fn flush_preparing(store: &mut PersistentStore, scope: &str, ticket: &Ticket, id: &str)
@@ -468,7 +490,7 @@ impl BufferedAttempts {
 impl ReadyConfig {
     fn label(&self) -> String {
         match self {
-            Self::Ollama(config) => format!("Ollama Local {}", config.model_label()),
+            Self::Ollama(config) => format!("{OLLAMA_MODEL_LABEL_PREFIX}{}", config.model_label()),
             Self::Buffered { provider, .. } => match provider {
                 BufferedProvider::OpenAiCompatible(config) => config.model_label(),
                 BufferedProvider::Anthropic(config) => config.model_label(),
@@ -499,7 +521,8 @@ impl std::fmt::Debug for ReadyOllama {
 impl ReadyOllama {
     pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyConfig, status: Status,
         snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
-        let after_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_after_request);
+        let streaming = matches!(&config, ReadyConfig::Ollama(config) if config.streaming);
+        let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(streaming));
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
         Self { variables, owner, lifecycle, prepared, config, status, response, after_request, preparation_retention: None, host_port: None }
     }
@@ -698,6 +721,33 @@ struct StreamingOutput {
     ready_at: tokio::time::Instant,
     live: Arc<()>,
     worker_done: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+async fn checkpoint_stream(access: Arc<dyn OwnerStore>, owner: Owner, lifecycle_id: String,
+    latest: Arc<LiveOutput>, interval: Duration) {
+    let mut handled = 0;
+    let mut due = None;
+    while latest.wait_for_publication(handled).await {
+        let deadline = due.unwrap_or_else(|| tokio::time::Instant::now() + interval);
+        tokio::select! { biased;
+            _ = latest.wait_closed() => return,
+            _ = tokio::time::sleep_until(deadline) => {}
+        }
+        let (owner, lifecycle_id, latest) = (owner.clone(), lifecycle_id.clone(), latest.clone());
+        let result = joined(segment(&access, move |store| {
+            // Coalesce through store admission, which may lag behind the checkpoint deadline.
+            let Some((sequence, output)) = latest.checkpoint_snapshot() else { return Ok(None); };
+            store.generation_save_stream_partial(&owner, &lifecycle_id, sequence, &output)?;
+            Ok(Some(sequence))
+        })).await;
+        due = Some(tokio::time::Instant::now() + interval);
+        match result {
+            Ok(Some(sequence)) => handled = sequence,
+            Ok(None) => return,
+            // Keep the dirty sequence eligible after a busy store or a lost acknowledgement.
+            Err(_) => {}
+        }
+    }
 }
 
 pub(super) fn stream_output(scope: &str, ticket: &Ticket) -> Option<Arc<LiveOutput>> {
@@ -1242,6 +1292,11 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         latest, preview: None, ready_at: tokio::time::Instant::now(),
         live: lifecycle.live.as_ref().expect("streaming runs on a live owner").clone(), worker_done: None,
     });
+    if let Some(stream) = &stream {
+        // Closing the live output also ends the checkpoint task when the driver is dropped.
+        drop(tokio::spawn(checkpoint_stream(access.clone(), owner.clone(), lifecycle.id.clone(),
+            stream.latest.clone(), limits.stream_checkpoint_interval)));
+    }
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, refusal: None, after_request, host_port: if after_request { host_port.clone() } else { None }, info, dispatched };

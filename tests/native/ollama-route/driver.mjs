@@ -42,6 +42,17 @@ const responseScenarios = {
 }
 const moodRowId = 'message-b'
 const moodPrefix = 'Synthetic mood: '
+const streamScenarios = {
+    'STREAM-SUCC': 'plain',
+    'STREAM-STOP': 'stop-before-2',
+    'STREAM-STOP-EARLY': 'stop-before-0',
+    'STREAM-FLUSH': 'plain',
+    'STREAM-NAV': 'plain',
+    'STREAM-EDIT': 'stop-before-2',
+    'STREAM-RELOAD': 'plain',
+    'STREAM-PERR': 'provider-error',
+    'STREAM-KILL': 'output-regex',
+}
 const pluginOracleScenarios = ['PLUGIN-JS', 'PLUGIN-NATIVE', 'PLUGIN-EDITOUTPUT']
 const pluginRoundTripScenarios = {
     'PLUG-REPL': 'forward',
@@ -137,13 +148,26 @@ export const isAnthropicScenario = name => Object.hasOwn(anthropicScenarios, nam
 const anthropicHeader = 'x-synthetic-header'
 const anthropicHeaderValue = 'an9-loopback'
 
+const memoryScenarios = {
+    'MEMORY-JS': { caseId: 'supa-summary-success' },
+    'MEMORY-NATIVE': { caseId: 'supa-summary-success', control: 'MEMORY-JS' },
+    'MEMORY-STOP': { caseId: 'supa-summary-success', control: 'MEMORY-JS', stopSupa: true },
+    'HYPA-V3-JS': { caseId: 'hypav3-summary-success' },
+    'HYPA-V3-NATIVE': { caseId: 'hypav3-summary-success', control: 'HYPA-V3-JS' },
+    'HYPA-V3-FAILURE-JS': { caseId: 'hypav3-partial-summary-retained' },
+    'HYPA-V3-FAILURE': { caseId: 'hypav3-partial-summary-retained', control: 'HYPA-V3-FAILURE-JS' },
+    'HYPA-V3-STOP-JS': { caseId: 'hypav3-abort-during-summary' },
+    'HYPA-V3-STOP': { caseId: 'hypav3-abort-during-summary', control: 'HYPA-V3-STOP-JS' },
+}
+export const memoryControlFor = name => memoryScenarios[name]?.control
+
 const viewportBudget = 64
 const noPromotionHistoryRows = 96
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'UNSUPPORTED-CONTINUE', 'LORE', 'MODULE', 'LORE-MODULE',
-    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
-    'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON and numeric content',
+    'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON, numeric content and a streamed error line',
     'L31: complete processing-engine inventory and native stage classifications',
 ]
 
@@ -381,7 +405,7 @@ export function verifyJsStartTrigger(snapshot) {
 }
 
 /** A native Send its start trigger stopped ends Cancelled before dispatch, without an output, cancel reason or error, reports
- * the stop, and its terminal proof names the stored trigger writes and no Memory write. */
+ * the stop, and its terminal proof names the stored trigger writes. */
 export function verifyTriggerStopOutcome(status, proof, units) {
     assert.deepEqual([status.phase, status.dispatch, status.output, status.pendingCommit, status.cancelDecision, status.failure,
         status.preparationError], ['cancelled', 'none', 'none', false, null, null, null],
@@ -395,7 +419,17 @@ export function verifyTriggerStopOutcome(status, proof, units) {
     for (const unit of units) {
         assert.ok(proof.affectedUnitKeys.includes(conversationUnit(unit)), `A stopped native Send stores the conversation ${unit} unit`)
     }
-    assert.ok(!proof.affectedUnitKeys.includes(conversationUnit('lastMemory')), 'A stopped native Send writes no Memory')
+}
+
+function triggerStopMemory(conversation) {
+    return Object.fromEntries(['lastMemory', 'supaMemoryData']
+        .filter(key => Object.hasOwn(conversation, key)).map(key => [key, conversation[key]]))
+}
+
+export function verifyTriggerStopMemory(conversation, before, phase) {
+    const memory = triggerStopMemory(conversation)
+    assert.deepEqual(memory, triggerStopMemory(before), `A stopped Send preserves stored Memory at ${phase}`)
+    return memory
 }
 
 export function verifyTriggerStopRows(rows, beforeRows, text = input) {
@@ -410,7 +444,7 @@ export class UiDriver {
     invoke(command, args = {}) {
         return this.evaluate(`globalThis.__risunestOllamaUi.witness.inspect(${q(command)}, ${q(args)})`)
     }
-    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null, seedFixture = null) {
+    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null, seedFixture = null, rootOverrides = {}) {
         this.diagnostic({ event: 'seed-started' })
         await this.invoke('native_startup_status')
         this.diagnostic({ event: 'native-startup-ready' })
@@ -445,6 +479,7 @@ export class UiDriver {
             characterOrder: [base.character.chaId],
             language: 'en', theme: '', didFirstSetup: true, ollamaURL: origin,
             risunestChatEditPopup: false, showMenuChatList: true, requestRetrys: seedFixture?.root.requestRetrys ?? 0,
+            ...rootOverrides,
         }
         if (plugin) root.plugins = [plugin]
         delete root.id
@@ -518,7 +553,7 @@ export class UiDriver {
             this.diagnostic({ event: 'startup-dom-capture-failed', error: String(error).slice(0, 256) })
         }
     }
-    async startApp() {
+    async startApp({ waitForIdle = true, termsPreviouslyAccepted = false } = {}) {
         this.diagnostic({ event: 'startup-release-requested' })
         await this.evaluate('globalThis.__risunestOllamaUi.release()')
         this.diagnostic({ event: 'startup-released' })
@@ -532,7 +567,7 @@ export class UiDriver {
         this.diagnostic({ event: 'product-sidebar-ready' })
         const ownTermsAccepted = () => this.evaluate(`globalThis.__TAURI_INTERNALS__
             .invoke('pds_get_device_setting', { key: 'risunest_tos_v1' }).then(value => value === 'true')`)
-        const alreadyAccepted = await ownTermsAccepted()
+        const alreadyAccepted = termsPreviouslyAccepted || await ownTermsAccepted()
         this.diagnostic({ event: alreadyAccepted ? 'own-terms-already-accepted' : 'own-terms-required' })
         const ownTerms = `[...document.querySelectorAll('.z-modal')].filter(element =>
             element.getClientRects().length && element.textContent.includes('To use RisuNest, accept')
@@ -551,14 +586,16 @@ export class UiDriver {
             this.diagnostic({ event: 'own-terms-accept-clicked' })
         }
         await until(async () => {
-            if (!await ownTermsAccepted()) return false
+            if (!termsPreviouslyAccepted && !await ownTermsAccepted()) return false
             return this.evaluate(`(${ownTerms}).length === 0`)
         }, Boolean, 'persisted own RisuNest Terms acceptance')
         this.diagnostic({ event: 'own-terms-persisted-and-absent' })
         await this.click('[data-char-id="character"]')
         this.diagnostic({ event: 'synthetic-character-selected' })
-        await this.idle()
-        this.diagnostic({ event: 'send-ready' })
+        if (waitForIdle) {
+            await this.idle()
+            this.diagnostic({ event: 'send-ready' })
+        }
     }
     async click(selector) {
         await until(() => this.evaluate(`(() => {
@@ -736,6 +773,21 @@ export class UiDriver {
             return true
         })()`), Boolean, 'conversation selection')
     }
+    async openSidebar() {
+        if (await this.evaluate(`[...document.querySelectorAll('.rs-sidebar')].some(element => element.getClientRects().length)`)) return
+        await this.click('button[aria-label="Menu"], button[aria-label^="Menu,"]')
+    }
+    async navigateSidebar(name) {
+        await this.openSidebar()
+        await until(() => this.evaluate(`(() => {
+            const choices = [...document.querySelectorAll('button[data-risu-chat-idx]')].filter(button =>
+                button.getClientRects().length && !button.disabled
+                    && button.querySelector(':scope > span')?.textContent.trim() === ${q(name)})
+            if (choices.length !== 1) return false
+            choices[0].click()
+            return true
+        })()`), Boolean, 'sidebar conversation selection')
+    }
     async editEarlier() {
         await this.click(`${row('message-a')} .button-icon-edit`)
         await this.fill(`${row('message-a')} textarea`, edited)
@@ -805,9 +857,9 @@ function verifyRestartProfile(snapshot, manifest, sendSnapshot) {
     assertNoJsProcessing(combined, manifest)
 }
 
-export async function verifyRestart(driver, manifest, sendSnapshot, checkRows) {
+export async function verifyRestart(driver, manifest, sendSnapshot, checkRows, startupOptions) {
     await driver.begin()
-    await driver.startApp()
+    await driver.startApp(startupOptions)
     await checkRows(driver)
     const snapshot = await driver.profile(true)
     verifyRestartProfile(snapshot, manifest, sendSnapshot)
@@ -832,7 +884,7 @@ function verifyIssued(proof) {
     for (const key of [['root', 'statics'], ['character', characterId, 'lastInteraction'],
         ['conversation', characterId, conversationId, 'lastMemory']]) assert.ok(proof.affectedUnitKeys.includes(JSON.stringify(key)))
 }
-export function verifyJsControl(snapshot, manifest, { historyLimit = false, requestOllama = true } = {}) {
+export function verifyJsControl(snapshot, manifest, { historyLimit = false, requestOllama = true, appliesResponse = true } = {}) {
     // Reuse all observer identity/shape checks with a copy whose processing entries are zero.
     const zero = structuredClone(snapshot)
     for (const counts of Object.values(zero.counts)) {
@@ -846,9 +898,10 @@ export function verifyJsControl(snapshot, manifest, { historyLimit = false, requ
         counterIds.map(id => [id, snapshot.counts[id]['must-be-native']]))))
     if (historyLimit) assert.ok(snapshot.counts['send.history-window']['must-be-native'] > 0, 'JS history-window positive control')
     else assert.equal(snapshot.counts['send.history-window']['must-be-native'], 0, 'JS fixture leaves generation history limit disabled')
-    for (const id of ['send.preparation', 'request.wrapper', 'request.main', 'response.application']) {
+    for (const id of ['send.preparation', 'request.wrapper', 'request.main']) {
         assert.ok(snapshot.counts[id]['must-be-native'] > 0, `JS positive control: ${id}`)
     }
+    assert.equal(snapshot.counts['response.application']['must-be-native'] > 0, appliesResponse, 'JS response application')
     if (!requestOllama) assert.equal(snapshot.counts['request.ollama']['must-be-native'], 0, 'This Custom API Send never uses the Ollama request')
     else assert.ok(snapshot.counts['request.ollama']['must-be-native'] > 0, 'JS positive control: request.ollama')
     assert.ok(['tokenizer.encode', 'tokenizer.explicit', 'tokenizer.chat', 'tokenizer.chats']
@@ -1044,6 +1097,25 @@ function anthropicSetup(name, origin) {
     }
 }
 
+function memorySetup({ caseId }) {
+    const read = name => readFileSync(new URL('../../fixtures/rust-core/memory/' + name, import.meta.url), 'utf8')
+    const source = read('send.cases.json')
+    const corpus = JSON.parse(source)
+    const expected = JSON.parse(read('send.expected.json'))
+    assert.equal(expected.fixtureSha256, sha256(source), 'Memory TypeScript oracle fixture hash')
+    const entry = corpus.cases.find(entry => entry.id === caseId)
+    const observation = expected.cases.find(captured => captured.id === caseId).result
+    assert.equal(entry.nativeDecline, null)
+    assert.deepEqual(entry.steps.map(step => step.phase), observation.trace.map(step => step.phase))
+    assert.equal(entry.steps[0].phase, 'summary')
+    const seed = corpus.base
+    Object.assign(seed.root, entry.root)
+    Object.assign(seed.preset, entry.preset)
+    Object.assign(seed.conversation, entry.conversation)
+    seed.messages.push({ role: 'user', data: input })
+    return { seed, entry, observation, fixtureSha256: expected.fixtureSha256 }
+}
+
 export async function startScenario(driver, name, origin) {
     assert.ok(scenarios.includes(name))
     if (name === 'ANTHROPIC-DEFAULT-RESERVE') {
@@ -1057,7 +1129,10 @@ export async function startScenario(driver, name, origin) {
         // Keep the startup gate closed: this case only uses reserve, status and cancellation.
         return
     }
-    if (isAnthropicScenario(name)) {
+    if (Object.hasOwn(memoryScenarios, name)) {
+        driver.memory = memorySetup(memoryScenarios[name])
+        await driver.seed(origin, Boolean(memoryControlFor(name)), false, false, null, null, 2, null, 0, null, driver.memory.seed)
+    } else if (isAnthropicScenario(name)) {
         driver.anthropic = anthropicSetup(name, origin)
         await driver.seed(origin, name !== 'ANTHROPIC-JS', false, false, null, null, 2, null, 0, null, driver.anthropic.seed)
     } else if (isOpenAiScenario(name)) {
@@ -1101,6 +1176,16 @@ export async function startScenario(driver, name, origin) {
         for (const permission of name === 'PLUG-REPL' ? ['replacer', 'db'] : ['replacer']) {
             await driver.invoke('pds_write_plugin_permission', { codeHash, permission, granted: true })
             await driver.invoke('pds_write_plugin_permission_grant', { pluginName: plugin.name, permission, lastGrantAt: Date.now() })
+        }
+    } else if (Object.hasOwn(streamScenarios, name)) {
+        driver.streamOracle = loadStreamOracle(name)
+        const { rules } = driver.streamOracle.captured
+        const seed = rules.length ? { ...fixtureData, character: { ...fixtureData.character, customscript: rules } } : null
+        await driver.seed(origin, true, false, false, null, null, name === 'STREAM-SUCC' ? noPromotionHistoryRows : 2,
+            null, 0, null, seed, { useStreaming: true, streamingDisplayOptimizationMode: 'off' })
+        if (name === 'STREAM-SUCC') {
+            driver.streamOpeningReads = await openHistoryComparison(driver)
+            return
         }
     } else if (name === 'NATIVE-NO-PROMOTION') {
         await driver.seed(origin, true, false, false, null, null, noPromotionHistoryRows)
@@ -1296,7 +1381,9 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
     const observation = trigger.expected.triggerObservation
     if (name === 'TRIGGER-STOP') {
         fixture.setReply({ content: reply })
-        const beforeRows = await driver.messages()
+        const before = await driver.conversation()
+        const beforeRows = before.message
+        const beforeMemory = triggerStopMemory(before)
         await driver.begin()
         await driver.send()
         const ticket = await driver.ticket()
@@ -1317,6 +1404,7 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
         const terminal = await driver.conversation()
         verifyTriggerState(terminal, trigger, 'terminal')
         verifyTriggerStopRows(terminal.message, beforeRows)
+        const terminalMemory = verifyTriggerStopMemory(terminal, before, 'settlement')
         const composer = terminal.message.at(-1)
         await driver.shown(composer.chatId, input)
         let restartedConversation
@@ -1324,13 +1412,15 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
             restartedConversation = await current.conversation()
             assert.deepEqual(restartedConversation.message, terminal.message, 'Stopped Send rows survive actual restart')
             verifyTriggerState(restartedConversation, trigger, 'restart')
+            verifyTriggerStopMemory(restartedConversation, before, 'restart')
             await current.shown(composer.chatId, input)
         })
         assert.equal(fixture.requestCount, 0, 'A stopped Send restart never dispatches')
         return { name, passed: true, oracleIdentity, ticket, status, proof, witness, snapshot, requests: fixture.requestCount,
             restartEvidence, restartVerified: true, beforeRows, rows: terminal.message, settledRows: stored.message.length,
             storedMaps: { terminal: terminal.scriptstate, restart: restartedConversation.scriptstate },
-            storedNotes: { terminal: terminal.note, restart: restartedConversation.note } }
+            storedNotes: { terminal: terminal.note, restart: restartedConversation.note },
+            storedMemory: { before: beforeMemory, terminal: terminalMemory, restart: triggerStopMemory(restartedConversation) } }
     }
     fixture.setReply({ content: trigger.responseContent })
     if (name === 'TRIGGER-DECLINE') {
@@ -1405,7 +1495,7 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
 }
 
 async function waitForSyntheticPlugin(driver, expected = {}) {
-    const registrations = { settled: true, button: true, setting: true, editProcess: 0, editOutput: 0,
+    const registrations = { settled: true, button: true, setting: true, editProcess: 0, editOutput: 0, editDisplay: 0,
         replacerBeforeRequest: 0, replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0, ...expected }
     const plugin = await until(() => driver.evaluate('globalThis.__risunestOllamaPluginWitness?.()'),
         value => value?.settled && value.button && value.setting
@@ -1910,10 +2000,449 @@ async function runAnthropicScenario({ name, driver, fixture, manifest, restart, 
         bodyCancellation, restartEvidence, restartVerified: restartEvidence !== null }
 }
 
-export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle }) {
+
+async function runMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle }) {
+    const { control, stopSupa } = memoryScenarios[name]
+    const native = Boolean(control)
+    if (native) assert.ok(memoryOracle, `Run ${control} before ${name}`)
+    const { entry, observation, fixtureSha256 } = driver.memory
+    const stopped = stopSupa || entry.expected === 'aborted'
+    const failed = entry.expected === 'memory-failure'
+    const phase = stopped ? 'cancelled' : failed ? 'failed' : 'completed'
+    const steps = stopSupa ? entry.steps.slice(0, 1) : entry.steps
+    const memoryField = entry.mode === 'supa' ? 'supaMemoryData' : 'hypaV3Data'
+    const readMemory = conversation => Object.fromEntries(Object.keys(observation.before).map(field => [field,
+        Object.hasOwn(conversation, field) ? { present: true, value: conversation[field] } : { present: false },
+    ]))
+    const holdReply = step => {
+        fixture.setReply({ content: step.content, status: step.status ?? 200, body: step.error ? { error: step.error } : undefined })
+        fixture.hold()
+    }
+    const before = await driver.conversation()
+    assert.deepEqual(readMemory(before), observation.before, 'Seeded memory matches the TypeScript fixture')
+    holdReply(steps[0])
+    await driver.begin()
+    await driver.send(false, input)
+    const ticket = native ? await driver.ticket() : null
+    await fixture.waitForRequests(1)
+    assert.equal(fixture.heldCount, 1, 'Summary reply is held')
+    assert.deepEqual(readMemory(await driver.conversation()), observation.before, 'Held summary has made no memory commit')
+    let issuedProof
+    if (native) {
+        const preparing = await driver.status(ticket)
+        assert.equal(preparing.phase, 'running')
+        assert.equal(preparing.dispatch, 'none', 'Summary is sent during preparation')
+        assert.equal((await driver.witness()).events.filter(event => event.command === 'native_generation_reserve_ollama'
+            && event.intentKind === 'ordinary' && sameTicket(event.result?.ticket, ticket)).length, 1, 'One ordinary reservation')
+    }
+    for (const [index, step] of steps.entries()) {
+        await fixture.waitForRequests(index + 1)
+        assert.equal(fixture.heldCount, 1, `Held ${step.phase} request ${index + 1}`)
+        if (stopSupa || step.abort) {
+            assert.deepEqual(readMemory(await driver.conversation()), observation.before, 'Pending memory has not committed')
+            await driver.stop()
+            if (native) {
+                await until(() => driver.witness(), value => value.events.some(event => event.command === 'native_generation_cancel'
+                    && event.state === 'resolved' && sameTicket(event.result?.ticket, ticket) && event.result.cancelDecision === 'user'
+                    && (!stopSupa || event.result.phase === 'running')), 'The real Stop records the user decision')
+            }
+            if (step.abort) {
+                await until(() => fixture.abortedCount, value => value === 1, 'HypaV3 Stop closes the held summary socket')
+                assert.equal(fixture.heldCount, 0)
+            } else {
+                assert.equal(fixture.heldCount, 1, 'SupaMemory Stop leaves the summary reply open')
+                fixture.release()
+            }
+            assert.equal(fixture.requestCount, index + 1)
+            break
+        }
+        if (step.phase === 'main' && native) {
+            await until(() => driver.witness(), hasStatusAfterIssuedProof, 'Memory primary Issued proof adopted')
+            issuedProof = await driver.invoke('native_generation_proof', { ticket, normalization: null })
+            verifyIssued(issuedProof)
+            assert.ok(issuedProof.affectedUnitKeys.includes(conversationUnit(memoryField)), 'Issued proof includes the summary')
+            assert.deepEqual(readMemory(await driver.conversation()), memoryOracle.memory, 'Summary is durable before the primary reply')
+        }
+        fixture.release()
+        if (steps[index + 1]) holdReply(steps[index + 1])
+    }
+
+    const completed = phase === 'completed'
+    const status = ticket ? await driver.settled(ticket) : null
+    if (native) {
+        assert.equal(status.phase, phase)
+        assert.equal(status.output, completed ? 'committed' : 'none')
+        assert.equal(status.dispatch, completed ? 'issued' : 'none')
+        if (failed) assert.equal(status.failure.category, 'memory')
+    }
+    const alert = failed ? observation.alerts[0] : null
+    if (failed) await driver.error(alert, { exact: true })
+    await driver.idle()
+    if (!failed) assert.deepEqual(await driver.errorDialogs(), [])
+    const terminal = await settledRead(() => driver.conversation(), conversation =>
+        conversation.message.length === before.message.length + (completed ? 2 : 1)
+        && isDeepStrictEqual(readMemory(conversation), observation.afterReloadStored), 'Memory composer, output and summary persisted')
+    assert.deepEqual(terminal.message.slice(0, before.message.length), before.message, 'Earlier messages are preserved')
+    const composer = terminal.message[before.message.length]
+    assert.deepEqual({ role: composer.role, data: composer.data }, { role: 'user', data: input })
+    assert.deepEqual(terminal.futureConversation, before.futureConversation)
+    const memory = readMemory(terminal)
+    assert.deepEqual(memory, observation.afterReloadStored, 'Persisted memory matches the real TypeScript corpus')
+    const wire = fixture.requests.map(({ method, url, text }) => ({ method, url, text }))
+    assert.equal(wire.length, steps.length)
+    assert.ok(wire.every(request => request.method === 'POST' && request.url === '/api/chat'), 'Only the owned Ollama fixture was used')
+    for (const [index, step] of steps.entries()) {
+        if (step.phase === 'summary') assert.equal(wire[index].text, observation.trace[index].body, 'Ordinary Send summarizes the captured earlier turns')
+    }
+    assert.equal(fixture.abortedCount, Number(entry.expected === 'aborted'))
+    const output = completed ? terminal.message.at(-1) : null
+    if (output) {
+        assert.deepEqual({ role: output.role, data: output.data }, { role: 'char', data: entry.steps[1].content })
+        await driver.shown(output.chatId, output.data, { exactBody: true })
+    }
+    const savedOutput = output ? { role: output.role, data: output.data, inputTokens: output.generationInfo.inputTokens,
+        outputTokens: output.generationInfo.outputTokens } : null
+    const result = { wire, memory, output: savedOutput, alert }
+    const witness = await driver.witness()
+    const snapshot = await driver.profile(true)
+    if (!native) {
+        assert.deepEqual(witness.events, [], 'The TS control uses no native Send commands')
+        verifyJsControl(snapshot, manifest, { appliesResponse: completed })
+        return { name, passed: true, fixtureSha256, observation: result, witness, snapshot }
+    }
+
+    verifyNativeEvents(witness)
+    verifyTerminalWitness(witness, ticket, phase, { requireStatus: completed })
+    assertNoJsProcessing(snapshot, manifest)
+    const proof = await driver.invoke('native_generation_proof', { ticket, normalization: null })
+    assert.ok(proof.affectedUnitKeys.includes(conversationUnit(memoryField)), 'Terminal proof includes the committed summary')
+    if (!completed) {
+        assert.equal(proof.outputMessageId, null)
+        assert.equal(proof.receipts.output, null)
+    } else {
+        assert.deepEqual(proof.receipts.effects, issuedProof.receipts.effects)
+        assert.equal(proof.outputMessageId, status.messageId)
+        assert.equal(output.chatId, status.messageId)
+    }
+    const expected = stopSupa ? { ...memoryOracle, wire: memoryOracle.wire.slice(0, 1), output: null } : memoryOracle
+    assert.deepEqual(result, expected, 'Native and TypeScript ordinary Send agree')
+    const restartEvidence = await verifyRestart(await restart(driver), manifest, snapshot, async current => {
+        assert.deepEqual(await current.conversation(), terminal, 'Stored memory and messages survive the app restart')
+        if (output) await current.shown(output.chatId, output.data, { exactBody: true })
+    })
+    assert.equal(fixture.requestCount, wire.length, 'Restart issues no duplicate summary or primary request')
+    return { name, passed: true, fixtureSha256, ticket, status, issuedProof, proof, wire, memory, output: savedOutput,
+        witness, snapshot, restartEvidence, restartVerified: true }
+}
+
+const liveReplyRow = '[data-native-live-reply]'
+const liveRows = (driver, id) => driver.evaluate(
+    `[...document.querySelectorAll(${q(liveReplyRow)})].filter(e => e.getClientRects().length).map(e => ({
+        id: e.getAttribute('data-native-live-reply'), index: Number(e.getAttribute('data-chat-index')),
+        text: e.querySelector('.chattext')?.innerText.trim(),
+    }))`
+).then(rows => {
+    if (rows.length) assert.deepEqual(rows.map(row => row.id), [id], 'One visible live row for this generation')
+    return rows
+})
+
+function streamReads(witness, ticket) {
+    return witness.events.filter(event => event.command === 'native_generation_stream'
+        && sameTicket(event.streamRequest?.ticket, ticket))
+}
+
+async function nativeStreamUpdate(driver, ticket, append, keep, have) {
+    const matching = witness => streamReads(witness, ticket).find(event => event.state === 'resolved'
+        && (have === undefined || event.streamRequest.have === have)
+        && !event.result.closed && event.result.keep === keep && event.result.append === append)
+    const result = matching(await until(() => driver.witness(), matching, 'product stream read')).result
+    assert.match(result.sequence, /^[1-9][0-9]*$/, 'A delivered text has a positive decimal cursor')
+    return result
+}
+
+async function changeUnrelatedSetting(driver, ticket) {
+    const readRoot = () => driver.invoke('pds_read_root', { lease: null })
+    const original = await readRoot()
+    assert.equal(original.value.showMenuChatList, true, 'Initial setting is persisted and enabled')
+    const clickButtonText = (label, scope) => until(() => driver.evaluate(`(() => {
+        const buttons = [...document.querySelectorAll(${q(scope)})].filter(button =>
+            button.getClientRects().length && !button.disabled && button.textContent.trim() === ${q(label)})
+        if (buttons.length !== 1) return false
+        buttons[0].click()
+        return true
+    })()`), Boolean, label)
+    await driver.openSidebar()
+    const settingsGear = '.rs-sidebar button:has(svg.lucide-settings)'
+    if (!await driver.evaluate(`[...document.querySelectorAll(${q(settingsGear)})].some(button => button.getClientRects().length)`)) {
+        await driver.click('.rs-sidebar button:has(svg.lucide-list)')
+    }
+    await driver.click(settingsGear)
+    await clickButtonText('Accessibility', '.rs-setting-cont button')
+    await driver.click('label:has(input[alt="Show Menu Chat List"]:checked)')
+    const persisted = await until(readRoot, root => root.value.showMenuChatList === false, 'unrelated setting flushed')
+    assert.ok(persisted.revision > original.revision, 'Midstream setting did advance the library revision')
+    assert.equal((await driver.status(ticket)).phase, 'running', 'Setting saves while the provider is held')
+    await driver.click('.rs-setting-cont-2 > button')
+    return persisted.revision
+}
+
+async function runStreamKill({ name, driver, fixture, manifest, restart, crashProcess, checkpoint, ticket, issued,
+    issuedRevision, issuedRows, issuedProof, first, firstUpdate, caseId, oracleSha256 }) {
+    assert.ok(crashProcess && checkpoint, 'Owned process crash and checkpoint readback are available')
+    const partial = await until(() => checkpoint(ticket), row => row?.sequence === firstUpdate.sequence
+        && row.text === first, 'committed device checkpoint of the visible semantic preview')
+    assert.deepEqual(await driver.messages(), issuedRows, 'Checkpoint does not write a library message')
+    assert.equal(await driver.invoke('pds_read_revision'), issuedRevision, 'Checkpoint does not advance the library')
+    assert.equal((await driver.status(ticket)).phase, 'running')
+    assert.deepEqual(fixture.heldStreamSteps, [1], 'The provider still holds the next frame')
+    assert.equal(fixture.requestCount, 1)
+    const snapshot = await driver.profile(true)
+    const witness = await driver.witness()
+    verifyNativeEvents(witness)
+    assertNoJsProcessing(snapshot, manifest)
+
+    const token = await driver.evaluate('globalThis.__risunestOllamaUi.token')
+    const recovered = await crashProcess(token)
+    await until(() => fixture.abortedCount, count => count === 1, 'process death drops the held request')
+    assert.deepEqual(fixture.heldStreamSteps, [], 'No provider continuation was released')
+    let recoveredStatus
+    let recoveryProof
+    let recoveredRows
+    // The first run already verified and persisted terms for this same profile.
+    const startupOptions = { termsPreviouslyAccepted: true }
+    const recoveryEvidence = await verifyRestart(recovered, manifest, snapshot, async current => {
+        await current.shown(issued.messageId, first, { exactBody: true })
+        recoveredStatus = await current.settled(ticket)
+        assert.deepEqual(
+            [recoveredStatus.phase, recoveredStatus.dispatch, recoveredStatus.output, recoveredStatus.cancelDecision],
+            ['interrupted', 'uncertain', 'committed', null],
+            'An interrupted Send recovers with one reply and no cancellation decision',
+        )
+        assert.equal(recoveredStatus.messageId, issued.messageId)
+        assert.equal(recoveredStatus.checkpoint, '1')
+        recoveryProof = await current.invoke('native_generation_proof', { ticket, normalization: null })
+        assert.equal(recoveryProof.at, 'interrupted')
+        assert.equal(recoveryProof.outputMessageId, issued.messageId)
+        assert.ok(recoveryProof.receipts.output)
+        recoveredRows = await current.messages()
+        assert.equal(recoveredRows.length, issuedRows.length + 1)
+        assert.deepEqual(recoveredRows.slice(0, -1), issuedRows, 'The full original history and composer row survive process death')
+        assert.deepEqual([recoveredRows.at(-1).role, recoveredRows.at(-1).chatId, recoveredRows.at(-1).data],
+            ['char', issued.messageId, first], 'Recovered reply matches the durable semantic preview exactly')
+        assert.equal(await checkpoint(ticket), null, 'Settlement clears the device checkpoint')
+    }, startupOptions)
+    assert.equal(fixture.requestCount, 1, 'Process recovery never redispatches')
+
+    const recoveredToken = await recovered.evaluate('globalThis.__risunestOllamaUi.token')
+    const restartEvidence = await verifyRestart(await restart(recoveredToken), manifest, snapshot, async current => {
+        await current.shown(issued.messageId, first, { exactBody: true })
+        assert.deepEqual(await current.messages(), recoveredRows, 'A second process restart does not duplicate the partial reply')
+        assert.equal((await current.settled(ticket)).phase, 'interrupted')
+        const proof = await current.invoke('native_generation_proof', { ticket, normalization: null })
+        assert.deepEqual(proof.receipts.output, recoveryProof.receipts.output, 'Recovery keeps the original output receipt')
+        assert.equal(await checkpoint(ticket), null)
+    }, startupOptions)
+    assert.equal(fixture.requestCount, 1, 'A second restart never redispatches')
+    return { name, passed: true, ticket, issuedRevision, issuedProof, snapshot, witness, partial, recoveryProof,
+        oracle: { caseId, oracleSha256 }, status: recoveredStatus, rows: recoveredRows, requests: fixture.requestCount,
+        aborted: fixture.abortedCount, processCrashInjected: true, recoveryEvidence, restartEvidence, restartVerified: true }
+}
+
+function loadStreamOracle(name) {
+    const { oracle, oracleSha256 } = readReviewedOracle(name, 'stream', 'RISUNEST_OLLAMA_STREAM_ORACLE')
+    const caseId = streamScenarios[name]
+    assert.equal(oracle.schema, 1)
+    assert.equal(oracle.complete, true)
+    assert.equal(oracle.displayMode, 'off')
+    const rowsForCase = oracle.cases.filter(entry => entry.id === caseId)
+    const [captured] = rowsForCase
+    assert.ok(rowsForCase.length === 1 && captured.steps.length >= 2 && Array.isArray(captured.streamingStates),
+        'Complete real TypeScript observation for the selected stream')
+    return { captured, caseId, oracleSha256 }
+}
+
+async function runStreamScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, checkpoint }) {
+    const { captured, caseId, oracleSha256 } = driver.streamOracle
+    fixture.setStream(captured.steps.map(step => ({ ...step, hold: true })))
+
+    const beforeRows = await driver.messages()
+    const otherBefore = name === 'STREAM-NAV' ? await driver.messages('conversation-other') : null
+    await driver.begin()
+    await driver.send()
+    const ticket = await driver.ticket()
+    await fixture.waitForRequests(1)
+    const [request] = fixture.requests
+    assert.deepEqual([request.method, request.url, request.json?.stream], [captured.request.method, captured.request.path, true])
+    assert.equal(request.json.messages.filter(message => message.role === 'user' && message.content === input).length, 1)
+    const issued = await until(() => driver.status(ticket), value => value.dispatch === 'issued', 'stream Issued')
+    assert.deepEqual([issued.phase, issued.streaming, issued.output], ['running', true, 'none'])
+    const issuedProof = await driver.invoke('native_generation_proof', { ticket, normalization: null })
+    verifyIssued(issuedProof)
+    await until(() => driver.witness(), hasStatusAfterIssuedProof, 'stream renderer adopts Issued')
+    const revision = () => driver.invoke('pds_read_revision')
+    const issuedRevision = await revision()
+    const issuedRows = name === 'STREAM-KILL' ? await driver.messages() : null
+    const hold = index => until(() => fixture.heldStreamSteps, steps => steps.length === 1 && steps[0] === index,
+        `held stream write ${index}`)
+    const shown = text => until(() => liveRows(driver, issued.messageId),
+        rows => rows[0]?.text === text, 'visible live reply')
+    const latestTexts = []
+    const show = async (index, text) => {
+        await hold(index)
+        fixture.releaseStep(index)
+        await hold(index + 1)
+        const [row] = await shown(text)
+        assert.equal(row.index, beforeRows.length + 1, 'Live reply follows the retained history and composer')
+        latestTexts.push(row.text)
+    }
+
+    const early = name === 'STREAM-STOP-EARLY'
+    const cancelled = early || name === 'STREAM-STOP' || name === 'STREAM-EDIT'
+    let beforeLoss
+    let beforeWitness
+    let settingRevision = null
+    let awayReads
+    const [first, second] = captured.streamingStates.filter(Boolean)
+
+    await hold(0)
+    if (early) {
+        assert.equal(captured.stopBefore, 0)
+        assert.deepEqual(await liveRows(driver, issued.messageId), [], 'No reply is shown before the first provider frame')
+    } else {
+        assert.ok(first, 'The oracle provides a nonempty first preview')
+        await show(0, first)
+        const firstUpdate = await nativeStreamUpdate(driver, ticket, first, 0)
+        assert.equal(await revision(), issuedRevision, 'The first live reply leaves the library revision at Issued')
+        if (name === 'STREAM-KILL') {
+            const rawFirst = captured.steps[0].lines[0].message.content
+            assert.notEqual(first, rawFirst, 'The crash fixture exercises a semantic output rewrite')
+            assert.deepEqual(issuedRows.slice(0, -1), beforeRows, 'Issued preserves the ordered original history')
+            assert.deepEqual([issuedRows.at(-1).role, issuedRows.at(-1).data], ['user', input])
+            return runStreamKill({ name, driver, fixture, manifest, restart, crashProcess, checkpoint, ticket, issued,
+                issuedRevision, issuedRows, issuedProof, first, firstUpdate, caseId, oracleSha256 })
+        } else if (name === 'STREAM-NAV') {
+            await driver.navigateSidebar('Synthetic other')
+            await driver.shown('message-other', otherText)
+            assert.deepEqual(await liveRows(driver, issued.messageId), [])
+            awayReads = streamReads(await driver.witness(), ticket).length
+            assert.equal((await driver.status(ticket)).phase, 'running', 'Navigation leaves the original owner running')
+            fixture.releaseStep(1)
+            await hold(2)
+        } else if (name === 'STREAM-PERR') {
+            assert.equal(typeof captured.outcome.error, 'string')
+        } else {
+            if (name === 'STREAM-RELOAD') {
+                assert.ok(crash, 'Renderer-loss launcher is available')
+                beforeLoss = await driver.profile()
+                beforeWitness = await driver.witness()
+                driver = await crash(driver)
+                await driver.begin()
+                await driver.startApp({ waitForIdle: false })
+                // The first provider write is still the most recent text in the owner.
+                await shown(first)
+                await nativeStreamUpdate(driver, ticket, first, 0, null)
+                const observedActive = (await driver.witness()).events.some(event => event.command === 'native_generation_active'
+                    && event.state === 'resolved' && event.result.some(value => sameTicket(value.ticket, ticket) && value.streaming))
+                assert.ok(observedActive, 'New document discovers the running stream with its actual active scan')
+            }
+            if (name === 'STREAM-FLUSH') {
+                settingRevision = await changeUnrelatedSetting(driver, ticket)
+                await shown(first)
+            }
+            assert.ok(second, 'The oracle provides a nonempty second preview')
+            await show(1, second)
+            if (name === 'STREAM-SUCC') {
+                assert.notEqual(first, second, 'Two distinct live texts were rendered')
+                const next = await nativeStreamUpdate(driver, ticket, second.slice(first.length), first.length, firstUpdate.sequence)
+                assert.ok(BigInt(next.sequence) > BigInt(firstUpdate.sequence), 'S4 incremental live read advances the cursor')
+                assert.equal(await revision(), issuedRevision, 'The second live reply leaves the library revision at Issued')
+            }
+        }
+    }
+    if (cancelled) {
+        if (name === 'STREAM-EDIT') await driver.editEarlier()
+        else await driver.stop()
+        await until(() => fixture.abortedCount, count => count === 1, 'cancel closes the held provider request')
+        assert.deepEqual(fixture.heldStreamSteps, [], 'No remaining provider write is held after cancel')
+    } else {
+        fixture.releaseStep(captured.steps.length - 1)
+    }
+    const status = await driver.settled(ticket)
+    const phase = cancelled ? 'cancelled' : name === 'STREAM-PERR' ? 'failed' : 'completed'
+    assert.equal(status.phase, phase)
+    assert.equal(status.cancelDecision, cancelled ? name === 'STREAM-EDIT' ? 'edit' : 'user' : null)
+    assert.equal(status.output, early ? 'none' : 'committed')
+    if (name === 'STREAM-PERR') await driver.error(captured.outcome.error, { exact: true })
+    await driver.idle()
+    if (name === 'STREAM-NAV') {
+        await driver.shown('message-other', otherText)
+        assert.deepEqual(await liveRows(driver, issued.messageId), [])
+        assert.equal(streamReads(await driver.witness(), ticket).length, awayReads, 'No new stream read starts while away')
+        await driver.navigateSidebar('Synthetic conversation')
+        assert.deepEqual(await driver.messages('conversation-other'), otherBefore, 'The other conversation retains its rows')
+    }
+    const expectedOutput = early ? null : captured.storedAtSettlement.text
+    if (early) assert.equal(captured.storedAtSettlement, null, 'TypeScript has no Stop-before-text reply at settlement')
+    if (!early && (cancelled || name === 'STREAM-PERR')) {
+        assert.equal(expectedOutput, latestTexts.at(-1), 'Closing output equals the last text seen on screen')
+    }
+    if (!early) await driver.shown(status.messageId, expectedOutput, { exactBody: true })
+    assert.equal(await driver.evaluate(`document.querySelectorAll(${q(liveReplyRow)}).length`), 0, 'The transient row is retired')
+    if (name === 'STREAM-SUCC') {
+        assert.equal(status.committedRevision, issuedRevision + 1, 'One generation commit after Issued')
+        assert.equal(await revision(), issuedRevision + 1, 'The current library includes exactly that post-Issued commit')
+    }
+    const witness = await driver.witness()
+    if (beforeLoss) {
+        verifyRecoveryWitness(beforeWitness, witness, ticket, phase)
+    } else {
+        verifyNativeEvents(witness)
+        verifyTerminalWitness(witness, ticket, phase)
+    }
+    if (name === 'STREAM-SUCC') {
+        assert.equal(witness.conversationReads.complete, 0, 'Windowed streaming never reads the full history')
+        assert.ok(witness.conversationReads.maxWindowRows <= viewportBudget, 'Each read stays within one viewport page')
+    }
+    const snapshot = await driver.profile(true)
+    if (beforeLoss) verifyRestartProfile(snapshot, manifest, beforeLoss)
+    else assertNoJsProcessing(snapshot, manifest)
+    const proof = await driver.invoke('native_generation_proof', { ticket, normalization: null })
+    assert.equal(proof.failedWithOutput, phase === 'failed')
+    assert.equal(proof.outputMessageId, early ? null : status.messageId)
+    assert.equal(Boolean(proof.receipts.output), !early)
+
+    const rows = name === 'STREAM-EDIT'
+        ? await until(() => driver.messages(), rows => rows.find(row => row.chatId === 'message-a')?.data === edited, 'held edit persisted')
+        : await driver.messages()
+    const expectedEarlier = beforeRows.map(row => name === 'STREAM-EDIT' && row.chatId === 'message-a' ? { ...row, data: edited } : row)
+    assert.deepEqual(rows.slice(0, beforeRows.length), expectedEarlier, 'Ordered earlier rows are preserved, including the held edit')
+    assert.equal(rows.length, beforeRows.length + (early ? 1 : 2), 'Exactly one composer row and only the expected reply')
+    assert.deepEqual([rows[beforeRows.length].role, rows[beforeRows.length].data], ['user', input])
+    if (!early) assert.deepEqual([rows.at(-1).role, rows.at(-1).chatId, rows.at(-1).data], ['char', status.messageId, expectedOutput])
+    if (name === 'STREAM-EDIT') await driver.shown('message-a', edited, { exactBody: true })
+    assert.equal(fixture.requestCount, 1, 'Only one streamed provider request')
+    const restartEvidence = await verifyRestart(await restart(driver), manifest, beforeLoss ?? snapshot, async current => {
+        assert.deepEqual(await current.messages(), rows, 'The exact ordered rows survive process restart')
+        if (!early) await current.shown(status.messageId, expectedOutput, { exactBody: true })
+        if (name === 'STREAM-EDIT') await current.shown('message-a', edited, { exactBody: true })
+        if (otherBefore) assert.deepEqual(await current.messages('conversation-other'), otherBefore)
+        if (settingRevision !== null) {
+            assert.equal((await current.invoke('pds_read_root', { lease: null })).value.showMenuChatList, false)
+        }
+    })
+    assert.equal(fixture.requestCount, 1, 'Restart does not redispatch the stream')
+    return { name, passed: true, status, issuedProof, proof, snapshot, witness, beforeLoss, beforeWitness,
+        oracle: { caseId, oracleSha256 }, latestTexts, issuedRevision, settingRevision, awayReads,
+        openingReads: driver.streamOpeningReads,
+        rows, requests: fixture.requestCount, aborted: fixture.abortedCount, restartEvidence, restartVerified: true }
+}
+
+export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle, memoryOracle, checkpoint }) {
     assert.ok(scenarios.includes(name))
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
     else assert.ok(!Object.hasOwn(nativeGateCases, name), 'Native gates require the explicit test executable')
+    if (Object.hasOwn(streamScenarios, name)) return runStreamScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, checkpoint })
+    if (Object.hasOwn(memoryScenarios, name)) return runMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle })
     if (isOpenAiScenario(name)) return runOpenAiScenario({ name, driver, fixture, manifest, restart, openAiOracle })
     if (name === 'ANTHROPIC-DEFAULT-RESERVE') return runAnthropicDefaultReservation({ name, driver, fixture, manifest })
     if (isAnthropicScenario(name)) return runAnthropicScenario({ name, driver, fixture, manifest, restart, anthropicOracle })

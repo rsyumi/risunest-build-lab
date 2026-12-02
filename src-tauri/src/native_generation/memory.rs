@@ -1,0 +1,342 @@
+use super::{
+    cbs::HostCapture,
+    inputs::{array, text, truth, PreparationError, PreparationSnapshot},
+    ollama_transport::{CapturedOllamaConfig, Think, ThinkLevel},
+    prepare::{ir_value, names, stored_scalar},
+    provider_http::DiagnosticSecrets,
+    rng::{DependencyCut, SharedRng},
+    scripts::SharedText,
+};
+use risunest_ir::{
+    stage::{HostReply, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TokenCounter},
+    Budget, OwnedVec, Text, Value as Ir,
+};
+use risunest_memory::{
+    hanurai::{Retrieval, RetrievalOutput},
+    hypa_v2::{SummaryOutput, SummaryService},
+    hypa_v3::{HypaV3, HypaV3Config},
+    summary::Summary,
+    supa::{SupaMemory, SupaMemoryConfig},
+};
+use serde_json::Value;
+use std::borrow::Cow;
+
+pub(super) fn active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
+    truth(&snapshot.history.character["supaMemory"]) && ((!db["supaModelType"].is_null() && db["supaModelType"] != "none")
+        || truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) || truth(&db["hypaV3"]))
+}
+
+fn deferred_embedding(db: &Value, mode: &'static str) -> &'static str {
+    match db["hypaModel"].as_str() {
+        Some("ada" | "openai3small" | "openai3large" | "custom") => mode,
+        _ => "memory-local-embedding",
+    }
+}
+
+/// TS selects Hanurai, HypaV2 and HypaV3 before considering the SupaMemory mode.
+pub(super) fn hypa_v3_active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
+    active(snapshot, db) && !truth(&db["hanuraiEnable"]) && !truth(&db["hypav2"]) && truth(&db["hypaV3"])
+}
+
+struct V3Preset<'a> { settings: &'a Value, legacy_prompt: Option<&'a str> }
+
+impl<'a> V3Preset<'a> {
+    fn selected(db: &'a Value) -> Option<Self> {
+        let index = match &db["hypaV3PresetId"] {
+            Value::Null => 0,
+            Value::Number(number) => number.as_u64().or_else(|| {
+                number.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as u64)
+            })?.try_into().ok()?,
+            Value::String(key) => {
+                let index: usize = key.parse().ok()?;
+                if index.to_string() != *key { return None; }
+                index
+            }
+            _ => return None,
+        };
+        if db["hypaV3Presets"].is_null() {
+            // Database normalization creates the first preset from the legacy settings.
+            return (index == 0).then(|| Self { settings: &db["hypaV3Settings"], legacy_prompt: db["supaMemoryPrompt"].as_str() });
+        }
+        let preset = array(&db["hypaV3Presets"]).get(index).filter(|value| truth(value))?;
+        Some(Self { settings: &preset["settings"], legacy_prompt: None })
+    }
+    fn number(&self, field: &str, default: f64) -> f64 { self.settings[field].as_f64().unwrap_or(default) }
+    fn boolean(&self, field: &str) -> bool { self.settings[field].as_bool().unwrap_or(false) }
+    fn text(&self, field: &str, default: &'a str) -> &'a str { self.settings[field].as_str().unwrap_or(default) }
+    fn prompt(&self) -> &'a str {
+        match self.settings.get("summarizationPrompt") {
+            Some(value) => value.as_str().unwrap_or(""),
+            None => self.legacy_prompt.unwrap_or(""),
+        }
+    }
+}
+pub(super) fn eligibility(snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+    if !active(snapshot, db) { return Ok(()); }
+    let reason = if !snapshot.mode.is_ordinary() { "memory" }
+    else if truth(&db["hanuraiEnable"]) { deferred_embedding(db, "hanurai-memory") }
+    else if truth(&db["hypav2"]) { deferred_embedding(db, "hypa-v2-memory") }
+    else if truth(&db["hypaV3"]) {
+        let Some(preset) = V3Preset::selected(db) else { return Err(super::inputs::unsupported("memory")); };
+        if snapshot.history.window.is_some() || preset.boolean("useExperimentalImpl") { "memory" }
+        else if preset.number("similarMemoryRatio", 0.4) > 0.0 { deferred_embedding(db, "hypaV3") }
+        else { return Ok(()); }
+    }
+    else if truth(&db["hypaMemory"]) { deferred_embedding(db, "legacy-hypa-memory") }
+    else if snapshot.history.window.is_some() { "memory" }
+    else { return Ok(()); };
+    Err(super::inputs::unsupported(reason))
+}
+
+fn decline(reason: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(reason)) }
+fn invalid(reason: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(reason)) }
+
+fn ollama_thinking(settings: &Value) -> Option<Think> {
+    match settings["ollamaThinkingMode"].as_str() {
+        Some("off") => Some(Think::Boolean(false)),
+        Some("on") => Some(Think::Boolean(true)),
+        Some("low") => Some(Think::Level(ThinkLevel::Low)),
+        Some("medium") => Some(Think::Level(ThinkLevel::Medium)),
+        Some("high") => Some(Think::Level(ThinkLevel::High)),
+        _ => None,
+    }
+}
+
+pub(super) fn ollama_config<'a>(root: &'a Value, user_agent: &'a str) -> Result<CapturedOllamaConfig<'a>, PreparationError> {
+    Ok(CapturedOllamaConfig { host: text(root, "ollamaURL", "")?, model: text(root, "ollamaModel", "")?,
+        streaming: false, think: ollama_thinking(root), browser_user_agent: user_agent })
+}
+
+fn sub_model<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value) -> &'a Value {
+    let separate = &db["seperateModels"]["memory"];
+    if truth(&db["seperateModelsForAxModels"]) && truth(separate) { return separate; }
+    // setPreset keeps the existing mirror when the selected preset omits subModel.
+    snapshot.preset.get("subModel").filter(|model| !model.is_null()).unwrap_or(&snapshot.root["subModel"])
+}
+
+fn has_request_replacers(host: &HostCapture) -> bool {
+    host.has_before_request() || host.has_after_request(false)
+}
+
+fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Result<(), StageError> {
+    if model_type.equals_ascii(b"distilbart") { return Err(decline("memory-local-summary")); }
+    if !model_type.equals_ascii(b"subModel") {
+        // Legacy completions uses globalFetch without any requestChatData hooks.
+        return Ok(());
+    }
+    if sub_model(snapshot, db) != "ollama-hosted" || !array(&db["fallbackModels"]["memory"]).is_empty() {
+        return Err(decline("memory-model"));
+    }
+    // requestChatData applies both replacer registries to the buffered summary. The ordinary route's
+    // eligibility already screens request triggers, module triggers, and Lua editRequest listeners.
+    if snapshot.host.as_ref().is_some_and(has_request_replacers) { return Err(decline("memory-request-hooks")); }
+    if truth(&db["applyAdditionalParamsToAll"])
+        && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
+        return Err(decline("memory"));
+    }
+    ollama_config(&snapshot.root, "").map_err(|_| decline("memory-model"))?;
+    Ok(())
+}
+
+struct NoRetrieval;
+impl Retrieval for NoRetrieval {
+    fn prepare(&mut self, _: Vec<Text>, _: &Budget) -> Result<Step<RetrievalOutput>, StageError> { Err(decline("memory")) }
+    fn query(&mut self, _: Text, _: &Budget) -> Result<Step<RetrievalOutput>, StageError> { Err(decline("memory")) }
+    fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<RetrievalOutput>, StageError> { Err(invalid("resume")) }
+}
+
+/// Preparation of an unused summary adapter is allowed to fail without declining a send.
+struct QualifiedSummary(Result<(Summary<SharedText>, Option<Text>), StageError>);
+
+const SUMMARY_FAILURE_MESSAGE: &str = "Memory summary request failed.";
+impl QualifiedSummary {
+    fn ready(&mut self) -> Result<&mut (Summary<SharedText>, Option<Text>), StageError> {
+        self.0.as_mut().map_err(|error| error.clone())
+    }
+}
+impl SummaryService for QualifiedSummary {
+    fn summarize(&mut self, text: Text, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        self.ready()?.0.summarize(text, budget)
+    }
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        let (summary, key) = self.ready()?;
+        let key = key.as_ref().and_then(Text::as_unicode);
+        // Keep provider diagnostics bounded before the preparation or its recovery can retain them.
+        let redact = || DiagnosticSecrets::for_credential(key, budget);
+        match summary.resume(reply, budget) {
+            Ok(Step::Done(SummaryOutput::Success(text))) => {
+                // The memory policy can both store this text and forward it to a different provider.
+                let text = if let Some(key) = key {
+                    DiagnosticSecrets::for_output_credential(key, budget).and_then(|secrets| secrets.output(text, budget))
+                        .map_err(|_| invalid("memory-summary-output"))?
+                } else { text };
+                Ok(Step::Done(SummaryOutput::Success(text)))
+            }
+            Ok(Step::Done(SummaryOutput::Failed(message))) => {
+                let shown = redact().and_then(|secrets| secrets.shown(&message, budget));
+                let message = match shown {
+                    Ok(units) => Text::from_units(&units, budget)?,
+                    Err(_) => Text::from_str(SUMMARY_FAILURE_MESSAGE, budget)?,
+                };
+                Ok(Step::Done(SummaryOutput::Failed(message)))
+            }
+            Err(StageError::Host(message)) => {
+                let shown = redact().and_then(|secrets| secrets.shown_units(&message, budget));
+                Err(StageError::Host(shown.unwrap_or_else(|_| SUMMARY_FAILURE_MESSAGE.encode_utf16().collect())))
+            }
+            result => result,
+        }
+    }
+}
+
+struct SupaStage<T> {
+    policy: SupaMemory<T, NoRetrieval, QualifiedSummary>,
+    cut: DependencyCut,
+    probe: bool,
+}
+impl<T: TokenCounter + Send> MemoryStage for SupaStage<T> {
+    fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.run_with_memos(input, OwnedVec::new(budget)?, budget)
+    }
+
+    fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, budget: &Budget)
+        -> Result<Step<MemoryOutput>, StageError> {
+        let step = self.policy.run_with_memos(input, raw_memos, budget).map_err(policy_error)?;
+        if matches!(step, Step::NeedsHost(_)) {
+            self.cut.wait();
+            if self.probe { return self.policy.probe_at_summary(budget); }
+        }
+        Ok(step)
+    }
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.cut.resumed();
+        let step = self.policy.resume(reply, budget).map_err(policy_error)?;
+        if matches!(step, Step::NeedsHost(_)) { self.cut.wait(); }
+        Ok(step)
+    }
+}
+
+fn policy_error(error: StageError) -> StageError {
+    match error {
+        StageError::Unsupported(name) if name.starts_with("supaMemoryData") || name.starts_with("hypaV3Data")
+            || name.starts_with("hypa-v3-") => decline("memory"),
+        error => error,
+    }
+}
+
+struct V3Stage<T> {
+    policy: HypaV3<T, NoRetrieval, QualifiedSummary, SharedRng>,
+    cut: DependencyCut,
+    probe: bool,
+}
+
+impl<T: TokenCounter + Send> V3Stage<T> {
+    fn step(&mut self, step: Result<Step<MemoryOutput>, StageError>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        let step = step.map_err(policy_error)?;
+        if matches!(&step, Step::NeedsHost(risunest_ir::stage::HostRequest::Llm(_))) {
+            self.cut.wait_hypa_v3();
+            if self.probe { return self.policy.probe_at_summary(budget); }
+        }
+        Ok(step)
+    }
+}
+
+impl<T: TokenCounter + Send> MemoryStage for V3Stage<T> {
+    fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.run_with_memos(input, OwnedVec::new(budget)?, budget)
+    }
+
+    fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, budget: &Budget)
+        -> Result<Step<MemoryOutput>, StageError> {
+        let step = self.policy.run_with_memos(input, raw_memos, budget);
+        self.step(step, budget)
+    }
+
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.cut.resumed();
+        let step = self.policy.resume(reply, budget);
+        self.step(step, budget)
+    }
+}
+
+struct NoMemory;
+impl MemoryStage for NoMemory {
+    fn run(&mut self, _: MemoryInput, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { Err(decline("memory")) }
+    fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { Err(invalid("resume")) }
+}
+
+type Stage = Box<dyn MemoryStage + Send>;
+fn pending_refusal(summary: &Result<(Summary<SharedText>, Option<Text>), StageError>) -> Option<Cow<'static, str>> {
+    // A preceding Lua trigger can cross the summary threshold even when its neutral probe reply did not.
+    summary.as_ref().err().map(|error| match error {
+        StageError::Unsupported(name) => name.clone(),
+        _ => Cow::Borrowed("memory"),
+    })
+}
+
+pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnapshot, db: &Value,
+    tokens: T, processor: SharedText, runtime: (DependencyCut, SharedRng), probe: bool, budget: &Budget)
+    -> Result<(Stage, Option<Cow<'static, str>>), StageError>
+{
+    if !active(snapshot, db) { return Ok((Box::new(NoMemory), None)); }
+    let (cut, rng) = runtime;
+    if hypa_v3_active(snapshot, db) {
+        let preset = V3Preset::selected(db).ok_or_else(|| decline("memory"))?;
+        let summary = (|| {
+            let model = Text::from_str(preset.text("summarizationModel", "subModel"), budget)?;
+            if !model.equals_ascii(b"subModel") { return Err(decline("memory-local-summary")); }
+            qualify(snapshot, db, &model)?;
+            let prompt = Text::from_str(preset.prompt(), budget)?;
+            Ok((Summary::hypa_v3(&model, &prompt, processor, budget)?, None))
+        })();
+        let pending_refusal = pending_refusal(&summary);
+        let config = HypaV3Config {
+            max_response: stored_scalar(&db["maxResponse"], budget)?.stored_number(budget)?
+                .filter(|value| value.is_finite()).unwrap_or(500.0),
+            memory_tokens_ratio: preset.number("memoryTokensRatio", 0.2),
+            extra_summarization_ratio: preset.number("extraSummarizationRatio", 0.0),
+            max_chats_per_summary: preset.number("maxChatsPerSummary", 6.0),
+            recent_memory_ratio: preset.number("recentMemoryRatio", 0.4),
+            similar_memory_ratio: preset.number("similarMemoryRatio", 0.4),
+            enable_similarity_correction: preset.boolean("enableSimilarityCorrection"),
+            preserve_orphaned_memory: preset.boolean("preserveOrphanedMemory"),
+            do_not_summarize_user_message: preset.boolean("doNotSummarizeUserMessage"),
+            summary_chunk_separator: Text::from_str(preset.text("summaryChunkSeparator", r"\n\n"), budget)?,
+            query_chat_count: preset.number("queryChatCount", 3.0),
+            use_experimental_impl: preset.boolean("useExperimentalImpl"),
+            contextual_embedding: false,
+            prepared: None,
+        };
+        let stored = snapshot.history.conversation.get("hypaV3Data").map(|value| ir_value(value, 0, budget)).transpose()?;
+        let policy = HypaV3::new(config, stored, tokens, NoRetrieval, QualifiedSummary(summary), rng);
+        return Ok((Box::new(V3Stage { policy, cut, probe }), pending_refusal));
+    }
+    let names = names(snapshot, db, budget).map_err(|_| invalid("response-marker"))?;
+    let scalar_text = |value: &Value| -> Result<Text, StageError> {
+        let value = super::prepare::stored_scalar(value, budget)?;
+        Ok(value.stored_text(budget)?.unwrap_or(Text::from_str("", budget)?))
+    };
+    let model = scalar_text(&db["supaModelType"])?;
+    let summary = (|| {
+        qualify(snapshot, db, &model)?;
+        let prompt = scalar_text(&db["supaMemoryPrompt"])?;
+        let key = scalar_text(&db["supaMemoryKey"])?;
+        let summary = Summary::supa(&model, &prompt, Some(&key), processor, budget).map_err(|error| match error {
+            StageError::Unsupported(_) => decline("memory"),
+            error => error,
+        })?;
+        let credential = (!model.equals_ascii(b"subModel")).then_some(key);
+        Ok((summary, credential))
+    })();
+    let pending_refusal = pending_refusal(&summary);
+    let limit = if db["maxSupaChunkSize"].is_null() { 1200.0 } else {
+        super::prepare::stored_scalar(&db["maxSupaChunkSize"], budget)?.stored_number(budget)?.unwrap_or(f64::NAN)
+    };
+    let config = SupaMemoryConfig { as_hyper: false, remove_punctuation: db["removePunctuationHypa"].is_null() || truth(&db["removePunctuationHypa"]),
+        max_chunk_size: limit, char_name: Text::from_str(&names.character_name, budget)?,
+        user_name: Text::from_str(&names.user_name, budget)? };
+    let stored = stored_scalar(&snapshot.history.conversation["supaMemoryData"], budget)?
+        .stored_text(budget)?.map(Ir::Text);
+    Ok((Box::new(SupaStage { policy: SupaMemory::new(config, stored, tokens, NoRetrieval, QualifiedSummary(summary)), cut, probe }),
+        pending_refusal))
+}

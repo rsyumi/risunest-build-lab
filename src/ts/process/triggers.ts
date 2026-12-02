@@ -35,6 +35,7 @@ import { getHistoryMessage, historyLength, inheritHistoryWindow, sliceHistory } 
 import type { HistoryWindowController } from './historyWindowController';
 import { OutputScriptConversation, ScriptHistoryWindow, requestScriptChatData } from './outputScriptConversation';
 import { getGenerationOutputScript } from './generationOutputPhase';
+import type { ProcessScriptCaptureContext } from './scripts';
 
 
 export interface triggerscript{
@@ -1118,6 +1119,7 @@ interface RunTriggerArguments {
     triggerId?: string
     displayMode?: boolean
     displayData?: string
+    transientDisplay?: { parser: ProcessScriptCaptureContext['parserContext']; signal?: AbortSignal }
     tempVars?: Record<string, string>
     conversationOperation?: ConversationOperationContext
     /** The selected conversation's access, shared with a trigger this trigger runs. */
@@ -1144,6 +1146,8 @@ export async function runTrigger(
 }
 
 async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTriggerArguments) {
+    const transientDisplay = arg.displayMode && mode === 'display' ? arg.transientDisplay : undefined
+    transientDisplay?.signal?.throwIfAborted()
     arg.regexScope ??= arg.generation?.reservation.regexScope ?? (arg.displayMode ? getDisplayRegexTimeoutScope() : undefined)
     const generation = arg.regexGeneration ?? arg.generation?.signal
     arg.regexScope ??= generation ? generationRegexTimeoutScope(generation) : createRegexTimeoutScope()
@@ -1206,7 +1210,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         ...v,
         lowLevelAccess: CharacterlowLevelAccess,
     })).concat(moduleTriggers)
-    const db = getDatabase()
+    const db = transientDisplay?.parser.database ?? getDatabase()
     const defaultVariables = parseKeyValue(char.defaultVariables).concat(parseKeyValue(db.templateDefaultVariables))
     
     const shouldSetTriggerId = !arg.displayMode && mode !== 'display'
@@ -1215,7 +1219,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         CurrentTriggerIdStore.set(arg.triggerId || null)
     }
     
-    if (arg.displayMode) {
+    if (arg.displayMode && !transientDisplay) {
         const activeSession = peekActiveConversationSession()
         if (
             activeSession?.isActive &&
@@ -1286,6 +1290,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         value: string,
         parserArgument: Parameters<typeof risuChatParserGlobal>[1] = {},
     ) => risuChatParserGlobal(value, {
+        ...transientDisplay?.parser,
         ...parserArgument,
         db: parserArgument.db ?? operationDatabase,
         selectedCharacterId: parserArgument.selectedCharacterId ??
@@ -1435,6 +1440,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
     
     for(const trigger of triggers){
         regexTrigger = JSON.stringify([trigger.type, trigger.comment])
+        transientDisplay?.signal?.throwIfAborted()
         if (arg.generation?.signal.aborted) break
         resumeChat()
         let tempVars:Record<string, number> = {}
@@ -1527,6 +1533,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
 
         for(let index = 0; index < trigger.effect.length; index++){
             outputConversation?.requireActive()
+            transientDisplay?.signal?.throwIfAborted()
             if (arg.generation?.signal.aborted) break
             resumeChat()
             const effect = trigger.effect[index]

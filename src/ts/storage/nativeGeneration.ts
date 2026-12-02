@@ -39,6 +39,7 @@ export interface NativeGenerationHost {
     timeZone: { transitions: [number, number][]; end: number }
     /** Whether this start excludes regex, so a script run takes only the character's scripts. */
     regexExcluded: boolean
+    displayRecovery?: boolean
     plugins?: NativePluginParticipation
 }
 
@@ -46,6 +47,7 @@ export interface NativePluginParticipation {
     settled: boolean
     editProcess: number
     editOutput: number
+    editDisplay: number
     replacerBeforeRequest: number
     replacerAfterRequest: number
     chatOutput: number
@@ -75,7 +77,7 @@ export type NativeGenerationReservation =
 export type NativeGenerationFailureCategory =
     | 'unsupported' | 'invalid' | 'tokenizer' | 'context-limit'
     | 'limit' | 'compat' | 'decode' | 'network' | 'type' | 'sdk' | 'http' | 'consumer'
-    | 'unsupported-output' | 'stale' | 'interrupted' | 'plugin'
+    | 'unsupported-output' | 'stale' | 'interrupted' | 'plugin' | 'memory'
 
 export interface NativeGenerationFailure {
     category: NativeGenerationFailureCategory
@@ -95,10 +97,14 @@ export interface NativeGenerationStatus {
     conversationId: string
     phase: NativeGenerationPhase
     messageId: string
+    /** The reserved timestamp shared by the preview and the stored reply. */
+    messageTime?: number
     checkpoint: NativeGenerationDecimal
     committedRevision: number | null
     pendingCommit: boolean
     streaming: boolean
+    /** An issued stream keeps the deferral setting captured at reservation. */
+    deferStreamingDisplay?: boolean
     preparationReady: boolean
     preparationError: { kind: string; field?: string } | null
     /** The start trigger's `stopSending` ended the send; a status without it was not stopped. */
@@ -271,6 +277,7 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (failure.category === 'decode' && failure.field === 'unexpected-tool-use') {
         return language.errors.unexpectedToolUse
     }
+    if (failure.category === 'memory') return failure.sdkMessage
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''
     return `${prefix}${failure.sdkMessage}`.trim()

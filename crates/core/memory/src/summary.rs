@@ -13,7 +13,7 @@ use crate::hypa_v2::{SummaryOutput, SummaryService};
 use crate::hypa_v3::sub_model_summary;
 use risunest_ir::chat::{MessageRole, PromptMessage, Role};
 use risunest_ir::chat_ml::parse_chat_ml;
-use risunest_ir::provider::{HttpMethod, HttpRequestSpec, OutputShape, ProviderOutput, ResponseKind};
+use risunest_ir::provider::{FailureCategory, FailureStage, HttpMethod, HttpRequestSpec, OutputShape, ProviderOutput, ResponseKind};
 use risunest_ir::stage::{HostReply, HostRequest, StageError, Step, SubRequest, TextContext, TextProcessor};
 use risunest_ir::{json, Budget, Error, OwnedVec, Text, Utf8Decoder, Value};
 use std::borrow::Cow;
@@ -159,6 +159,12 @@ impl<P: TextProcessor> Summary<P> {
     fn chat_reply(&self, reply: HostReply, budget: &Budget) -> Result<SummaryOutput, StageError> {
         let result = match reply {
             HostReply::Llm(Ok(output)) => ChatResult::from_output(output)?,
+            // Ollama throws at the HTTP boundary; a returned requestChatData failure has no transport stage.
+            HostReply::Llm(Err(failure)) if self.mode == Mode::HypaV3 && failure.category == FailureCategory::Http
+                && failure.stage == Some(FailureStage::Headers) => {
+                let message = failure.sdk_message.ok_or_else(|| invalid("summary-failure-text"))?;
+                return Ok(SummaryOutput::Failed(prefixed("ResponseError: ", &message, budget)?));
+            }
             // The owner sets `sdk_message` to the `result` TS shows for the failure.
             HostReply::Llm(Err(failure)) => ChatResult::Fail(failure.sdk_message.ok_or_else(|| invalid("summary-failure-text"))?),
             reply => return thrown(reply),
@@ -581,6 +587,9 @@ mod tests {
         assert_eq!(chatted(&mut v3(), llm(&[" <Thoughts>x</Thoughts> S "], OutputShape::Text, &b), &b).unwrap(), (true, "S".to_owned()));
         assert_eq!(chatted(&mut v3(), llm(&[" \n"], OutputShape::Text, &b), &b).unwrap(), (false, "Error: Empty summary returned".to_owned()));
         assert_eq!(chatted(&mut v3(), fail(Some("quota"), &b), &b).unwrap(), (false, "Error: quota".to_owned()));
+        let HostReply::Llm(Err(mut thrown_http)) = fail(Some("quota"), &b) else { unreachable!() };
+        thrown_http.stage = Some(FailureStage::Headers);
+        assert_eq!(chatted(&mut v3(), HostReply::Llm(Err(thrown_http)), &b).unwrap(), (false, "ResponseError: quota".to_owned()));
         assert_eq!(chatted(&mut v3(), llm(&["x"], OutputShape::Streamed, &b), &b).unwrap(), (false, "Error: Unexpected response type".to_owned()));
         assert_eq!(chatted(&mut v3(), multiline(), &b).unwrap(), (false, "Error: Unexpected response type".to_owned()));
         // A thrown request, a cancel and an unserved request end the summary; a reply TS cannot produce is invalid.

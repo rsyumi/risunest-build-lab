@@ -4,7 +4,7 @@ import { get } from 'svelte/store'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
-import type { NativeGenerationFailure, NativeGenerationStatus, NativeGenerationTicket, NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
+import type { NativeGenerationFailure, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket, NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
@@ -137,6 +137,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         triggerStop: false, cancelBeforeExecution: false, failure: undefined as NativeGenerationFailure | undefined,
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
         onProof: undefined as undefined | (() => Promise<void>),
+        onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
         onHostExchange: undefined as undefined | ((request: { serve: boolean; answer: NativeHostAnswerPart | null }) => NativeHostExchange | Promise<NativeHostExchange>),
     }
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
@@ -208,7 +209,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     if ((status.phase !== 'reserved' && status.phase !== 'running') || status.cancelDecision !== null) return status
                     // A start trigger's stop keeps its writes and ends the send before dispatch, with no cancel reason.
                     if (options.triggerStop) return status = { ...status, phase: 'cancelled', stopped: true }
-                    status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true }
+                    status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true,
+                        streaming: !!options.onStream, deferStreamingDisplay: !!options.onStream && database.streamingDeferDisplayProcessing }
                     if (options.preparationFailure) status = { ...status, phase: 'failed', dispatch: 'none',
                         failure: { category: 'sdk', stage: 'prepare', field: null, httpStatus: null, sdkMessage: 'Synthetic preparation failure' } }
                     if (options.lostExecuteReply) throw new Error('Synthetic lost execute response')
@@ -220,6 +222,9 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             case 'native_generation_status':
                 if (args.after && status.phase === 'running') await new Promise<void>(resolve => wake.push(resolve))
                 return status
+            case 'native_generation_stream':
+                if (!options.onStream) throw new Error('Unexpected native streaming read')
+                return options.onStream(args.have)
             case 'native_generation_cancel':
                 cancelReasons.push(args.reason)
                 if (options.holdCancellation) await new Promise<void>(resolve => { cancellationWaiters.push(resolve) })
@@ -380,6 +385,122 @@ function stubClaudeProvider(content = 'Synthetic TS reply') {
 }
 
 describe('ordinary native Send', () => {
+    it('resumes the visible preview from the last applied cursor and keeps it until the reply projects', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { acknowledgeNativeLiveReply, getNativeLiveReply, watchNativeLiveReplyTarget } = await import('./nativeLiveReply.svelte')
+        const { isConversationStreaming } = await import('../storage/streamingConversationRegistry')
+        const { STREAMING_DISPLAY_INTERVAL_MS } = await import('./streamingDisplayScheduler')
+        h.database.useStreaming = true
+        h.database.streamingDisplayOptimizationMode = 'balanced'
+        h.database.streamingDeferDisplayProcessing = true
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+        const show = (value: DocumentVisibilityState) => {
+            visibility.mockReturnValue(value)
+            document.dispatchEvent(new Event('visibilitychange'))
+        }
+        const reads: {
+            have: string | undefined
+            resolve: (update: NativeGenerationStreamUpdate) => void
+            reject: (reason: Error) => void
+            started: number
+        }[] = []
+        h.options.onStream = have => new Promise((resolve, reject) => {
+            reads.push({ have, resolve, reject, started: Date.now() })
+        })
+        const read = async (index: number, have?: string) => vi.waitFor(() => {
+            expect(reads).toHaveLength(index + 1)
+            expect(reads[index].have).toBe(have)
+            return reads[index]
+        })
+        const preview = () => getNativeLiveReply(characterId, conversationId)
+        const display = async (sequence: string, text: string) => {
+            await vi.waitFor(() => expect(preview()).toMatchObject({ sequence, text }))
+            acknowledgeNativeLiveReply(characterId, conversationId, h.ticket, sequence)
+        }
+        let unwatch: (() => void) | undefined = watchNativeLiveReplyTarget(characterId, conversationId)
+        let unwatchOther: (() => void) | undefined
+        let unwatchReturned: (() => void) | undefined
+        let releaseProof!: () => void
+        const heldProof = new Promise<void>(resolve => { releaseProof = resolve })
+        let terminalProof = false
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            expect(preview()).toMatchObject({ sequence: '0', messageId: 'native-answer', mode: 'balanced', deferDisplay: true })
+            h.database.streamingDeferDisplayProcessing = false
+            expect(isConversationStreaming(conversationId)).toBe(true)
+            expect(h.current.selected().chats[0].isStreaming).not.toBe(true)
+            expect(await h.storedReply()).toBeUndefined()
+            expect(getNativeLiveReply('other-character', conversationId)).toBeUndefined()
+            const first = await read(0)
+            const firstAppliedAt = Date.now()
+            first.resolve({ sequence: '1', keep: 0, append: 'A😀', closed: false })
+            await vi.waitFor(() => expect(preview()?.text).toBe('A😀'))
+            // Model a bounded display projection that takes longer than the pacing interval.
+            const waitingForDisplay = performance.now()
+            await vi.waitFor(() => {
+                expect(performance.now() - waitingForDisplay).toBeGreaterThan(STREAMING_DISPLAY_INTERVAL_MS)
+                expect(reads).toHaveLength(1)
+            }, { timeout: 500 })
+            await display('1', 'A😀')
+            const second = await read(1, '1')
+            expect(preview()?.text).toBe('A😀')
+            expect(second.started - firstAppliedAt).toBeGreaterThanOrEqual(STREAMING_DISPLAY_INTERVAL_MS)
+            show('hidden')
+            second.resolve({ sequence: '2', keep: 3, append: ' stale', closed: false })
+            await h.current.svelte.tick()
+            unwatch()
+            unwatch = undefined
+            unwatchOther = watchNativeLiveReplyTarget(characterId, 'other-chat')
+            show('visible')
+            await h.current.svelte.tick()
+            expect(reads).toHaveLength(2)
+            expect(preview()).toMatchObject({ sequence: '1', text: 'A😀' })
+
+            unwatchOther()
+            unwatchOther = undefined
+            unwatchReturned = watchNativeLiveReplyTarget(characterId, conversationId)
+            const rejected = await read(2, '1')
+            // A lost answer can advance native's delivered sequence. Retry the last applied cursor.
+            rejected.reject(new Error('Synthetic lost stream reply'))
+            const reset = await read(3, '1')
+            reset.resolve({ sequence: '3', keep: 0, append: '', closed: false })
+            await display('3', '')
+            const delta = await read(4, '3')
+            delta.resolve({ sequence: '4', keep: 0, append: 'A😀', closed: false })
+            await display('4', 'A😀')
+            const suffix = await read(5, '4')
+            suffix.resolve({ sequence: '5', keep: 3, append: ' final', closed: false })
+            await display('5', 'A😀 final')
+            const closing = await read(6, '5')
+            closing.resolve({ sequence: '0', keep: 0, append: '', closed: true })
+
+            h.options.onProof = async () => {
+                terminalProof = true
+                await heldProof
+            }
+            await h.finish(false, true, 'A😀 final')
+            await vi.waitFor(() => expect(terminalProof).toBe(true))
+            expect(await h.visibleReply()).toBeUndefined()
+            expect(preview()).toMatchObject({ sequence: '5', text: 'A😀 final', deferDisplay: true })
+            expect(reads).toHaveLength(7)
+            releaseProof()
+            await expect(sending).resolves.toBe(true)
+            expect(await h.visibleReply()).toBe('A😀 final')
+            expect(preview()).toBeUndefined()
+            expect(isConversationStreaming(conversationId)).toBe(false)
+            expect(h.cancelReasons).toEqual([])
+        } finally {
+            if (reads.length > 0) reads.at(-1)!.resolve({ sequence: '0', keep: 0, append: '', closed: true })
+            unwatchReturned?.()
+            unwatchOther?.()
+            unwatch?.()
+            releaseProof()
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
     it.each([
         { name: 'native, windowed selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false },
         { name: 'native, complete selection', complete: true, historyLimit: false, nativeReply: true, triesNative: true, cbs: false },
@@ -920,8 +1041,13 @@ describe('ordinary native Send', () => {
         } finally { complete?.release() }
     })
 
-    it.each(['beforeRequest', 'afterRequest'] as const)('serves a sampled %s hook only after releasing the write pause', async kind => {
+    it.each([
+        { kind: 'beforeRequest', streaming: false }, { kind: 'afterRequest', streaming: false },
+        { kind: 'beforeRequest', streaming: true },
+    ] as const)('serves a sampled $kind hook after the write pause (streaming=$streaming)', async ({ kind, streaming }) => {
         const h = await fixture({ messageCount: 2 })
+        h.database.useStreaming = streaming
+        if (streaming) h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
         const events = await observeChatOutput('current')
         const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
         const replacer = ((messages: OpenAIChat[] | string) =>
@@ -957,6 +1083,25 @@ describe('ordinary native Send', () => {
         } finally {
             api.removeRisuReplacer(kind, replacer)
         }
+    })
+
+    it('does not open a plugin exchange solely for an afterRequest hook on a streamed reply', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.useStreaming = true
+        h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const replacer = (messages: OpenAIChat[]) => messages
+        api.addRisuReplacer('afterRequest', replacer)
+        try {
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            await h.pending()
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(h.reserveRequests[0].host.plugins.replacerAfterRequest).toBe(1)
+            expect(h.commands).not.toContain('native_generation_host_exchange')
+            expect(h.cancelReasons).toEqual([])
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally { api.removeRisuReplacer('afterRequest', replacer) }
     })
 
     it.each([
@@ -1022,7 +1167,7 @@ describe('ordinary native Send', () => {
             timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
             plugins: {
-                settled: true, editProcess: 0, editOutput: 0, replacerBeforeRequest: 0,
+                settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
             },
         })

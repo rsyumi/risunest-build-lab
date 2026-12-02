@@ -114,6 +114,10 @@ pub(crate) struct RouteStatus {
     pub(crate) failure: Option<RouteFailure>,
     pub(crate) diagnostics_available: bool,
     pub(crate) streaming: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) defer_streaming_display: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) message_time: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -449,16 +453,7 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
     }
 }
 
-struct ListedRecord { ticket: Ticket, target: TargetIds }
-
-fn listed_records(store: &PersistentStore) -> StoreResult<Vec<ListedRecord>> {
-    Ok(service::active_generations(store)?.into_iter().map(|record| ListedRecord {
-        ticket: record.ticket,
-        target: TargetIds { character_id: record.character_id, conversation_id: record.conversation_id, library_identity: record.library_identity },
-    }).collect())
-}
-
-fn known(store: &PersistentStore, scope: &str, ticket: &Ticket) -> StoreResult<(TargetIds, Option<LiveDiagnostic>, bool)> {
+fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool) -> StoreResult<(TargetIds, Option<LiveDiagnostic>, bool)> {
     let target = store.generation_target(ticket)?;
     let target = TargetIds { character_id: target.character_id, conversation_id: target.conversation_id, library_identity: target.library_identity };
     let mut registry = registry();
@@ -467,7 +462,10 @@ fn known(store: &PersistentStore, scope: &str, ticket: &Ticket) -> StoreResult<(
             operation.target = Some(target.clone());
             Ok((target, operation.diagnostic.clone(), operation.run == Run::Running && !operation.diagnostic_ready))
         }
-        None => { registry.insert(scope, ticket, Some(target.clone()), Run::Reserved)?; Ok((target, None, false)) }
+        None => {
+            if remember { registry.insert(scope, ticket, Some(target.clone()), Run::Reserved)?; }
+            Ok((target, None, false))
+        }
     }
 }
 
@@ -477,17 +475,29 @@ fn simple(category: &str) -> RouteFailure {
     RouteFailure { category: category.into(), field: None, stage: None, http_status: None, sdk_message: None, prefix: None }
 }
 
-fn preparation_failure(error: &PreparationError) -> RouteFailure {
+fn preparation_failure(error: &PreparationError, live: Option<&LiveDiagnostic>) -> RouteFailure {
     let (category, field) = match error {
         PreparationError::Unsupported(field) => ("unsupported", Some(field.clone())),
         PreparationError::Invalid(field) => ("invalid", Some(field.clone())),
         PreparationError::Tokenizer(field) => ("tokenizer", Some(field.clone())),
         PreparationError::ContextLimit => ("context-limit", None),
+        PreparationError::Memory(_) | PreparationError::MemoryFailed => ("memory", None),
     };
-    RouteFailure { field, stage: Some("preparation".into()), ..simple(category) }
+    let sdk_message = live.filter(|live| category == "memory" && live.failure.category == category)
+        .and_then(|live| live.sdk_message.clone());
+    RouteFailure { field, stage: Some("preparation".into()), sdk_message, ..simple(category) }
 }
 
-// `sdkMessage` is what the TS route shows for the same outcome; the live message never reaches the journal.
+fn preparation_live_diagnostic(error: Option<PreparationError>) -> Option<LiveDiagnostic> {
+    let PreparationError::Memory(message) = error? else { return None };
+    Some(LiveDiagnostic {
+        failure: FailureDescriptor { category: "memory".into(), detail: None, stage: Some("preparation".into()), http_status: None },
+        sdk_message: Some(message),
+        prefix: None,
+    })
+}
+
+// `sdkMessage` is what the TS route shows for the same outcome. The live message stays in the registry.
 fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: Option<&LiveDiagnostic>) -> Option<RouteFailure> {
     if let Some(descriptor) = descriptor {
         let live = live.filter(|live| &live.failure == descriptor);
@@ -513,7 +523,7 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
             http_status: descriptor.http_status, sdk_message, prefix });
     }
     match (&status.phase, &status.preparation_error) {
-        (Phase::Failed, Some(error)) => Some(preparation_failure(error)),
+        (Phase::Failed, Some(error)) => Some(preparation_failure(error, live)),
         (Phase::Stale, _) => Some(simple("stale")),
         (Phase::Interrupted, _) => Some(simple("interrupted")),
         _ => None,
@@ -527,6 +537,8 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         Some(TerminalDecision::Cancelled { reason }) => Some(*reason),
         _ => None,
     });
+    let live = live.filter(|live| live.failure.category != "memory"
+        || (status.phase == Phase::Failed && status.preparation_error == Some(PreparationError::MemoryFailed)));
     let failure = route_failure(&status, failure.as_ref(), live);
     RouteStatus {
         ticket: status.ticket, character_id: target.character_id, conversation_id: target.conversation_id, phase: status.phase,
@@ -536,6 +548,8 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         dispatch: match dispatch { DispatchState::None => RouteDispatch::None, DispatchState::Issued => RouteDispatch::Issued, DispatchState::Uncertain => RouteDispatch::Uncertain },
         output: match output { OutputState::None => RouteOutput::None, OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
         cancel_decision, failure, diagnostics_available: live.is_some(), streaming,
+        defer_streaming_display: streaming && status.defer_streaming_display,
+        message_time: streaming.then_some(status.message_time),
     }
 }
 
@@ -544,13 +558,14 @@ fn stream_in_library(store: &PersistentStore, scope: &str, ticket: &Ticket, libr
     Ok((store.library_identity()? == library).then_some(live))
 }
 
-fn report(store: &PersistentStore, scope: &str, ticket: &Ticket) -> StoreResult<(RouteStatus, bool)> {
+fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResult<(RouteStatus, bool)> {
+    let scope = owner::scope(store)?;
     let evidence = service::owner_status(store, ticket)?;
     let execution = store.generation_execution(ticket)?;
-    let (target, live, publishing) = known(store, scope, ticket)?;
+    let (target, live, publishing) = known(store, &scope, ticket, remember)?;
     let pending = publishing && evidence.status.phase.terminal();
     let streaming = !evidence.status.phase.terminal()
-        && stream_in_library(store, scope, ticket, &target.library_identity)?.is_some();
+        && stream_in_library(store, &scope, ticket, &target.library_identity)?.is_some();
     Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming), pending))
 }
 
@@ -560,16 +575,23 @@ fn read(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<(RouteStatu
         Ok(_) | Err(StoreError::CommitBusy) => {}
         Err(error) => return Err(error),
     }
-    let scope = owner::scope(store)?;
-    report(store, &scope, ticket)
+    report(store, ticket, true)
+}
+
+async fn read_published<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket) -> StoreResult<RouteStatus> {
+    wait_for_publication(app, ticket, read).await
 }
 
 // A terminal store write precedes the owner result. Publish it only with its live diagnostic.
-async fn read_published<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket) -> StoreResult<RouteStatus> {
+async fn wait_for_publication<R: Runtime>(
+    app: &AppHandle<R>,
+    ticket: &Ticket,
+    load: fn(&mut PersistentStore, &Ticket) -> StoreResult<(RouteStatus, bool)>,
+) -> StoreResult<RouteStatus> {
     let mut updates = changes().subscribe();
     loop {
         let requested = ticket.clone();
-        let (status, publishing) = blocking(app, move |store| read(store, &requested)).await?;
+        let (status, publishing) = blocking(app, move |store| load(store, &requested)).await?;
         if !publishing { return Ok(status); }
         #[cfg(test)]
         publication_observed(ticket);
@@ -601,6 +623,7 @@ fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
         GenerationError::Preparation(PreparationError::Invalid(field)) => Err(invalid(&format!("invalid:{field}"))),
         GenerationError::Preparation(PreparationError::Tokenizer(field)) => Err(invalid(&format!("tokenizer:{field}"))),
         GenerationError::Preparation(PreparationError::ContextLimit) => Err(invalid("context-limit")),
+        GenerationError::Preparation(PreparationError::Memory(_) | PreparationError::MemoryFailed) => Err(invalid("memory")),
         GenerationError::Store(error) => Err(error),
     }
 }
@@ -614,14 +637,14 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
         let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-        let ticket = match service::reserve_ollama(store, &intent) {
-            Ok(ticket) => ticket,
+        let (ticket, streaming) = match service::reserve_ollama_with_streaming(store, &intent) {
+            Ok(reservation) => reservation,
             Err(error) => return reservation_error(error),
         };
         let scope = owner::scope(store)?;
         let mut registry = registry();
         let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
-        if intent.host.as_ref().is_some_and(HostCapture::needs_exchange) {
+        if intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
             operation.host_port = Some(Arc::default());
         }
         Ok(Reservation::Ticket { ticket })
@@ -763,19 +786,32 @@ pub(crate) async fn status_after<R: Runtime>(app: AppHandle<R>, ticket: Ticket, 
 }
 
 pub(crate) async fn active<R: Runtime>(app: AppHandle<R>) -> StoreResult<Vec<RouteStatus>> {
-    let tickets = blocking(&app, move |store| {
+    let (records, scope, library) = blocking(&app, move |store| {
         let library = store.library_identity()?;
-        Ok(listed_records(store)?.into_iter().filter(|record| record.target.library_identity == library)
-            .map(|record| record.ticket).collect::<Vec<_>>())
+        let records = service::active_generations(store)?.into_iter()
+            .filter(|record| record.library_identity == library && record.phase != Phase::Reserved).collect::<Vec<_>>();
+        Ok((records, owner::scope(store)?, library))
     }).await?;
     let mut statuses = Vec::new();
-    for ticket in tickets {
-        match read_published(&app, &ticket).await {
-            Ok(status) if status.phase == Phase::Running || status.pending_commit => statuses.push(status),
+    for record in records {
+        let running = record.phase == Phase::Running;
+        // The renderer installs its guard before status can turn a foreign checkpoint into a library write.
+        // A lost active-list response can then be retried without losing a newly committed row.
+        let result = if running {
+            wait_for_publication(&app, &record.ticket, |store, ticket| report(store, ticket, false)).await
+        } else {
+            read_published(&app, &record.ticket).await
+        };
+        match result {
+            Ok(status) if status.phase == Phase::Running || status.pending_commit
+                || (running && status.output == RouteOutput::Committed) => statuses.push(status),
             Ok(_) => {}
             Err(error) if ticket_gone(&error) => {}
             Err(error) => return Err(error),
         }
+    }
+    if !statuses.is_empty() && !blocking(&app, move |store| Ok(owner::scope(store)? == scope && store.library_identity()? == library)).await? {
+        statuses.clear();
     }
     Ok(statuses)
 }
@@ -991,7 +1027,7 @@ async fn absent_later<R: Runtime>(app: &AppHandle<R>, scope: &str, ticket: &Tick
 // cancel. A failed read keeps the claim until a later read decides, so an untouched ticket is not left finished while
 // its record stays Reserved.
 async fn conclude_unstarted<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket, entered: &AtomicBool, mut claim: RunClaim,
-    release: &Release, error: StoreError, lifecycle: bool) {
+    release: &Release, error: StoreError, lifecycle: bool, diagnostic: Option<LiveDiagnostic>) {
     let absence = absent(app, &claim.scope, ticket, entered).await;
     if absence == Some(true) {
         claim.durable = false;
@@ -1000,7 +1036,7 @@ async fn conclude_unstarted<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket, ent
         return;
     }
     release.release(Some(error));
-    publish(&claim, None).await;
+    publish(&claim, diagnostic).await;
     if absence.is_none() && absent_later(app, &claim.scope, ticket, entered).await {
         claim.durable = false;
         return;
@@ -1045,7 +1081,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
     #[cfg(test)]
     join_pause(&ticket).await;
     stop.observe(&maintenance, &handoff, &scope, &ticket);
-    let (source, joined) = match joined {
+    let (source, joined, diagnostic) = match joined {
         Ok(Ok(ReadyPreparation::Ready(ready))) => {
             // Offered only to an attached caller; nothing dispatches before it accepts.
             let offered = handoff.send_if_modified(|state| {
@@ -1071,22 +1107,27 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             finish(&claim, None);
             return;
         }
-        Ok(Ok(ReadyPreparation::Existing(status) | ReadyPreparation::Failed { status, .. })) => {
+        Ok(Ok(result @ (ReadyPreparation::Existing(_) | ReadyPreparation::Failed { .. }))) => {
+            let (status, diagnostic) = match result {
+                ReadyPreparation::Existing(status) => (status, None),
+                ReadyPreparation::Failed { status, error } => (status, preparation_live_diagnostic(Some(error))),
+                ReadyPreparation::Ready(_) => unreachable!(),
+            };
             if status.phase == Phase::Reserved {
                 // Begin found the caller gone before its lifecycle could hear the signal. A caller still attached is told
                 // so, since a Reserved success would leave it waiting for a phase that never comes.
-                return conclude_unstarted(&app, &ticket, &entered, claim, &release, invalid("preparation-not-started"), stop.lifecycle).await;
+                return conclude_unstarted(&app, &ticket, &entered, claim, &release, invalid("preparation-not-started"), stop.lifecycle, None).await;
             }
             // The caller reads the stored phase, so an interrupted preparation is never reported as failed.
             release.release(None);
-            publish(&claim, None).await;
+            publish(&claim, diagnostic).await;
             if !status.phase.terminal() || status.pending_commit { settle_later(&app, &ticket, stop.lifecycle).await; }
             finish(&claim, None);
             return;
         }
-        Ok(Err(error)) => (error.source, true),
+        Ok(Err(error)) => (error.source, true, preparation_live_diagnostic(error.diagnostic)),
         // A panicked driver may leave segment work behind, so its lifecycle stays a generic recovery obligation.
-        Err(_) => (invalid("preparation-stopped"), false),
+        Err(_) => (invalid("preparation-stopped"), false, None),
     };
     // A joined driver holds no work, so a stop its live lifecycle heard settles as that cancellation, not as a loss. Only
     // a live lifecycle is signalled, so a stop first seen once it was gone leaves the loss to recovery, and the stop
@@ -1094,7 +1135,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
     if joined && stop.requested() { owner::retain_joined_preparing_hard(&scope, &ticket); }
     #[cfg(test)]
     preparation_pause(&ticket, true).await;
-    conclude_unstarted(&app, &ticket, &entered, claim, &release, source, false).await;
+    conclude_unstarted(&app, &ticket, &entered, claim, &release, source, false, diagnostic).await;
 }
 
 async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut ready: ReadyOllama, access: Arc<dyn OwnerStore>,

@@ -57,6 +57,8 @@ pub(crate) struct HostCapture {
     time_zone: Zone,
     /// A recovery start keeps regex off, so a script run takes only the character's scripts.
     regex_excluded: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) display_recovery: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plugins: Option<PluginCapture>,
 }
@@ -66,11 +68,13 @@ impl HostCapture {
         self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_before_request != 0)
     }
 
-    pub(super) fn has_after_request(&self) -> bool {
-        self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
+    pub(super) fn has_after_request(&self, streaming: bool) -> bool {
+        !streaming && self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
     }
 
-    pub(super) fn needs_exchange(&self) -> bool { self.has_before_request() || self.has_after_request() }
+    pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
+        self.has_before_request() || self.has_after_request(streaming)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +85,8 @@ pub(crate) struct PluginCapture {
     pub(crate) settled: bool,
     pub(crate) edit_process: u32,
     pub(crate) edit_output: u32,
+    #[serde(default)]
+    pub(crate) edit_display: u32,
     pub(crate) replacer_before_request: u32,
     pub(crate) replacer_after_request: u32,
     pub(crate) chat_output: u32,
@@ -96,7 +102,7 @@ pub(crate) struct Zone { transitions: Vec<(i64, i64)>, end: i64 }
 impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
-        Self { time_zone: Zone { transitions, end }, regex_excluded: false, plugins: None }
+        Self { time_zone: Zone { transitions, end }, regex_excluded: false, display_recovery: false, plugins: None }
     }
 
     #[cfg(test)]

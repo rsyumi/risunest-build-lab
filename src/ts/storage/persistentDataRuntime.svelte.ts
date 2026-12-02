@@ -11,6 +11,7 @@ import { restoreStreamingConversationState } from './streamingConversationRegist
 import { fillLorebookText } from './lorebookText'
 import { derived, get, readonly, writable } from 'svelte/store'
 import { doingChat, isNativeGenerationNavigationAllowed } from '../process/generationState'
+import { startNativeLiveReply } from '../process/nativeLiveReply.svelte'
 import { requestScriptDisplayRefresh } from '../process/scriptDisplayRefresh'
 import { ReloadGUIPointer, selectedCharID, selIdState } from '../stores.svelte'
 import type { ActiveConversationSession } from './activeConversationSession'
@@ -492,6 +493,8 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
             onFlushPromise: (promise) => productionConfiguration.onFlushPromise?.(promise),
             onBackgroundError: (error) => productionConfiguration.onBackgroundError?.(error),
             getNativeGenerationPort: () => productionConfiguration.nativeGeneration ?? null,
+            startNativeLiveReply: (status, read) =>
+                startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read),
             onLocalSaveFailure: (error) => localSaveFailure.set(error),
             onWorkingSetRefreshRequired: (revision) => workingSetRefreshRevision.set(revision),
             onDestructiveReplacementFenceChanged: (active) => destructiveReplacementActive.set(active),

@@ -127,6 +127,8 @@
         onCaptureError?: (generation: number, error: unknown) => void
         captureContext?: FrozenChatScreenshotRenderContext
         captureMessage?: DeepReadonly<Message>
+        liveReplyMessage?: Message
+        liveReplyDeferDisplay?: boolean
         captureParserIndex?: number
         viewportRow?: ConversationViewportRow
         viewportSourceToken?: string
@@ -172,6 +174,8 @@
         onCaptureError,
         captureContext,
         captureMessage,
+        liveReplyMessage,
+        liveReplyDeferDisplay = false,
         captureParserIndex = idx,
         viewportRow,
         viewportSourceToken,
@@ -209,39 +213,33 @@
     let captureZoomSize = $derived(captureSettings?.zoomSize ?? DBState.db.zoomsize)
     let captureLineHeight = $derived(captureSettings?.lineHeight ?? DBState.db.lineHeight ?? 1.25)
     let hideCaptureIcon = $derived(captureSettings?.hideIcons ?? $HideIconStore)
-    let presentedMessage = $derived(captureMessage ?? viewportRow?.message)
+    let presentedMessage = $derived(captureMessage ?? liveReplyMessage ?? viewportRow?.message)
     let presentedChatId = $derived(
-        captureContext
-            ? (captureMessage?.chatId ?? '')
-            : viewportRow
-              ? (viewportRow.message.chatId ?? '')
-              : idx < 0
-                ? ''
-                : (DBState.db.characters?.[selIdState.selId]?.chats?.[
-                      DBState.db.characters?.[selIdState.selId]?.chatPage
-                  ]?.message?.[idx]?.chatId ?? ''),
+        presentedMessage || captureContext
+            ? (presentedMessage?.chatId ?? '')
+            : idx < 0
+              ? ''
+              : (DBState.db.characters?.[selIdState.selId]?.chats?.[
+                    DBState.db.characters?.[selIdState.selId]?.chatPage
+                ]?.message?.[idx]?.chatId ?? ''),
     )
     let presentedTime = $derived(
-        captureContext
-            ? captureMessage?.time
-            : viewportRow
-              ? viewportRow.message.time
-              : idx < 0
-                ? undefined
-                : DBState.db.characters?.[selIdState.selId]?.chats?.[
-                      DBState.db.characters?.[selIdState.selId]?.chatPage
-                  ]?.message?.[idx]?.time,
+        presentedMessage || captureContext
+            ? presentedMessage?.time
+            : idx < 0
+              ? undefined
+              : DBState.db.characters?.[selIdState.selId]?.chats?.[
+                    DBState.db.characters?.[selIdState.selId]?.chatPage
+                ]?.message?.[idx]?.time,
     )
     let presentedRole = $derived(
-        captureContext
-            ? (captureMessage?.role ?? role)
-            : viewportRow
-              ? viewportRow.message.role
-              : idx < 0
-                ? role
-                : (DBState.db.characters?.[selIdState.selId]?.chats?.[
-                      DBState.db.characters?.[selIdState.selId]?.chatPage
-                  ]?.message?.[idx]?.role ?? role),
+        presentedMessage || captureContext
+            ? (presentedMessage?.role ?? role)
+            : idx < 0
+              ? role
+              : (DBState.db.characters?.[selIdState.selId]?.chats?.[
+                    DBState.db.characters?.[selIdState.selId]?.chatPage
+                ]?.message?.[idx]?.role ?? role),
     )
 
     function parserContext() {
@@ -279,7 +277,7 @@
     }
 
     // Script variable changes refresh this row only when its display read a changed variable.
-    const displayRow = untrack(() => captureContext) ? null : registerDisplayRow(() => idx)
+    const displayRow = untrack(() => captureContext || liveReplyMessage) ? null : registerDisplayRow(() => idx)
     let msgDisplay = $state('')
     let translated = $state(false)
     let partialEditEnabled = $state(true)
@@ -455,6 +453,7 @@
     }
 
     function captureCurrentMessage() {
+        if (liveReplyMessage) return null
         if (captureViewportTarget) return captureViewportTarget()
         return captureChatMessageTarget({
             ...chatMessageContext,
@@ -805,7 +804,7 @@
     }
 
     async function loadTranslationForEdit() {
-        if (translationViewControlsDisabled) return
+        if (liveReplyMessage || translationViewControlsDisabled) return
 
         loadingTranslationEdit = true
         try {
@@ -869,7 +868,7 @@
 
     let blankMessage = $derived((message === '{{none}}' || message === '{{blank}}' || message === '') && idx === -1 || isComment)
     let messageButtons = $derived.by(() => {
-        if (idx < 0 || blankMessage) return []
+        if (liveReplyMessage || idx < 0 || blankMessage) return []
         const character = DBState.db.characters[selIdState.selId]
         if (character?.chats[character.chatPage]?.isStreaming && idx === totalLength - 1) return []
         return messageButtonsForRole(presentedRole)
@@ -894,7 +893,7 @@
     let renderRawStreaming = $derived(
         !captureContext &&
             isOptimizedStreamingMessage &&
-            (DBState.db.streamingDeferDisplayProcessing ?? false),
+            (liveReplyMessage ? liveReplyDeferDisplay : DBState.db.streamingDeferDisplayProcessing ?? false),
     )
     let thoughtPreview = $derived(
         renderRawStreaming && streamingThoughtMode !== 'off'
@@ -921,7 +920,7 @@
     const unsubscribers:Unsubscriber[] = []
 
     onMount(()=>{
-        if (!captureContext && !viewportRow) {
+        if (!captureContext && !viewportRow && !liveReplyMessage) {
             unsubscribers.push(ReloadGUIPointer.subscribe(() => {
                 updateDisplayedMessage()
             }))
@@ -980,6 +979,10 @@
         if (!origin) {
             return
         }
+        if (liveReplyMessage) {
+            event.preventDefault()
+            return
+        }
 
         const triggerName = origin.getAttribute('risu-trigger')
         const triggerId = origin.getAttribute('risu-id')
@@ -1005,6 +1008,7 @@
     async function handleFormTriggerWithin(event: SubmitEvent) {
         // Regardless of attribute presence, prevent undesirable site exits via form submission
         event.preventDefault()
+        if (liveReplyMessage) return
 
         const target = event.target as HTMLFormElement
         const formEvent = target.getAttribute('risu-form')
@@ -1036,6 +1040,7 @@
             currentChat: ReturnType<typeof getCurrentChat>,
         ) => Promise<{ chat: ReturnType<typeof getCurrentChat> } | null | undefined>,
     ) {
+        if (liveReplyMessage) return
         await holdScriptRun(async () => {
             if (selectedConversationOperations) {
                 try {
@@ -1072,7 +1077,7 @@
     }
 
     let isBookmarked = $derived(
-        captureContext
+        !liveReplyMessage && (captureContext
             ? captureChat?.bookmarks?.includes(captureMessage?.chatId ?? '') ?? false
             : viewportRow
                 ? bookmarked ?? false
@@ -1084,7 +1089,7 @@
                                 .chats[DBState.db.characters[selIdState.selId].chatPage]
                                 .message[idx]?.chatId,
                         ) ?? false
-                ),
+                )),
     );
 
     let staticCaptureSettled = false
@@ -1169,7 +1174,7 @@
                 </span>
             </button>
         {/if}
-        {#if (captureSettings?.translatorType ?? DBState.db.translatorType) === 'llm' && translated}
+        {#if !liveReplyMessage && (captureSettings?.translatorType ?? DBState.db.translatorType) === 'llm' && translated}
             <button class={"text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1 rounded-md transition-all flex justify-center items-center " + (translationViewControlsDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:ring-darkbutton hover:ring-3 hover:text-textcolor')}
                     disabled={translationViewControlsDisabled}
                     onclick={requestRetranslation}
@@ -1233,7 +1238,7 @@
             {language.noMessage}
         </div>
     {:else}
-        {@const chatReloadPointer = captureContext || viewportRow ? 0 : $ReloadGUIPointer + ($ReloadChatPointer[idx] ?? 0)}
+        {@const chatReloadPointer = captureContext || viewportRow || liveReplyMessage ? 0 : $ReloadGUIPointer + ($ReloadChatPointer[idx] ?? 0)}
         {@const totalLengthPointer = (idx > totalLength - 6) ? totalLength : 0}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1242,7 +1247,7 @@
             class:prose-invert={captureSettings?.proseInvert ?? $ColorSchemeTypeStore}
             bind:this={bodyRoot}
             onclick={() => {
-            if(!captureContext && !originalEditControlDisabled && DBState.db.clickToEdit && idx > -1 && !isOptimizedStreamingMessage){
+            if(!captureContext && !liveReplyMessage && !originalEditControlDisabled && DBState.db.clickToEdit && idx > -1 && !isOptimizedStreamingMessage){
                 beginEdit()
             }
         }}
@@ -1280,7 +1285,7 @@
                     displayRow={displayRow ?? undefined}
                     {parserProjection} />
         </span>
-        {#if !captureContext && idx >= 0 && !editMode && !editTranslationMode && !isOptimizedStreamingMessage && partialEditEnabled && (DBState.db.enableBlockPartialEdit || DBState.db.enableDragPartialEdit)}
+        {#if !captureContext && !liveReplyMessage && idx >= 0 && !editMode && !editTranslationMode && !isOptimizedStreamingMessage && partialEditEnabled && (DBState.db.enableBlockPartialEdit || DBState.db.enableDragPartialEdit)}
             <PartialEditController
                 bind:this={partialEditController}
                 messageData={message}
@@ -1299,7 +1304,7 @@
 {/snippet}
 
 {#snippet iconButtons(options:{applyTextColors?:boolean} = {})}
-    {#if captureContext}
+    {#if captureContext || liveReplyMessage}
         <div class="grow"></div>
     {:else}
     <div class="grow flex items-center justify-end" class:text-textcolor2={options?.applyTextColors !== false}>
@@ -2000,7 +2005,7 @@
             {@render senderIcon({rounded: captureSettings?.roundIcons ?? DBState.db.roundIcons})}
             <span class="flex flex-col ml-4 w-full max-w-full min-w-0 text-black">
                 <div class="flexium items-center chat-width">
-                    {#if (captureCharacter?.chaId ?? DBState.db.characters[selIdState.selId]?.chaId) === "§playground" && !blankMessage && (
+                    {#if !liveReplyMessage && (captureCharacter?.chaId ?? DBState.db.characters[selIdState.selId]?.chaId) === "§playground" && !blankMessage && (
                         captureContext
                             ? captureMessage
                             : viewportRow

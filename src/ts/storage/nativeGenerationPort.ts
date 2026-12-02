@@ -4,6 +4,7 @@ import type {
     NativeGenerationGuardCancelReason,
     NativeGenerationGuardPhase,
     NativeGenerationGuardStatus,
+    NativeGenerationGuardTarget,
     NativeGenerationGuardTicket,
 } from './nativeGenerationGuard'
 
@@ -15,8 +16,19 @@ export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus
     readonly characterId: string
     readonly conversationId: string
     readonly streaming: boolean
+    readonly deferStreamingDisplay?: boolean
+    readonly messageId?: string
+    readonly messageTime?: number
+    readonly dispatch?: 'none' | 'issued' | 'uncertain'
     /** The revision of the ticket's last commit, or null before its first. */
     readonly committedRevision?: DataRevision | null
+}
+
+export interface NativeGenerationLiveReplyStatus extends NativeGenerationGuardTarget {
+    readonly ticket: NativeGenerationGuardTicket
+    readonly messageId: string
+    readonly time: number
+    readonly deferDisplay: boolean
 }
 
 /** The `Proof` fields adoption reads; the command DTO is assignable to it. */

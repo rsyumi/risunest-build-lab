@@ -30,10 +30,6 @@ pub(crate) fn admit(db: &Settings<'_>, character: Character<'_>, conversation: C
         None if modules_active(db, character, conversation, budget)? => return Err(unsupported("modules")),
         None => {}
     }
-    if uses_memory(db, character, budget)? && !db.truthy("hanuraiEnable", budget)? && !db.truthy("hypav2", budget)?
-        && db.truthy("hypaV3", budget)? {
-        return Err(unsupported("hypaV3"));
-    }
     // `additionalInformations` searches the text with embeddings.
     if character.truthy("additionalText", budget)? { return Err(unsupported("additionalText")); }
     // `characterFormatUpdate` moves these into the author note before a send.

@@ -318,6 +318,17 @@ fn edit_effects(character: &Value) -> impl Iterator<Item = &Value> {
 
 pub(super) fn has_edit_triggers(character: &Value) -> bool { edit_effects(character).next().is_some() }
 
+// The declaration screen uses the same conservative source identifiers as the other Lua listener guards.
+pub(super) fn screen_live_display(character: &Value) -> Result<(), PreparationError> {
+    for code in edit_effects(character).map(code_text) {
+        if identifiers(&code).any(|(at, word)| word == "editDisplayFuncs"
+            || word == "listenEdit" && listener(&code[at + word.len()..]) == Some("editDisplay")) {
+            return Err(unsupported("lua-display"));
+        }
+    }
+    Ok(())
+}
+
 fn edit_triggers(character: &Value) -> Vec<String> {
     edit_effects(character).map(|effect| code_text(effect).into_owned()).collect()
 }

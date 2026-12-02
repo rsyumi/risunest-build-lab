@@ -371,9 +371,9 @@ impl Ctx {
         step
     }
 
-    pub(crate) async fn memory(&mut self, input: MemoryInput) -> Result<MemoryOutput, StageError> {
+    pub(crate) async fn memory(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>) -> Result<MemoryOutput, StageError> {
         let budget = self.budget();
-        let first = self.stages.memory.run(input, &budget)?;
+        let first = self.stages.memory.run_with_memos(input, raw_memos, &budget)?;
         let mut output: MemoryOutput = drive!(self, memory, first);
         let effects = std::mem::take(&mut output.effects);
         self.absorb(effects, false)?;
@@ -641,8 +641,16 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
 
     let budget = ctx.budget();
     if notes::uses_memory(&db, character, &budget)? {
-        let input_chats = chats.iter().map(|index| clone_message(&prompt.arena[*index], &budget)).collect::<Result<_, _>>()?;
-        let output = ctx.memory(MemoryInput { chats: input_chats, current_tokens: tokens, max_context_tokens: max_context }).await?;
+        let mut input_chats = Vec::with_capacity(chats.len());
+        let mut input_memos = OwnedVec::new(&budget)?;
+        let raw_memos = raw_memos.as_slice();
+        for (position, &index) in chats.iter().enumerate() {
+            input_chats.push(clone_message(&prompt.arena[index], &budget)?);
+            if let Ok(at) = raw_memos.binary_search_by_key(&index, |(index, _)| *index) {
+                input_memos.push((position, copy(raw_memos[at].1, &budget)?))?;
+            }
+        }
+        let output = ctx.memory(MemoryInput { chats: input_chats, current_tokens: tokens, max_context_tokens: max_context }, input_memos).await?;
         if let Some(error) = output.error {
             return Ok(failed(ctx, PromptFailure::Memory(error)));
         }

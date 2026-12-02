@@ -53,10 +53,12 @@ const defaultClock: SchedulerClock = {
     clearTimeout: (timer) => clearTimeout(timer),
 }
 
+export const STREAMING_DISPLAY_INTERVAL_MS = 125
+
 export function createLeadingEdgeScheduler<T = string>(
     options: LeadingEdgeSchedulerOptions<T>,
 ): LeadingEdgeScheduler<T> {
-    const intervalMs = options.intervalMs ?? 125
+    const intervalMs = options.intervalMs ?? STREAMING_DISPLAY_INTERVAL_MS
     const clock = options.clock ?? defaultClock
     const abortController = new AbortController()
     let status: SchedulerStatus = 'open'

@@ -3,6 +3,7 @@ use super::{
     memory_http::{self as http, Executor, Operation, ReplyEnvelope},
     ollama_decode::{CancelOrigin, Cancellation},
     ollama_transport::{CapturedOllamaConfig, Think, TransportLimits},
+    owner::OwnerHost,
     lua_admission::{self, LuaRecords},
     prepare::{self, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion},
     sub_request::{self, MemoryRequestConfig},
@@ -160,6 +161,7 @@ pub(super) async fn settle_step(handle: JoinHandle<StepOutput>, operation: &Oper
 pub(super) struct Resources {
     executor: Option<Executor>,
     memory: Option<MemoryConfig>,
+    host: Option<OwnerHost>,
     transport: TransportLimits,
     stop: Option<Cancellation>,
     /// The records the send's Lua calls read, copied once for the process's Lua thread.
@@ -173,11 +175,35 @@ impl Resources {
         stop: Option<Cancellation>) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
         let executor = Executor::new(operation.clone(), limits)?;
-        Ok(Self { executor: Some(executor), memory, transport, stop, lua: LuaRecords::default(), charge, operation })
+        Ok(Self { executor: Some(executor), memory, host: None, transport, stop, lua: LuaRecords::default(), charge, operation })
     }
     pub(super) fn no_memory(operation: Operation, transport: TransportLimits) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
-        Ok(Self { executor: None, memory: None, transport, stop: None, lua: LuaRecords::default(), charge, operation })
+        Ok(Self { executor: None, memory: None, host: None, transport, stop: None, lua: LuaRecords::default(), charge, operation })
+    }
+    pub(super) fn for_snapshot(operation: Operation, transport: TransportLimits, host: &OwnerHost, stop: Option<Cancellation>) -> Result<Self, Failure> {
+        let mut resources = Self::no_memory(operation, transport)?;
+        resources.host = Some(host.clone());
+        resources.stop = stop;
+        Ok(resources)
+    }
+    fn summary_http(&mut self) -> Result<Executor, Failure> {
+        if let Some(executor) = self.executor.take() { return Ok(executor); }
+        let transport = self.transport;
+        Executor::new(self.operation.clone(), http::Limits {
+            url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
+            response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
+            decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
+        })
+    }
+    fn capture_ollama(&mut self, snapshot: &PreparationSnapshot, names: &Names) -> Result<(), OwnerError> {
+        if self.memory.is_some() { return Ok(()); }
+        let host = self.host.as_ref().ok_or_else(|| StageError::Invalid("memory-config".into()))?;
+        let config = super::memory::ollama_config(&snapshot.root, host.user_agent())
+            .map_err(|_| StageError::Invalid("memory-config".into()))?;
+        let budget = self.operation.budget();
+        self.memory = Some(MemoryConfig::capture("ollama-hosted", &Text::from_str(&names.user_name, budget)?, config, budget)?);
+        Ok(())
     }
     fn reserve(operation: &Operation) -> Result<Charge, Failure> {
         let bytes = size_of::<Self>().checked_add(size_of::<Work>().max(size_of::<CompletionValue>()))
@@ -251,14 +277,14 @@ impl Completion {
 }
 
 async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &MemoryConfig, transport: TransportLimits,
-    operation: &Operation, stop: Option<&Cancellation>) -> Result<HostReply, OwnerError> {
+    operation: &Operation, stop: Option<&Cancellation>, hypa_v3: bool) -> Result<HostReply, OwnerError> {
     let config = config.borrowed(operation.budget())?;
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?))
         .and_then(|bytes| bytes.checked_add(size_of::<MemoryRequestConfig<'_>>())).ok_or_else(http::limit)?;
     let _io_charge = operation.budget().reserve_owned(controls)?;
     let io = Cancellation::new();
-    let pending = sub_request::execute(request, &config, transport, operation.budget(), &io);
+    let pending = sub_request::execute(request, &config, transport, operation.budget(), &io, hypa_v3);
     tokio::pin!(pending);
     let (mut hard, mut soft) = (false, false);
     loop {
@@ -269,6 +295,7 @@ async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &MemoryCo
             }
             reply = &mut pending => {
                 operation.check()?;
+                if hypa_v3 && stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
                 return reply.map_err(Into::into);
             }
         }
@@ -343,17 +370,30 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     return Completion::failed(error.into(), FailureState::Core(core), resources);
                 }
                 match request {
-                    HostRequest::Http(request) if resources.executor.is_some() => {
-                        let mut executor = resources.executor.take().unwrap();
-                        let reply = executor.execute(request, resources.stop.as_ref()).await;
+                    HostRequest::Http(request) if resources.host.is_none() && resources.executor.is_some()
+                        || resources.host.is_some() && core.waiting_on_summary() => {
+                        let mut executor = match resources.summary_http() {
+                            Ok(executor) => executor,
+                            Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),
+                        };
+                        let stop = resources.stop.as_ref().filter(|_| resources.host.is_none());
+                        let reply = executor.execute(request, stop).await;
                         match reply {
                             Ok(reply) => work = Work::ResumeHttp { core, executor, reply },
                             Err(error) => { drop(executor); return Completion::failed(error.into(), FailureState::Core(core), resources); }
                         }
                     }
-                    HostRequest::Llm(request) if resources.memory.is_some() => {
+                    HostRequest::Llm(request) if resources.host.is_none() && resources.memory.is_some()
+                        || resources.host.is_some() && core.waiting_on_summary() && context.is_some() => {
+                        if let Some((snapshot, names)) = context.as_ref() {
+                            if let Err(error) = resources.capture_ollama(snapshot, names) {
+                                return Completion::failed(error, FailureState::Core(core), resources);
+                            }
+                        }
+                        let hypa_v3 = core.waiting_on_hypa_v3_summary();
+                        let stop = resources.stop.as_ref().filter(|_| hypa_v3 || resources.host.is_none());
                         let reply = memory_call(&request, resources.memory.as_ref().unwrap(), resources.transport,
-                            &resources.operation, resources.stop.as_ref()).await;
+                            &resources.operation, stop, hypa_v3).await;
                         match reply {
                             Ok(reply) => work = Work::Resume { core, reply },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),

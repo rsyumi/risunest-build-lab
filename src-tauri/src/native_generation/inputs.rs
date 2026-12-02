@@ -41,6 +41,10 @@ pub(crate) struct PreparationSnapshot {
     pub history: StoredHistory,
     pub root: Value,
     pub preset: Value,
+    pub mode: SendMode,
+    /// The delivery choice pinned at reservation. An unreserved snapshot still reads the setting.
+    pub streaming: Option<bool>,
+    pub defer_streaming_display: Option<bool>,
     /// The revision-scoped GUI selection, separate from the send's captured preset override.
     pub selected_preset_id: Option<String>,
     /// The clock reading and random draws the reservation's admission recorded, which every later run replays.
@@ -51,12 +55,22 @@ pub(crate) struct PreparationSnapshot {
     pub admitted_stop: bool,
 }
 
+impl PreparationSnapshot {
+    pub(crate) fn streaming_display_deferred(&self) -> bool {
+        self.defer_streaming_display.unwrap_or_else(|| truth(&self.root["streamingDeferDisplayProcessing"]))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "field", rename_all = "camelCase")]
 pub(crate) enum PreparationError {
     Unsupported(String),
     Invalid(String),
     Tokenizer(String),
+    #[serde(skip)]
+    Memory(String),
+    #[serde(rename = "memory")]
+    MemoryFailed,
     ContextLimit,
 }
 

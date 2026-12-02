@@ -461,6 +461,26 @@ pub(super) fn plugin_client() -> Result<reqwest::Client, reqwest::Error> {
         .redirect(reqwest::redirect::Policy::limited(10)).retry(reqwest::retry::never()).build()
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static COMPLETIONS_LOOPBACK: url::Url;
+}
+
+#[cfg(test)]
+fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Error> {
+    let loopback = COMPLETIONS_LOOPBACK.try_with(Clone::clone).ok();
+    if let Some(mut loopback) = loopback {
+        assert_eq!(url.as_str(), "https://api.openai.com/v1/completions");
+        assert_eq!((loopback.scheme(), loopback.host_str()), ("http", Some("127.0.0.1")));
+        loopback.set_path(url.path());
+        return reqwest::Client::builder().no_proxy()
+            .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).build()
+            .map(|client| (loopback, client));
+    }
+    assert_ne!(url.host_str(), Some("api.openai.com"), "tests must own the HTTP fixture");
+    plugin_client().map(|client| (url, client))
+}
+
 pub(crate) struct Executor {
     pub(crate) decoder: DecoderOwner,
     pub(crate) limits: Limits,
@@ -576,11 +596,14 @@ impl Executor {
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
         let body_len = request.body.len();
         let body = ownership::payload(request.body, 0, body_len, operation)?;
-        let mut wire = reqwest::Request::new(Method::POST, parsed.url);
+        #[cfg(not(test))]
+        let endpoint = plugin_client().map(|client| (parsed.url, client));
+        #[cfg(test)]
+        let endpoint = test_client(parsed.url);
+        let (url, client) = endpoint.map_err(|_| transport("HTTP client could not be created", operation.budget()))?;
+        let mut wire = reqwest::Request::new(Method::POST, url);
         *wire.headers_mut() = headers;
         *wire.body_mut() = Some(reqwest::Body::from(body));
-        let client = plugin_client()
-            .map_err(|_| transport("HTTP client could not be created", operation.budget()))?;
         stop_check(operation, stop)?;
         let response = tokio::select! { biased;
             _ = operation.cancel().cancelled() => return Err(Failure::Cancelled),

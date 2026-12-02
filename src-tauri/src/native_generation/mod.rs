@@ -12,6 +12,7 @@ mod scripts;
 mod lore;
 mod modules;
 mod rng;
+mod memory;
 mod triggers;
 pub(crate) mod service;
 pub(crate) mod owner;

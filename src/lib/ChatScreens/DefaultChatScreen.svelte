@@ -1123,6 +1123,7 @@
             subModel: DBState.db.subModel,
             language: DBState.db.language,
             promptTemplate: DBState.db.promptTemplate,
+            templateDefaultVariables: DBState.db.templateDefaultVariables,
             translatorType: DBState.db.translatorType,
             translator: DBState.db.translator,
             translatorInputLanguage: DBState.db.translatorInputLanguage,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -11,9 +11,10 @@ import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { startOpenAiFixture } from '../openaiFixture.mjs'
 import { startAnthropicFixture } from '../anthropicFixture.mjs'
 import { UiDriver, runScenario, startScenario, scenarios, uncovered,
-    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isClaudeCounterScenario, isAnthropicScenario } from './driver.mjs'
+    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isClaudeCounterScenario, isAnthropicScenario,
+    memoryControlFor } from './driver.mjs'
 import { measureHistorySend, startRendererHeapObservation } from './historyMeasurement.mjs'
-import { launchSpecification, ownedCommandLinePattern, ownedProcessScript } from './launch.mjs'
+import { launchSpecification, ownedCommandLinePattern, ownedProcessScript, readOwnedStreamCheckpoint } from './launch.mjs'
 import { nativeEntryScenarios, nativeGateCases, createNativeControlState, cleanupNativeControls } from './nativeControls.mjs'
 
 const exec = promisify(execFile)
@@ -73,7 +74,9 @@ if (selected.includes('PLUGIN-NATIVE')) {
     assert.ok(selected.includes('PLUGIN-JS') && selected.indexOf('PLUGIN-JS') < selected.indexOf('PLUGIN-NATIVE'),
         'Run PLUGIN-JS before PLUGIN-NATIVE to capture the real TypeScript oracle')
 }
-for (const [native, oracle] of [['OPENAI-NATIVE', 'OPENAI-JS'], ['OPENAI-CLAUDE', 'OPENAI-CLAUDE-JS'], ['ANTHROPIC-NATIVE', 'ANTHROPIC-JS']]) {
+const memoryPairs = selected.filter(name => memoryControlFor(name)).map(name => [name, memoryControlFor(name)])
+for (const [native, oracle] of [['OPENAI-NATIVE', 'OPENAI-JS'], ['OPENAI-CLAUDE', 'OPENAI-CLAUDE-JS'],
+    ['ANTHROPIC-NATIVE', 'ANTHROPIC-JS'], ...memoryPairs]) {
     if (selected.includes(native)) {
         assert.ok(selected.includes(oracle) && selected.indexOf(oracle) < selected.indexOf(native),
             `Run ${oracle} before ${native} to capture the real TypeScript wire and reply`)
@@ -281,14 +284,21 @@ for (const name of selected) {
         await launch()
         return (await attach(typeof previousToken === 'string' ? previousToken : undefined)).driver
     }
-    async function crashProcess() {
+    async function crashProcess(previousToken) {
         await ownedProcess(child, profile, 'crash', creationIdentity)
         const deadline = Date.now() + 10_000
         while (!exited && Date.now() < deadline) await delay(50)
         assert.equal(exited, true, 'Injected crash ends only the owned process')
         page?.close()
         await launch()
-        return (await attach()).driver
+        return (await attach(previousToken)).driver
+    }
+    function checkpoint(ticket) {
+        assert.ok(name === 'STREAM-KILL' && verified && !exited, 'Only the attached synthetic process can supply checkpoint evidence')
+        const agentProfiles = realpathSync(dirname(dirname(nativeData)))
+        assert.equal(normalize(realpathSync(nativeData)), normalize(join(agentProfiles, profile, 'data')),
+            'Checkpoint lives under the exact owned agent profile')
+        return readOwnedStreamCheckpoint(nativeData, ticket)
     }
     async function crash(driver) {
         const token = await driver.evaluate('globalThis.__risunestOllamaUi.token')
@@ -338,6 +348,7 @@ for (const name of selected) {
             const pluginOracle = results.find(result => result.name === 'PLUGIN-JS')?.observation
             const openAiOracle = results.find(result => result.name === (isClaudeCounterScenario(name) ? 'OPENAI-CLAUDE-JS' : 'OPENAI-JS'))?.observation
             const anthropicOracle = results.find(result => result.name === 'ANTHROPIC-JS')?.observation
+            const memoryOracle = results.find(result => result.name === memoryControlFor(name))?.observation
             const historyOracle = name === 'NATIVE-HISTORY' ? results.find(result => result.name === 'JS-HISTORY') : undefined
             const observeHeap = ['SUCC', 'PLUG-REPL'].every(scenario => selected.includes(scenario))
                 && ['SUCC', 'PLUG-REPL'].includes(name)
@@ -349,7 +360,7 @@ for (const name of selected) {
                 },
             } : undefined
             const observation = await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
-                nativeControl, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle })
+                nativeControl, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle, memoryOracle, checkpoint })
             results.push({ ...observation, ...(observeHeap ? { rendererHeap } : {}) })
             run.acceptedControls.push(name)
             report()
