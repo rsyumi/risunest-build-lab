@@ -284,14 +284,16 @@ async fn assert_committed_reply_shape(windowed: bool) {
     assert!(request.contains("Second question."));
     assert_eq!(request.contains("First question."), !windowed);
     let stored = harness.messages();
+    assert_eq!(stored.len(), before.len() + 1);
     assert_eq!(&stored[..before.len()], &before);
     let row = stored.last().unwrap();
     assert_eq!((row["data"].as_str(), row["chatId"].as_str()), (Some("Synthetic response."), Some(status.message_id.as_str())));
 
     let value = serde_json::to_value(&status).unwrap();
     assert_eq!(keys(&value), BTreeSet::from(["ticket", "characterId", "conversationId", "phase", "messageId", "checkpoint", "committedRevision",
-        "pendingCommit", "preparationReady", "preparationError", "stopped", "dispatch", "output", "cancelDecision", "failure", "diagnosticsAvailable"]));
+        "pendingCommit", "preparationReady", "preparationError", "stopped", "dispatch", "output", "cancelDecision", "failure", "diagnosticsAvailable", "streaming"]));
     assert!(value["ticket"]["epoch"].is_string() && value["ticket"]["sequence"].is_string() && value["checkpoint"] == "1");
+    assert_eq!(value["streaming"], json!(false));
     assert_eq!((&value["phase"], &value["dispatch"], &value["output"]), (&json!("completed"), &json!("issued"), &json!("committed")));
 
     let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
