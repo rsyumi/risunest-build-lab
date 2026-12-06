@@ -288,6 +288,48 @@ fn a_lua_trigger_declines_before_any_host_request_or_effect() {
 }
 
 #[test]
+fn the_live_streaming_row_over_a_history_window_reads_only_the_reply() {
+    // The preview chat holds every stored message before the reply; a window holds only its tail.
+    let budget = budget();
+    let database = case_database("{}", &budget);
+    let character = character(&database, &budget);
+    let windowed = || {
+        let mut input = TriggerInput::from_records(&database, character, conversation(character, &budget), &budget).unwrap();
+        input.history_start = 1;
+        input
+    };
+    let reply = || parse_json(r#"{"role":"char","data":"streaming","chatId":"reply"}"#, &budget).unwrap();
+    assert_eq!(windowed().detach_display(reply(), true, &budget).unwrap_err(),
+        StageError::Unsupported(Cow::Borrowed("trigger-detached-history")));
+    let mut row_only = windowed();
+    row_only.detach_display(reply(), false, &budget).unwrap();
+    let rows = row_only.messages.array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let json = |value: &Value| string(&stringify(value, &budget).unwrap().unwrap());
+    assert_eq!(json(&rows[0]), json(&reply()));
+    assert_eq!(row_only.history_start, 0);
+}
+
+#[test]
+fn a_null_effect_entry_is_skipped_and_the_effects_after_it_run() {
+    // TS throws reading the `type` of a null entry. A malformed stored entry is skipped in every mode; in a display run
+    // it leaves the indent as it was, so the next trigger still reads the local the first one declared.
+    let budget = budget();
+    let database = case_database(r#"{"character":{"triggerscript":[
+        {"comment":"","type":"display","conditions":[],"effect":[
+            {"type":"v2DeclareLocalVar","var":"x","valueType":"value","value":"in","indent":1},null]},
+        {"comment":"","type":"display","conditions":[{"type":"var","var":"x","operator":"=","value":"in"}],"effect":[null,
+            {"type":"v2SetDisplayState","valueType":"value","value":"pass","indent":0}]}]}}"#, &budget);
+    let record = character(&database, &budget);
+    let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
+    let tape = SharedTape::new(Vec::new());
+    let mut run = runner(&database, input, &tape, &budget);
+    let shown = drive(&mut run, request(TriggerMode::Display, None, None, &budget), &budget);
+    assert_eq!(shown.result.unwrap().display.as_ref().map(string).as_deref(), Some("pass"));
+    assert_eq!(written(&start_case(&format!("null,{SET_A}"), ""), "a"), r#""1""#);
+}
+
+#[test]
 fn a_local_scope_hides_no_object_prototype_key() {
     // `scope[key] !== undefined` finds `Object.prototype.constructor`, which TS would then pass to `setLocalVar`.
     let declined = start(&format!(r#"{{"type":"v2DeclareLocalVar","var":"x","valueType":"value","value":"1","indent":0}},

@@ -64,6 +64,10 @@ pub(crate) struct Effect {
     /// The `indent` property, `None` when the effect has none (`currentIndent = 0`).
     pub indent: Option<u32>,
     pub op: Op,
+    /// A display run passes over the effect before it reads its indent (`src/ts/process/triggers.ts:1541-1543`), so
+    /// `currentIndent`, which outlives the trigger, keeps the value the last executed effect gave it. The end-of-loop
+    /// `v2EndIndent` scan still sees a skipped `v2Loop` header.
+    pub skip: bool,
 }
 
 #[derive(Debug)]
@@ -136,7 +140,12 @@ pub(crate) enum Op {
     SetCharAt { source: Src, index: Src, value: Src, output: Text },
     Split { source: Src, delimiter: Src, output: Text },
     Join { var: Src, delimiter: Src, output: Text },
+    /// A name that parses to `[...]` returns from `runTrigger` (`:2383-2391`): a display run ends there, any other declines.
     MakeArray { var: Text },
+    /// `v2GetDisplayState`: `setVar(risuChatParser(outputVar), arg.displayData ?? 'null')`.
+    GetDisplay { output: Text },
+    /// `v2SetDisplayState`: `arg.displayData` becomes the value.
+    SetDisplay { value: Src },
     ArrayLength { var: Text, output: Text },
     ArrayGet { var: Text, index: Src, output: Text },
     ArrayPush { var: Text, value: Src, front: bool },
@@ -187,6 +196,14 @@ const DECLINED: &[&str] = &[
 const DISPLAY_ONLY: &[&str] = &["v2GetDisplayState", "v2SetDisplayState", "v2GetRequestState", "v2SetRequestState",
     "v2GetRequestStateRole", "v2SetRequestStateRole", "v2GetRequestStateLength"];
 
+// `displayAllowList` (`src/ts/process/triggers.ts:1006-1048`): the only effects a display run executes.
+const DISPLAY_ALLOWED: &[&str] = &["v2GetDisplayState", "v2SetDisplayState", "v2SetVar", "v2If", "v2IfAdvanced", "v2Else",
+    "v2EndIndent", "v2LoopNTimes", "v2BreakLoop", "v2ConsoleLog", "v2StopTrigger", "v2Random", "v2ExtractRegex", "v2RegexTest",
+    "v2GetCharAt", "v2GetCharCount", "v2ToLowerCase", "v2ToUpperCase", "v2SetCharAt", "v2SplitString", "v2JoinArrayVar",
+    "v2ConcatString", "v2MakeArrayVar", "v2GetArrayVarLength", "v2GetArrayVar", "v2SetArrayVar", "v2PushArrayVar",
+    "v2PopArrayVar", "v2ShiftArrayVar", "v2UnshiftArrayVar", "v2SpliceArrayVar", "v2SliceArrayVar",
+    "v2GetIndexOfValueInArrayVar", "v2RemoveIndexFromArrayVar", "v2Calculate", "v2Comment", "v2DeclareLocalVar"];
+
 // A stored trigger record of another type than a field reads follows the stored-value rule: a list or an object
 // that is not one reads as empty, a text field gives a number or boolean in its string form and an array or object as
 // empty text, and a number field reads text and booleans through ToNumber and an array or object as absent.
@@ -231,8 +248,9 @@ fn first_type<'a>(effects: &'a [Value], budget: &Budget) -> Result<Option<&'a Va
 struct Raw<'a> { value: &'a Value, low_level: bool }
 
 /// Compiles every trigger the `top` selection reaches, directly or through `v2RunTrigger`, and declines anything
-/// this stage does not run. Returns `None` when there are no triggers at all, where `runTrigger` returns `null`.
-pub(crate) fn admit(input: &TriggerInput, top: Selector, budget: &Budget) -> Result<Option<(Program, Selector)>, StageError> {
+/// this stage does not run. Returns `None` when there are no triggers at all, where `runTrigger` returns `null`. A
+/// `display` run compiles only the effects it executes, so what it skips neither declines nor calls a trigger.
+pub(crate) fn admit(input: &TriggerInput, top: Selector, display: bool, budget: &Budget) -> Result<Option<(Program, Selector)>, StageError> {
     let mut raws = Vec::new();
     for list in &input.lists {
         for trigger in list.triggers.stored_list() { raws.push(Raw { value: trigger, low_level: list.low_level }); }
@@ -253,7 +271,7 @@ pub(crate) fn admit(input: &TriggerInput, top: Selector, budget: &Budget) -> Res
     while next < selectors.len() {
         for index in 0..triggers.len() {
             if triggers[index].body.is_some() || !triggers[index].selected(&selectors[next]) { continue; }
-            let body = compile(raws[index].value, triggers[index].low_level, budget)?;
+            let body = compile(raws[index].value, triggers[index].low_level, display, budget)?;
             for effect in &body.effects {
                 if let Op::RunTrigger { target, .. } = &effect.op {
                     if !selectors.iter().any(|known| known.same(target)) { selectors.push(copy_selector(target, budget)?); }
@@ -275,12 +293,30 @@ fn copy_selector(selector: &Selector, budget: &Budget) -> Result<Selector, Stage
     })
 }
 
-fn compile(trigger: &Value, low_level: bool, budget: &Budget) -> Result<Body, StageError> {
+fn compile(trigger: &Value, low_level: bool, display: bool, budget: &Budget) -> Result<Body, StageError> {
     let fields = Fields { value: trigger, budget };
     let mut body = Body { conditions: Vec::new(), effects: Vec::new() };
     for condition in fields.list("conditions")? { body.conditions.push(compile_condition(condition, budget)?); }
-    for effect in fields.list("effect")? { body.effects.push(compile_effect(effect, low_level, budget)?); }
+    for effect in fields.list("effect")? {
+        let compiled = if display { compile_display_effect(effect, low_level, budget)? } else { compile_effect(effect, low_level, false, budget)? };
+        body.effects.push(compiled);
+    }
     Ok(body)
+}
+
+/// An effect of a display run. One outside `displayAllowList`, including one whose `type` is not a string, is skipped
+/// and leaves the indent as it was. A `null` entry, where TS throws reading its `type`, is a malformed stored value and
+/// is skipped the same way.
+fn compile_display_effect(effect: &Value, low_level: bool, budget: &Budget) -> Result<Effect, StageError> {
+    let fields = Fields { value: effect, budget };
+    let allowed = match fields.get("type")? {
+        Some(Value::Text(kind)) => DISPLAY_ALLOWED.iter().any(|name| equals(kind, name)),
+        _ => false,
+    };
+    if allowed { return compile_effect(effect, low_level, true, budget); }
+    // `v2EndIndent` with `endOfLoop` looks back for a `v2Loop` header whatever the mode; only that scan reads its indent.
+    if fields.is("type", "v2Loop")? { return Ok(Effect { indent: indent(&fields)?, op: Op::Loop, skip: true }); }
+    Ok(Effect { indent: None, op: Op::Noop, skip: true })
 }
 
 fn compile_condition(condition: &Value, budget: &Budget) -> Result<Condition, StageError> {
@@ -315,18 +351,20 @@ fn indent(fields: &Fields<'_>) -> Result<Option<u32>, StageError> {
     if value.fract() == 0.0 && value >= 0.0 && value <= f64::from(u32::MAX) { Ok(Some(value as u32)) } else { Err(unsupported("trigger-indent")) }
 }
 
-fn compile_effect(effect: &Value, low_level: bool, budget: &Budget) -> Result<Effect, StageError> {
+fn compile_effect(effect: &Value, low_level: bool, display: bool, budget: &Budget) -> Result<Effect, StageError> {
     let fields = Fields { value: effect, budget };
     let indent = indent(&fields)?;
     let required = || indent.ok_or_else(|| unsupported("trigger-indent"));
-    let Some(Value::Text(kind)) = fields.get("type")? else { return Ok(Effect { indent, op: Op::Noop }) };
+    let Some(Value::Text(kind)) = fields.get("type")? else { return Ok(Effect { indent, op: Op::Noop, skip: false }) };
     let kind_units: Vec<u16> = kind.units().collect();
     let name = String::from_utf16_lossy(&kind_units);
     if DECLINED.contains(&name.as_str()) {
         return Err(StageError::Unsupported(Cow::Owned(format!("trigger-effect-{name}"))));
     }
-    if DISPLAY_ONLY.contains(&name.as_str()) { return Err(unsupported("trigger-early-return")); }
     let output = || fields.text("outputVar");
+    if display && name == "v2GetDisplayState" { return Ok(Effect { indent, op: Op::GetDisplay { output: output()? }, skip: false }); }
+    if display && name == "v2SetDisplayState" { return Ok(Effect { indent, op: Op::SetDisplay { value: fields.value("value")? }, skip: false }); }
+    if DISPLAY_ONLY.contains(&name.as_str()) { return Err(unsupported("trigger-early-return")); }
     let src = |key: &str, kind: &str| fields.src(key, kind);
     let op = match name.as_str() {
         "v2Header" | "v2Comment" => Op::Noop,
@@ -422,7 +460,7 @@ fn compile_effect(effect: &Value, low_level: bool, budget: &Budget) -> Result<Ef
         "v2JoinArrayVar" => Op::Join { var: src("var", "varType")?, delimiter: src("delimiter", "delimiterType")?, output: output()? },
         "v2MakeArrayVar" => {
             let var = fields.text("var")?;
-            if bracketed(&var, b'[', b']') { return Err(unsupported("trigger-early-return")); }
+            if !display && bracketed(&var, b'[', b']') { return Err(unsupported("trigger-early-return")); }
             Op::MakeArray { var }
         }
         "v2GetArrayVarLength" => Op::ArrayLength { var: fields.text("var")?, output: output()? },
@@ -461,7 +499,7 @@ fn compile_effect(effect: &Value, low_level: bool, budget: &Budget) -> Result<Ef
         // `triggercode` and any type TS has no case for.
         _ => Op::Noop,
     };
-    Ok(Effect { indent, op })
+    Ok(Effect { indent, op, skip: false })
 }
 
 /// The `manualName` a nested `runTrigger` gets from `field`, and the `mode` its Lua effects pass to `runScripted`

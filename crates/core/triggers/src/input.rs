@@ -39,6 +39,8 @@ pub struct TriggerInput {
     pub template_default_variables: Value,
     /// `CurrentTriggerIdStore` before the run; None is null.
     pub previous_trigger_id: Option<Text>,
+    /// The run is the display trigger of the live streaming row ([`TriggerInput::detach_display`]).
+    pub transient_display: bool,
 }
 
 impl TriggerInput {
@@ -93,7 +95,26 @@ impl TriggerInput {
             default_variables: field(character, "defaultVariables")?,
             template_default_variables: field(root, "templateDefaultVariables")?,
             previous_trigger_id: None,
+            transient_display: false,
         })
+    }
+
+    /// Makes this the input of the live streaming row's display trigger, whose reply is not stored yet
+    /// (`transientDisplay`, `src/ts/process/scripts.ts:671-682`). The trigger reads a detached conversation without a
+    /// history window: the stored messages followed by `reply` when the projection loads the full history, else `reply`
+    /// alone (`src/ts/selectedConversationLiveParserProjection.ts:200-204`). Its CBS reads the parser context's chat
+    /// variable snapshot and no trigger ID (`src/ts/cbs.ts:266-272`). The full history needs every stored message loaded.
+    pub fn detach_display(&mut self, reply: Value, full_history: bool, budget: &Budget) -> Result<(), StageError> {
+        if full_history && self.history_start != 0 { return Err(unsupported("trigger-detached-history")); }
+        let mut messages = OwnedVec::new(budget)?;
+        if full_history {
+            for row in self.messages.stored_list() { messages.push(copy_value(row, budget)?)?; }
+        }
+        messages.push(reply)?;
+        self.messages = Value::Array(messages);
+        self.history_start = 0;
+        self.transient_display = true;
+        Ok(())
     }
 
     /// A change another stage made before the run, stored as TS stores it before the trigger reads the chat: a chat

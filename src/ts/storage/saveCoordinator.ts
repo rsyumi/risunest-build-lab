@@ -4262,6 +4262,15 @@ export class SaveCoordinator {
         })
     }
 
+    /** Publishes a revision native committed for this device, as an explicit commit's publication is, after the queued work. */
+    deferNativeCommitPublication(revision: DataRevision): Promise<void> {
+        if (!this.dependencies.officialPublisher) return Promise.resolve()
+        return this.enqueue(async () => {
+            this.deferPublication(Math.max(revision, this.pendingPublicationRevision ?? revision, this.deferredPublicationRevision ?? revision))
+            this.armOfficialPublishRetry(this.officialPublishDelayMs())
+        }, null)
+    }
+
     private async finishExplicitCommit(revision: DataRevision, verifyBaseline = true): Promise<void> {
         if (verifyBaseline && this.captureMatchesBaseline() && this.pendingConversationMutations.length === 0 &&
             this.pendingWindowedActivationChange === null && this.pendingWindowedChatListChange === null) {

@@ -380,7 +380,26 @@ export interface PersistentDataRuntimeDependencies {
     startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream']): () => void
     /** Reads of native generation state before giving up, and the first backoff delay. */
     nativeGenerationRetry?: { readonly attempts: number; readonly delayMs: number }
+    /**
+     * A native generation's Issued writes were adopted, reported inside that adoption and so never to
+     * be awaited, or its ticket stopped being guarded, reported after its adoption or release once
+     * the working set takes writes again.
+     */
+    onNativeGenerationSettled?(event: NativeGenerationSettledEvent): void
 }
+
+export type NativeGenerationSettledEvent =
+    | { readonly at: 'issued'; readonly revision: DataRevision }
+    | {
+        readonly at: 'terminal'
+        readonly revision: DataRevision
+        /** The conversation the ticket generated into. */
+        readonly target: GeneratingConversation
+        /** Native committed a reply, in any phase. */
+        readonly replyCommitted: boolean
+        /** Aborted when the storage authority the ticket was reported under is replaced. */
+        readonly signal: AbortSignal
+    }
 
 export interface PersistentActivatedLibraryGuard {
     complete(): void
@@ -848,13 +867,53 @@ export function createPersistentDataRuntime(
             nativeRecoveries.delete(id)
         }
     }
+    /** Ends the reports of settled tickets still waiting for their conversation, per storage authority. */
+    const nativeSettlementScopes = new Map<number, AbortController>()
     const releaseStaleNativeLiveReplies = (currentAuthority?: number) => {
         for (const record of nativeTickets.values()) {
             if (record.authorityEpoch !== currentAuthority) record.releaseLiveReply?.()
         }
+        for (const [authorityEpoch, scope] of nativeSettlementScopes) {
+            if (authorityEpoch === currentAuthority) continue
+            nativeSettlementScopes.delete(authorityEpoch)
+            scope.abort()
+        }
+    }
+    const nativeSettlementSignal = () => {
+        const authorityEpoch = coordinator.storageAuthorityEpoch
+        let scope = nativeSettlementScopes.get(authorityEpoch)
+        if (!scope) nativeSettlementScopes.set(authorityEpoch, scope = new AbortController())
+        return scope.signal
+    }
+    const reportNativeGeneration = (event: NativeGenerationSettledEvent) => {
+        void coordinator.deferNativeCommitPublication(event.revision).catch((error) => dependencies.onBackgroundError?.(error))
+        try { dependencies.onNativeGenerationSettled?.(event) }
+        catch (error) { dependencies.onBackgroundError?.(error) }
+    }
+    /** Tickets no longer guarded and not yet reported, with their conversation and whether native committed a reply. */
+    const settledNativeTickets = new Map<string, { target: GeneratingConversation; replyCommitted: boolean }>()
+    const recordNativeSettlement = (
+        guarded: Pick<NativeGenerationRouteStatus, 'ticket' | 'characterId' | 'conversationId'>,
+        replyCommitted: boolean,
+    ) => {
+        const id = nativeTicketId(guarded.ticket)
+        const target = { characterId: guarded.characterId, conversationId: guarded.conversationId }
+        settledNativeTickets.set(id, { target, replyCommitted: replyCommitted || settledNativeTickets.get(id)?.replyCommitted === true })
+    }
+    /** Reports settled tickets once the working set takes writes again, so their deferred receives can drain. */
+    const reportNativeSettlements = () => {
+        if (coordinator.pendingWorkingSetRefreshRevision !== null || coordinator.hasDestructiveReplacementFence) return
+        for (const [id, { target, replyCommitted }] of settledNativeTickets) {
+            settledNativeTickets.delete(id)
+            reportNativeGeneration({ revision: coordinator.revision, at: 'terminal', target, replyCommitted, signal: nativeSettlementSignal() })
+        }
     }
     const trackNative = <T>(promise: Promise<T>): Promise<T> => {
-        void promise.then(pruneNativeTickets, pruneNativeTickets)
+        const settled = () => {
+            pruneNativeTickets()
+            reportNativeSettlements()
+        }
+        void promise.then(settled, settled)
         return promise
     }
     const nativeGuard: NativeGenerationGuard<NativeGenerationRouteStatus> = new NativeGenerationGuard<NativeGenerationRouteStatus>({
@@ -868,6 +927,7 @@ export function createPersistentDataRuntime(
             }
             if (owner) await adoptNativeCommit(proof, { owner })
             else await coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, {}))
+            recordNativeSettlement(status, status.output === 'committed')
         },
         fence: (event) => {
             const error = event.error ?? nativeFenceCause?.error
@@ -1023,6 +1083,7 @@ export function createPersistentDataRuntime(
             nativeGuard.setEffectKeys(proof.ticket, [])
             // Repinning paused while the projection moved the baseline.
             pinNativeBaseline(record)
+            reportNativeGeneration({ revision: coordinator.revision, at: 'issued' })
         }
     }
     const settledNativeStatus = (status: NativeGenerationGuardStatus) =>
@@ -1101,7 +1162,7 @@ export function createPersistentDataRuntime(
         // A ticket native may still run is asked to stop before its target reloads.
         if (unsettled) void port.cancel(entry.ticket, 'authority').catch((error) => dependencies.onBackgroundError?.(error))
         await nativeGuard.settle(unavailableNativeStatus(entry, last))
-        nativeGuard.release(entry.ticket)
+        if (nativeGuard.release(entry.ticket)) recordNativeSettlement(entry, false)
     }
     /**
      * Adopts again, under the committed-refresh fence, every ticket a fence waits on. A ticket
@@ -1149,7 +1210,9 @@ export function createPersistentDataRuntime(
      */
     const releaseRefreshedNativeGenerations = () => {
         for (const entry of nativeGuard.snapshot()) {
-            if (entry.state !== 'fenced' || nativeGuard.release(entry.ticket)) nativeRecoveries.delete(nativeTicketId(entry.ticket))
+            const released = entry.state === 'fenced' && nativeGuard.release(entry.ticket)
+            if (entry.state !== 'fenced' || released) nativeRecoveries.delete(nativeTicketId(entry.ticket))
+            if (released) recordNativeSettlement(entry, false)
         }
         pruneNativeTickets()
     }
@@ -1355,6 +1418,7 @@ export function createPersistentDataRuntime(
             if (!active) {
                 workingSet.scheduleSelectedConversationDemotion()
                 queueMicrotask(() => retryDeferredContent())
+                queueMicrotask(reportNativeSettlements)
             }
             dependencies.onDestructiveReplacementFenceChanged?.(active)
         },

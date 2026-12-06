@@ -13779,9 +13779,8 @@
    }
   },
   {
-   "id": "decline-display-mode",
+   "id": "display-mode-writes-no-chat-variable",
    "mode": "display",
-   "native": "unsupported-trigger-display-mode",
    "character": {
     "triggerscript": [
      {
@@ -13805,7 +13804,7 @@
   {
    "id": "decline-request-mode",
    "mode": "request",
-   "native": "unsupported-trigger-display-mode",
+   "native": "unsupported-trigger-request-mode",
    "character": {
     "triggerscript": [
      {

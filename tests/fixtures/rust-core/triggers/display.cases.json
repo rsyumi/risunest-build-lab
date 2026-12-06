@@ -1,0 +1,4159 @@
+{
+ "schema": 1,
+ "base": {
+  "root": {
+   "username": "Tester",
+   "templateDefaultVariables": "tmpl=fromTemplate\nboth=template",
+   "modules": [],
+   "enabledModules": [],
+   "moduleIntergration": "",
+   "personas": [],
+   "personaPrompt": "",
+   "selectedPersona": 0,
+   "aiModel": "custom",
+   "currentPluginProvider": "trigger-oracle-tokenizer",
+   "useTokenizerCaching": false,
+   "customTokenizer": ""
+  },
+  "character": {
+   "chaId": "char-a",
+   "name": "Aria",
+   "type": "character",
+   "chatPage": 0,
+   "triggerscript": [],
+   "customscript": [],
+   "globalLore": [],
+   "defaultVariables": "dflt=fromChar\nboth=char",
+   "firstMessage": "Hello there",
+   "alternateGreetings": [
+    "Alt zero",
+    "Alt one"
+   ],
+   "desc": "A test character",
+   "lowLevelAccess": false
+  },
+  "chat": {
+   "id": "chat-a",
+   "name": "Chat",
+   "note": "base note",
+   "localLore": [],
+   "fmIndex": -1,
+   "message": [
+    {
+     "role": "user",
+     "data": "hello world",
+     "chatId": "m0"
+    },
+    {
+     "role": "char",
+     "data": "Hi! How are you?",
+     "chatId": "m1"
+    },
+    {
+     "role": "user",
+     "data": "I am Fine, thanks",
+     "chatId": "m2"
+    },
+    {
+     "role": "char",
+     "data": "Great to hear",
+     "chatId": "m3"
+    }
+   ],
+   "scriptstate": {
+    "$hp": "10",
+    "$name": "Bob",
+    "$arr": "[\"a\",\"b\",\"c\"]"
+   }
+  }
+ },
+ "cases": [
+  {
+   "id": "state-get-and-set",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "!",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-value",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "replaced",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-var-stored",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "hp",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-var-character-default",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "dflt",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-var-template-default",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "tmpl",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-var-missing",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "nothing",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-cbs",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{getvar::name}} says hi",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-empty",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-get-undefined-reads-null",
+   "variant": "live",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-undefined-left-undefined",
+   "variant": "live",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "a",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-get-empty-text",
+   "variant": "live",
+   "display": "",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "[",
+        "source1Type": "value",
+        "source2": "cur",
+        "source2Type": "var",
+        "outputVar": "w",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "w",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-get-after-set",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "first",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "+",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-get-output-name-from-cbs",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "{{getvar::name}}",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "Bob",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-two-triggers-in-order",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "one",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": " two",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-comment-only-keeps-data",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Comment",
+        "value": "note",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-trigger-without-effects",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-number-from-temp",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {
+    "n": 5
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "n",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "select-no-triggers",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": []
+   }
+  },
+  {
+   "id": "select-start-trigger-not-run",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "start",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "select-triggercode-first-runs",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "code",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "triggercode",
+        "code": "x"
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "from code",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "select-triggerlua-first-runs-without-lua",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "lua",
+      "type": "output",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "triggerlua",
+        "code": "function x() end"
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "from lua",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "select-character-then-module",
+   "variant": "live",
+   "display": "shown",
+   "root": {
+    "modules": [
+     {
+      "id": "m1",
+      "name": "m1",
+      "description": "",
+      "trigger": [
+       {
+        "comment": "",
+        "type": "display",
+        "conditions": [],
+        "effect": [
+         {
+          "type": "v2GetDisplayState",
+          "outputVar": "cur",
+          "indent": 0
+         },
+         {
+          "type": "v2ConcatString",
+          "source1": "cur",
+          "source1Type": "var",
+          "source2": "+m",
+          "source2Type": "value",
+          "outputVar": "cur",
+          "indent": 0
+         },
+         {
+          "type": "v2SetDisplayState",
+          "value": "cur",
+          "valueType": "var",
+          "indent": 0
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "enabledModules": [
+     "m1"
+    ]
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "char",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "select-v1-effects-skipped",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "setvar",
+        "var": "a",
+        "value": "1",
+        "operator": "="
+       },
+       {
+        "type": "systemprompt",
+        "location": "start",
+        "value": "S"
+       },
+       {
+        "type": "impersonate",
+        "role": "user",
+        "value": "x"
+       },
+       {
+        "type": "command",
+        "value": "/echo x"
+       },
+       {
+        "type": "stop"
+       },
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "?",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "skip-effects-outside-allow-list",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2ModifyChat",
+        "index": "0",
+        "indexType": "value",
+        "value": "edited",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetLastMessage",
+        "outputVar": "out",
+        "indent": 0
+       },
+       {
+        "type": "v2SystemPrompt",
+        "location": "start",
+        "value": "S",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2RunTrigger",
+        "target": "sub",
+        "indent": 0
+       },
+       {
+        "type": "v2StopPromptSending",
+        "indent": 0
+       },
+       {
+        "type": "v2Tokenize",
+        "outputVar": "out",
+        "value": "abc",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetAuthorNote",
+        "value": "n",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Impersonate",
+        "role": "user",
+        "value": "x",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2ShowAlert",
+        "value": "x",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetAlertInput",
+        "outputVar": "out",
+        "display": "x",
+        "displayType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetRequestState",
+        "outputVar": "out",
+        "index": "0",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/echo x",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2RunLLM",
+        "value": "q",
+        "valueType": "value",
+        "model": "model",
+        "outputVar": "llm",
+        "indent": 0
+       },
+       {
+        "type": "v2GetMessageCount",
+        "outputVar": "out",
+        "indent": 0
+       },
+       {
+        "type": "v2CutChat",
+        "start": "0",
+        "startType": "value",
+        "end": "1",
+        "endType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Header",
+        "value": "h",
+        "indent": 0
+       },
+       {
+        "type": "v2MakeDictVar",
+        "var": "{d}",
+        "indent": 0
+       },
+       {
+        "type": "v2Wait",
+        "value": "1",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "!",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "sub",
+      "type": "manual",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "sub ran",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "skip-non-text-and-unknown-types",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": 5,
+        "indent": 0
+       },
+       {
+        "type": "futureEffect",
+        "indent": 0
+       },
+       {
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "ok",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "skip-loop-header-kept-for-loop-end",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Loop",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "+=",
+        "var": "n",
+        "valueType": "value",
+        "value": "1",
+        "indent": 1
+       },
+       {
+        "type": "v2If",
+        "condition": ">=",
+        "targetType": "value",
+        "target": "3",
+        "source": "n",
+        "indent": 1
+       },
+       {
+        "type": "v2BreakLoop",
+        "indent": 2
+       },
+       {
+        "type": "v2EndIndent",
+        "indent": 2
+       },
+       {
+        "type": "v2EndIndent",
+        "endOfLoop": true,
+        "indent": 1
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "n",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "loop-n-times",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "acc",
+        "valueType": "value",
+        "value": "",
+        "indent": 0
+       },
+       {
+        "type": "v2LoopNTimes",
+        "value": "3",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "acc",
+        "source1Type": "var",
+        "source2": "x",
+        "source2Type": "value",
+        "outputVar": "acc",
+        "indent": 1
+       },
+       {
+        "type": "v2EndIndent",
+        "endOfLoop": true,
+        "indent": 1
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "acc",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "loop-n-times-break",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2LoopNTimes",
+        "value": "5",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "+=",
+        "var": "n",
+        "valueType": "value",
+        "value": "1",
+        "indent": 1
+       },
+       {
+        "type": "v2If",
+        "condition": "=",
+        "targetType": "value",
+        "target": "2",
+        "source": "n",
+        "indent": 1
+       },
+       {
+        "type": "v2BreakLoop",
+        "indent": 2
+       },
+       {
+        "type": "v2EndIndent",
+        "indent": 2
+       },
+       {
+        "type": "v2EndIndent",
+        "endOfLoop": true,
+        "indent": 1
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "n",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "stop-trigger-continues-next",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "a",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2StopTrigger",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "b",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "!",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-temp-write-read",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "a",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "a",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-temp-supplied",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {
+    "seed": "x"
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "seed",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "added",
+        "valueType": "value",
+        "value": "y",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-temp-supplied-same-value",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {
+    "a": "1"
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "a",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "b",
+        "valueType": "value",
+        "value": "2",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-temp-shadowed-by-stored",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {
+    "hp": "99"
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "hp",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-temp-shadowed-by-default",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {
+    "dflt": "x"
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "dflt",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-write-stored-key-reads-stored",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {},
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "hp",
+        "valueType": "value",
+        "value": "5",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "hp",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-operators-on-temp",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {},
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "a",
+        "valueType": "value",
+        "value": "2",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "+=",
+        "var": "a",
+        "valueType": "value",
+        "value": "3",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "*=",
+        "var": "a",
+        "valueType": "value",
+        "value": "2",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "a",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-operator-on-stored",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {},
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "+=",
+        "var": "hp",
+        "valueType": "value",
+        "value": "5",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "hp",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-local-read",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "x",
+        "value": "inner",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "x",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-local-setvar-goes-to-temp",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {},
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "x",
+        "value": "1",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "x",
+        "valueType": "value",
+        "value": "2",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "x",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-local-cleared-at-end-indent",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2If",
+        "condition": "=",
+        "targetType": "value",
+        "target": "10",
+        "source": "hp",
+        "indent": 0
+       },
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "x",
+        "value": "in",
+        "valueType": "value",
+        "indent": 1
+       },
+       {
+        "type": "v2EndIndent",
+        "indent": 1
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "x",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-local-scope-in-branch",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2If",
+        "condition": "=",
+        "targetType": "value",
+        "target": "10",
+        "source": "hp",
+        "indent": 0
+       },
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "x",
+        "value": "in",
+        "valueType": "value",
+        "indent": 1
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "x",
+        "valueType": "var",
+        "indent": 1
+       },
+       {
+        "type": "v2EndIndent",
+        "indent": 1
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-stored-number",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$n": 5
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "n",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-stored-array-to-string",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$list": [
+      "a",
+      "b",
+      [
+       "c"
+      ]
+     ]
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "list",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-stored-object-to-string",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$o": {
+      "k": "v"
+     }
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "o",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-stored-null-uses-default",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$dflt": null
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "dflt",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "var-stored-bool",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$b": true
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "b",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "fail-stored-object-without-to-string",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$o": {
+      "toString": "x"
+     }
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "before",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "o",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "fail-temp-number-string-method",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {
+    "n": 5
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "a",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2ToUpperCase",
+        "outputVar": "u",
+        "source": "n",
+        "sourceType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "u",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cbs-getvar-stored",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{getvar::hp}}/{{getvar::name}}",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cbs-getvar-ignores-temp",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "a",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "[{{getvar::a}}]",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cbs-getvar-ignores-local",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "x",
+        "value": "in",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "[{{getvar::x}}]",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cbs-getvar-defaults",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{getvar::tmpl}} {{getvar::dflt}} {{getvar::both}}",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cbs-getvar-stored-array-to-string",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$list": [
+      "a",
+      "b"
+     ]
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{getvar::list}}",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cbs-setvar-kept",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{setvar::a::1}}x",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "{{getvar::a}}",
+        "indent": 0
+       },
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "{{getvar::a}}",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cbs-trigger-id-previous",
+   "variant": "live",
+   "display": "shown",
+   "previousTriggerId": "prev-1",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{trigger_id}}",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cbs-trigger-id-none",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{trigger_id}}",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cbs-output-var-name",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "k_{{getvar::hp}}",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "k_10",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-regex-extract",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ExtractRegex",
+        "outputVar": "x",
+        "value": "cur",
+        "valueType": "var",
+        "regex": "h(\\w)",
+        "regexType": "value",
+        "flags": "",
+        "flagsType": "value",
+        "result": "<$1>",
+        "resultType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "x",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-regex-test",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2RegexTest",
+        "outputVar": "t",
+        "value": "cur",
+        "valueType": "var",
+        "regex": "^SH",
+        "regexType": "value",
+        "flags": "i",
+        "flagsType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "t",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-case-split-join",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ToUpperCase",
+        "outputVar": "up",
+        "source": "cur",
+        "sourceType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "parts",
+        "source": "up",
+        "sourceType": "var",
+        "delimiter": "O",
+        "delimiterType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2JoinArrayVar",
+        "var": "parts",
+        "varType": "var",
+        "delimiter": "-",
+        "delimiterType": "value",
+        "outputVar": "j",
+        "indent": 0
+       },
+       {
+        "type": "v2ToLowerCase",
+        "outputVar": "j",
+        "source": "j",
+        "sourceType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "j",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-chars",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2GetCharAt",
+        "outputVar": "at",
+        "source": "cur",
+        "sourceType": "var",
+        "index": "1",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetCharCount",
+        "outputVar": "count",
+        "source": "cur",
+        "sourceType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2SetCharAt",
+        "outputVar": "cap",
+        "source": "cur",
+        "sourceType": "var",
+        "index": "0",
+        "indexType": "value",
+        "value": "S",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cap",
+        "source1Type": "var",
+        "source2": "at",
+        "source2Type": "var",
+        "outputVar": "cap",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cap",
+        "source1Type": "var",
+        "source2": "count",
+        "source2Type": "var",
+        "outputVar": "cap",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cap",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-arrays",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2MakeArrayVar",
+        "var": "list",
+        "indent": 0
+       },
+       {
+        "type": "v2PushArrayVar",
+        "var": "list",
+        "value": "a",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2PushArrayVar",
+        "var": "list",
+        "value": "b",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2PushArrayVar",
+        "var": "list",
+        "value": "c",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetArrayVar",
+        "var": "list",
+        "index": "1",
+        "indexType": "value",
+        "outputVar": "second",
+        "indent": 0
+       },
+       {
+        "type": "v2GetArrayVarLength",
+        "var": "list",
+        "outputVar": "len",
+        "indent": 0
+       },
+       {
+        "type": "v2PopArrayVar",
+        "var": "list",
+        "outputVar": "popped",
+        "indent": 0
+       },
+       {
+        "type": "v2ShiftArrayVar",
+        "var": "list",
+        "outputVar": "shifted",
+        "indent": 0
+       },
+       {
+        "type": "v2UnshiftArrayVar",
+        "var": "list",
+        "value": "z",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SpliceArrayVar",
+        "var": "list",
+        "start": "1",
+        "startType": "value",
+        "item": "ins",
+        "itemType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SliceArrayVar",
+        "var": "list",
+        "start": "0",
+        "startType": "value",
+        "end": "2",
+        "endType": "value",
+        "outputVar": "head",
+        "indent": 0
+       },
+       {
+        "type": "v2GetIndexOfValueInArrayVar",
+        "var": "list",
+        "value": "b",
+        "valueType": "value",
+        "outputVar": "ib",
+        "indent": 0
+       },
+       {
+        "type": "v2RemoveIndexFromArrayVar",
+        "var": "list",
+        "index": "0",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetArrayVar",
+        "var": "list",
+        "index": "0",
+        "indexType": "value",
+        "value": "first",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2JoinArrayVar",
+        "var": "list",
+        "varType": "var",
+        "delimiter": ",",
+        "delimiterType": "value",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "|",
+        "source2Type": "value",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "second",
+        "source2Type": "var",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "|",
+        "source2Type": "value",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "len",
+        "source2Type": "var",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "|",
+        "source2Type": "value",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "popped",
+        "source2Type": "var",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "|",
+        "source2Type": "value",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "shifted",
+        "source2Type": "var",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "|",
+        "source2Type": "value",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "head",
+        "source2Type": "var",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "|",
+        "source2Type": "value",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "joined",
+        "source1Type": "var",
+        "source2": "ib",
+        "source2Type": "var",
+        "outputVar": "joined",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "joined",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-array-from-stored",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2JoinArrayVar",
+        "var": "arr",
+        "varType": "var",
+        "delimiter": "+",
+        "delimiterType": "value",
+        "outputVar": "j",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "j",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-calculate",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Calculate",
+        "outputVar": "r",
+        "expression": "$hp * 2 + 1",
+        "expressionType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "r",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-random",
+   "variant": "live",
+   "display": "shown",
+   "random": [
+    0.5
+   ],
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Random",
+        "outputVar": "r",
+        "min": "1",
+        "minType": "value",
+        "max": "10",
+        "maxType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "r",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-console-log",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConsoleLog",
+        "source": "cur",
+        "sourceType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2ConsoleLog",
+        "source": "[{{getvar::hp}}]",
+        "sourceType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-if-else",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2If",
+        "condition": "=",
+        "targetType": "value",
+        "target": "11",
+        "source": "hp",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "eq",
+        "valueType": "value",
+        "indent": 1
+       },
+       {
+        "type": "v2EndIndent",
+        "indent": 1
+       },
+       {
+        "type": "v2Else",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "ne",
+        "valueType": "value",
+        "indent": 1
+       },
+       {
+        "type": "v2EndIndent",
+        "indent": 1
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-if-advanced",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2IfAdvanced",
+        "condition": ">",
+        "sourceType": "var",
+        "source": "hp",
+        "targetType": "value",
+        "target": "5",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "big",
+        "valueType": "value",
+        "indent": 1
+       },
+       {
+        "type": "v2EndIndent",
+        "indent": 1
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "return-make-array-bracket",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {},
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "changed",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "a",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2MakeArrayVar",
+        "var": "[x]",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "b",
+        "valueType": "value",
+        "value": "2",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "return-make-array-bracket-from-cbs",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$br": "[y]"
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "changed",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2MakeArrayVar",
+        "var": "{{getvar::br}}",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "return-stops-later-triggers",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2MakeArrayVar",
+        "var": "[x]",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "never",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-chatindex",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "chatindex",
+        "operator": "=",
+        "value": "4"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-chatindex-fail",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "chatindex",
+        "operator": ">",
+        "value": "4"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-chatindex-window",
+   "variant": "live",
+   "display": "shown",
+   "historyStart": 10,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "chatindex",
+        "operator": "=",
+        "value": "14"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-exists-strict",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "exists",
+        "value": "Great",
+        "type2": "strict",
+        "depth": 1
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-exists-loose-fail",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "exists",
+        "value": "nothing",
+        "type2": "loose",
+        "depth": 4
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-exists-window-loaded-rows",
+   "variant": "live",
+   "display": "shown",
+   "historyStart": 10,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "exists",
+        "value": "hello",
+        "type2": "strict",
+        "depth": 4
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-var-stored",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "var",
+        "var": "hp",
+        "operator": ">",
+        "value": "9"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-var-reads-temp-of-earlier-trigger",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "gate",
+        "valueType": "value",
+        "value": "open",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "var",
+        "var": "gate",
+        "operator": "=",
+        "value": "open"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-value-cbs",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "value",
+        "var": "{{getvar::name}}",
+        "operator": "=",
+        "value": "Bob"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-var-missing-null",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "var",
+        "var": "missing",
+        "operator": "null",
+        "value": ""
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "decline-split-regex",
+   "variant": "live",
+   "display": "shown",
+   "native": "unsupported-trigger-split-regex",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SplitString",
+        "outputVar": "p",
+        "source": "a1b",
+        "sourceType": "value",
+        "delimiter": "\\d",
+        "delimiterType": "regex",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-full-history",
+   "variant": "transient",
+   "display": "shown",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": true,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "chatindex",
+        "operator": "=",
+        "value": "5"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "!",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-exists-reads-reply",
+   "variant": "transient",
+   "display": "shown",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": true,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "exists",
+        "value": "streaming",
+        "type2": "strict",
+        "depth": 1
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-row-only-chatindex",
+   "variant": "transient",
+   "display": "shown",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": false,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "code",
+      "type": "start",
+      "conditions": [
+       {
+        "type": "chatindex",
+        "operator": "=",
+        "value": "1"
+       }
+      ],
+      "effect": [
+       {
+        "type": "triggercode",
+        "code": "x"
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "row",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-row-only-without-history",
+   "variant": "transient",
+   "display": "shown",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": false,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "code",
+      "type": "start",
+      "conditions": [
+       {
+        "type": "exists",
+        "value": "Great",
+        "type2": "strict",
+        "depth": 4
+       }
+      ],
+      "effect": [
+       {
+        "type": "triggercode",
+        "code": "x"
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "found",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-trigger-id-null",
+   "variant": "transient",
+   "display": "shown",
+   "previousTriggerId": "prev",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": true,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{trigger_id}}",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-variables",
+   "variant": "transient",
+   "display": "shown",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": true,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "hp",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "t",
+        "valueType": "value",
+        "value": "x",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{getvar::hp}}",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "/",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "hp",
+        "source2Type": "var",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "t",
+        "source2Type": "var",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-skips-writes",
+   "variant": "transient",
+   "display": "shown",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": true,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2ModifyChat",
+        "index": "0",
+        "indexType": "value",
+        "value": "edited",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2CutChat",
+        "start": "0",
+        "startType": "value",
+        "end": "1",
+        "endType": "value",
+        "indent": 0
+       },
+       {
+        "type": "setvar",
+        "var": "a",
+        "value": "1",
+        "operator": "="
+       },
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": ".",
+        "source2Type": "value",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-make-array-bracket",
+   "variant": "transient",
+   "display": "shown",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": true,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "changed",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2MakeArrayVar",
+        "var": "[x]",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-no-display-trigger",
+   "variant": "transient",
+   "display": "shown",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": true,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "start",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "transient-cbs-snapshot",
+   "variant": "transient",
+   "display": "shown",
+   "reply": {
+    "role": "char",
+    "data": "streaming reply",
+    "chatId": "live-row"
+   },
+   "fullHistory": true,
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "plain": "p",
+     "$$dollar": "dd",
+     "$dflt": null
+    }
+   },
+   "character": {
+    "defaultVariables": "dflt=fromChar\ndup=first\ndup=second",
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "v",
+        "valueType": "var",
+        "value": "dflt",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{getvar::plain}}|{{getvar::$dollar}}|{{getvar::dflt}}|{{getvar::dup}}|",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "v",
+        "source2Type": "var",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "w",
+        "valueType": "var",
+        "value": "dup",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "w",
+        "source2Type": "var",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "live-cbs-conversation",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "plain": "p",
+     "$$dollar": "dd",
+     "$dflt": null
+    }
+   },
+   "character": {
+    "defaultVariables": "dflt=fromChar\ndup=first\ndup=second",
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "v",
+        "valueType": "var",
+        "value": "dflt",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "{{getvar::plain}}|{{getvar::$dollar}}|{{getvar::dflt}}|{{getvar::dup}}|",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "v",
+        "source2Type": "var",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "w",
+        "valueType": "var",
+        "value": "dup",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "cur",
+        "source1Type": "var",
+        "source2": "w",
+        "source2Type": "var",
+        "outputVar": "cur",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "cur",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "indent-skipped-effect-keeps-local",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "x",
+        "value": "in",
+        "valueType": "value",
+        "indent": 1
+       },
+       {
+        "type": "v2Header",
+        "value": "h",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "var",
+        "var": "x",
+        "operator": "=",
+        "value": "in"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "indent-skipped-after-break-loop",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2LoopNTimes",
+        "value": "1",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "x",
+        "value": "in",
+        "valueType": "value",
+        "indent": 1
+       },
+       {
+        "type": "v2BreakLoop",
+        "indent": 1
+       },
+       {
+        "type": "v2EndIndent",
+        "endOfLoop": true,
+        "indent": 1
+       },
+       {
+        "type": "v2ModifyChat",
+        "index": "0",
+        "indexType": "value",
+        "value": "edited",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "var",
+        "var": "x",
+        "operator": "=",
+        "value": "in"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "indent-loop-header-keeps-local",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "x",
+        "value": "in",
+        "valueType": "value",
+        "indent": 1
+       },
+       {
+        "type": "v2Loop",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "var",
+        "var": "x",
+        "operator": "=",
+        "value": "in"
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-number-from-array",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$items": "[5]"
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetArrayVar",
+        "var": "items",
+        "index": "0",
+        "indexType": "value",
+        "outputVar": "n",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "n",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-bool-from-array",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$items": "[true]"
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetArrayVar",
+        "var": "items",
+        "index": "0",
+        "indexType": "value",
+        "outputVar": "n",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "n",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "state-set-object-from-array",
+   "variant": "live",
+   "display": "shown",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$items": "[{\"k\":\"v\"}]"
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetArrayVar",
+        "var": "items",
+        "index": "0",
+        "indexType": "value",
+        "outputVar": "n",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "n",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "skip-run-trigger-callee-would-decline",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2RunTrigger",
+        "target": "sub",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "caller ran",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "sub",
+      "type": "manual",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2UpdateGUI",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "skip-v1-runtrigger",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "runtrigger",
+        "value": "sub"
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "caller ran",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "sub",
+      "type": "manual",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2UpdateGUI",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-exists-regex",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "exists",
+        "value": "^hello|Gr[e]at",
+        "type2": "regex",
+        "depth": 4
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "cond-exists-regex-fail",
+   "variant": "live",
+   "display": "shown",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [
+       {
+        "type": "exists",
+        "value": "^Great$",
+        "type2": "regex",
+        "depth": 4
+       }
+      ],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "pass",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "ops-calculate-temp-and-local",
+   "variant": "live",
+   "display": "shown",
+   "tempVars": {
+    "t": "2"
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "l",
+        "value": "3",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Calculate",
+        "outputVar": "r",
+        "expression": "$t * 10 + $l",
+        "expressionType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "r",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

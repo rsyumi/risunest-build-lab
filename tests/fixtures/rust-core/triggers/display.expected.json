@@ -1,0 +1,5188 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/triggers-display.oracle.test.ts",
+  "fixtureSha256": "ea59fdd3990b72b9e730160dc4ccdaf946e743e28ac70ec46f8ca60f6a94f114",
+  "tsSourceSha256": {
+    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
+    "src/ts/process/scripts.ts": "a9db2f39a06f2a9c3f5edf3a0a16bbc917e77ba990f805520f98850b74495be7",
+    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
+    "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
+    "src/ts/selectedConversationLiveParserProjection.ts": "fd5f715791f52015c45fb53b4e645d904eb553b02f5787d9ecf2709705279702",
+    "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/lib/ChatScreens/DefaultChatScreen.svelte": "3df75daa21298b1dccb0164867cf5636d4c593a9e83f46cd272c66f1e0dc08d9",
+    "src/ts/chatScreenshotRange.ts": "11f7357c24e472aee6dbdbffd33b02dda9cae9f098a53167e2996941b1e1b847",
+    "src/ts/chatParserContextSeed.svelte.ts": "1c734a09c521d95b083e0e8eaebc94e130bb92097f73a1ad1942de11ab6f03d7"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "state-get-and-set",
+      "result": {
+        "returned": "result",
+        "shown": "shown!",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-value",
+      "result": {
+        "returned": "result",
+        "shown": "replaced",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-var-stored",
+      "result": {
+        "returned": "result",
+        "shown": "10",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-var-character-default",
+      "result": {
+        "returned": "result",
+        "shown": "fromChar",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-var-template-default",
+      "result": {
+        "returned": "result",
+        "shown": "fromTemplate",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-var-missing",
+      "result": {
+        "returned": "result",
+        "shown": "null",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-cbs",
+      "result": {
+        "returned": "result",
+        "shown": "Bob says hi",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-empty",
+      "result": {
+        "returned": "result",
+        "shown": "",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-get-undefined-reads-null",
+      "result": {
+        "returned": "result",
+        "shown": "null",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-undefined-left-undefined",
+      "result": {
+        "returned": "result",
+        "shown": null,
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-get-empty-text",
+      "result": {
+        "returned": "result",
+        "shown": "[",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-get-after-set",
+      "result": {
+        "returned": "result",
+        "shown": "first+",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-get-output-name-from-cbs",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-two-triggers-in-order",
+      "result": {
+        "returned": "result",
+        "shown": "one two",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-comment-only-keeps-data",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-trigger-without-effects",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-number-from-temp",
+      "result": {
+        "returned": "result",
+        "shown": 5,
+        "tempVars": [
+          [
+            "n",
+            5
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "select-no-triggers",
+      "result": {
+        "returned": "null",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "select-start-trigger-not-run",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "select-triggercode-first-runs",
+      "result": {
+        "returned": "result",
+        "shown": "from code",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "select-triggerlua-first-runs-without-lua",
+      "result": {
+        "returned": "result",
+        "shown": "from lua",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "select-character-then-module",
+      "result": {
+        "returned": "result",
+        "shown": "char+m",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "select-v1-effects-skipped",
+      "result": {
+        "returned": "result",
+        "shown": "shown?",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "skip-effects-outside-allow-list",
+      "result": {
+        "returned": "result",
+        "shown": "shown!",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "skip-non-text-and-unknown-types",
+      "result": {
+        "returned": "result",
+        "shown": "ok",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "skip-loop-header-kept-for-loop-end",
+      "result": {
+        "returned": "result",
+        "shown": "3",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "loop-n-times",
+      "result": {
+        "returned": "result",
+        "shown": "xxx",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "loop-n-times-break",
+      "result": {
+        "returned": "result",
+        "shown": "2",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "stop-trigger-continues-next",
+      "result": {
+        "returned": "result",
+        "shown": "a!",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-temp-write-read",
+      "result": {
+        "returned": "result",
+        "shown": "1",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-temp-supplied",
+      "result": {
+        "returned": "result",
+        "shown": "x",
+        "tempVars": [
+          [
+            "seed",
+            "x"
+          ],
+          [
+            "added",
+            "y"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-temp-supplied-same-value",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": [
+          [
+            "a",
+            "1"
+          ],
+          [
+            "b",
+            "2"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-temp-shadowed-by-stored",
+      "result": {
+        "returned": "result",
+        "shown": "10",
+        "tempVars": [
+          [
+            "hp",
+            "99"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-temp-shadowed-by-default",
+      "result": {
+        "returned": "result",
+        "shown": "fromChar",
+        "tempVars": [
+          [
+            "dflt",
+            "x"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-write-stored-key-reads-stored",
+      "result": {
+        "returned": "result",
+        "shown": "10",
+        "tempVars": [
+          [
+            "hp",
+            "5"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-operators-on-temp",
+      "result": {
+        "returned": "result",
+        "shown": "10",
+        "tempVars": [
+          [
+            "a",
+            "10"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-operator-on-stored",
+      "result": {
+        "returned": "result",
+        "shown": "10",
+        "tempVars": [
+          [
+            "hp",
+            "15"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-local-read",
+      "result": {
+        "returned": "result",
+        "shown": "inner",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-local-setvar-goes-to-temp",
+      "result": {
+        "returned": "result",
+        "shown": "1",
+        "tempVars": [
+          [
+            "x",
+            "2"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-local-cleared-at-end-indent",
+      "result": {
+        "returned": "result",
+        "shown": "null",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-local-scope-in-branch",
+      "result": {
+        "returned": "result",
+        "shown": "in",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-stored-number",
+      "result": {
+        "returned": "result",
+        "shown": "5",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$n",
+            5
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-stored-array-to-string",
+      "result": {
+        "returned": "result",
+        "shown": "a,b,c",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$list",
+            [
+              "a",
+              "b",
+              [
+                "c"
+              ]
+            ]
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-stored-object-to-string",
+      "result": {
+        "returned": "result",
+        "shown": "[object Object]",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$o",
+            {
+              "k": "v"
+            }
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-stored-null-uses-default",
+      "result": {
+        "returned": "result",
+        "shown": "fromChar",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dflt",
+            null
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "var-stored-bool",
+      "result": {
+        "returned": "result",
+        "shown": "true",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$b",
+            true
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "fail-stored-object-without-to-string",
+      "result": {
+        "returned": "undefined",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$o",
+            {
+              "toString": "x"
+            }
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "TypeError",
+          "message": "state.toString is not a function"
+        }
+      }
+    },
+    {
+      "id": "fail-temp-number-string-method",
+      "result": {
+        "returned": "undefined",
+        "shown": "shown",
+        "tempVars": [
+          [
+            "n",
+            5
+          ],
+          [
+            "a",
+            "1"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "TypeError",
+          "message": "source.toUpperCase is not a function"
+        }
+      }
+    },
+    {
+      "id": "cbs-getvar-stored",
+      "result": {
+        "returned": "result",
+        "shown": "10/Bob",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cbs-getvar-ignores-temp",
+      "result": {
+        "returned": "result",
+        "shown": "[null]",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cbs-getvar-ignores-local",
+      "result": {
+        "returned": "result",
+        "shown": "[null]",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cbs-getvar-defaults",
+      "result": {
+        "returned": "result",
+        "shown": "fromTemplate fromChar char",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cbs-getvar-stored-array-to-string",
+      "result": {
+        "returned": "result",
+        "shown": "a,b",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$list",
+            [
+              "a",
+              "b"
+            ]
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cbs-setvar-kept",
+      "result": {
+        "returned": "result",
+        "shown": "{{setvar::a::1}}xnull",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cbs-trigger-id-previous",
+      "result": {
+        "returned": "result",
+        "shown": "prev-1",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": "prev-1",
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cbs-trigger-id-none",
+      "result": {
+        "returned": "result",
+        "shown": "null",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cbs-output-var-name",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-regex-extract",
+      "result": {
+        "returned": "result",
+        "shown": "<o>",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-regex-test",
+      "result": {
+        "returned": "result",
+        "shown": "1",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-case-split-join",
+      "result": {
+        "returned": "result",
+        "shown": "sh-wn",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-chars",
+      "result": {
+        "returned": "result",
+        "shown": "Shownh5",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-arrays",
+      "result": {
+        "returned": "result",
+        "shown": "first,b|b|3|c|a|[\"z\",\"ins\"]|2",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-array-from-stored",
+      "result": {
+        "returned": "result",
+        "shown": "a+b+c",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-calculate",
+      "result": {
+        "returned": "result",
+        "shown": "21",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-random",
+      "result": {
+        "returned": "result",
+        "shown": "6",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 1,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-console-log",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [
+          [
+            "shown"
+          ],
+          [
+            "[10]"
+          ]
+        ],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-if-else",
+      "result": {
+        "returned": "result",
+        "shown": "ne",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-if-advanced",
+      "result": {
+        "returned": "result",
+        "shown": "big",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "return-make-array-bracket",
+      "result": {
+        "returned": "undefined",
+        "shown": "shown",
+        "tempVars": [
+          [
+            "a",
+            "1"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "return-make-array-bracket-from-cbs",
+      "result": {
+        "returned": "undefined",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$br",
+            "[y]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "return-stops-later-triggers",
+      "result": {
+        "returned": "undefined",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-chatindex",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-chatindex-fail",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-chatindex-window",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-exists-strict",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-exists-loose-fail",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-exists-window-loaded-rows",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-var-stored",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-var-reads-temp-of-earlier-trigger",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-value-cbs",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-var-missing-null",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "decline-split-regex",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-full-history",
+      "result": {
+        "returned": "result",
+        "shown": "shown!",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-exists-reads-reply",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-row-only-chatindex",
+      "result": {
+        "returned": "result",
+        "shown": "row",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-row-only-without-history",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-trigger-id-null",
+      "result": {
+        "returned": "result",
+        "shown": "null",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": "prev",
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-variables",
+      "result": {
+        "returned": "result",
+        "shown": "10/10x",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-skips-writes",
+      "result": {
+        "returned": "result",
+        "shown": "shown.",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-make-array-bracket",
+      "result": {
+        "returned": "undefined",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-no-display-trigger",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "transient-cbs-snapshot",
+      "result": {
+        "returned": "result",
+        "shown": "p|dd|null|second|fromCharfirst",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "plain",
+            "p"
+          ],
+          [
+            "$$dollar",
+            "dd"
+          ],
+          [
+            "$dflt",
+            null
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "live-cbs-conversation",
+      "result": {
+        "returned": "result",
+        "shown": "null|dd|fromChar|first|fromCharfirst",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "plain",
+            "p"
+          ],
+          [
+            "$$dollar",
+            "dd"
+          ],
+          [
+            "$dflt",
+            null
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "indent-skipped-effect-keeps-local",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "indent-skipped-after-break-loop",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "indent-loop-header-keeps-local",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-number-from-array",
+      "result": {
+        "returned": "result",
+        "shown": 5,
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$items",
+            "[5]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-bool-from-array",
+      "result": {
+        "returned": "result",
+        "shown": true,
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$items",
+            "[true]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "state-set-object-from-array",
+      "result": {
+        "returned": "result",
+        "shown": {
+          "k": "v"
+        },
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$items",
+            "[{\"k\":\"v\"}]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "skip-run-trigger-callee-would-decline",
+      "result": {
+        "returned": "result",
+        "shown": "caller ran",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "skip-v1-runtrigger",
+      "result": {
+        "returned": "result",
+        "shown": "caller ran",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-exists-regex",
+      "result": {
+        "returned": "result",
+        "shown": "pass",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "cond-exists-regex-fail",
+      "result": {
+        "returned": "result",
+        "shown": "shown",
+        "tempVars": null,
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "ops-calculate-temp-and-local",
+      "result": {
+        "returned": "result",
+        "shown": "23",
+        "tempVars": [
+          [
+            "t",
+            "2"
+          ],
+          [
+            "r",
+            "23"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "console": [],
+        "hosts": []
+      }
+    }
+  ]
+}

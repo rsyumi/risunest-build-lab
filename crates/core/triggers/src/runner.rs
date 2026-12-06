@@ -1,4 +1,10 @@
-//! `runTrigger` (`src/ts/process/triggers.ts:1129-3007`) for the start, input, output and manual events.
+//! `runTrigger` (`src/ts/process/triggers.ts:1135-3073`) for the start, input, output and manual events, and the
+//! display event with `displayMode` (`src/ts/process/scripts.ts:671-690`).
+//!
+//! A display run executes only the effects of `displayAllowList` and edits `displayData`, which the request carries in
+//! and the output carries out. Its `setVar` writes only `tempVars`, so it emits no effect and changes no message, its CBS
+//! reads the conversation's chat variables and the trigger ID it found, and it makes no host request. The live streaming
+//! row's run reads the detached conversation [`crate::input::TriggerInput::detach_display`] builds.
 //!
 //! Admission compiles every trigger the run can reach, through `v2RunTrigger` included, and declines what this stage
 //! does not run before anything else happens. The triggers then run with CBS through the scoped processor, regular
@@ -20,7 +26,17 @@
 //! owner drops the ones it took. The processor saw those writes through `apply` and is discarded with the run. After a
 //! request that commits the same condition is `StageError::Invalid` with the same name, a terminal failure. On a
 //! terminal failure `take_effects` returns the variable and author note writes and drops the message edits, as TS
-//! commits a failed run without its messages (`commitWithoutMessages`, `:3000-3004`).
+//! commits a failed run without its messages (`commitWithoutMessages`, `:3063-3067`).
+//!
+//! The caller of a display run reads its ending as `src/ts/process/scripts.ts:684-689` does:
+//! - `Done` with `display` text: the caller shows it. `display` is `None` when the run returned early or when
+//!   `displayData` ends nullish or as a value that is not text (a number, boolean, array or object), and the caller
+//!   keeps its own data, as after a failed run. TS passes such a value on, which fails later in `containsCbs`.
+//! - `temp_vars` is the request's `tempVars` object as the run left it, on `Done` only; an error ending returns none.
+//!   No TS caller passes `tempVars` to a display run.
+//! - `StageError::Invalid` (a TS throw) and `StageError::Limit` both mean the caller keeps its data and its trigger ID,
+//!   as the caller's `catch` does; the run emitted nothing. `StageError::Unsupported` leaves the run to TS.
+//! - `current_trigger_id` is the previous ID: a display run sets none.
 
 use crate::input::{MessageIds, TriggerInput};
 use crate::js::{
@@ -154,7 +170,16 @@ impl Waiting {
 enum Answer { Count(u32), Llm(HostReply), Similarity(Vec<Text>), Lua(HostReply) }
 
 /// What the interpreter carries from one call to the next.
-struct State { stack: Vec<Invocation>, chat: Chat, vars: Variables, system: [Text; 3], current_id: Option<Text>, queue: Vec<Text> }
+struct State {
+    stack: Vec<Invocation>,
+    chat: Chat,
+    vars: Variables,
+    system: [Text; 3],
+    current_id: Option<Text>,
+    queue: Vec<Text>,
+    /// A display run's `arg.displayData`.
+    shown: Option<Var>,
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Phase { Ready, Host, Done, Declined, Failed }
@@ -265,16 +290,26 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
     fn start(&mut self, request: TriggerRequest, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
         let admitted = admission(&self.input, &request, self.dependencies(), self.buffered_output, budget)?;
         let empty = || literal("", budget);
-        let Some(Admitted { mode, program, top, vars, chat }) = admitted else {
+        let Some(Admitted { mode, display, program, top, vars, chat }) = admitted else {
             // `runTrigger` returns null before it sets the trigger ID.
             let previous = copy_text(self.input.previous_trigger_id.as_ref(), budget)?;
             return Ok(Step::Done(TriggerOutput { system_prompt_start: empty()?, system_prompt_history_end: empty()?,
                 system_prompt_end: empty()?, effects: Vec::new(), tokens: 0, stop_sending: false, send_ai_prompt: false,
                 display: None, temp_vars: request.temp_vars, current_trigger_id: previous }));
         };
-        let current_id = copy_text(request.trigger_id.as_ref().filter(|id| id.len_units() != 0), budget)?;
+        // A display run leaves `CurrentTriggerIdStore` as it is (`:1216-1220`), so its CBS reads the previous ID; the
+        // live streaming row's parser context has none (`src/ts/cbs.ts:266-272`).
+        let current_id = match (display, self.input.transient_display) {
+            (false, _) => copy_text(request.trigger_id.as_ref().filter(|id| id.len_units() != 0), budget)?,
+            (true, false) => copy_text(self.input.previous_trigger_id.as_ref(), budget)?,
+            (true, true) => None,
+        };
+        let shown = display.then(|| match request.display {
+            Some(text) => Var::text(text),
+            None => Var { value: Value::Undefined, id: 0 },
+        });
         let state = State { stack: vec![Invocation::new(Target::Top, 0, false)], chat, vars, system: [empty()?, empty()?, empty()?],
-            current_id, queue: Vec::new() };
+            current_id, queue: Vec::new(), shown };
         self.running = Some(Running { mode, manual_name: request.manual_name, program, top, temp_vars: request.temp_vars,
             state: Some(state), waiting: None });
         self.interpret(None, budget)
@@ -284,7 +319,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
     fn interpret(&mut self, answer: Option<Answer>, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
         let running = self.running.as_mut().ok_or_else(|| invalid("trigger-run"))?;
         let Running { mode, manual_name, program, top, state, waiting, .. } = running;
-        let State { mut stack, chat, vars, system, current_id, queue } = state.take().ok_or_else(|| invalid("trigger-run"))?;
+        let State { mut stack, chat, vars, system, current_id, queue, shown } = state.take().ok_or_else(|| invalid("trigger-run"))?;
         // Every effect the runner still holds has reached the processor.
         let applied = self.effects.len();
         let mut run = Interp {
@@ -292,7 +327,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             effects: &mut self.effects, applied, processor: &mut self.processor, counter: &mut self.counter,
             similarity: self.similarity.as_deref_mut(), patterns: &mut self.patterns, rng: &mut self.rng, ids: &mut self.ids,
             console: &mut self.console, current_id, queue, budget, called: false, site: None, waiting: None,
-            buffered_output: self.buffered_output,
+            buffered_output: self.buffered_output, shown, returned: false,
         };
         if let Some(answer) = answer {
             let waited = waiting.take().ok_or_else(|| invalid("trigger-waiting"))?;
@@ -300,10 +335,10 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             run.answer(frame, waited, answer)?;
         }
         let flow = run.invoke(&mut stack)?;
-        let Interp { chat, vars, system, current_id, queue, .. } = run;
+        let Interp { chat, vars, system, current_id, queue, shown, returned, .. } = run;
         let invoked = match flow {
             Flow::Waiting { waiting: next, request } => {
-                *state = Some(State { stack, chat, vars, system, current_id, queue });
+                *state = Some(State { stack, chat, vars, system, current_id, queue, shown });
                 *waiting = Some(next);
                 return Ok(Step::NeedsHost(request));
             }
@@ -316,10 +351,23 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         for text in [&start, &history_end, &end] {
             if text.len_units() != 0 { queue.push(text.copy(budget)?); }
         }
-        // Only a manual run keeps the ID it set (`:2985-2987`).
+        // Only a manual run keeps the ID it set (`:1216-1220`, `:3062`).
         let current_trigger_id = if mode == "manual" { current_id } else { copy_text(self.input.previous_trigger_id.as_ref(), budget)? };
+        // A display run returns `arg.displayData` (`src/ts/process/scripts.ts:684`) when it is text, and the `tempVars`
+        // object it wrote in place. One that returned early, or whose data is nullish or not text, returns no display,
+        // so the caller keeps its data.
+        let (display, temp_vars) = match shown {
+            Some(shown) => {
+                let display = match shown.value {
+                    Value::Text(text) if !returned => Some(text),
+                    _ => None,
+                };
+                (display, vars.temp_object(budget)?)
+            }
+            None => (None, temp_vars),
+        };
         let output = TriggerOutput { system_prompt_start: start, system_prompt_history_end: history_end, system_prompt_end: end,
-            effects: Vec::new(), tokens: 0, stop_sending: invoked.stop, send_ai_prompt: invoked.send_ai, display: None,
+            effects: Vec::new(), tokens: 0, stop_sending: invoked.stop, send_ai_prompt: invoked.send_ai, display,
             temp_vars, current_trigger_id };
         self.tokens = Some(Tokens { queue, next: 0, counted_from, total: 0, output: Some(output) });
         self.count(budget)
@@ -351,28 +399,38 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
 }
 
 /// What admission hands the run: the event, the compiled program with its top selection, and the conversation state.
-struct Admitted { mode: &'static str, program: Program, top: Selector, vars: Variables, chat: Chat }
+struct Admitted { mode: &'static str, display: bool, program: Program, top: Selector, vars: Variables, chat: Chat }
 
 /// The event, the compiled program and its top selection of one request, before any dependency is consulted.
-struct Compiled { mode: &'static str, program: Program, top: Selector }
+struct Compiled { mode: &'static str, display: bool, program: Program, top: Selector }
 
 // The declines the request and the stored triggers decide; `None` when no trigger is stored.
 fn compile(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<Option<Compiled>, StageError> {
     budget.check()?;
-    let mode = match request.mode {
-        TriggerMode::Start => "start",
-        TriggerMode::Manual => "manual",
-        TriggerMode::Output => "output",
-        TriggerMode::Input => "input",
-        TriggerMode::Display | TriggerMode::Request => return Err(unsupported("trigger-display-mode")),
+    // The display trigger is `runTrigger(char, 'display', { displayMode: true, ... })` (`src/ts/process/scripts.ts:676-682`);
+    // no caller passes `displayMode` with another event or the display event without it.
+    let (mode, display) = match (request.mode, request.display_mode) {
+        (TriggerMode::Start, false) => ("start", false),
+        (TriggerMode::Manual, false) => ("manual", false),
+        (TriggerMode::Output, false) => ("output", false),
+        (TriggerMode::Input, false) => ("input", false),
+        (TriggerMode::Display, true) => ("display", true),
+        (TriggerMode::Request, _) => return Err(unsupported("trigger-request-mode")),
+        _ => return Err(invalid("trigger-display-flag")),
     };
-    if request.display_mode { return Err(unsupported("trigger-display-mode")); }
-    if matches!(request.cbs_variables, TriggerCbsVariables::Conversation) { return Err(unsupported("trigger-cbs-variables")); }
+    if input.transient_display && !display { return Err(invalid("trigger-transient-display")); }
+    // A display run has no conversation access, so its CBS reads the conversation without the trigger's variables
+    // (`:1435-1438`); every other run here has one.
+    match (request.cbs_variables, display) {
+        (TriggerCbsVariables::Conversation, false) => return Err(unsupported("trigger-cbs-variables")),
+        (TriggerCbsVariables::TriggerScope, true) => return Err(invalid("trigger-display-cbs-variables")),
+        _ => {}
+    }
     let top = match request.manual_name.as_ref().filter(|name| name.len_units() != 0) {
         Some(name) => Selector::Name(name.copy(budget)?),
         None => Selector::Mode(mode),
     };
-    Ok(script::admit(input, top, budget)?.map(|(program, top)| Compiled { mode, program, top }))
+    Ok(script::admit(input, top, display, budget)?.map(|(program, top)| Compiled { mode, display, program, top }))
 }
 
 /// Whether an effect of a trigger the run can reach matches; only reached triggers are compiled.
@@ -387,7 +445,7 @@ fn counts(op: &Op) -> bool { matches!(op, Op::Tokenize { .. } | Op::SystemPrompt
 // stored, where `runTrigger` returns null.
 fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Dependencies, buffered_output: bool, budget: &Budget)
     -> Result<Option<Admitted>, StageError> {
-    let Some(Compiled { mode, program, top }) = compile(input, request, budget)? else { return Ok(None) };
+    let Some(Compiled { mode, display, program, top }) = compile(input, request, budget)? else { return Ok(None) };
     let reaches = |matches: fn(&Op) -> bool| reachable(&program, matches);
     if buffered_output {
         // Legacy variable conditions parse the variable's value as CBS and exists can also compile a dynamic regex.
@@ -421,8 +479,12 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     if !dependencies.stop_sending && reaches(|op| matches!(op, Op::StopSending)) { return Err(unsupported("trigger-stop-sending")); }
     if !dependencies.send_ai_prompt && reaches(|op| matches!(op, Op::SendAiPrompt)) { return Err(unsupported("trigger-send-ai-prompt")); }
     let mut vars = Variables::new(&input.scriptstate, &input.default_variables, &input.template_default_variables, budget)?;
+    if display { vars.display(request.temp_vars.as_ref(), budget)?; }
+    if input.transient_display {
+        vars.snapshot(&input.scriptstate, &input.default_variables, &input.template_default_variables, budget)?;
+    }
     let chat = Chat::new(input, &mut vars, budget)?;
-    Ok(Some(Admitted { mode, program, top, vars, chat }))
+    Ok(Some(Admitted { mode, display, program, top, vars, chat }))
 }
 
 /// The admission of `runTrigger(char, mode, arg)` over `input` without running it: the `StageError::Unsupported` that
@@ -712,6 +774,10 @@ struct Interp<'a, P, C, E, R, I> {
     site: Option<(usize, Target)>,
     /// The effect that waits for the host and its request.
     waiting: Option<(Waiting, HostRequest)>,
+    /// A display run's `arg.displayData`; None outside one.
+    shown: Option<Var>,
+    /// The display run returned from `runTrigger` before its end.
+    returned: bool,
 }
 
 /// `getVar(key)`: a local of the invocation, else the access read.
@@ -722,8 +788,13 @@ fn read_var(vars: &Variables, frame: &Frame, key: &Text, budget: &Budget) -> Res
 }
 
 /// `setVar(key, value)`: a local of the invocation at `currentIndent`, else the access write, emitted when it changes.
+/// A display run writes only its `tempVars`, a local included (`:1405-1412`).
 fn write_var(vars: &mut Variables, frame: &mut Frame, effects: &mut Vec<Effect>, key: &Text, value: Var, budget: &Budget)
     -> Result<(), StageError> {
+    if vars.is_display() {
+        vars.set_temp(key, value, budget)?;
+        return Ok(());
+    }
     let units = units(key);
     if frame.locals.get(&units, frame.indent, budget)?.is_some() {
         frame.locals.set(&units, value, frame.indent, budget)?;
@@ -753,6 +824,27 @@ impl TextVariables for Scope<'_> {
         let key = key.ok_or_else(|| unsupported("trigger-variable-key"))?;
         let value = value.ok_or_else(|| unsupported("trigger-variable-value"))?;
         write_var(self.vars, self.frame, self.effects, key, Var::text(value.copy(budget)?), budget)
+    }
+}
+
+/// The chat variables a display run's CBS reads: without a conversation access the parser reads the conversation's
+/// own, without the trigger's locals or `tempVars` (`:1287-1302`, `:1435-1438`). Trigger CBS never runs `setvar`
+/// (`runVar` is off), so nothing writes through it.
+struct ConversationScope<'s> { vars: &'s Variables }
+
+impl TextVariables for ConversationScope<'_> {
+    fn get(&mut self, key: Option<&Text>, budget: &Budget) -> Result<Text, StageError> {
+        match self.get_value(key, budget)? {
+            Value::Text(text) => Ok(text),
+            _ => Err(unsupported("trigger-text-only-read")),
+        }
+    }
+    fn get_value(&mut self, key: Option<&Text>, budget: &Budget) -> Result<Value, StageError> {
+        let key = key.ok_or_else(|| unsupported("trigger-variable-key"))?;
+        Ok(self.vars.get_conversation(&units(key), budget)?.value)
+    }
+    fn set(&mut self, _key: Option<&Text>, _value: Option<&Text>, _budget: &Budget) -> Result<(), StageError> {
+        Err(invalid("trigger-display-cbs-write"))
     }
 }
 
@@ -838,11 +930,17 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         Ok(())
     }
 
-    /// `risuChatParser(text, { chara: char })` against the trigger variables.
+    /// `risuChatParser(text, { chara: char })` against the trigger variables, or in a display run the conversation's.
     fn parse(&mut self, frame: &mut Frame, input: &Text) -> Result<Text, StageError> {
-        let mut scope = Scope { vars: &mut self.vars, frame, effects: &mut *self.effects };
-        let output = self.processor.process_scoped(input, &TextContext::default(),
-            TextScope { variables: &mut scope, trigger_id: self.current_id.as_ref() }, self.budget)?;
+        let output = if self.vars.is_display() {
+            let mut scope = ConversationScope { vars: &self.vars };
+            self.processor.process_scoped(input, &TextContext::default(),
+                TextScope { variables: &mut scope, trigger_id: self.current_id.as_ref() }, self.budget)?
+        } else {
+            let mut scope = Scope { vars: &mut self.vars, frame, effects: &mut *self.effects };
+            self.processor.process_scoped(input, &TextContext::default(),
+                TextScope { variables: &mut scope, trigger_id: self.current_id.as_ref() }, self.budget)?
+        };
         self.sync()?;
         Ok(output)
     }
@@ -1218,16 +1316,23 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 if (active.index as usize) < body.effects.len() {
                     self.budget.work(1)?;
                     let at = active.index as usize;
+                    // A display run passes over an effect outside `displayAllowList` before `currentIndent` changes
+                    // (`:1541-1543`); the indent and the local scopes carry into the next trigger's conditions.
+                    if body.effects[at].skip {
+                        active.index += 1;
+                        continue;
+                    }
                     current.frame.indent = body.effects[at].indent.unwrap_or(0);
                     self.site = Some((current.trigger, current.target));
                     active.index = self.effect(&mut current.frame, active.low_level, body, at, &mut active.counts)? + 1;
+                    if self.returned { return Ok(Flow::Done(Invoked { stop: false, send_ai: false })); }
                     if let Some((waiting, request)) = self.waiting.take() { return Ok(Flow::Waiting { waiting, request }); }
                     if std::mem::take(&mut self.called) {
                         let target = Target::Call { trigger: current.trigger, effect: at };
                         let (recursive, stop) = (current.frame.recursive, current.frame.stop);
                         if stack.len() > self.budget.limits().max_depth { return Err(StageError::Limit(Cow::Borrowed("depth"))); }
                         // A nested run sets `CurrentTriggerIdStore` to null and, being manual, leaves it there
-                        // (`:1204-1207`, `:2985-2987`).
+                        // (`:1216-1220`, `:3062`).
                         self.current_id = None;
                         stack.push(Invocation::new(target, recursive, stop));
                     }
@@ -1676,8 +1781,27 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             }
             Op::MakeArray { var } => {
                 let name = self.parse(frame, var)?;
-                if bracketed(&name, b'[', b']') { return Err(unsupported("trigger-early-return")); }
+                if bracketed(&name, b'[', b']') {
+                    // `runTrigger` returns undefined, which only the display caller reads as keeping its data.
+                    if self.shown.is_none() { return Err(unsupported("trigger-early-return")); }
+                    self.returned = true;
+                    return Ok(here);
+                }
                 self.set_literal(frame, &name, "[]")?;
+            }
+            Op::GetDisplay { output } => {
+                let key = self.parse(frame, output)?;
+                let value = match &self.shown {
+                    None => return Err(invalid("trigger-display")),
+                    Some(Var { value: Value::Undefined | Value::Null, .. }) => Var::text(literal("null", budget)?),
+                    Some(shown) => shown.copy(budget)?,
+                };
+                self.set_var(frame, &key, value)?;
+            }
+            Op::SetDisplay { value } => {
+                let value = self.src(frame, value)?;
+                if self.shown.is_none() { return Err(invalid("trigger-display")); }
+                self.shown = Some(value);
             }
             Op::ArrayLength { var, output } => {
                 let length = before(self.array_length(frame, var))?;

@@ -885,8 +885,9 @@ add('decline-display-state-outside-display', { triggers: [S([set('a', '1'), out(
 add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [e('v2UpdateGUI')])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
 add('unreachable-unsupported-ignored', { triggers: [S([set('a', '1')]), T('other', 'manual', [e('v2UpdateGUI')])] })
 add('decline-skipped-branch-still-declines', { triggers: [S([iff('hp', '=', '0'), e('v2UpdateGUI', {}, 1), end(1)])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
-add('decline-display-mode', { mode: 'display', triggers: [T('d', 'display', [set('a', '1')])], native: 'unsupported-trigger-display-mode' })
-add('decline-request-mode', { mode: 'request', triggers: [T('r', 'request', [set('a', '1')])], native: 'unsupported-trigger-display-mode' })
+// The display trigger writes only its `tempVars`; triggers-display.oracle.test.ts covers what it shows.
+add('display-mode-writes-no-chat-variable', { mode: 'display', triggers: [T('d', 'display', [set('a', '1')])] })
+add('decline-request-mode', { mode: 'request', triggers: [T('r', 'request', [set('a', '1')])], native: 'unsupported-trigger-request-mode' })
 add('decline-indent-not-integer', { triggers: [S([iff('hp', '=', '10'), set('x', '1', '=', 'value', 1.5), end(1)])], native: 'unsupported-trigger-indent' })
 add('ifadv-approx-case', { triggers: [S([adv('value', 'ABC', '≒', 'value', 'abc'), set('pass', '1', '=', 'value', 1), end(1)])] })
 

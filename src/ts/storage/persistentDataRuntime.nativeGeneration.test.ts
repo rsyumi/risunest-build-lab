@@ -11,16 +11,19 @@ import type { ConversationHistoryMapping } from './conversationJournalRebase'
 import type { NativeGenerationGuardPhase, NativeGenerationGuardTicket } from './nativeGenerationGuard'
 import { NativeGenerationUnknownTicketError, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
-import type { ContentChangeKey, DataRevision, PersistentDataStore, WorkingSetCommit } from './persistentDataStore'
+import type { ContentChangeKey, DataRevision, GeneratingConversation, LwwApplyReceive, PersistentDataStore, WorkingSetCommit } from './persistentDataStore'
 import { createPersistentDataRuntime, type PersistentDataRuntime } from './persistentDataRuntime'
-import { registerGeneratingConversation } from './generatingConversationRegistry'
-import { createProductionStateAdapter } from './persistentDataRuntime.svelte'
-import { PersistentMutationFencedError } from './saveCoordinator'
+import { generatingConversations, registerGeneratingConversation } from './generatingConversationRegistry'
+import { announceNativeGenerationSettlement, createProductionStateAdapter } from './persistentDataRuntime.svelte'
+import { subscribeLocalPersistentRevision, type PersistentRevisionCause } from './persistentRevisionEvents'
+import { PersistentMutationFencedError, type OfficialRevisionPublisher } from './saveCoordinator'
 import { deferred } from './saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from './workingSetCatalog'
 import { workingSetResidency } from './workingSetResidency'
 
+const disposers: (() => void)[] = []
 afterEach(() => {
+    for (const dispose of disposers.splice(0)) dispose()
     vi.restoreAllMocks()
     workingSetResidency.clear()
     workingSetResidency.setEvictionAllowed(true)
@@ -96,6 +99,52 @@ function createNativePort(active: readonly NativeGenerationRouteStatus[]) {
     }
 }
 
+const listsTarget = (generating: readonly GeneratingConversation[]) =>
+    generating.some((value) => value.characterId === TARGET.characterId && value.conversationId === TARGET.conversationId)
+
+/** What sync observes: the local revisions announced to it and the deferred receives drained for it. */
+function observeSync() {
+    const announced: [DataRevision, PersistentRevisionCause][] = []
+    /** Each announcement's push, which withholds the target's messages while a generation lists it. */
+    const pushes: { revision: DataRevision; targetMessages: boolean }[] = []
+    disposers.push(subscribeLocalPersistentRevision((revision, cause) => {
+        announced.push([revision, cause])
+        pushes.push({ revision, targetMessages: !listsTarget(generatingConversations.snapshot()) })
+    }))
+    const drains: LwwApplyReceive[] = []
+    /** Remote rows the store deferred for the target while it was generating. */
+    const deferredRows: Message[] = []
+    let hold: Promise<void> | undefined
+    return {
+        announced, pushes, drains, deferredRows,
+        /** Keeps drains waiting until the returned release is called. */
+        holdDrains() {
+            const gate = deferred<void>()
+            hold = gate.promise
+            return () => gate.resolve()
+        },
+        /** The bound LWW store's deferred-receive drain, as the native store answers it. */
+        bind(store: PersistentDataStore) {
+            store.lwwBindingState = async () => ({ targetAuthority: 'synthetic-target' })
+            store.lwwDrainDeferred = async (request) => {
+                drains.push(request)
+                await hold
+                const { revision } = await store.readRoot()
+                // The rows stay deferred while the request still lists their conversation as generating.
+                if (listsTarget(request.generating)) {
+                    return { revision, affectedKeys: [], heldKeys: [], deferredKeys: deferredRows.length ? [MESSAGES_KEY] : [] }
+                }
+                const messages = deferredRows.splice(0)
+                if (messages.length === 0) return { revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
+                const start = (await store.readConversationMetadata(TARGET.characterId, TARGET.conversationId))!.value.totalMessages
+                const committed = await store.commit({ expectedRevision: revision,
+                    conversations: [{ type: 'replace-range', ...TARGET, start, deleteCount: 0, messages }] })
+                return { revision: committed.revision, affectedKeys: [MESSAGES_KEY], heldKeys: [], deferredKeys: [] }
+            }
+        },
+    }
+}
+
 async function nativeRuntime(options: {
     windowed?: boolean
     /** A recreated renderer can discover native tickets before any character is selected. */
@@ -106,6 +155,9 @@ async function nativeRuntime(options: {
     prepare?(native: ReturnType<typeof createNativePort>): void
     /** Whether loading ends with an idle save; a fenced load cannot save. */
     settle?: boolean
+    /** Announces native settlement to sync as the app runtime does, over a store bound once loading finished. */
+    sync?: boolean
+    officialPublisher?: OfficialRevisionPublisher
 } = {}) {
     const windowed = options.windowed ?? false
     workingSetResidency.setEvictionAllowed(windowed)
@@ -135,18 +187,24 @@ async function nativeRuntime(options: {
     options.prepare?.(native)
     const saveFailures: unknown[] = []
     const backgroundErrors: unknown[] = []
-    const runtime = createPersistentDataRuntime({
+    const runtime: PersistentDataRuntime = createPersistentDataRuntime({
         store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
         onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
         onBackgroundError: (error) => backgroundErrors.push(error),
         getNativeGenerationPort: () => native.port,
         startNativeLiveReply: (status, read) => startNativeLiveReply(status, 'off', read),
         nativeGenerationRetry: { attempts: 2, delayMs: 0 },
+        officialPublisher: options.officialPublisher,
+        onNativeGenerationSettled: options.sync
+            ? (event) => announceNativeGenerationSettlement(runtime, event, (error) => backgroundErrors.push(error))
+            : undefined,
     })
     await runtime.initializeActiveWorkingSet(getDatabase())
     if (options.settle ?? true) await runtime.flushPendingDataLocally('native-generation-settle')
     expect(runtime.getSelectedConversationMode()).toBe(selected ? (windowed ? 'windowed' : 'complete') : null)
-    return { store, runtime, native, saveFailures, backgroundErrors }
+    const sync = observeSync()
+    if (options.sync) sync.bind(store)
+    return { store, runtime, native, sync, saveFailures, backgroundErrors }
 }
 
 const rows = (messages: readonly Message[]) => messages.map((message) => [message.chatId, message.data])
@@ -349,12 +407,13 @@ describe('native generation guard in the save path', () => {
         { windowed: false, terminal: 'failed' }, { windowed: true, terminal: 'failed' },
         { windowed: false, terminal: 'cancelled' }, { windowed: true, terminal: 'cancelled' },
     ] as const)('preserves effects and later foreign variables through saves and $terminal settlement (windowed=$windowed)', async ({ windowed, terminal }) => {
-        const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
+        const { store, runtime, native, sync, saveFailures, backgroundErrors } = await nativeRuntime({ windowed, sync: true })
         const statics = { messages: 41, imports: 3 }
         const effectKeys = [...EFFECT_KEYS, VARIABLES_KEY]
         const nativeVariables = { $__internal_ka_synthetic: 'true', other: 'preserved' }
         const issuedVariables = terminal === 'cancelled'
             ? { ...nativeVariables, $__internal_ka_synthetic: 'foreign before issued', $unrelated: 'foreign' } : nativeVariables
+        let issued: DataRevision | undefined
         await runtime.withPausedPersistentWrites('native-send', async (token) => {
             runtime.installNativeGenerationGuard(ticket(), TARGET, effectKeys)
             const { revision } = await store.commit({
@@ -367,7 +426,11 @@ describe('native generation guard in the save path', () => {
                 await store.commit({ expectedRevision: revision, unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: issuedVariables }] })
             }
             await runtime.adoptNativeGenerationCommitInQueue(token, proofAt(revision, 'issued', effectKeys))
+            // The Issued writes are published as an edit at once, without a drain.
+            issued = runtime.revision
+            expect(sync.announced).toEqual([[issued, 'edit']])
         })
+        expect(sync.drains).toEqual([])
         expect(getDatabase().statics).toEqual(statics)
         expect(getDatabase().characters[1].lastInteraction).toBe(1700)
         expect(liveConversation().lastMemory).toBe('native memory')
@@ -390,6 +453,9 @@ describe('native generation guard in the save path', () => {
         await store.commit({ expectedRevision: proofRevision, unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: terminalVariables }] })
         native.proofs.set('1', proofAt(proofRevision, terminal, effectKeys))
         await expect(runtime.settleNativeGeneration(routeStatus(terminal, 'none', proofRevision))).resolves.toBe('released')
+        // A ticket that committed no reply is published as an edit once the receives deferred for it drained.
+        await vi.waitFor(() => expect(sync.announced).toEqual([[issued, 'edit'], [runtime.revision, 'edit']]))
+        expect(sync.drains).toEqual([expect.objectContaining({ bindingAuthority: 'synthetic-target' })])
         expect(liveConversation().scriptstate).toEqual(terminalVariables)
         expect(runtime.getNativeGenerationGuards()).toEqual([])
         const afterAdoptionVariables = { ...terminalVariables, $__internal_ka_synthetic: 'foreign after terminal adoption', $latest: 'retained' }
@@ -637,7 +703,7 @@ describe('native generation guard in the save path', () => {
         })
 
         it('fences a lost adoption without saving stale target rows, keeps it fenced while the proof stays lost, then adopts', async () => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
+            const { store, runtime, native, sync, saveFailures, backgroundErrors } = await nativeRuntime({ sync: true })
             runtime.installNativeGenerationGuard(ticket(), TARGET)
             editFirstRow()
             runtime.markPersistentDataDirty(1)
@@ -661,8 +727,12 @@ describe('native generation guard in the save path', () => {
                 expect(await storedRows(store)).toEqual(committed)
             }
             expect(() => runtime.markPersistentDataDirty(1)).toThrow(PersistentMutationFencedError)
+            expect(sync.announced).toEqual([])
             native.proofs.set('1', proofAt(revision))
             await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+            // The reply adopted by the retry is published as a completed send once the fence is gone.
+            await vi.waitFor(() => expect(sync.announced).toEqual([[runtime.revision, 'generation-complete']]))
+            expect(sync.drains).toHaveLength(1)
             expect(native.cancels).toEqual(['1:edit'])
             await runtime.flushPendingDataLocally('lost-adoption-recovered')
             expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row'], ['native-out', 'native reply']])
@@ -892,8 +962,8 @@ describe('native generation guard in the save path', () => {
 
         it('fences a reloaded ticket whose status stays unreadable, and reloads its target once native no longer knows it', async () => {
             const first = await nativeRuntime()
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({
-                store: first.store, active: [routeStatus('running', 'none')], settle: false,
+            const { store, runtime, native, sync, saveFailures, backgroundErrors } = await nativeRuntime({
+                store: first.store, active: [routeStatus('running', 'none')], settle: false, sync: true,
                 prepare: (value) => { value.failing.status = true },
             })
             await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }]))
@@ -903,6 +973,8 @@ describe('native generation guard in the save path', () => {
             expect(backgroundErrors).toEqual([expect.objectContaining({ message: 'Synthetic status failure' })])
             await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
             expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }])
+            expect(sync.drains).toEqual([])
+            expect(sync.announced).toEqual([])
 
             // Native committed the reply and then dropped the ticket.
             await commitNativeRow(store)
@@ -913,6 +985,10 @@ describe('native generation guard in the save path', () => {
             expect(runtime.getNativeGenerationGuards()).toEqual([])
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
             expect(native.cancels).toEqual([])
+            // What the released ticket committed is published as an edit once its reloaded target takes writes.
+            await vi.waitFor(() => expect(sync.announced).toEqual([[runtime.revision, 'edit']]))
+            expect(sync.drains).toHaveLength(1)
+            expect(backgroundErrors).toHaveLength(1)
             editFirstRow()
             runtime.markPersistentDataDirty(1)
             await runtime.flushPendingDataLocally('after-unknown-ticket')
@@ -1008,7 +1084,7 @@ describe('native generation guard in the save path', () => {
     })
 
     it.each(['library-change', 'replacement'] as const)('does not bless an old native ticket through a refresh after %s', async kind => {
-        const { store, runtime, native } = await nativeRuntime()
+        const { store, runtime, native, sync } = await nativeRuntime({ sync: true })
         runtime.installNativeGenerationGuard(ticket(), TARGET)
         const original = await store.materializeDatabase()
         if (kind === 'library-change') {
@@ -1026,6 +1102,13 @@ describe('native generation guard in the save path', () => {
         expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
         expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
         expect(getDatabase().username).toBe(original.username)
+        expect(sync.announced).toEqual([])
+
+        // A refresh that reloads the target stops guarding the fenced ticket, which is then published as an edit.
+        await expect(runtime.refreshActiveWorkingSetFromStore(revision)).resolves.toMatchObject({ projection: 'applied' })
+        expect(runtime.getNativeGenerationGuards()).toEqual([])
+        await vi.waitFor(() => expect(sync.announced).toEqual([[runtime.revision, 'edit']]))
+        expect(sync.drains).toHaveLength(1)
     })
 
     it('reloads the committed target when the held edits cannot be placed on the output, and saving resumes', async () => {
@@ -1132,5 +1215,136 @@ describe('native generation guard in the save path', () => {
         expect(native.cancels).toEqual([])
         expect(saveFailures).toEqual([])
         expect(backgroundErrors).toEqual([])
+    })
+
+    describe('sync announcement', () => {
+        const DRAINED_ROWS = [...OUTPUT_ROWS, ['remote-1', 'deferred remote row']]
+
+        it('drains at once for a completed reply whose conversation no send lists, then announces generation-complete once', async () => {
+            const { store, runtime, native, sync, saveFailures, backgroundErrors } = await nativeRuntime({ sync: true })
+            runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const revision = await commitNativeRow(store)
+            native.proofs.set('1', proofAt(revision))
+            sync.deferredRows.push(row('remote-1', 'deferred remote row'))
+            const releaseDrain = sync.holdDrains()
+            // The adoption resolves while the drain it started still waits.
+            await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
+            await vi.waitFor(() => expect(sync.drains).toEqual([expect.objectContaining({ bindingAuthority: 'synthetic-target' })]))
+            expect(liveRows()).toEqual(OUTPUT_ROWS)
+            expect(sync.announced).toEqual([])
+
+            releaseDrain()
+            await vi.waitFor(() => expect(sync.announced).toEqual([[revision + 1, 'generation-complete']]))
+            expect(sync.pushes).toEqual([{ revision: revision + 1, targetMessages: true }])
+            expect(liveRows()).toEqual(DRAINED_ROWS)
+            editFirstRow()
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('after-native-announcement')
+            expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ...DRAINED_ROWS.slice(1)])
+            expect(sync.drains).toHaveLength(1)
+            expect(sync.announced).toHaveLength(1)
+            expect(saveFailures).toEqual([])
+            expect(backgroundErrors).toEqual([])
+        })
+
+        it('pushes a completed reply only after its send releases the conversation, and pushes it then', async () => {
+            const { store, runtime, native, sync, backgroundErrors } = await nativeRuntime({ sync: true })
+            const releaseSend = registerGeneratingConversation(TARGET)
+            let released = false
+            try {
+                runtime.installNativeGenerationGuard(ticket(), TARGET)
+                const revision = await commitNativeRow(store)
+                native.proofs.set('1', proofAt(revision))
+                sync.deferredRows.push(row('remote-1', 'deferred remote row'))
+                await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
+                // The send still lists the conversation, so nothing is drained or pushed yet.
+                await runtime.flushPendingDataLocally('while-generating')
+                expect(sync.drains).toEqual([])
+                expect(sync.pushes).toEqual([])
+                expect(liveRows()).toEqual(OUTPUT_ROWS)
+
+                releaseSend()
+                released = true
+                await vi.waitFor(() => expect(sync.pushes).toEqual([{ revision: revision + 1, targetMessages: true }]))
+                expect(sync.announced).toEqual([[revision + 1, 'generation-complete']])
+                expect(sync.drains).toEqual([expect.objectContaining({ generating: [] })])
+                expect(await storedRows(store)).toEqual(DRAINED_ROWS)
+            } finally {
+                if (!released) releaseSend()
+            }
+            expect(backgroundErrors).toEqual([])
+        })
+
+        it.each(['cancelled', 'failed'] as const)('announces a %s ticket that kept its committed reply as a completed generation', async (phase) => {
+            const { store, runtime, native, sync, backgroundErrors } = await nativeRuntime({ sync: true })
+            runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const revision = await commitNativeRow(store)
+            native.proofs.set('1', proofAt(revision, phase))
+            await expect(runtime.settleNativeGeneration(routeStatus(phase, 'committed', revision))).resolves.toBe('released')
+            await vi.waitFor(() => expect(sync.announced).toEqual([[revision, 'generation-complete']]))
+            expect(liveRows()).toEqual(OUTPUT_ROWS)
+            expect(backgroundErrors).toEqual([])
+        })
+
+        it('ends a report still waiting for its conversation when the library is replaced', async () => {
+            const { store, runtime, native, sync, backgroundErrors } = await nativeRuntime({ sync: true })
+            const releaseSend = registerGeneratingConversation(TARGET)
+            try {
+                runtime.installNativeGenerationGuard(ticket(), TARGET)
+                const revision = await commitNativeRow(store)
+                native.proofs.set('1', proofAt(revision))
+                await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
+                // A later ticket reports under the authority a refresh installed while this report waits.
+                const authority = runtime.getStorageAuthorityEpoch()
+                await expect(runtime.refreshActiveWorkingSetFromStore(revision)).resolves.toMatchObject({ projection: 'applied' })
+                expect(runtime.getStorageAuthorityEpoch()).not.toBe(authority)
+                runtime.installNativeGenerationGuard(ticket('2'), TARGET)
+                native.proofs.set('2', { ...proofAt(revision, 'cancelled', []), ticket: ticket('2') })
+                await expect(runtime.settleNativeGeneration(routeStatus('cancelled', 'none', revision, '2'))).resolves.toBe('released')
+                const replacement = await store.materializeDatabase()
+                await expect(runtime.replacePersistentDatabase(replacement, 'synthetic-reset-while-generating', { authoritative: true }))
+                    .resolves.toMatchObject({ projection: 'applied' })
+            } finally {
+                releaseSend()
+            }
+            // The release finds no report left waiting for it.
+            await runtime.flushPendingDataLocally('after-reset-release')
+            expect(sync.drains).toEqual([])
+            expect(sync.announced).toEqual([])
+            expect(backgroundErrors).toEqual([])
+        })
+
+        it('drains and announces a ticket resumed after a reload once it settles', async () => {
+            const first = await nativeRuntime()
+            const { store, runtime, native, sync, backgroundErrors } = await nativeRuntime({
+                store: first.store, active: [routeStatus('running', 'none')], sync: true,
+            })
+            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding' }])
+            const revision = await commitNativeRow(store)
+            native.proofs.set('1', proofAt(revision))
+            sync.deferredRows.push(row('remote-1', 'deferred remote row'))
+            expect(sync.drains).toEqual([])
+
+            native.publish(routeStatus('completed', 'committed', revision))
+            await vi.waitFor(() => expect(sync.announced).toEqual([[revision + 1, 'generation-complete']]))
+            expect(sync.drains).toHaveLength(1)
+            expect(liveRows()).toEqual(DRAINED_ROWS)
+            expect(runtime.getNativeGenerationGuards()).toEqual([])
+            expect(backgroundErrors).toEqual([])
+        })
+
+        it('pins the revision a native reply committed for official publication', async () => {
+            const publish = vi.fn(async () => undefined)
+            const pin = vi.fn(async (_revision: DataRevision) => ({ publish, dispose: async () => undefined }))
+            const { store, runtime, native, backgroundErrors } = await nativeRuntime({ officialPublisher: { pin } })
+            expect(pin).not.toHaveBeenCalled()
+            runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const revision = await commitNativeRow(store)
+            native.proofs.set('1', proofAt(revision))
+            await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
+            await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce())
+            expect(pin.mock.calls).toEqual([[revision]])
+            expect(backgroundErrors).toEqual([])
+        })
     })
 })

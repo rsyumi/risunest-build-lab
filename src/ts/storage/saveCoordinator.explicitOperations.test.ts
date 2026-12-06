@@ -572,6 +572,39 @@ describe('SaveCoordinator', () => {
         expect(publication.dispose).toHaveBeenCalledOnce()
     })
 
+    it('publishes a native commit that arrives while an older deferred revision is being staged', async () => {
+        const database = makeDatabase()
+        const disposal = deferred<void>()
+        const failed = {
+            publish: vi.fn(async () => { throw new Error('Synthetic publish failure') }),
+            dispose: vi.fn(() => disposal.promise),
+        }
+        const published = { publish: vi.fn(async () => undefined), dispose: vi.fn(async () => undefined) }
+        const pin = vi.fn(async (_revision: number) => pin.mock.calls.length === 1 ? failed : published)
+        const coordinator = new SaveCoordinator({
+            store: makeStore(),
+            captureRoot: () => captureRoot(database),
+            captureSelectedCharacter: () => database.characters[0],
+            replaceDatabase: () => undefined,
+            officialPublisher: { pin },
+            // Publication retries run only when the test publishes.
+            clock: { setTimeout: () => undefined, clearTimeout: () => undefined },
+        })
+        coordinator.initialize(7, database)
+        // Revision 7 fails to publish and keeps its pin for a retry, so native's revision 8 waits as deferred.
+        await expect(coordinator.publishCurrentOfficialRevision()).rejects.toThrow('Synthetic publish failure')
+        await coordinator.deferNativeCommitPublication(8)
+        // Staging 8 disposes the pin of 7 first, and native's revision 9 arrives during that disposal.
+        const publishing = coordinator.publishCurrentOfficialRevision()
+        await vi.waitFor(() => expect(failed.dispose).toHaveBeenCalledOnce())
+        const nine = coordinator.deferNativeCommitPublication(9)
+        disposal.resolve()
+        await publishing
+        await nine
+        await coordinator.publishCurrentOfficialRevision()
+        expect(pin.mock.calls.map(([revision]) => revision)).toEqual([7, 8, 9])
+    })
+
     it('retains a failed next flush after a successful exact conversation commit', async () => {
         const { coordinator, store, database } = makeConversationReplacementHarness()
         let revision = 7

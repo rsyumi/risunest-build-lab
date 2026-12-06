@@ -280,10 +280,17 @@ pub fn runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: 
         JsPatternEngine::default(), tape.clone(), CountingIds(0)).with_similarity(Box::new(ReversedSimilarity::default())).with_llm()
 }
 
+/// The request the oracle makes for `mode`: the display and request triggers run with `displayMode` and the
+/// `displayData` the oracle passes, and the display trigger's CBS reads the conversation's chat variables.
 pub fn request(mode: TriggerMode, manual_name: Option<&str>, trigger_id: Option<&str>, budget: &Budget) -> TriggerRequest {
     let text = |value: Option<&str>| value.map(|value| Text::from_str(value, budget).unwrap());
-    TriggerRequest { mode, display: None, manual_name: text(manual_name), display_mode: matches!(mode, TriggerMode::Display | TriggerMode::Request),
-        temp_vars: None, trigger_id: text(trigger_id), cbs_variables: TriggerCbsVariables::TriggerScope }
+    let (display, cbs_variables) = match mode {
+        TriggerMode::Display => (text(Some("shown")), TriggerCbsVariables::Conversation),
+        TriggerMode::Request => (text(Some("[]")), TriggerCbsVariables::TriggerScope),
+        _ => (None, TriggerCbsVariables::TriggerScope),
+    };
+    TriggerRequest { mode, display, manual_name: text(manual_name), display_mode: matches!(mode, TriggerMode::Display | TriggerMode::Request),
+        temp_vars: None, trigger_id: text(trigger_id), cbs_variables }
 }
 
 pub struct Driven {

@@ -64,6 +64,7 @@ import {
     publishPersistentConversationReplacementToWorkingSet,
     restoreStableWorkingSetSelection,
     type CommittedApplyOutcome,
+    type NativeGenerationSettledEvent,
     type PersistentDestructiveReplacementFence,
     type PersistentDataRuntime,
     type PersistentDataRuntimeStateAdapter,
@@ -493,6 +494,8 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
             onFlushPromise: (promise) => productionConfiguration.onFlushPromise?.(promise),
             onBackgroundError: (error) => productionConfiguration.onBackgroundError?.(error),
             getNativeGenerationPort: () => productionConfiguration.nativeGeneration ?? null,
+            onNativeGenerationSettled: (event) => announceNativeGenerationSettlement(productionRuntime!, event,
+                (error) => productionConfiguration.onBackgroundError?.(error)),
             startNativeLiveReply: (status, read) =>
                 startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read),
             onLocalSaveFailure: (error) => localSaveFailure.set(error),
@@ -549,6 +552,29 @@ export const acknowledgeGenerationCompletion = async (expectedAuthorityEpoch?: n
     await runtime.acknowledgeGenerationCompletion(authorityEpoch)
     runtime.assertPersistentMutationAllowed(authorityEpoch)
     notifyLocalPersistentRevision(runtime.revision, 'generation-complete')
+}
+/**
+ * Publishes what a native generation committed as a TypeScript send publishes its own commits: the
+ * Issued writes as an edit, and a settled ticket's writes once its conversation is no longer
+ * generating, after draining the receives deferred for it, as a completed generation when it kept a reply.
+ */
+export function announceNativeGenerationSettlement(
+    runtime: Pick<PersistentDataRuntime, 'drainLwwDeferred' | 'revision'>,
+    event: NativeGenerationSettledEvent,
+    onError?: (error: unknown) => void,
+): void {
+    if (event.at === 'issued') {
+        notifyLocalPersistentRevision(event.revision)
+        return
+    }
+    // A push withholds a generating conversation's rows, so the send's release comes first.
+    generatingConversations.afterRelease(event.target, () => {
+        // The drain takes the paused-writes queue itself, so the adoption never waits for it.
+        void runtime.drainLwwDeferred().catch((error) => {
+            // A refused drain leaves the rows for the next one, as after a TypeScript send.
+            if (!(error instanceof PersistentMutationFencedError)) onError?.(error)
+        }).then(() => notifyLocalPersistentRevision(runtime.revision, event.replyCommitted ? 'generation-complete' : 'edit'))
+    }, event.signal)
 }
 export const drainDeferredLwwReceives = async (expectedAuthorityEpoch?: number): Promise<void> => {
     const runtime = getPersistentDataRuntime()
