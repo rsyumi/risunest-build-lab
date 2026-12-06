@@ -82,7 +82,8 @@ fn bit(v: bool) -> Option<f64> {
 fn odd_integer(n: f64) -> bool {
     n.fract() == 0.0 && (n / 2.0).fract() != 0.0
 }
-// Number::exponentiate special cases differ from the platform pow for NaN and infinite exponents.
+// Number::exponentiate special cases differ from C pow for NaN and infinite exponents. The remaining cases use libm
+// so the result does not depend on the platform's math library.
 pub(super) fn power(a: f64, b: f64) -> f64 {
     if b.is_nan() {
         return f64::NAN;
@@ -105,7 +106,7 @@ pub(super) fn power(a: f64, b: f64) -> f64 {
     if a < 0.0 && b.fract() != 0.0 {
         return f64::NAN;
     }
-    a.powf(b)
+    libm::pow(a, b)
 }
 fn apply(op: u16, a: Option<f64>, b: Option<f64>) -> Option<f64> {
     let n = |v: Option<f64>| v.unwrap_or(f64::NAN);
@@ -326,5 +327,22 @@ mod tests {
         assert!(parse_float(&units(".")).is_nan());
         assert!(parse_float(&units("-")).is_nan());
         assert!(parse_float(&units("infinity")).is_nan());
+    }
+    #[test]
+    fn power_follows_javascript_math_pow() {
+        // String(Math.pow(base, exponent)) in Node 24.12.0.
+        let inf = f64::INFINITY;
+        for (base, exponent, expected) in [
+            (0.5, 1074.0, "5e-324"), (0.5, 1075.0, "0"), (2.0, -1074.0, "5e-324"), (2.0, -1075.0, "0"),
+            (10.0, 308.0, "1e+308"), (10.0, 309.0, "Infinity"),
+            (10.0, -0.5, "0.31622776601683794"), (27.0, 1.0 / 3.0, "3"),
+            (-2.0, 4.0, "16"), (-1.5, -7.0, "-0.05852766346593507"), (-0.5, 1075.0, "0"),
+            (-0.12997500830599462, -1.0, "-7.693786775114048"),
+            (1.0, f64::NAN, "NaN"), (f64::NAN, 0.0, "1"), (f64::NAN, inf, "NaN"),
+            (1.0, inf, "NaN"), (-1.0, -inf, "NaN"), (0.5, -inf, "Infinity"),
+            (-inf, 0.5, "Infinity"), (-0.0, -1.0, "-Infinity"), (-8.0, 1.0 / 3.0, "NaN"),
+        ] {
+            assert_eq!(String::from_utf16(&js_string(power(base, exponent))).unwrap(), expected, "{base} ^ {exponent}");
+        }
     }
 }

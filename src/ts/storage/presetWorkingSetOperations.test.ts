@@ -489,7 +489,8 @@ it('cancels legacy fallback after real binary decryption without appending a pre
         import('node:crypto'), import('../bufferCrypto'), import('msgpackr/index-no-eval'), import('fflate'),
     ])
     const crypto = webcrypto as unknown as Crypto
-    vi.stubGlobal('window', { crypto })
+    // The import route's module graph registers page listeners at load.
+    vi.stubGlobal('window', { crypto, addEventListener() {}, removeEventListener() {} })
     try {
         const encrypted = new Uint8Array(await codec.encryptBuffer(msgpack.encode({ name: 'Synthetic', mainPrompt: 'must not append' }), 'risupreset'))
         const bytes = fflate.compressSync(msgpack.encode({ presetVersion: 2, type: 'preset', preset: encrypted }))

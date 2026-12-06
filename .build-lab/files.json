@@ -447,8 +447,8 @@
     {
       "path": "benchmarks/ios/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197469,
-      "sha256": "46daab042fe5eb4b4f06478efc9b67ee4f8ed472883f82668e677c6909d40c3f"
+      "bytes": 197667,
+      "sha256": "bb8cbfd008a1668ac7162a2276b1738042efaa5febbe40198209619d831cabf8"
     },
     {
       "path": "benchmarks/ios/native/Cargo.toml",
@@ -867,8 +867,8 @@
     {
       "path": "benchmarks/macos/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197299,
-      "sha256": "dc8b3f3e0353a3101fd5b57c5fd7376872cd07de039092869fa5e37f40180d74"
+      "bytes": 197497,
+      "sha256": "8ca195535477f1d4af7dd9ac3756cccb31f950026b997be411aa89db5c6c9984"
     },
     {
       "path": "benchmarks/macos/native/Cargo.toml",
@@ -1239,8 +1239,8 @@
     {
       "path": "benchmarks/rust-cbs/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 4746,
-      "sha256": "a6e9efe45b43b2c81a3e677d7baa1084f116866c53b6273a04e952bb81eaa06b"
+      "bytes": 4944,
+      "sha256": "81303cd3cd0cfc7a2c1bd929db62f5eee334f6b238091164f484a3e0fd8ca491"
     },
     {
       "path": "benchmarks/rust-cbs/native/Cargo.toml",
@@ -2457,20 +2457,20 @@
     {
       "path": "crates/cbs-experimental/Cargo.lock",
       "mode": "100644",
-      "bytes": 3777,
-      "sha256": "4e5a261e2d0d5510011c3494771dc723cd22bafad4dd8ab0038a6e805137c696"
+      "bytes": 3975,
+      "sha256": "9f5c746333d760c9822078efa6b5b972a28108c12944daf6b665a89424db12ee"
     },
     {
       "path": "crates/cbs-experimental/Cargo.toml",
       "mode": "100644",
-      "bytes": 324,
-      "sha256": "02d1aa01bdef298a02d7b5d38259155fe7989dd918b1a5c0625d42f45aa31ebd"
+      "bytes": 341,
+      "sha256": "8d07de7efb24187e2fa8282f645c1a9f50cc13249880f8854f46867a0a9c5de6"
     },
     {
       "path": "crates/cbs-experimental/src/arithmetic.rs",
       "mode": "100644",
-      "bytes": 4364,
-      "sha256": "04094f344f83d9c9115afcbad07693d81c237c0acb035b5ae8a9930c50bfedf9"
+      "bytes": 4370,
+      "sha256": "fc78b51c9df17db3ab4cc84d3886c651a53c760cb0cbc2f900723160cadbd4df"
     },
     {
       "path": "crates/cbs-experimental/src/cbs.rs",
@@ -2493,8 +2493,8 @@
     {
       "path": "crates/cbs-experimental/src/cbs/calc.rs",
       "mode": "100644",
-      "bytes": 11402,
-      "sha256": "4de75569c3c7647fed49260706a0d330e14b8a36842752972841eaef61a9b19c"
+      "bytes": 12479,
+      "sha256": "97279cbe573f93e6978317380b40e739d8191a8915bd8e7a1b7151b8d9584864"
     },
     {
       "path": "crates/cbs-experimental/src/cbs/compat.rs",
@@ -2895,8 +2895,8 @@
     {
       "path": "crates/core/Cargo.lock",
       "mode": "100644",
-      "bytes": 29468,
-      "sha256": "ad00b077dc3c936b7458c777e9a4666ee8451e2188c435375d366f8b063d9af0"
+      "bytes": 29666,
+      "sha256": "65b0ca645b407f384d1c1e4a5b2df4cc71c61e8bc276832f67a9c63d774e07d0"
     },
     {
       "path": "crates/core/Cargo.toml",
@@ -10137,8 +10137,8 @@
     {
       "path": "src-tauri/Cargo.lock",
       "mode": "100644",
-      "bytes": 201331,
-      "sha256": "1a56883923474bc10e3da3199ab9982e543787e2384674933774b7a3cad62048"
+      "bytes": 201529,
+      "sha256": "6af8da409b5e616911be4fd85bfb884d9a139d40e21b8bb6433c3a944aaa0caf"
     },
     {
       "path": "src-tauri/Cargo.toml",
@@ -24609,8 +24609,8 @@
     {
       "path": "src/ts/storage/presetWorkingSetOperations.test.ts",
       "mode": "100644",
-      "bytes": 26123,
-      "sha256": "9cc15922ee9d21a5a330124131e01546797a1abd846da18b6aac0c3a0b0d58c9"
+      "bytes": 26245,
+      "sha256": "2a676c6e5b7102a8dfa670fa5d2b1b17a88d43c9e011341db0c1f3c3c8cacb47"
     },
     {
       "path": "src/ts/storage/presetWorkingSetOperations.ts",
@@ -28491,8 +28491,8 @@
     {
       "path": "tests/native/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197277,
-      "sha256": "f9c3d005dd3b57d104c0b92310cdde7ca2fe1aae16cea8a2526cfcb68204170c"
+      "bytes": 197475,
+      "sha256": "0cee56c1ff1648ee1b36b375cf8c909f219af6867f018de2dba8964ea04ae790"
     },
     {
       "path": "tests/native/native/Cargo.toml",
