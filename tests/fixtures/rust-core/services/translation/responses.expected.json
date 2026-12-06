@@ -1,0 +1,3782 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-translation.oracle.test.ts",
+  "fixtureSha256": "246a8b50d129aec0e8cc4979f497fc7b98d08cfb9115f85bae9663cf12f8a4bc",
+  "tsSourceSha256": {
+    "src/ts/translator/translator.ts": "7dfc87749ea06bd3507ccaddde62965fb7ba5336ce85bd1bd5bd5a565d66e1fc",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49",
+    "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
+    "src/ts/util/byteBudgetLru.ts": "d1177bf0916409d518f46e243fe677be61b60602c985f1ec43cdbdc57aae24e3"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "google-segments-joined",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Two%20parts"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Two parts",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Two parts",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Two parts",
+                "둘부분"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]둘부분",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]둘부분",
+                "Two parts"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "둘부분"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-markdown-spaces",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Stars"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Stars",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Stars",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Stars",
+                "*기울임* 그리고*굵게 * 끝"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]*기울임* 그리고*굵게 * 끝",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]*기울임* 그리고*굵게 * 끝",
+                "Stars"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "*기울임* 그리고*굵게 * 끝"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-markdown-untouched",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Stars"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Stars",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Stars",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Stars",
+                "* * a*b*c*"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]* * a*b*c*",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]* * a*b*c*",
+                "Stars"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "* * a*b*c*"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-string-root",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Plain"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Plain",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Plain",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Plain",
+                "plain answer"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]plain answer",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]plain answer",
+                "Plain"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "plain answer"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-empty-first",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Keep%20me"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                "Keep me"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                "Keep me"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "Keep me"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-null-first",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Keep%20me"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                "Keep me"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                "Keep me"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "Keep me"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-number-root",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Keep%20me"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                "Keep me"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                "Keep me"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "Keep me"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-object-root",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Zero%20key"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Zero key",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Zero key",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Zero key",
+                "영"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]영",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]영",
+                "Zero key"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "영"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-length-zero-object",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Keep%20me"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                "Keep me"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]Keep me",
+                "Keep me"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "Keep me"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-segment-forms",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Forms"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Forms",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Forms",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Forms",
+                "aYZ5true"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]aYZ5true",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]aYZ5true",
+                "Forms"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "aYZ5true"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-segment-nested",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Nested"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Nested",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Nested",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Nested",
+                "p,q[object Object],r"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]p,q[object Object],r",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]p,q[object Object],r",
+                "Nested"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "p,q[object Object],r"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-segments-empty-result",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Empty"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Empty",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Empty",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Empty",
+                ""
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]",
+                "Empty"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": ""
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-null-segment-throws",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Bad"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Bad",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: Cannot read properties of null (reading '0')"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-first-string-throws",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Bad"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Bad",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: res[0].map is not a function"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-null-root-throws",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Bad"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Bad",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: Cannot read properties of null (reading '0')"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-api-err-prefix",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Odd"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Odd",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::from api"
+            ],
+            "outcome": {
+              "resolved": "Odd"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-status-500",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Fails"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Fails",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::Google Translate Error 500"
+            ],
+            "outcome": {
+              "resolved": "Fails"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-status-500-throw-mode",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Fails"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Fails",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "Error: ERR::Google Translate Error 500"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-429-everywhere",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Limited"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Limited"
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=at&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Limited"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=at&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Limited"
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Limited"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Limited"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Limited",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::Google Translate Error 429"
+            ],
+            "outcome": {
+              "resolved": "Limited"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-429-native-answers",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Retry"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Retry"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Retry",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Retry",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Retry",
+                "재시도"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]재시도",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]재시도",
+                "Retry"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "재시도"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-429-native-500",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Retry"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Retry"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Retry",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::Google Translate Error 500"
+            ],
+            "outcome": {
+              "resolved": "Retry"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-network-native-answers",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Network"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Network"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Network",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Network",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Network",
+                "네트워크"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]네트워크",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]네트워크",
+                "Network"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "네트워크"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-network-everywhere",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Offline"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Offline"
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=at&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Offline"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=at&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Offline"
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Offline"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Offline"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Offline",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: fetch failed"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-429-native-throws",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Mixed"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Mixed"
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=at&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Mixed"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=at&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Mixed"
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Mixed"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Mixed"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Mixed",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::Google Translate Error 429"
+            ],
+            "outcome": {
+              "resolved": "Mixed"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-429-native-throws-then-ok",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Mixed"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Mixed"
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=at&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Mixed"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Mixed",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Mixed",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Mixed",
+                "섞임"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]섞임",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,false]섞임",
+                "Mixed"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "섞임"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-not-json-throws",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Garbage"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Garbage",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "SyntaxError: Unexpected token 'B', \"Bad gateway\" is not valid JSON"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-empty-body-throws",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Empty%20body"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Empty body",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "SyntaxError: Unexpected end of JSON input"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-truncated-json-throws",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Truncated"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Truncated",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "SyntaxError: Expected ',' or ']' after array element in JSON at position 24 (line 1 column 25)"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-second-chunk-fails",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Good"
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Bad"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Good\n\nBad",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::Google Translate Error 503"
+            ],
+            "outcome": {
+              "resolved": "Good\n\nBad"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-second-chunk-fails-throw",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Good"
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Bad"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]Good\n\nBad",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "Error: ERR::Google Translate Error 503"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-lone-surrogate-throws",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,false]bad \ud800 text",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "URIError: URI malformed"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "google-lone-surrogate-run-translator",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "URIError: URI malformed"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-entities",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Entities",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Entities",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Entities",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Entities",
+                "a & b <c> \"d\" 'e' AB 'f' g & h &# i &#x; j"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]a & b <c> \"d\" 'e' AB 'f' g & h &# i &#x; j",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]a & b <c> \"d\" 'e' AB 'f' g & h &# i &#x; j",
+                "Entities"
+              ]
+            ],
+            "parses": [
+              {
+                "html": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39; &#x41;&#66; &apos;f&apos;&nbsp;g & h &# i &#x; j</div><div class=\"footer\">More</div></body></html>",
+                "selector": ".result-container",
+                "value": "a & b <c> \"d\" 'e' AB 'f' g & h &# i &#x; j"
+              }
+            ],
+            "alerts": [],
+            "outcome": {
+              "resolved": "a & b <c> \"d\" 'e' AB 'f' g & h &# i &#x; j"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-numeric-references",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Numbers",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Numbers",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Numbers",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Numbers",
+                "€Ÿ���A😀"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]€Ÿ���A😀",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]€Ÿ���A😀",
+                "Numbers"
+              ]
+            ],
+            "parses": [
+              {
+                "html": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">&#128;&#x9F;&#0;&#xD800;&#x110000;&#65;&#x1F600;</div><div class=\"footer\">More</div></body></html>",
+                "selector": ".result-container",
+                "value": "€Ÿ���A😀"
+              }
+            ],
+            "alerts": [],
+            "outcome": {
+              "resolved": "€Ÿ���A😀"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-comment-and-breaks",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Comment",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Comment",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Comment",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Comment",
+                "onetwothreefour\nfive"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]onetwothreefour\nfive",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]onetwothreefour\nfive",
+                "Comment"
+              ]
+            ],
+            "parses": [
+              {
+                "html": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">one<!-- note -->two<br>three<br/>four\nfive</div><div class=\"footer\">More</div></body></html>",
+                "selector": ".result-container",
+                "value": "onetwothreefour\nfive"
+              }
+            ],
+            "alerts": [],
+            "outcome": {
+              "resolved": "onetwothreefour\nfive"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-script-skipped",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Title",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Title",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Title",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Title",
+                "예"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]예",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]예",
+                "Title"
+              ]
+            ],
+            "parses": [
+              {
+                "html": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><script>var s = \"<div class=\\\"result-container\\\">no</div>\";</script><div class=\"result-container\">예</div></body></html>",
+                "selector": ".result-container",
+                "value": "예"
+              }
+            ],
+            "alerts": [],
+            "outcome": {
+              "resolved": "예"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-nested-markup",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Markup",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Markup",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Markup",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Markup",
+                "Hello big wide world"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]Hello big wide world",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]Hello big wide world",
+                "Markup"
+              ]
+            ],
+            "parses": [
+              {
+                "html": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">Hello <b>big</b> <span>wide <i>world</i></span></div><div class=\"footer\">More</div></body></html>",
+                "selector": ".result-container",
+                "value": "Hello big wide world"
+              }
+            ],
+            "alerts": [],
+            "outcome": {
+              "resolved": "Hello big wide world"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-trimmed",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Spaces",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Spaces",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Spaces",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Spaces",
+                "spaced out"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]spaced out",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]spaced out",
+                "Spaces"
+              ]
+            ],
+            "parses": [
+              {
+                "html": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">  \n  spaced out \n </div><div class=\"footer\">More</div></body></html>",
+                "selector": ".result-container",
+                "value": "spaced out"
+              }
+            ],
+            "alerts": [],
+            "outcome": {
+              "resolved": "spaced out"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-class-list",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Classes",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Classes",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Classes",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Classes",
+                "목록"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]목록",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]목록",
+                "Classes"
+              ]
+            ],
+            "parses": [
+              {
+                "html": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"x result-container y\">목록</div></body></html>",
+                "selector": ".result-container",
+                "value": "목록"
+              }
+            ],
+            "alerts": [],
+            "outcome": {
+              "resolved": "목록"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-first-container",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=First",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]First",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]First",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]First",
+                "첫째"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]첫째",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]첫째",
+                "First"
+              ]
+            ],
+            "parses": [
+              {
+                "html": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><p>a</p><div class=\"result-container\">첫째</div><div class=\"result-container\">둘째</div></body></html>",
+                "selector": ".result-container",
+                "value": "첫째"
+              }
+            ],
+            "alerts": [],
+            "outcome": {
+              "resolved": "첫째"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-blank-falls-through",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Blank",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Blank"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Blank",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Blank",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Blank",
+                "공백"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]공백",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]공백",
+                "Blank"
+              ]
+            ],
+            "parses": [
+              {
+                "html": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">   </div><div class=\"footer\">More</div></body></html>",
+                "selector": ".result-container",
+                "value": ""
+              }
+            ],
+            "alerts": [],
+            "outcome": {
+              "resolved": "공백"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-status-falls-through",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Status",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Status"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Status",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Status",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Status",
+                "상태"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]상태",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]상태",
+                "Status"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "상태"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-network-falls-through",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "GET",
+                "url": "https://translate.google.com/m?tl=ko&sl=en&q=Network",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "User-Agent",
+                    "SyntheticAgent/1.0 (synthetic)"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": null
+              },
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ko",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8"
+                  ]
+                ],
+                "body": "q=Network"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Network",
+                null
+              ],
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Network",
+                null
+              ],
+              [
+                "set",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]Network",
+                "네트워크"
+              ],
+              [
+                "get",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]네트워크",
+                null
+              ],
+              [
+                "set",
+                "[true,\"google\",\"auto\",\"ko\",\"en\",null,true]네트워크",
+                "Network"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "네트워크"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "experimental-surrogate-skips-page",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"google\",\"auto\",\"ko\",\"en\",null,true]bad \ud800",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "URIError: URI malformed"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-ok",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Fine\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Fine",
+                null
+              ],
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Fine",
+                null
+              ],
+              [
+                "set",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Fine",
+                "좋아"
+              ],
+              [
+                "get",
+                "[true,\"deepl\",\"auto\",\"ko\",\"en\",null,false]좋아",
+                null
+              ],
+              [
+                "set",
+                "[true,\"deepl\",\"auto\",\"ko\",\"en\",null,false]좋아",
+                "Fine"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "좋아"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-status-object",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Denied\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Denied",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API Error[object Object]"
+            ],
+            "outcome": {
+              "resolved": "Denied"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-status-string",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Quota\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Quota",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API ErrorQuota exceeded"
+            ],
+            "outcome": {
+              "resolved": "Quota"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-status-array",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Array\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Array",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API Error1,,x,2,3"
+            ],
+            "outcome": {
+              "resolved": "Array"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-status-number",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Number\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Number",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API Error42.5"
+            ],
+            "outcome": {
+              "resolved": "Number"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-status-throw-mode",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Denied\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Denied",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "Error: ERR::DeepL API Error[object Object]"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-not-json",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Garbage\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Garbage",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API ErrorSyntaxError: Unexpected token 'o', \"oops\" is not valid JSON"
+            ],
+            "outcome": {
+              "resolved": "Garbage"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-not-json-throw-mode",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Garbage\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Garbage",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "Error: ERR::DeepL API ErrorSyntaxError: Unexpected token '<', \"<html>bad</html>\" is not valid JSON"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-truncated-json",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Truncated\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Truncated",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API ErrorSyntaxError: Unexpected end of JSON input"
+            ],
+            "outcome": {
+              "resolved": "Truncated"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-transport",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Offline\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Offline",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API ErrorTypeError: fetch failed"
+            ],
+            "outcome": {
+              "resolved": "Offline"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-key-inner-newline",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Newline key",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API ErrorTypeError: Headers.append: \"DeepL-Auth-Key syn\nthetic\" is an invalid header value."
+            ],
+            "outcome": {
+              "resolved": "Newline key"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-key-above-latin1",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Wide key",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API ErrorTypeError: Cannot convert argument to a ByteString because the character at index 24 has a value of 53412 which is greater than 255."
+            ],
+            "outcome": {
+              "resolved": "Wide key"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-missing-translations",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Empty\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Empty",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: Cannot read properties of undefined (reading '0')"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-null-body",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Null\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Null",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: Cannot read properties of null (reading 'translations')"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-text-number",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Number\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Number",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: result.startsWith is not a function"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-translations-string",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"String\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]String",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: Cannot read properties of undefined (reading 'startsWith')"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-object-to-string-throws",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Object\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]Object",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: Cannot convert object to primitive value"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deepl-second-chunk-fails",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"One\"],\"target_lang\":\"KO\"}"
+              },
+              {
+                "transport": "native",
+                "method": "POST",
+                "url": "https://api.deepl.com/v2/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Authorization",
+                    "DeepL-Auth-Key synthetic-deepl-key"
+                  ]
+                ],
+                "body": "{\"text\":[\"Two\"],\"target_lang\":\"KO\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deepl\",\"auto\",\"ko\",\"en\",null,false]One\n\nTwo",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepL API Error[object Object]"
+            ],
+            "outcome": {
+              "resolved": "One\n\nTwo"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-ok",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "http://localhost:1188/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"text\":\"Fine\",\"target_lang\":\"KO\",\"source_lang\":\"EN\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Fine",
+                null
+              ],
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Fine",
+                null
+              ],
+              [
+                "set",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Fine",
+                "좋아"
+              ],
+              [
+                "get",
+                "[true,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]좋아",
+                null
+              ],
+              [
+                "set",
+                "[true,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]좋아",
+                "Fine"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "좋아"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-status-object",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "http://localhost:1188/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"text\":\"Down\",\"target_lang\":\"KO\",\"source_lang\":\"EN\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Down",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API Error[object Object]"
+            ],
+            "outcome": {
+              "resolved": "Down"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-not-json",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "http://localhost:1188/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"text\":\"Garbage\",\"target_lang\":\"KO\",\"source_lang\":\"EN\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Garbage",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API ErrorSyntaxError: Unexpected token 'o', \"not json\" is not valid JSON"
+            ],
+            "outcome": {
+              "resolved": "Garbage"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-trailing-garbage",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "http://localhost:1188/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"text\":\"Trailing\",\"target_lang\":\"KO\",\"source_lang\":\"EN\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Trailing",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API ErrorSyntaxError: Unexpected non-whitespace character after JSON at position 13 (line 1 column 14)"
+            ],
+            "outcome": {
+              "resolved": "Trailing"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-transport",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "http://localhost:1188/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"text\":\"Offline\",\"target_lang\":\"KO\",\"source_lang\":\"EN\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Offline",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API ErrorTypeError: fetch failed"
+            ],
+            "outcome": {
+              "resolved": "Offline"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-empty-url",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"\",false]No url",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API ErrorTypeError: Invalid URL"
+            ],
+            "outcome": {
+              "resolved": "No url"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-relative-url",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"deeplx.example.test/api\",false]Relative",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "Error: ERR::DeepLX API ErrorTypeError: Invalid URL"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-url-scheme",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"localhost:1188\",false]Scheme",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API ErrorTypeError: fetch failed"
+            ],
+            "outcome": {
+              "resolved": "Scheme"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-url-credentials",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://user:pass@localhost:1188\",false]Credentials",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API ErrorTypeError: Request cannot be constructed from a URL that includes credentials: http://user:pass@localhost:1188/translate"
+            ],
+            "outcome": {
+              "resolved": "Credentials"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-url-port-out-of-range",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:99999\",false]Port",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API ErrorTypeError: Invalid URL"
+            ],
+            "outcome": {
+              "resolved": "Port"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-data-missing",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "http://localhost:1188/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"text\":\"Missing\",\"target_lang\":\"KO\",\"source_lang\":\"EN\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Missing",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: Cannot read properties of undefined (reading 'startsWith')"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-null-body",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "http://localhost:1188/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"text\":\"Null\",\"target_lang\":\"KO\",\"source_lang\":\"EN\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Null",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: Cannot read properties of null (reading 'data')"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-string-body",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "http://localhost:1188/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"text\":\"String\",\"target_lang\":\"KO\",\"source_lang\":\"EN\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]String",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "thrown": "TypeError: Cannot read properties of undefined (reading 'startsWith')"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-cache-after-success",
+      "result": {
+        "runs": [
+          {
+            "requests": [
+              {
+                "transport": "webview",
+                "method": "POST",
+                "url": "http://localhost:1188/translate",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"text\":\"Again\",\"target_lang\":\"KO\",\"source_lang\":\"EN\"}"
+              }
+            ],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Again",
+                null
+              ],
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Again",
+                null
+              ],
+              [
+                "set",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Again",
+                "다시"
+              ],
+              [
+                "get",
+                "[true,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]다시",
+                null
+              ],
+              [
+                "set",
+                "[true,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]다시",
+                "Again"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "다시"
+            }
+          },
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://localhost:1188\",false]Again",
+                "다시"
+              ]
+            ],
+            "parses": [],
+            "alerts": [],
+            "outcome": {
+              "resolved": "다시"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    }
+  ]
+}

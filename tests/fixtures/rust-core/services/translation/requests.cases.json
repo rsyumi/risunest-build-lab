@@ -1,0 +1,1804 @@
+{
+  "schema": 1,
+  "userAgent": "SyntheticAgent/1.0 (synthetic)",
+  "baseDb": {
+    "translatorType": "google",
+    "translator": "ko",
+    "translatorInputLanguage": "auto",
+    "aiModel": "gpt-4o",
+    "usePlainFetch": false,
+    "deeplOptions": {
+      "key": "synthetic-deepl-key",
+      "freeApi": false
+    },
+    "deeplXOptions": {
+      "url": "http://localhost:1188",
+      "token": ""
+    },
+    "useExperimentalGoogleTranslator": false,
+    "noWaitForTranslate": true
+  },
+  "cases": [
+    {
+      "id": "google-basic",
+      "db": {
+        "translatorType": "google"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Hello there",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "안녕하세요",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-reverse",
+      "db": {
+        "translatorType": "google"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "안녕하세요",
+          "reverse": true
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "Hello",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-novellist-target",
+      "db": {
+        "aiModel": "novellist-synthetic"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "こんにちは",
+          "reverse": true
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "Hi",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-input-language",
+      "db": {
+        "translatorInputLanguage": "fr"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Bonjour",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "안녕",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-type-none-uses-google",
+      "db": {
+        "translatorType": "none"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Hello",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "안녕",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-encoded-text",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "a b&c=d+e?f#g/h%i \"j\" <k> 😀 한글",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "ok",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-unreserved-text",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "AZaz09-_.!~*'()",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "ok",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-lines-joined",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Line one\nLine two\nLine three",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "하나둘셋",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-blank-line-splits",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "First part\n\nSecond part",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "첫째",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "json": [
+            [
+              [
+                "둘째",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-protected-image",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Look\n{{img::cat.png}}\nThere",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "봐",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "json": [
+            [
+              [
+                "저기",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-protected-raw-and-video",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "{{raw::a.png}}\nMiddle\n{{video::b.mp4}}",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "중간",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-audio-needs-closing-braces",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "{{audio::a.mp3\nSpoken",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "말",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-audio-closed-is-protected",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "{{audio::a.mp3}}\nSpoken",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "말",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-image-without-closing-braces",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "{{img::open\nAfter",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "후",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-chunk-trimmed",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "   padded words   ",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "채움",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-whitespace-chunk-kept",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "   \n\nText",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "텍스트",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-crlf-lines",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "One\r\nTwo",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "하나둘",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-run-translator-entry",
+      "runs": [
+        {
+          "call": "runTranslator",
+          "text": "Hello",
+          "reverse": false,
+          "from": "ko",
+          "target": "en"
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "안녕",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-run-translator-reverse",
+      "runs": [
+        {
+          "call": "runTranslator",
+          "text": "Hello",
+          "reverse": true,
+          "from": "en",
+          "target": "ja"
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "こんにちは",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-cache-hit",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Cached line",
+          "reverse": false
+        },
+        {
+          "call": "translate",
+          "text": "Cached line",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "캐시",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-cache-reverse-hit",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Round trip",
+          "reverse": false
+        },
+        {
+          "call": "translate",
+          "text": "왕복",
+          "reverse": true
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "왕복",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-cache-runner-shares",
+      "runs": [
+        {
+          "call": "runTranslator",
+          "text": "Shared",
+          "reverse": false,
+          "from": "ko",
+          "target": "en"
+        },
+        {
+          "call": "translate",
+          "text": "Shared",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "공유",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-cache-language-changes-key",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Same text",
+          "reverse": false
+        },
+        {
+          "call": "translate",
+          "text": "Same text",
+          "reverse": false,
+          "db": {
+            "translator": "ja"
+          }
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "같은",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "json": [
+            [
+              [
+                "同じ",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-cache-experimental-changes-key",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Flag text",
+          "reverse": false
+        },
+        {
+          "call": "translate",
+          "text": "Flag text",
+          "reverse": false,
+          "db": {
+            "useExperimentalGoogleTranslator": true
+          }
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "플래그",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">フラグ</div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "google-not-live-skips-cache",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Detached",
+          "reverse": false,
+          "live": false
+        },
+        {
+          "call": "translate",
+          "text": "Detached",
+          "reverse": false,
+          "live": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "분리",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "json": [
+            [
+              [
+                "분리",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-empty-text",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "",
+          "reverse": false
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "google-client-carries",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Busy first",
+          "reverse": false
+        },
+        {
+          "call": "translate",
+          "text": "Next request",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "json": [
+            [
+              [
+                "바쁨",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "json": [
+            [
+              [
+                "다음",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-client-wraps",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Wrap one",
+          "reverse": false
+        },
+        {
+          "call": "translate",
+          "text": "Wrap two",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "json": [
+            [
+              [
+                "하나",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "json": [
+            [
+              [
+                "둘",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "experimental-basic",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Hello page",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">안녕 페이지</div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-reverse",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "안녕",
+          "reverse": true
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">Hello</div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-encoded-text",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "a b&c=d \"q\" 😀",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">인코딩</div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-language-pair",
+      "db": {
+        "useExperimentalGoogleTranslator": true,
+        "translatorInputLanguage": "de",
+        "translator": "zh-TW"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Hallo",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">안녕</div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-miss-falls-through",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "No container",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"other\">x</div></body></html>"
+        },
+        {
+          "json": [
+            [
+              [
+                "대체",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "experimental-plain-fetch",
+      "db": {
+        "useExperimentalGoogleTranslator": true,
+        "usePlainFetch": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Plain page",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">평문</div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "deepl-basic",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Hello DeepL",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "안녕 딥엘"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-free-api",
+      "db": {
+        "translatorType": "deepl",
+        "deeplOptions": {
+          "key": "synthetic-free-key:fx",
+          "freeApi": true
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Free tier",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "무료"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-reverse",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "안녕",
+          "reverse": true
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "Hello"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-empty-key",
+      "db": {
+        "translatorType": "deepl",
+        "deeplOptions": {
+          "key": "",
+          "freeApi": false
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "No key",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "키 없음"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-language-upper",
+      "db": {
+        "translatorType": "deepl",
+        "translator": "zh-tw"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Region",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "地區"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-sharp-s-upper",
+      "db": {
+        "translatorType": "deepl",
+        "translator": "deßﬀǰ"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Strasse",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "x"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-json-escapes",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Quote \" back \\ tab\tend \u0001  😀",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "이스케이프"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-lone-surrogate",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "half \udc00 pair",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "반쪽"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-lone-surrogate",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "half \ud83d",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "반쪽",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-two-chunks",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Part A\n\nPart B",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "가"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "나"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-run-translator",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "runTranslator",
+          "text": "Speak",
+          "reverse": true,
+          "from": "en",
+          "target": "ja"
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "話す"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-plain-fetch",
+      "db": {
+        "translatorType": "deepl",
+        "usePlainFetch": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Plain",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "평문"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-key-padded",
+      "db": {
+        "translatorType": "deepl",
+        "deeplOptions": {
+          "key": " synthetic-deepl-key \n",
+          "freeApi": false
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Padded key",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "채움"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-key-latin1",
+      "db": {
+        "translatorType": "deepl",
+        "deeplOptions": {
+          "key": "synthétic",
+          "freeApi": false
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Latin-1 key",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "라틴"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-basic",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Hello X",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "안녕 X",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-url-missing",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Default",
+          "reverse": false
+        },
+        {
+          "call": "translate",
+          "text": "Default",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "기본",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-trailing-slash",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://deeplx.example.test:1188/",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Slash",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "슬래시",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-already-translate",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "https://deeplx.example.test/translate",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Path",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "경로",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-translate-slash",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "https://deeplx.example.test/translate/",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Path",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "경로",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-custom-path",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "https://deeplx.example.test/api/v1",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Path",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "경로",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-query-suffix",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "https://deeplx.example.test/api?key=1",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Query",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "쿼리",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-host-normalized",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "HTTP://DeepLX.Example.Test:80/",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Host",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "호스트",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-token",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://localhost:1188",
+          "token": "synthetic-token"
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Token",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "토큰",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-token-blank",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://localhost:1188",
+          "token": "   "
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Blank",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "빈칸",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-token-untrimmed",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://localhost:1188",
+          "token": " tok "
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Padded",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "채움",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-reverse-source",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "안녕",
+          "reverse": true
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "Hello",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-no-throttle",
+      "db": {
+        "translatorType": "deeplX",
+        "noWaitForTranslate": false
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "First",
+          "reverse": false
+        },
+        {
+          "call": "translate",
+          "text": "Second",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "첫째",
+            "alternatives": []
+          }
+        },
+        {
+          "json": {
+            "code": 200,
+            "data": "둘째",
+            "alternatives": []
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -754,6 +754,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "risunest-services"
+version = "0.1.0"
+dependencies = [
+ "risunest-ir",
+ "sha2",
+]
+
+[[package]]
 name = "risunest-tokenizer"
 version = "0.1.0"
 dependencies = [

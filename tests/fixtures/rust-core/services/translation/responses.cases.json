@@ -1,0 +1,1699 @@
+{
+  "schema": 1,
+  "userAgent": "SyntheticAgent/1.0 (synthetic)",
+  "baseDb": {
+    "translatorType": "google",
+    "translator": "ko",
+    "translatorInputLanguage": "auto",
+    "aiModel": "gpt-4o",
+    "usePlainFetch": false,
+    "deeplOptions": {
+      "key": "synthetic-deepl-key",
+      "freeApi": false
+    },
+    "deeplXOptions": {
+      "url": "http://localhost:1188",
+      "token": ""
+    },
+    "useExperimentalGoogleTranslator": false,
+    "noWaitForTranslate": true
+  },
+  "cases": [
+    {
+      "id": "google-segments-joined",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Two parts",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "둘",
+                "source",
+                null,
+                null,
+                10
+              ],
+              [
+                "부분",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-markdown-spaces",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Stars",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "* 기울임* 그리고 *굵게 * 끝",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-markdown-untouched",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Stars",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "*  * a* b*c *",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-string-root",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Plain",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": "plain answer"
+        }
+      ]
+    },
+    {
+      "id": "google-empty-first",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Keep me",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            []
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-null-first",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Keep me",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            null,
+            "x"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-number-root",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Keep me",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": 5
+        }
+      ]
+    },
+    {
+      "id": "google-object-root",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Zero key",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "0": [
+              [
+                "영"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "google-length-zero-object",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Keep me",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            {
+              "length": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-segment-forms",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Forms",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              "abc",
+              [
+                "Y"
+              ],
+              [
+                null
+              ],
+              [
+                ""
+              ],
+              [
+                0
+              ],
+              [
+                false
+              ],
+              [
+                "Z"
+              ],
+              [
+                5
+              ],
+              [
+                true
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-segment-nested",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Nested",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                [
+                  "p",
+                  "q"
+                ]
+              ],
+              [
+                {
+                  "a": 1
+                }
+              ],
+              [
+                [
+                  null,
+                  "r"
+                ]
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-segments-empty-result",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Empty",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                null
+              ],
+              [
+                ""
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-null-segment-throws",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Bad",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              null
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-first-string-throws",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Bad",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            "abc"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-null-root-throws",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Bad",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": null
+        }
+      ]
+    },
+    {
+      "id": "google-api-err-prefix",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Odd",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": "ERR::from api"
+        }
+      ]
+    },
+    {
+      "id": "google-status-500",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Fails",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 500,
+          "text": "Server Error"
+        }
+      ]
+    },
+    {
+      "id": "google-status-500-throw-mode",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Fails",
+          "reverse": false,
+          "errorMode": "throw"
+        }
+      ],
+      "replies": [
+        {
+          "status": 500,
+          "text": "Server Error"
+        }
+      ]
+    },
+    {
+      "id": "google-429-everywhere",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Limited",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        }
+      ]
+    },
+    {
+      "id": "google-429-native-answers",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Retry",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "json": [
+            [
+              [
+                "재시도",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-429-native-500",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Retry",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "status": 500,
+          "text": "x"
+        }
+      ]
+    },
+    {
+      "id": "google-network-native-answers",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Network",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "json": [
+            [
+              [
+                "네트워크",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-network-everywhere",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Offline",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "google-429-native-throws",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Mixed",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "google-429-native-throws-then-ok",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Mixed",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 429,
+          "text": "Too Many Requests"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "json": [
+            [
+              [
+                "섞임",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "google-not-json-throws",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Garbage",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "text": "Bad gateway"
+        }
+      ]
+    },
+    {
+      "id": "google-empty-body-throws",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Empty body",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "text": ""
+        }
+      ]
+    },
+    {
+      "id": "google-truncated-json-throws",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Truncated",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "text": "[[[\"안녕\",\"Truncated\",null"
+        }
+      ]
+    },
+    {
+      "id": "google-second-chunk-fails",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Good\n\nBad",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "좋음",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 503,
+          "text": "Unavailable"
+        }
+      ]
+    },
+    {
+      "id": "google-second-chunk-fails-throw",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Good\n\nBad",
+          "reverse": false,
+          "errorMode": "throw"
+        }
+      ],
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "좋음",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 503,
+          "text": "Unavailable"
+        }
+      ]
+    },
+    {
+      "id": "google-lone-surrogate-throws",
+      "runs": [
+        {
+          "call": "translate",
+          "text": "bad \ud800 text",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "google-lone-surrogate-run-translator",
+      "runs": [
+        {
+          "call": "runTranslator",
+          "text": "bad \udc00",
+          "reverse": false,
+          "from": "ko",
+          "target": "en",
+          "engine": ""
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "experimental-entities",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Entities",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39; &#x41;&#66; &apos;f&apos;&nbsp;g & h &# i &#x; j</div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-numeric-references",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Numbers",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">&#128;&#x9F;&#0;&#xD800;&#x110000;&#65;&#x1F600;</div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-comment-and-breaks",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Comment",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">one<!-- note -->two<br>three<br/>four\nfive</div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-script-skipped",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Title",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><script>var s = \"<div class=\\\"result-container\\\">no</div>\";</script><div class=\"result-container\">예</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-nested-markup",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Markup",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">Hello <b>big</b> <span>wide <i>world</i></span></div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-trimmed",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Spaces",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">  \n  spaced out \n </div><div class=\"footer\">More</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-class-list",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Classes",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"x result-container y\">목록</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-first-container",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "First",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><p>a</p><div class=\"result-container\">첫째</div><div class=\"result-container\">둘째</div></body></html>"
+        }
+      ]
+    },
+    {
+      "id": "experimental-blank-falls-through",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Blank",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "text": "<!DOCTYPE html><html><head><title>Google Translate</title></head><body><div class=\"header\">Translate</div><div class=\"result-container\">   </div><div class=\"footer\">More</div></body></html>"
+        },
+        {
+          "json": [
+            [
+              [
+                "공백",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "experimental-status-falls-through",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Status",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 500,
+          "text": "nope"
+        },
+        {
+          "json": [
+            [
+              [
+                "상태",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "experimental-network-falls-through",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Network",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "json": [
+            [
+              [
+                "네트워크",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "experimental-surrogate-skips-page",
+      "db": {
+        "useExperimentalGoogleTranslator": true
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "bad \ud800",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "deepl-ok",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Fine",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "좋아"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-status-object",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Denied",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 403,
+          "json": {
+            "message": "Forbidden"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-status-string",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Quota",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 456,
+          "json": "Quota exceeded"
+        }
+      ]
+    },
+    {
+      "id": "deepl-status-array",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Array",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 500,
+          "json": [
+            1,
+            null,
+            "x",
+            [
+              2,
+              3
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deepl-status-number",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Number",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 400,
+          "json": 42.5
+        }
+      ]
+    },
+    {
+      "id": "deepl-status-throw-mode",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Denied",
+          "reverse": false,
+          "errorMode": "throw"
+        }
+      ],
+      "replies": [
+        {
+          "status": 403,
+          "json": {
+            "message": "Forbidden"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-not-json",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Garbage",
+          "reverse": false,
+          "engine": "ERR::DeepL API Error"
+        }
+      ],
+      "replies": [
+        {
+          "text": "oops"
+        }
+      ]
+    },
+    {
+      "id": "deepl-not-json-throw-mode",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Garbage",
+          "reverse": false,
+          "errorMode": "throw",
+          "engine": "ERR::DeepL API Error"
+        }
+      ],
+      "replies": [
+        {
+          "status": 502,
+          "text": "<html>bad</html>"
+        }
+      ]
+    },
+    {
+      "id": "deepl-truncated-json",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Truncated",
+          "reverse": false,
+          "engine": "ERR::DeepL API Error"
+        }
+      ],
+      "replies": [
+        {
+          "text": "{\"translations\":["
+        }
+      ]
+    },
+    {
+      "id": "deepl-transport",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Offline",
+          "reverse": false,
+          "engine": "ERR::DeepL API Error"
+        }
+      ],
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "deepl-key-inner-newline",
+      "db": {
+        "translatorType": "deepl",
+        "deeplOptions": {
+          "key": "syn\nthetic",
+          "freeApi": false
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Newline key",
+          "reverse": false,
+          "engine": "ERR::DeepL API Error"
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "deepl-key-above-latin1",
+      "db": {
+        "translatorType": "deepl",
+        "deeplOptions": {
+          "key": "synthetic키",
+          "freeApi": false
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Wide key",
+          "reverse": false,
+          "engine": "ERR::DeepL API Error"
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "deepl-missing-translations",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Empty",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": {}
+        }
+      ]
+    },
+    {
+      "id": "deepl-null-body",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Null",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": null
+        }
+      ]
+    },
+    {
+      "id": "deepl-text-number",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Number",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "text": 5
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-translations-string",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "String",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": "ab"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-object-to-string-throws",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Object",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "status": 500,
+          "json": {
+            "toString": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "deepl-second-chunk-fails",
+      "db": {
+        "translatorType": "deepl"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "One\n\nTwo",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "translations": [
+              {
+                "detected_source_language": "EN",
+                "text": "하나"
+              }
+            ]
+          }
+        },
+        {
+          "status": 429,
+          "json": {
+            "message": "Too many requests"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-ok",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Fine",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "좋아",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-status-object",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Down",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "status": 503,
+          "json": {
+            "code": 503,
+            "message": "down"
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-not-json",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Garbage",
+          "reverse": false,
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": [
+        {
+          "text": "not json"
+        }
+      ]
+    },
+    {
+      "id": "deeplx-trailing-garbage",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Trailing",
+          "reverse": false,
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": [
+        {
+          "text": "{\"data\":\"x\"} x"
+        }
+      ]
+    },
+    {
+      "id": "deeplx-transport",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Offline",
+          "reverse": false,
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "deeplx-empty-url",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "No url",
+          "reverse": false,
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "deeplx-relative-url",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "deeplx.example.test/api",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Relative",
+          "reverse": false,
+          "errorMode": "throw",
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "deeplx-url-scheme",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "localhost:1188",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Scheme",
+          "reverse": false,
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "deeplx-url-credentials",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://user:pass@localhost:1188",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Credentials",
+          "reverse": false,
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "deeplx-url-port-out-of-range",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://localhost:99999",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Port",
+          "reverse": false,
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "deeplx-data-missing",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Missing",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-null-body",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Null",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": null
+        }
+      ]
+    },
+    {
+      "id": "deeplx-string-body",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "String",
+          "reverse": false,
+          "engine": ""
+        }
+      ],
+      "replies": [
+        {
+          "json": "text"
+        }
+      ]
+    },
+    {
+      "id": "deeplx-cache-after-success",
+      "db": {
+        "translatorType": "deeplX"
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Again",
+          "reverse": false
+        },
+        {
+          "call": "translate",
+          "text": "Again",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "다시",
+            "alternatives": []
+          }
+        }
+      ]
+    }
+  ]
+}
