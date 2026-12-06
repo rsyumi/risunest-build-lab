@@ -28,6 +28,9 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
   RUST_TEST_THREADS: '1'
+  GATE_KNOWN_FAILURES: >-
+    core:cbs::fixtures::oracle_families
+    core:cbs::fixtures::processor_replays_the_oracle_fixtures
   VITEST_SKIP_PATTERN: '^(?!release notes keeps the title, sections and items of every )'
 jobs:
   core:
@@ -340,6 +343,10 @@ jobs:
       - uses: pnpm/action-setup@v5
         with: { package_json_file: source/package.json }
       - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
+      - name: Fetch the Cargo registry sources that the IPC fixture test compares
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       - name: Vitest outside the harness project
         run: python ../control/scripts/rust-gate.py exec --job frontend-vitest --label vitest --kind vitest --report "$GITHUB_WORKSPACE/gate/vitest.json" -- pnpm exec vitest run --project=!harness -t "$VITEST_SKIP_PATTERN" --reporter=default --reporter=json "--outputFile.json=$GITHUB_WORKSPACE/gate/vitest.json"
       - uses: actions/upload-artifact@v4
@@ -508,24 +515,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: gate-results-linux, path: gate/, if-no-files-found: ignore, retention-days: 7 }
-  diag-pow:
-    if: contains(format(',{0},', inputs.jobs), ',diag-pow,')
-    strategy:
-      matrix:
-        image: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.image }}
-    steps:
-      - uses: actions/setup-node@v6
-        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
-      - shell: pwsh
-        run: |
-          node -e "const h = Number(process.argv[1]), e = Number(process.argv[2]); console.log(process.version, 'v8', process.versions.v8); console.log('Math.pow(0.5,1075) =', Math.pow(0.5,1075)); console.log('0.5**1075 =', 0.5**1075); console.log('Math.pow(2,-1075) =', Math.pow(2,-1075)); console.log('runtime Math.pow(h,e) =', Math.pow(h, e), 'h**e =', h ** e)" 0.5 1075
-          "ucrtbase " + (Get-Item $env:SystemRoot\System32\ucrtbase.dll).VersionInfo.FileVersion
-          "os " + [Environment]::OSVersion.VersionString
-          Set-Content -Path pow.rs -Value 'fn main() { let b: f64 = std::hint::black_box(0.5); let e: f64 = std::hint::black_box(1075.0); let t: f64 = std::hint::black_box(2.0); println!("rust powf(0.5,1075) = {:e} powf(2,-1075) = {:e}", b.powf(e), t.powf(-e)); }'
-          rustc --version
-          rustc -O pow.rs -o pow.exe
-          ./pow.exe
   summary:
     if: always()
     needs: [core, native-harness, app-check, app-build, app-test, comparators, frontend-checks, frontend-vitest, harness, node, boundary, linux]

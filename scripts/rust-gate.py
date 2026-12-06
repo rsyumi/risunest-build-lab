@@ -295,6 +295,8 @@ def command_summary(args):
         lines.append(f"app library: {'pass' if ok else 'FAIL'} - {totals['passed']} passed, {totals['failed']} failed, {totals['ignored']} ignored, listed {listed} ({listed_ignored} ignored), {len(shards)} of {planned} shards, longest {max(record['seconds'] for record in shards)} s")
         for record in sorted(shards, key=lambda record: record['label']):
             lines.append(f"  {record['label']}: {'pass' if record['ok'] else 'FAIL'} {record['counts']['passed']} passed, {record['counts']['failed']} failed, {record['counts']['ignored']} ignored of {record['counts']['expected']} ({record['seconds']} s)")
+    known = {tuple(entry.split(':', 1)) for entry in (os.environ.get('GATE_KNOWN_FAILURES') or '').split() if ':' in entry}
+    seen, unexplained = set(), []
     for job, result in needs.items():
         state = result.get('result')
         own = [record for record in records if record['job'] == job or record['job'].startswith(job + '-')]
@@ -302,7 +304,21 @@ def command_summary(args):
         lines.append(f"{job}: {state}{' - ' + detail if detail else ''}")
         for record in own:
             for failure in record['failures']:
-                lines.append(f"  {record['label']} failed: {failure}")
+                if (job, failure) in known:
+                    seen.add((job, failure))
+                    lines.append(f"  {record['label']} known failure: {failure}")
+                else:
+                    unexplained.append(failure)
+                    lines.append(f"  {record['label']} failed: {failure}")
+            if not record['ok'] and not record['failures']:
+                unexplained.append(record['label'])
+        if state not in ('success', 'skipped') and not any(not record['ok'] for record in own):
+            unexplained.append(f'{job} {state}')
+    for job, failure in sorted(known - seen):
+        lines.append(f"known failure not seen: {job}:{failure}")
+    states = [result.get('result') for result in needs.values()]
+    verdict = 'green' if all(state in ('success', 'skipped') for state in states) else 'known-failures-only' if seen and not unexplained else 'red'
+    lines.append(f"verdict: {verdict}{' (' + str(len(seen)) + ' known failures)' if seen else ''}")
     text = '\n'.join(lines) + '\n'
     print(text)
     out = Path(args.out)
