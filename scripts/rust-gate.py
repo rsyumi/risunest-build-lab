@@ -340,6 +340,9 @@ def command_summary(args):
         own = [record for record in records if record['job'] == job or record['job'].startswith(job + '-')]
         detail = '; '.join(f"{record['label']}: {'pass' if record['ok'] else 'FAIL'} " + ', '.join(f'{key} {value}' for key, value in record['counts'].items()) + f" ({record['seconds']} s)" for record in own if record['kind'] != 'app-shard')
         lines.append(f"{job}: {state}{' - ' + detail if detail else ''}")
+        parts = [record for record in own if record['kind'] == 'vitest' and record['job'] != job]
+        if len(parts) > 1:
+            lines.append('  total: ' + ', '.join(f"{key} {sum(record['counts'].get(key, 0) for record in parts)}" for key in ('passed', 'failed', 'skipped', 'files')) + f", {len(parts)} shards")
         for record in own:
             for failure in record['failures']:
                 if (job, failure) in known:
