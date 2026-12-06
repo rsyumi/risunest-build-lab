@@ -736,11 +736,30 @@ fn has_protected_target_limited(device: &Connection, library: &Connection, targe
     let Some(journal) = read_journal_limited(device, max_bytes)? else { return Ok(false) };
     validate_protection_journal(&journal)?;
     Ok(journal.records.values().any(|record| {
-        record.target.library_identity == library_identity && record.target.binding_authority == authority
+        owns_target(record, &library_identity, authority)
             && record.target.character_id == character_id
             && conversation_id.is_none_or(|id| record.target.conversation_id == id)
-            && (record.phase == Phase::Running || record.attempt.is_some())
     }))
+}
+
+/// The conversations a native generation of this library and binding still owns.
+// Unlike `has_protected_target` it needs no write guards, and without a journal it protects nothing.
+pub(crate) fn protected_conversations(device: &Connection, library: &Connection) -> StoreResult<Vec<super::lww::MessageLocator>> {
+    let Some(journal) = read_journal(device)? else { return Ok(Vec::new()) };
+    validate_protection_journal(&journal)?;
+    let library_identity = super::active_generation(library)?;
+    if library_identity.is_empty() { return Err(invalid("protection-identity")); }
+    let authority = super::lww::authority(device)?;
+    Ok(journal.records.values().filter(|record| owns_target(record, &library_identity, authority))
+        .map(|record| super::lww::MessageLocator {
+            character_id: record.target.character_id.clone(), conversation_id: record.target.conversation_id.clone(), start: None,
+        }).collect())
+}
+
+// A record of this library and binding owns its target while it runs or while an attempt is unresolved.
+fn owns_target(record: &Record, library_identity: &str, authority: risunest_sync_wire::stamp::DecimalU64) -> bool {
+    record.target.library_identity == library_identity && record.target.binding_authority == authority
+        && (record.phase == Phase::Running || record.attempt.is_some())
 }
 
 fn canonical_uuid(value: &str) -> bool {

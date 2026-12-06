@@ -2441,12 +2441,14 @@ impl PersistentStore {
         }
         Ok((count, Value::Object(vars)))
     }
+    /// Every unit waiting for this binding, withheld ones included; a push reads through
+    /// `lww_read_outbox_generating`.
     pub(crate) fn lww_read_outbox(
         &self,
         expected: DecimalU64,
         limit: usize,
     ) -> StoreResult<OutboxPage> {
-        self.lww_read_outbox_generating(expected, limit, &[])
+        self.read_outbox_withholding(expected, limit, &[])
     }
     /// Units waiting to be published, selected as `lww_read_outbox` selects them.
     pub(crate) fn lww_outbox_count(&self, expected: DecimalU64) -> StoreResult<u64> {
@@ -2462,7 +2464,26 @@ impl PersistentStore {
         }
         Ok(count)
     }
+    /// A push read: also withholds the `messages` units of every conversation a native
+    /// generation still owns, whatever list the caller passed.
     pub(crate) fn lww_read_outbox_generating(
+        &self,
+        expected: DecimalU64,
+        limit: usize,
+        generating: &[MessageLocator],
+    ) -> StoreResult<OutboxPage> {
+        let page = self.read_outbox_withholding(expected, limit, generating)?;
+        // Withholding drops only `messages` units, so a page without one is already the answer.
+        if !page.entries.iter().any(|entry| entry.key.components()[0] == "messages") {
+            return Ok(page);
+        }
+        let owned = super::generation::protected_conversations(self.device_store()?.connection(), &self.connection)?;
+        if owned.is_empty() {
+            return Ok(page);
+        }
+        self.read_outbox_withholding(expected, limit, &[generating, owned.as_slice()].concat())
+    }
+    fn read_outbox_withholding(
         &self,
         expected: DecimalU64,
         limit: usize,
@@ -2974,10 +2995,15 @@ impl PersistentStore {
         self.require_unowned_intent_admission(admission)?;
         let current_authority = self.lww_binding_authority()?;
         let mut combined = ApplyResult::default();
-        for db in [
-            &mut self.connection,
-            &mut self.device_store.as_mut().map_err(|e| error(e))?.connection,
-        ] {
+        // The conversations a native generation owns, read from its journal at the first `messages` row.
+        let mut owned: Option<Vec<MessageLocator>> = None;
+        let device_store = self.device_store.as_mut().map_err(|e| error(e))?;
+        for on_device in [false, true] {
+            let (db, other) = if on_device {
+                (&mut device_store.connection, &self.connection)
+            } else {
+                (&mut self.connection, &device_store.connection)
+            };
             let device = db
                 .path()
                 .is_some_and(|p| p.ends_with(device_store::DEVICE_DATABASE_FILE));
@@ -3062,12 +3088,21 @@ impl PersistentStore {
                     "done"
                 } else if !device && parent == "held" {
                     "held"
-                } else if c[0] == "messages"
-                    && generating
+                } else if c[0] == "messages" {
+                    // A native generation's conversations stay deferred whether or not a renderer listed them.
+                    if owned.is_none() {
+                        let (journal_device, journal_library) = if on_device { (&*tx, other) } else { (other, &*tx) };
+                        owned = Some(super::generation::protected_conversations(journal_device, journal_library)?);
+                    }
+                    if generating
                         .iter()
+                        .chain(owned.iter().flatten())
                         .any(|g| g.character_id == c[1] && g.conversation_id == c[2])
-                {
-                    "deferred"
+                    {
+                        "deferred"
+                    } else {
+                        "done"
+                    }
                 } else {
                     "done"
                 };

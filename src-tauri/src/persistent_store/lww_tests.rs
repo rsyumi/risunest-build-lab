@@ -5591,3 +5591,240 @@ fn root_rewrites_write_what_the_parsed_root_writes() {
         }
     }
 }
+
+fn native_reserve(store: &mut PersistentStore, character: &str, conversation: &str) -> crate::native_generation::operation::Ticket {
+    store.generation_reserve(crate::native_generation::operation::Target {
+        character_id: character.into(), conversation_id: conversation.into(), expected_revision: store.revision().unwrap(),
+        library_identity: store.library_identity().unwrap(), binding_authority: store.lww_binding_authority().unwrap(),
+    }).unwrap()
+}
+
+fn native_start(store: &mut PersistentStore, ticket: &crate::native_generation::operation::Ticket) -> crate::native_generation::operation::Owner {
+    let crate::native_generation::operation::Start::Started { owner, .. } = store.generation_start(ticket).unwrap() else { panic!("native run not started") };
+    owner
+}
+
+fn commit_local_message(store: &mut PersistentStore, character: &str, conversation: &str, text: &str) {
+    store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+        conversations: Some(vec![super::super::ConversationMutation::ReplaceRange { character_id: character.into(), conversation_id: conversation.into(),
+            start: 0, delete_count: 0, messages: vec![serde_json::json!({"data": text, "chatId": "local-message"})], conversation: None, configured_index: None }]),
+        ..Default::default() }).unwrap();
+}
+
+/// A remote unit stamped after everything this device has issued or accepted.
+fn remote_change(store: &PersistentStore, key: &[&str], value: UnitValue) -> Change {
+    let clock = store.lww_clock_state().unwrap();
+    let latest = clock.issued.iter().chain(clock.accepted.iter()).map(|issued| issued.physical_ms.0).max().unwrap();
+    Change { key: unit_key(key).unwrap(), stamp: stamp(latest + 1), value }
+}
+
+fn remote_messages(store: &PersistentStore, character: &str, conversation: &str, text: &str) -> Change {
+    remote_change(store, &["messages", character, conversation], incoming_message_value(store, character, conversation, text))
+}
+
+fn receive_unlisted(store: &mut PersistentStore, id: &str, changes: Vec<Change>, recorded: bool) -> StoreResult<ApplyResult> {
+    let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: id.into() };
+    store.lww_stage_receive(&StageReceive { header: header.clone(), changes,
+        progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: u64::MAX.into() }).unwrap();
+    let request = ApplyReceive { header: header.clone(), generating: vec![] };
+    let result = if recorded { store.lww_apply_receive_recorded(&request) } else { store.lww_apply_receive(&request) }?;
+    store.lww_finish_receive(&header).unwrap();
+    Ok(result)
+}
+
+fn drain_unlisted(store: &mut PersistentStore, id: &str) -> StoreResult<ApplyResult> {
+    let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: id.into() };
+    store.lww_drain_deferred(&ApplyReceive { header, generating: vec![] })
+}
+
+fn pushed_keys(store: &PersistentStore) -> StoreResult<Vec<UnitKey>> {
+    Ok(store.lww_read_outbox_generating(store.lww_binding_authority().unwrap(), 1000, &[])?.entries.into_iter().map(|entry| entry.key).collect())
+}
+
+fn message_texts(store: &PersistentStore, character: &str, conversation: &str) -> Vec<String> {
+    store.read_conversation(character, conversation, None).unwrap().unwrap().value["message"].as_array().unwrap()
+        .iter().map(|message| message["data"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn journal_protection_defers_a_running_target_and_settles_it_by_stamp_after_the_run() {
+    use crate::native_generation::operation::{Checkpoint, Phase};
+    for recorded in [false, true] {
+        for newer in [false, true] {
+            let (_dir, mut store) = store();
+            create_conversation(&mut store, "char", "chat");
+            create_conversation(&mut store, "char", "other");
+            let (target, other) = (unit_key(&["messages", "char", "chat"]).unwrap(), unit_key(&["messages", "char", "other"]).unwrap());
+            let ticket = native_reserve(&mut store, "char", "chat");
+            let owner = native_start(&mut store, &ticket);
+            let output = Checkpoint { sequence: 1, text: "native output".into() };
+            let early = newer.then(|| store.generation_checkpoint(&owner, &output).unwrap());
+            let changes = vec![remote_messages(&store, "char", "chat", "remote reply"), remote_messages(&store, "char", "other", "remote other")];
+            let received = receive_unlisted(&mut store, "during-run", changes, recorded).unwrap();
+            let checkpoint = match early { Some(status) => status, None => store.generation_checkpoint(&owner, &output).unwrap() };
+            // The deferred row leaves the fence alone, so the run keeps its reply.
+            assert_eq!((checkpoint.phase, checkpoint.checkpoint.0), (Phase::Running, 1), "recorded {recorded}, newer {newer}");
+            assert_eq!(received.deferred_keys, vec![target.clone()]);
+            assert!(received.affected_keys.contains(&other));
+            assert_eq!(message_texts(&store, "char", "other"), ["remote other"]);
+            assert_eq!(drain_unlisted(&mut store, "drain-while-running").unwrap().deferred_keys, vec![target.clone()]);
+            assert_eq!(message_texts(&store, "char", "chat"), ["native output"]);
+            assert_eq!(store.generation_finish(&owner, false).unwrap().phase, Phase::Completed);
+            let drained = drain_unlisted(&mut store, "drain-after-run").unwrap();
+            assert!(drained.deferred_keys.is_empty());
+            assert_eq!(message_texts(&store, "char", "chat"), [if newer { "remote reply" } else { "native output" }]);
+            // An older remote row loses, and this device's reply stays queued to overwrite the other device.
+            assert_eq!(pushed_keys(&store).unwrap().contains(&target), !newer);
+        }
+    }
+}
+
+#[test]
+fn journal_protection_withholds_the_running_target_from_push_reads_only() {
+    use crate::native_generation::operation::{Checkpoint, Phase};
+    let (_dir, mut store) = store();
+    create_conversation(&mut store, "char", "chat");
+    create_conversation(&mut store, "char", "other");
+    commit_local_message(&mut store, "char", "chat", "before run");
+    commit_local_message(&mut store, "char", "other", "other chat");
+    let target = unit_key(&["messages", "char", "chat"]).unwrap();
+    let ticket = native_reserve(&mut store, "char", "chat");
+    let owner = native_start(&mut store, &ticket);
+    assert_eq!(store.generation_checkpoint(&owner, &Checkpoint { sequence: 1, text: "partial reply".into() }).unwrap().phase, Phase::Running);
+    let pushed = pushed_keys(&store).unwrap();
+    assert!(!pushed.contains(&target));
+    for kept in [&["messages", "char", "other"][..], &["exists", "conversation", "char", "chat"], &["exists", "character", "char"]] {
+        assert!(pushed.contains(&unit_key(kept).unwrap()), "{kept:?}");
+    }
+    // The exit drain still finds the withheld row, so it reports the run as active.
+    let waiting = store.lww_read_outbox(store.lww_binding_authority().unwrap(), 1000).unwrap().entries;
+    assert!(waiting.iter().any(|entry| entry.key == target));
+    assert_eq!(store.generation_finish(&owner, false).unwrap().phase, Phase::Completed);
+    assert!(pushed_keys(&store).unwrap().contains(&target));
+}
+
+fn replace_library_with_its_content(store: &mut PersistentStore) {
+    let mut database = query::materialize_target(&store.connection, &super::super::ReadTarget {
+        generation: active_generation(&store.connection).unwrap(), revision: store.revision().unwrap() }).unwrap();
+    let characters = database.as_object_mut().unwrap().remove("characters").unwrap();
+    let presets = database.as_object_mut().unwrap().remove("botPresets").unwrap();
+    let stage = store.replace_begin().unwrap().staging_id;
+    store.replace_put_root(&stage, &database).unwrap();
+    store.replace_put_presets(&stage, presets.as_array().unwrap()).unwrap();
+    store.replace_add_characters(&stage, characters.as_array().unwrap()).unwrap();
+    let revision = store.revision().unwrap();
+    store.replace_commit(&stage, Some(revision)).unwrap();
+}
+
+#[test]
+fn journal_protection_ignores_reserved_ended_and_retargeted_records() {
+    use crate::persistent_store::sync_selection::{self, BindingSelectionChange, SyncTarget};
+    for case in ["reserved", "ended", "binding", "library"] {
+        let (_dir, mut store) = store();
+        create_conversation(&mut store, "char", "chat");
+        let target = unit_key(&["messages", "char", "chat"]).unwrap();
+        let ticket = native_reserve(&mut store, "char", "chat");
+        if case != "reserved" {
+            let owner = native_start(&mut store, &ticket);
+            let (library, authority) = (store.library_identity().unwrap(), store.lww_binding_authority().unwrap());
+            match case {
+                "ended" => { store.generation_finish(&owner, false).unwrap(); }
+                "binding" => {
+                    let header = Header { binding_authority: authority, request_id: Uuid::new_v4().to_string() };
+                    let selection = sync_selection::read(&store.connection).unwrap();
+                    store.lww_switch_target(&header, &BindingSelectionChange { initial_publication: false, expected_epoch: selection.epoch,
+                        new_epoch: Uuid::new_v4().to_string(), target: SyncTarget::None, library_id: None, target_id: None, inspection_id: None }).unwrap();
+                    assert_ne!(store.lww_binding_authority().unwrap(), authority);
+                }
+                _ => {
+                    replace_library_with_its_content(&mut store);
+                    assert_ne!(store.library_identity().unwrap(), library);
+                }
+            }
+            assert!(store.generation_status(&ticket).unwrap().phase.terminal() == (case == "ended"), "{case}");
+        }
+        let remote = remote_messages(&store, "char", "chat", "remote reply");
+        let received = receive_unlisted(&mut store, case, vec![remote], false).unwrap();
+        assert!(received.deferred_keys.is_empty(), "{case}");
+        assert_eq!(message_texts(&store, "char", "chat"), ["remote reply"], "{case}");
+        commit_local_message(&mut store, "char", "chat", "local edit");
+        assert!(pushed_keys(&store).unwrap().contains(&target), "{case}");
+    }
+}
+
+#[test]
+fn journal_protection_child_starts_a_run() {
+    let Some(root) = std::env::var_os("RISUNEST_TEST_JOURNAL_PROTECTION_ROOT") else { return };
+    let mut store = PersistentStore::open(std::path::Path::new(&root)).unwrap();
+    let ticket = native_reserve(&mut store, "char", "chat");
+    native_start(&mut store, &ticket);
+}
+
+#[test]
+fn journal_protection_of_a_dead_session_lasts_until_recovery() {
+    use crate::native_generation::operation::Phase;
+    let (directory, mut store) = store();
+    create_conversation(&mut store, "char", "chat");
+    commit_local_message(&mut store, "char", "chat", "before run");
+    let target = unit_key(&["messages", "char", "chat"]).unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::journal_protection_child_starts_a_run"), "--exact", "--nocapture"])
+        .env("RISUNEST_TEST_JOURNAL_PROTECTION_ROOT", directory.path()).output().unwrap();
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stderr));
+    let active = store.generation_active().unwrap();
+    assert!(matches!(active.as_slice(), [run] if run.phase == Phase::Running), "{active:?}");
+    let remote = remote_messages(&store, "char", "chat", "remote reply");
+    let received = receive_unlisted(&mut store, "dead-session", vec![remote], false).unwrap();
+    assert_eq!(received.deferred_keys, vec![target.clone()]);
+    assert!(!pushed_keys(&store).unwrap().contains(&target));
+    assert_eq!(drain_unlisted(&mut store, "before-recovery").unwrap().deferred_keys, vec![target.clone()]);
+    assert_eq!(store.generation_recover(&active[0].ticket).unwrap().phase, Phase::Interrupted);
+    assert!(pushed_keys(&store).unwrap().contains(&target));
+    let drained = drain_unlisted(&mut store, "after-recovery").unwrap();
+    assert!(drained.deferred_keys.is_empty());
+    assert_eq!(message_texts(&store, "char", "chat"), ["remote reply"]);
+}
+
+#[test]
+fn journal_protection_fails_closed_on_an_unreadable_journal() {
+    let epoch = Uuid::new_v4().to_string();
+    let language = unit_key(&["root", "language"]).unwrap();
+    for (body, code) in [
+        ("{".to_owned(), "journal-format"),
+        (serde_json::json!({"version": 2, "journal": {"epoch": epoch, "high_water": 0, "records": {}}}).to_string(), "journal-version"),
+        (serde_json::json!({"version": 1, "journal": {"epoch": "not-an-epoch", "high_water": 0, "records": {}}}).to_string(), "protection-journal"),
+    ] {
+        let (_dir, mut store) = store();
+        save(&mut store, vec![mutation(&["root", "language"], serde_json::json!("local language"))]);
+        store.device_store().unwrap().connection().execute("INSERT INTO device_settings(key,value) VALUES(?1,?2)",
+            params![super::super::generation::JOURNAL_KEY, body]).unwrap();
+        // Without a `messages` row the journal is not read: an empty drain, a push read and a receive all go through.
+        let remote_language = remote_change(&store, &["root", "language"], inline(&serde_json::json!("remote language")).unwrap());
+        let outcomes = (
+            drain_unlisted(&mut store, "nothing-deferred").map(|drained| drained.deferred_keys.is_empty()),
+            pushed_keys(&store).map(|pushed| pushed.contains(&language)),
+            receive_unlisted(&mut store, "no-messages", vec![remote_language], false).map(|received| received.affected_keys.contains(&language)),
+        );
+        assert!(matches!(outcomes, (Ok(true), Ok(true), Ok(true))), "{code}: {outcomes:?}");
+        assert_eq!(json_value(&read_unit(&store.connection, &language).unwrap().unwrap().1).unwrap(), Some(serde_json::json!("remote language")), "{code}");
+        // A `messages` row needs the journal, so each path refuses and changes nothing.
+        create_conversation(&mut store, "char", "chat");
+        commit_local_message(&mut store, "char", "chat", "local edit");
+        let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: "unreadable-journal".into() };
+        store.lww_stage_receive(&StageReceive { header: header.clone(), changes: vec![remote_messages(&store, "char", "chat", "remote reply")],
+            progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: u64::MAX.into() }).unwrap();
+        let revision = store.revision().unwrap();
+        let refused = |result: StoreResult<()>| matches!(result, Err(StoreError::Validation { message }) if message == format!("native-generation:{code}"));
+        let request = ApplyReceive { header: header.clone(), generating: vec![] };
+        assert!(refused(store.lww_apply_receive(&request).map(|_| ())), "{code}");
+        assert!(refused(drain_unlisted(&mut store, "unreadable-drain").map(|_| ())), "{code}");
+        assert!(refused(pushed_keys(&store).map(|_| ())), "{code}");
+        assert_eq!(store.revision().unwrap(), revision);
+        assert_eq!(message_texts(&store, "char", "chat"), ["local edit"], "{code}");
+        // The same receive applies once the journal is readable again.
+        store.device_store().unwrap().connection().execute("DELETE FROM device_settings WHERE key=?1", [super::super::generation::JOURNAL_KEY]).unwrap();
+        store.lww_apply_receive(&request).unwrap();
+        assert_eq!(message_texts(&store, "char", "chat"), ["remote reply"], "{code}");
+    }
+}
