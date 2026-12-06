@@ -140,6 +140,10 @@ destination_controlled_writer!(
     SourceKind::Dataset
 );
 destination_controlled_writer!(
+    write_all_chats_destination_controlled,
+    SourceKind::AllChats
+);
+destination_controlled_writer!(
     write_gallery_destination_controlled,
     SourceKind::Gallery
 );
@@ -258,6 +262,7 @@ enum SourceKind {
     RisuModule,
     Preset,
     Dataset,
+    AllChats,
     Gallery,
 }
 
@@ -276,6 +281,7 @@ impl SourceKind {
             Self::RisuModule => Some(&["module.risum"]),
             Self::Preset => Some(&["preset.json", "preset.risup"]),
             Self::Dataset => Some(&["dataset.json"]),
+            Self::AllChats => Some(&["all-chats.json", "chat.txt"]),
             Self::Gallery => Some(&["gallery-output.bin"]),
         }
     }

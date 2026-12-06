@@ -1,0 +1,18 @@
+{
+  "reply": " continued from the provider.  ",
+  "output": "Synthetic partial reply: continued from the provider.",
+  "hiddenPrefix": [
+    {"role":"user","data":"Hidden Continue question.","chatId":"continue-hidden-question","futureMessage":{"keep":true}},
+    {"role":"char","data":"Hidden Continue answer.","chatId":"continue-hidden-answer"},
+    {"role":"char","data":"Hidden Continue reset.","chatId":"continue-reset","disabled":"allBefore"}
+  ],
+  "messages": [
+    {"role":"user","data":"Synthetic earlier question.","chatId":"continue-earlier-question","futureMessage":{"keep":[true]}},
+    {"role":"char","data":"Synthetic earlier answer.","chatId":"continue-earlier-answer"},
+    {"role":"user","data":"Synthetic latest question.","chatId":"continue-latest-question"},
+    {
+      "role":"char","data":"Synthetic partial reply:","chatId":"continue-original",
+      "saying":"character","time":1700000000017,"futureMessage":{"retain":{"count":3}}
+    }
+  ]
+}

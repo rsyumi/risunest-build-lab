@@ -1,10 +1,10 @@
 use super::{
     cbs::HostCapture,
     host_port::{HostAnswerPart, HostExchange, HostPort},
-    inputs::{HistoryWindowRequest, OllamaIntent, PreparationError},
+    inputs::{HistoryWindowRequest, LocalEmbedding, OllamaIntent, PreparationError},
     live_output::{LiveOutput, StreamUpdate},
     operation::{
-        DispatchState, GenerationLease, NormalizationEvidence, NormalizationMapping, NormalizationReceipt, NormalizationWitness,
+        DispatchState, FollowUp, GenerationLease, NormalizationEvidence, NormalizationMapping, NormalizationReceipt, NormalizationWitness,
         NormalizedResidentRow, OriginalIdState, OriginalRowWitness, OutputState, OwnerStatus, Phase, ProjectionIdentity, Status, Target, Ticket,
     },
     owner::{self, OwnerHost, OwnerLimits, OwnerStore, ReadyOllama},
@@ -75,6 +75,8 @@ pub(crate) enum Reservation {
         ticket: Ticket,
         #[serde(rename = "localEmbedding", skip_serializing_if = "std::ops::Not::not")]
         local_embedding: bool,
+        #[serde(rename = "finishLocalEmbeddingOnStop", skip_serializing_if = "std::ops::Not::not")]
+        finish_local_embedding_on_stop: bool,
     },
     Unsupported { unsupported: String },
 }
@@ -107,6 +109,10 @@ pub(crate) struct RouteStatus {
     pub(crate) conversation_id: String,
     pub(crate) phase: Phase,
     pub(crate) message_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) continued_message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) follow_up: Option<FollowUp>,
     pub(crate) checkpoint: DecimalU64,
     pub(crate) committed_revision: Option<i64>,
     pub(crate) pending_commit: bool,
@@ -122,6 +128,8 @@ pub(crate) struct RouteStatus {
     pub(crate) lua_request_notice: Option<RequestListenerNotice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) lua_output_notice: Option<RequestListenerNotice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lua_output_trigger_notice: Option<RequestListenerNotice>,
     pub(crate) streaming: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) defer_streaming_display: bool,
@@ -134,6 +142,7 @@ pub(crate) struct RouteStatus {
 pub(crate) struct StatusObservation {
     phase: Phase,
     dispatch: RouteDispatch,
+    continued_message_id: Option<String>,
     checkpoint: DecimalU64,
     committed_revision: Option<i64>,
     pending_commit: bool,
@@ -143,16 +152,19 @@ pub(crate) struct StatusObservation {
     diagnostics_available: bool,
     lua_request_notice: Option<RequestListenerNotice>,
     lua_output_notice: Option<RequestListenerNotice>,
+    lua_output_trigger_notice: Option<RequestListenerNotice>,
     streaming: Option<bool>,
 }
 
 impl From<&RouteStatus> for StatusObservation {
     fn from(status: &RouteStatus) -> Self {
-        Self { phase: status.phase.clone(), dispatch: status.dispatch, checkpoint: status.checkpoint,
+        Self { phase: status.phase.clone(), dispatch: status.dispatch, continued_message_id: status.continued_message_id.clone(),
+            checkpoint: status.checkpoint,
             committed_revision: status.committed_revision, pending_commit: status.pending_commit,
             preparation_ready: status.preparation_ready, output: status.output, cancel_decision: status.cancel_decision,
             diagnostics_available: status.diagnostics_available, lua_request_notice: status.lua_request_notice,
-            lua_output_notice: status.lua_output_notice, streaming: Some(status.streaming) }
+            lua_output_notice: status.lua_output_notice, lua_output_trigger_notice: status.lua_output_trigger_notice,
+            streaming: Some(status.streaming) }
     }
 }
 
@@ -279,7 +291,11 @@ struct LiveDiagnostic { failure: FailureDescriptor, sdk_message: Option<String>,
 enum Run { Reserved, Running, Finished }
 
 #[derive(Default, Clone, Copy)]
-struct ListenerNotices { request: Option<RequestListenerNotice>, output: Option<RequestListenerNotice> }
+struct ListenerNotices {
+    request: Option<RequestListenerNotice>,
+    output: Option<RequestListenerNotice>,
+    output_trigger: Option<RequestListenerNotice>,
+}
 
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
     host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices }
@@ -582,13 +598,15 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
     let failure = route_failure(&status, failure.as_ref(), live);
     RouteStatus {
         ticket: status.ticket, character_id: target.character_id, conversation_id: target.conversation_id, phase: status.phase,
-        message_id: status.message_id, checkpoint: status.checkpoint, committed_revision: status.committed_revision,
+        message_id: status.message_id, continued_message_id: status.continued_message_id, checkpoint: status.checkpoint,
+        follow_up: status.follow_up.filter(|_| matches!(&output, OutputState::Committed(_))),
+        committed_revision: status.committed_revision,
         pending_commit: status.pending_commit, preparation_ready: status.preparation_ready, preparation_error: status.preparation_error,
         stopped: status.stopped,
         dispatch: match dispatch { DispatchState::None => RouteDispatch::None, DispatchState::Issued => RouteDispatch::Issued, DispatchState::Uncertain => RouteDispatch::Uncertain },
         output: match output { OutputState::None => RouteOutput::None, OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
         cancel_decision, failure, diagnostics_available: live.is_some(), lua_request_notice: lua_notices.request,
-        lua_output_notice: lua_notices.output, streaming,
+        lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming,
         defer_streaming_display: streaming && status.defer_streaming_display,
         message_time: streaming.then_some(status.message_time),
     }
@@ -674,6 +692,7 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         Ok(mode) => mode,
         Err(error) => return reservation_error(error.into()),
     };
+    let parent_ticket = request.intent.as_ref().and_then(|intent| intent.parent_ticket.clone());
     let renderer_reset = Arc::new(AtomicBool::new(false));
     if request.host.as_ref().is_some_and(|host| host.local_mini_lm) {
         // The model callback belongs to the reserving document, unlike already-owned provider work.
@@ -683,7 +702,7 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
         let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-        let (ticket, streaming, local_embedding) = match service::reserve_ollama_with_route(store, &intent) {
+        let (ticket, streaming, local_embedding) = match service::reserve_ollama_with_route(store, &intent, parent_ticket.as_ref()) {
             Ok(reservation) => reservation,
             Err(error) => return reservation_error(error),
         };
@@ -693,10 +712,11 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         if intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
             operation.host_port = Some(Arc::default());
         }
-        if local_embedding {
+        if local_embedding.is_some() {
             operation.preparation_host_port = Some(PreparationPort { port: Arc::default(), renderer_reset });
         }
-        Ok(Reservation::Ticket { ticket, local_embedding })
+        Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(),
+            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop) })
     }).await
 }
 
@@ -1153,7 +1173,11 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             });
         })
     };
-    let host = host.with_listener_notices(listener_notice(|notices| &mut notices.request), listener_notice(|notices| &mut notices.output));
+    let host = host.with_listener_notices(
+        listener_notice(|notices| &mut notices.request),
+        listener_notice(|notices| &mut notices.output),
+        listener_notice(|notices| &mut notices.output_trigger),
+    );
     let embedding = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .and_then(|operation| operation.preparation_host_port.clone());
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());

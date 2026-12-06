@@ -13,6 +13,7 @@ use serde_json::{json, Value as Json};
 use std::sync::Arc;
 
 pub(in crate::native_generation) const KEY: &str = "sk-synthetic-oracle-proxy-key-7f3a";
+const DIRECT_KEY: &str = "sk-synthetic-openai-direct-key-43a2";
 const HEADER_SECRET: &str = "synthetic-header-secret";
 const CONTENT_TYPE_SECRET: &str = "synthetic-content-type-secret";
 const URL_SECRET: &str = "synthetic-private-path";
@@ -49,7 +50,7 @@ pub(in crate::native_generation) fn config(url: &str, extra: Json, budget: &Budg
     });
     settings.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     let source = TestSource(json::parse_json(&settings.to_string(), budget).unwrap());
-    let ai_model = Text::from_str("reverse_proxy", budget).unwrap();
+    let ai_model = Text::from_str(settings["aiModel"].as_str().unwrap(), budget).unwrap();
     let mode = Text::from_str("model", budget).unwrap();
     let projected = project(&source, describe(&ai_model, &source, budget).unwrap(), &mode, budget).unwrap();
     OpenAiConfig::new(projected, retry_count)
@@ -105,8 +106,309 @@ async fn run(server: &Server, extra: Json) -> (Outcome, Sink) {
     (outcome, sink)
 }
 
+fn stream_reply(parts: Vec<Vec<u8>>, end: End) -> Reply {
+    respond("200 OK", &[("Content-Type", "text/event-stream; charset=utf-8")], parts, end)
+}
+
+async fn run_streamed(server: &Server, extra: Json, idle: Option<Duration>) -> (Outcome, bool, Sink) {
+    let limits = OwnerLimits::production();
+    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+    let config = config(&format!("{}{PATH}", server.origin), extra, &context.budget).with_streaming(true, idle);
+    let mut sink = Sink::default();
+    let (outcome, allow_retry) = generate_streamed(messages(&context.budget), &config, limits.transport, &context, &mut sink).await;
+    (outcome, allow_retry, sink)
+}
+
+#[tokio::test]
+async fn streamed_request_decodes_gzip_and_publishes_cumulative_sse_text() {
+    let first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"합성🐿️\"}}]}\n\n";
+    let tail = format!("data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\" {KEY} development 끝\"}}}}]}}\n\ndata: [DONE]\n\n");
+    let compressed = wire::encode(Coding::Gzip, format!("{first}{tail}").as_bytes());
+    let end = compressed.len() / 2;
+    let parts = vec![compressed[..end].to_vec(), compressed[end..].to_vec()];
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "text/event-stream; charset=utf-8"),
+        ("Content-Encoding", "gzip")], parts, End::Finish)]).await;
+    let extra = json!({"additionalParams": [["header::X-Trace-Mode", "development"]]});
+    let (outcome, allow_retry, sink) = run_streamed(&server, extra, None).await;
+    assert!(!allow_retry && matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
+    let terminal = sink.0.last().unwrap();
+    assert!(terminal.terminal && !terminal.buffered);
+    assert_eq!(text_value(&terminal.value), Some("합성🐿️ [redacted] development 끝"));
+    assert!(sink.0[..sink.0.len() - 1].iter().all(|snapshot| !snapshot.terminal && !snapshot.buffered));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    let mut expected: Json = serde_json::from_str(oracle("send", "sampling-values")["wire"]["body"].as_str().unwrap()).unwrap();
+    expected["stream"] = json!(true);
+    assert_eq!(serde_json::from_slice::<Json>(&request.body).unwrap(), expected);
+    assert_eq!(request.path, PATH);
+    assert_eq!(request.header("x-trace-mode"), Some("development"));
+}
+
+#[tokio::test]
+async fn streamed_header_decision_controls_retry_before_any_output() {
+    for (status, content_type, category) in [
+        ("201 Created", "text/event-stream", "http"),
+        ("200 OK", "application/json", "decode"),
+        ("200 OK", "TEXT/EVENT-STREAM", "decode"),
+    ] {
+        let server = serve(|_, _| vec![respond(status, &[("Content-Type", content_type)],
+            vec![format!("Synthetic provider failure {KEY}.").into_bytes()], End::Finish)]).await;
+        let (outcome, allow_retry, sink) = run_streamed(&server, json!({}), None).await;
+        assert!(allow_retry && sink.0.is_empty());
+        let rendered = failure(&outcome);
+        assert_eq!((rendered.0, rendered.2, rendered.3.as_str()), (category, None, "Synthetic provider failure [redacted]."));
+        let Settlement::Failed(error) = &outcome.settlement else { unreachable!() };
+        assert!(retryable(error));
+        assert_eq!(server.requests().len(), 1);
+    }
+    let server = serve(|_, _| vec![respond("200 OK", &[], Vec::new(), End::Finish)]).await;
+    let (outcome, allow_retry, sink) = run_streamed(&server, json!({}), None).await;
+    assert!(!allow_retry && sink.0.is_empty());
+    assert!(matches!(outcome.settlement, Settlement::Failed(Failure::Provider {
+        stage: Stage::Headers, detail: Some("stream-content-type"), ..
+    })));
+
+    for reply in [stream_reply(Vec::new(), End::Reset), respond("500 Internal Server Error", &[], Vec::new(), End::Reset)] {
+        let server = serve(|_, _| vec![reply]).await;
+        let (outcome, allow_retry, sink) = run_streamed(&server, json!({}), None).await;
+        assert!(!allow_retry && sink.0.is_empty());
+        assert!(matches!(outcome.settlement, Settlement::Failed(Failure::Provider { stage: Stage::Body, .. })));
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn streamed_configured_idle_applies_before_headers_and_during_body() {
+    let idle = Some(Duration::from_millis(500));
+    let server = serve(|_, _| vec![Reply::HoldHeaders]).await;
+    let (outcome, allow_retry, sink) = tokio::time::timeout(Duration::from_secs(10), run_streamed(&server, json!({}), idle)).await.unwrap();
+    assert!(!allow_retry && sink.0.is_empty());
+    assert!(matches!(outcome.settlement, Settlement::Failed(Failure::Provider {
+        stage: Stage::Headers, detail: Some("idle-timeout"), ..
+    })));
+    server.client_closed().await;
+
+    let server = serve(|_, _| vec![stream_reply(vec![br#"data: {"choices":[{"index":0,"delta":{"content":"Synthetic partial."}}]}
+
+"#.to_vec()], End::Hold)]).await;
+    let (outcome, allow_retry, sink) = tokio::time::timeout(Duration::from_secs(10), run_streamed(&server, json!({}), idle)).await.unwrap();
+    assert!(!allow_retry && matches!(outcome.settlement, Settlement::Failed(Failure::Provider { stage: Stage::Body, .. })));
+    let partial = sink.0.last().unwrap();
+    assert_eq!(text_value(&partial.value), Some("Synthetic partial."));
+    assert!(!partial.terminal);
+    assert_eq!(server.requests().len(), 1);
+    server.client_closed().await;
+}
+
 fn text_value(value: &Value) -> Option<&str> {
     match value { Value::Text(value) => value.as_unicode(), _ => None }
+}
+
+const RESPONSES_PATH: &str = "/v1/responses";
+
+fn responses_config(model: &str, streaming: bool, budget: &Budget) -> OpenAiConfig {
+    config("https://synthetic-proxy.invalid/ignored", json!({"aiModel":model,"openAIKey":DIRECT_KEY,
+        "openAIFlexProcessing":true,"genTime":2,"reasoningEffort":3,"verbosity":0,"maxResponse":64,
+        "temperature":37,"top_p":0.72,"applyAdditionalParamsToAll":true,
+        "additionalParams":[["store","true"],["input","json::[]"],["header::X-Trace","development"]]}), budget)
+        .with_streaming(streaming, None)
+}
+
+fn response_frame(value: Json) -> Vec<u8> { format!("data: {value}\r\n\r\n").into_bytes() }
+
+#[tokio::test]
+async fn stock_responses_uses_official_endpoint_and_preserves_thinking_and_text() {
+    for (model, wire_model, effort, streaming) in [
+        ("gpt41-mini-response-api", "gpt-4.1-mini", None, false),
+        ("gpt-5.5-response-api", "gpt-5.5", Some("xhigh"), false),
+        ("gpt-5-mini-response-api", "gpt-5-mini", Some("high"), true),
+    ] {
+        let content = format!("Synthetic development {DIRECT_KEY} 끝");
+        let completed = json!({"status":"completed","output_text":content,"output":[{"type":"reasoning",
+            "summary":[{"type":"summary_text","text":"합성🐿️"}]}]});
+        let server = serve(|_, _| if streaming {
+            let reason = response_frame(json!({"type":"response.reasoning_summary_text.delta","delta":"합성🐿️"}));
+            let split = reason.windows(4).position(|bytes| bytes == "🐿".as_bytes()).unwrap() + 1;
+            vec![stream_reply(vec![reason[..split].to_vec(), reason[split..].to_vec(),
+                response_frame(json!({"type":"response.output_text.delta","delta":"Synthetic development"})),
+                response_frame(json!({"type":"response.completed","response":completed}))], End::Finish)]
+        } else { vec![reply("200 OK", completed.to_string().into_bytes())] }).await;
+        let limits = OwnerLimits::production();
+        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+        let budget = &context.budget;
+        let mut cfg = responses_config(model, streaming, budget);
+        let built = build(messages(budget), &cfg, budget).unwrap();
+        assert_eq!(built.spec.url, "https://api.openai.com/v1/responses");
+        assert_eq!(cfg.model_label(), model);
+        cfg.set_direct_test_url(format!("{}{RESPONSES_PATH}", server.origin));
+        let mut sink = Sink::default();
+        let outcome = if streaming {
+            let (outcome, allow_retry) = generate_streamed(messages(budget), &cfg, limits.transport, &context, &mut sink).await;
+            assert!(!allow_retry);
+            outcome
+        } else { generate(messages(budget), &cfg, limits.transport, &context, &mut sink).await };
+        assert!(matches!(outcome.settlement, Settlement::Normal), "{model}: {outcome:?}");
+        let terminal = sink.0.last().unwrap();
+        assert!(terminal.terminal && terminal.buffered != streaming);
+        assert_eq!(text_value(&terminal.value), Some("<Thoughts>\n\n합성🐿️\n\n</Thoughts>\nSynthetic development [redacted] 끝"));
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!((request.method.as_str(), request.path.as_str()), ("POST", RESPONSES_PATH));
+        assert_eq!(request.header("authorization"), Some(format!("Bearer {DIRECT_KEY}").as_str()));
+        assert_eq!(request.header("x-trace"), None);
+        assert_eq!(request.body, built.spec.body);
+        let body: Json = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["model"], wire_model);
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], streaming);
+        assert_eq!(body["max_output_tokens"], 64);
+        assert_eq!(body["temperature"], 0.37);
+        assert_eq!(body["top_p"], 0.72);
+        assert!(body.get("n").is_none() && body.get("service_tier").is_none() && body.get("frequency_penalty").is_none());
+        if let Some(effort) = effort {
+            assert_eq!(body["reasoning"], json!({"effort":effort,"summary":"auto"}));
+            assert_eq!(body["text"], json!({"verbosity":"low"}));
+            assert_eq!(body["input"][0]["role"], "developer");
+        } else {
+            assert!(body.get("reasoning").is_none() && body.get("text").is_none());
+            assert_eq!(body["input"][0]["role"], "system");
+        }
+        assert_eq!(body["input"][1]["status"], "completed");
+        assert_eq!(body["input"][1]["content"][0]["type"], "output_text");
+    }
+}
+
+#[tokio::test]
+async fn responses_retries_a_complete_missing_mime_rejection_only_before_acceptance() {
+    for (reply, retry, error_output) in [
+        (respond("200 OK", &[], vec![format!("Rejected {DIRECT_KEY}").into_bytes()], End::Finish), true, false),
+        (respond("200 OK", &[], Vec::new(), End::Reset), false, false),
+        (stream_reply(Vec::new(), End::Reset), false, false),
+        (stream_reply(vec![response_frame(json!({"type":"response.failed","error":{"message":format!("Failed {DIRECT_KEY}")}}))], End::Finish), false, true),
+    ] {
+        let server = serve(|_, _| vec![reply]).await;
+        let limits = OwnerLimits::production();
+        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+        let budget = &context.budget;
+        let mut cfg = responses_config("gpt-5-mini-response-api", true, budget);
+        cfg.set_direct_test_url(format!("{}{RESPONSES_PATH}", server.origin));
+        let mut sink = Sink::default();
+        let (outcome, allow_retry) = generate_streamed(messages(budget), &cfg, limits.transport, &context, &mut sink).await;
+        assert_eq!(allow_retry, retry, "{outcome:?}");
+        if error_output {
+            assert!(matches!(outcome.settlement, Settlement::Normal));
+            assert_eq!(text_value(&sink.0.last().unwrap().value), Some(r#"{"message":"Failed [redacted]"}"#));
+        } else if retry {
+            assert_eq!(failure(&outcome), ("decode", Some(200), None, "Rejected [redacted]".into()));
+        } else {
+            assert!(matches!(outcome.settlement, Settlement::Failed(Failure::Provider { stage: Stage::Body, .. })));
+        }
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn buffered_responses_keep_http_and_incomplete_failure_messages_distinct() {
+    for (status, body, expected) in [
+        ("429 Too Many Requests", json!({"error":{"message":format!("Rejected {DIRECT_KEY}")}}),
+            ("http", Some(429), Some("httpError"), r#"{"error":{"message":"Rejected [redacted]"}}"#)),
+        ("200 OK", json!({"status":"incomplete","output_text":format!("Partial {DIRECT_KEY}"),"incomplete_details":{"reason":"max_output_tokens"}}),
+            ("decode", Some(200), None, "Incomplete response: max_output_tokens\nPartial [redacted]")),
+    ] {
+        let server = serve(|_, _| vec![reply(status, body.to_string().into_bytes())]).await;
+        let limits = OwnerLimits::production();
+        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+        let budget = &context.budget;
+        let mut cfg = responses_config("gpt41-mini-response-api", false, budget);
+        cfg.set_direct_test_url(format!("{}{RESPONSES_PATH}", server.origin));
+        let mut sink = Sink::default();
+        let outcome = generate(messages(budget), &cfg, limits.transport, &context, &mut sink).await;
+        let actual = failure(&outcome);
+        assert_eq!((actual.0, actual.1, actual.2, actual.3.as_str()), expected);
+        assert!(sink.0.is_empty());
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn direct_stock_chat_uses_fixed_openai_url_and_the_catalog_wire_model() {
+    for (model_id, wire_model, role, token_limit, effort, streaming) in [
+        ("gpt-5.5", "gpt-5.5", "developer", "max_completion_tokens", Some("xhigh"), false),
+        ("gpt-5-mini", "gpt-5-mini", "developer", "max_completion_tokens", Some("high"), true),
+        ("gpt41-mini", "gpt-4.1-mini", "system", "max_tokens", None, false),
+    ] {
+        let content = format!("Synthetic development {DIRECT_KEY} suffix.");
+        let server = serve(|_, _| if streaming {
+            let delta = json!({"choices":[{"index":0,"delta":{"content":content}}]});
+            vec![stream_reply(vec![format!("data: {delta}\n\ndata: [DONE]\n\n").into_bytes()], End::Finish)]
+        } else {
+            vec![reply("200 OK", json!({"choices":[{"message":{"role":"assistant","content":content}}]}).to_string().into_bytes())]
+        }).await;
+        let limits = OwnerLimits::production();
+        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+        let budget = &context.budget;
+        let mut model = config("http://synthetic-proxy.invalid/ignored", json!({
+            "aiModel": model_id, "openAIKey": DIRECT_KEY, "openAIFlexProcessing": true, "reasoningEffort": 3, "verbosity": 2,
+            "applyAdditionalParamsToAll": true, "additionalParams": [["header::X-Trace-Mode", "development"]],
+        }), budget).with_streaming(streaming, None);
+        let built = build(messages(budget), &model, budget).unwrap();
+        let spec = &built.spec;
+        assert_eq!(spec.url, "https://api.openai.com/v1/chat/completions");
+        assert!(!format!("{model:?} {built:?}").contains(DIRECT_KEY));
+        let body: Json = serde_json::from_slice(&spec.body).unwrap();
+        assert_eq!((body["model"].as_str(), body["messages"][0]["role"].as_str(), body[token_limit].as_i64()),
+            (Some(wire_model), Some(role), Some(128)));
+        assert_eq!(body.get("reasoning_effort").and_then(Json::as_str), effort);
+        assert_eq!(body.get("verbosity").and_then(Json::as_str), effort.map(|_| "high"));
+        assert_eq!(body["service_tier"], "flex");
+        assert_eq!(body["stream"], streaming);
+        assert_eq!(model.model_label(), model_id);
+        model.set_direct_test_url(format!("{}{PATH}", server.origin));
+        let mut sink = Sink::default();
+        let outcome = if streaming {
+            let (outcome, allow_retry) = generate_streamed(messages(budget), &model, limits.transport, &context, &mut sink).await;
+            assert!(!allow_retry);
+            outcome
+        } else { generate(messages(budget), &model, limits.transport, &context, &mut sink).await };
+        assert!(matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
+        let terminal = sink.0.last().unwrap();
+        assert!(terminal.terminal && terminal.buffered != streaming);
+        assert_eq!(text_value(&terminal.value), Some("Synthetic development [redacted] suffix."));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, PATH);
+        let authorization = format!("Bearer {DIRECT_KEY}");
+        assert_eq!(requests[0].header("authorization"), Some(authorization.as_str()));
+        assert_eq!(requests[0].header("x-trace-mode"), Some("development"));
+        assert_eq!(requests[0].body, spec.body);
+    }
+}
+
+#[test]
+fn direct_chat_preparation_declines_advanced_additional_parameters_only_for_direct_stock() {
+    let limits = OwnerLimits::production();
+    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+    let budget = &context.budget;
+    for (parameter, value, reason) in [
+        ("n", "2", "multiGen"),
+        ("tools", r#"json::[{"type":"function","function":{"name":"synthetic"}}]"#, "tools"),
+        ("response_format.type", "json_object", "jsonSchema"),
+        ("logit_bias", r#"json::{"1":10}"#, "logitBias"),
+    ] {
+        for model in ["gpt41-mini", "reverse_proxy"] {
+            let cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":model,
+                "applyAdditionalParamsToAll":true,"additionalParams":[[parameter,value]]}), budget);
+            let result = build(messages(budget), &cfg, budget);
+            if model == "reverse_proxy" { assert!(result.is_ok()); }
+            else { assert!(matches!(result, Err(BuildError::Unsupported(detail)) if detail == reason), "{result:?}"); }
+        }
+    }
+    let cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":"gpt41-mini",
+        "applyAdditionalParamsToAll":true,"additionalParams":[["n","1"],["tools","json::[]"],["response_format.type","text"]]}), budget);
+    assert!(build(messages(budget), &cfg, budget).is_ok());
 }
 
 fn failure(outcome: &Outcome) -> (&str, Option<u16>, Option<&str>, String) {

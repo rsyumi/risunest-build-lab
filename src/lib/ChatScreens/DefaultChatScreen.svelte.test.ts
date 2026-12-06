@@ -16,7 +16,7 @@ import { ActiveConversationSession } from 'src/ts/storage/activeConversationSess
 import { installDisplayRecovery } from 'src/ts/displayRecovery.svelte'
 import { recoveryStore } from 'src/ts/displayRecovery.testSupport'
 
-const mocks = vi.hoisted(() => ({ trigger: vi.fn(), generate: vi.fn(), process: vi.fn(), error: vi.fn(), postFile: vi.fn(),
+const mocks = vi.hoisted(() => ({ command: vi.fn(), trigger: vi.fn(), generate: vi.fn(), process: vi.fn(), error: vi.fn(), postFile: vi.fn(),
     bounded: false, native: false, appended: [] as any[], acquireComplete: vi.fn(), flush: vi.fn(async () => {}),
     historyLimit: false, targetCaptures: 0, openWindow: vi.fn(), notify: vi.fn(async () => {}), scope: { finish: vi.fn(), release: vi.fn() }, createScope: vi.fn(),
     translate: vi.fn(), chatsProps: null as any, confirm: vi.fn(async () => false), session: null as ActiveConversationSession | null,
@@ -39,7 +39,7 @@ vi.mock('src/ts/translator/translator', () => ({ translate: mocks.translate, isE
 vi.mock('src/ts/process/scripts', () => ({ processScript: mocks.process, createPromptScriptOperationScope: mocks.createScope }))
 vi.mock('src/ts/process/triggers', () => ({ runTrigger: mocks.trigger }))
 vi.mock('src/ts/process/tts', () => ({}))
-vi.mock('src/ts/process/command', () => ({}))
+vi.mock('src/ts/process/command', () => ({ processMultiCommand: mocks.command }))
 vi.mock('src/ts/process/files/multisend', () => ({ postChatFile: mocks.postFile }))
 vi.mock('src/ts/globalApi.svelte', () => ({ aiLawApplies: false, chatFoldedState: writable(false), chatFoldedStateMessageIndex: writable(0) }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
@@ -47,6 +47,7 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     getPersistentDataRuntime: () => ({
         captureSelectedConversationTarget: () => mocks.bounded || mocks.native || mocks.historyLimit || mocks.targetCaptures-- > 0 ? mocks.target : null, getActiveConversationSession: () => mocks.session,
         acknowledgeGenerationCompletion: async () => {},
+        getStorageAuthorityEpoch: () => 1,
         captureSelectedConversationAuthority: () => ({ totalMessages: 1500 }),
         acquireCompleteConversation: mocks.acquireComplete,
         flushPendingData: mocks.flush,
@@ -283,6 +284,42 @@ function windowOver(store: any[], start: number) {
 const stored = (count: number) => Array.from({ length: count }, (_, index) => ({
     role: index % 2 ? 'char' : 'user', data: `m${index}`, chatId: `id-${index}`,
 }))
+
+it.each([false, true])('clears the submitted slash command only on the same navigation (%s)', async moved => {
+    mocks.bounded = true
+    const character = DBState.db.characters[0]
+    const conversation = character.chats[0]
+    const session = new ActiveConversationSession({
+        characterId: 'character', conversationId: 'chat', conversation, storeRevision: 1,
+    })
+    mocks.session = session
+    const release = vi.fn()
+    mocks.acquireComplete.mockResolvedValueOnce({ session, target: mocks.target, release })
+    mocks.command.mockImplementationOnce(async () => {
+        character.chats[0] = { ...conversation, message: [{ role: 'char', data: 'response' }] }
+        session.invalidate()
+        mocks.session = new ActiveConversationSession({
+            characterId: 'character', conversationId: 'chat', conversation: character.chats[0], storeRevision: 2,
+        })
+        mocks.target = {
+            ...mocks.target, storeRevision: 2,
+            navigationGeneration: mocks.target.navigationGeneration + Number(moved),
+        }
+        return ''
+    })
+
+    const input = '/multisend one'
+    type(input)
+    send()
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+    await domSettled()
+
+    expect(mocks.command).toHaveBeenCalledExactlyOnceWith(
+        input, undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }), undefined, 'composer',
+    )
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe(moved ? input : '')
+    expect(mocks.error).not.toHaveBeenCalled()
+})
 
 it('runs the input step over a history window when the loading limit is on', async () => {
     mocks.historyLimit = true

@@ -76,7 +76,7 @@ pub(super) fn saved_text(text: &Text) -> String {
 // non-finite number is null, an `undefined` member is left out of an object and is null in an array, and text and keys
 // are `saved_text`. Of two keys that become the same, the later value is kept. `None` is `undefined`, which removes the
 // variable.
-fn stored(value: &Ir) -> Option<Value> {
+pub(super) fn stored(value: &Ir) -> Option<Value> {
     Some(match value {
         Ir::Undefined => return None,
         Ir::Null => Value::Null,
@@ -268,7 +268,8 @@ pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effect
             ResponseEffect::Conversation(effect @ Effect::ChatVariable { .. }) => variables.push(effect),
             ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index, data: Ir::Text(data) })) => {
                 // The reply is taken from the stage's final row. The earlier stored rows keep their existing fields.
-                if index == snapshot.history.total() as f64 { continue; }
+                let output = snapshot.history.total() as f64 - usize::from(snapshot.mode.is_continue()) as f64;
+                if index == output { continue; }
                 let index = window_at_index(index, snapshot.history.offset(), stored.len()).ok_or_else(|| PreparationError::Invalid("effect.message".into()))?;
                 let rows = edited.get_or_insert_with(|| stored.clone());
                 let row = rows[index].as_object_mut().ok_or_else(|| PreparationError::Invalid("effect.message".into()))?;

@@ -99,7 +99,7 @@ import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIde
 import { selectedCharID } from '../../src/ts/stores.svelte'
 import { alertStore } from '../../src/ts/alertQueue'
 import { characterFormatUpdate } from '../../src/ts/characters'
-import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
+import { createPersistentDataStore, getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRuntime.svelte'
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
@@ -127,7 +127,9 @@ type ResponseCase = {
     historyWindow?: boolean
     route: 'success' | 'fallback-error' | 'coercion-error' | 'adapter-error' | 'trigger-error'
     adapterOutput?: string
-    output: string | null
+    output?: string | null
+    postParserLua?: { editedChatId: string; crossMode?: boolean; error?: string }
+    moduleOutput?: 'listener' | 'trigger' | 'deselected'
     nativeOutput?: string
     earlyOutput?: string
     root?: Data
@@ -181,6 +183,8 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults',
     'output-trigger-parsed-reply', 'output-trigger-unavailable-effect', 'output-trigger-failure-prefix', 'output-trigger-windowed-failure-prefix',
     'output-lua-listener-order', 'output-lua-listener-error-prefix',
+    'output-lua-trigger-order', 'output-lua-trigger-windowed-error-prefix',
+    'output-lua-module-listener-selected', 'output-lua-module-trigger-selected', 'output-lua-module-deselected',
     'output-windowed-history', 'output-windowed-presend-history']
 
 // Traverse synthetic data without invoking Array/Object string coercion or JSON hooks.
@@ -322,7 +326,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             await responseReleased
         }
         if (active.id === 'output-windowed-presend-history' || active.id === 'output-trigger-parsed-reply'
-            || active.id.startsWith('output-lua-listener-')) {
+            || active.id.startsWith('output-lua-listener-') || active.postParserLua || active.moduleOutput) {
             await getPersistentDataRuntime().flushPendingDataLocally('synthetic-owner-before-provider-reply')
             const chat = (await store.readConversation('character', 'conversation'))!.value
             observation.capture('provider:flushed-before-reply', { messages: chat.message, scriptstate: chat.scriptstate })
@@ -335,8 +339,10 @@ it('characterizes synthetic responses through real Ollama Send, application and 
     const enqueueAlert = alertStore.set
     vi.spyOn(alertStore, 'set').mockImplementation(notice => {
         enqueueAlert(notice)
-        if (active?.id === 'output-lua-listener-error-prefix' && notice.type === 'error'
-            && notice.msg.includes('Synthetic nonfatal L7 listener')) {
+        if (notice.type !== 'error') return
+        const listenerError = active?.id === 'output-lua-listener-error-prefix' && notice.msg.includes('Synthetic nonfatal L7 listener')
+        const outputTriggerError = active?.postParserLua && notice.msg.startsWith('Lua (output)\n')
+        if (listenerError || outputTriggerError) {
             observation.capture('lua:notice', { type: notice.type, msg: notice.msg })
         }
     })
@@ -407,6 +413,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             result.observations.profile = { aiModel: effective.aiModel, useStreaming: effective.useStreaming,
                 requestRetrys: effective.requestRetrys, fallbackModels: copyValue(effective.fallbackModels),
                 historyLimit: false, continue: entry.continue === true }
+            const postParserLua = entry.postParserLua
             const original = (await store.readConversation('character', 'conversation'))!.value
             result.observations.nativeUnsupported = entry.nativeUnsupported ?? null
             result.observations.before = copyValue(original.message)
@@ -508,8 +515,11 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                 result.observations.afterExplicitFlush = { messages: copyValue(flushed.value.message), revision: flushed.revision }
                 result.observations.scriptstate = { before: copyValue(original.scriptstate), after: copyValue(flushed.value.scriptstate) }
                 result.observations.request = { count: requestCount, body: copyValue(wire) }
+                // New post-parser cases use the public TS result for native replay. Existing rows keep their exact pins.
+                if (!postParserLua) expect(entry.output, entry.id).not.toBeUndefined()
+                const storedOutput = postParserLua ? flushed.value.message.at(-1)!.data : entry.output!
                 result.observations.nativeSubmission = await nativeSubmission(flushed.value.message,
-                    entry.output === null ? null : entry.nativeOutput ?? entry.output)
+                    storedOutput === null ? null : entry.nativeOutput ?? storedOutput)
                 assertCleanLedger()
                 expect(requestCount, entry.id).toBe(1)
                 expect(wire).toMatchObject({ model: 'synthetic-model', stream: false })
@@ -523,7 +533,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expect(expectedHistory[0].data).toBe('{{getvar::same}}')
                     expectedHistory[0] = { ...expectedHistory[0], data: 'Rewritten earlier row.' }
                 }
-                if (entry.historyWindow && entry.route !== 'trigger-error') {
+                if (entry.historyWindow && entry.route !== 'trigger-error' && !postParserLua) {
                     const presend = entry.id === 'output-windowed-presend-history'
                     expect(expectedHistory[2].data).toBe(presend ? 'Visible {{getvar::mood}}.' : 'Visible seed.')
                     expectedHistory[2] = { ...expectedHistory[2], data: 'Visible old.' }
@@ -544,6 +554,15 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         result.observations.beforeProviderReply = held
                     }
                 }
+                if (postParserLua) {
+                    const editedIndex = expectedHistory.findIndex(message => message.chatId === postParserLua.editedChatId)
+                    expect(editedIndex).toBe(expectedHistory.length - 2)
+                    expectedHistory[editedIndex] = { ...expectedHistory[editedIndex], data: 'Earlier row rewritten by onOutput.' }
+                }
+                if (entry.moduleOutput === 'trigger') {
+                    expect(expectedHistory[1].chatId).toBe('message-b')
+                    expectedHistory[1] = { ...expectedHistory[1], data: 'Earlier row rewritten by the selected module.' }
+                }
                 const histories = [settled.value.message, flushed.value.message]
                 if (memory) histories.unshift(memory)
                 for (const rows of histories) {
@@ -551,7 +570,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expect(rows.slice(0, historyLength), entry.id).toEqual(expectedHistory)
                     if (applied) {
                         const output = rows.at(-1)!
-                        expect(output.data, entry.id).toBe(entry.output)
+                        expect(output.data, entry.id).toBe(storedOutput)
                         expect(output.role).toBe('char')
                         expect(output.saying).toBe('character')
                         expect(output.chatId).toEqual(expect.any(String))
@@ -586,9 +605,10 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         expect(sendError).toBeUndefined()
                         expect(returned).toBe(true)
                         expect(events('consumer:return')).toHaveLength(1)
-                        expect(events('consumer:return')[0].value).toBe(entry.earlyOutput ?? entry.output)
                         const outputs = events('process-output:return').map(event => (event.value as { data: string }).data)
-                        expect(outputs.at(-1)).toBe(entry.earlyOutput ?? entry.output)
+                        const earlyOutput = postParserLua ? outputs.at(-1) : entry.earlyOutput ?? entry.output
+                        expect(events('consumer:return')[0].value).toBe(earlyOutput)
+                        expect(outputs.at(-1)).toBe(earlyOutput)
                         expect(outputs).toHaveLength(entry.continue ? 2 : 1)
                     } else if (entry.route === 'trigger-error') {
                         expect(returned).toBeUndefined()
@@ -666,6 +686,64 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         const notices = events('lua:notice')
                         expect(notices).toHaveLength(1)
                         expect(notices[0].value).toEqual({ type: 'error', msg: expect.stringMatching(/^Lua \(editOutput\)\n.*Synthetic nonfatal L7 listener/s) })
+                    }
+                }
+                if (entry.moduleOutput) {
+                    const held = events('provider:flushed-before-reply')[0]?.value
+                    expect(held).toEqual({ messages: original.message, scriptstate: original.scriptstate })
+                    result.observations.beforeProviderReply = held
+                    const listener = entry.moduleOutput === 'listener'
+                    const trigger = entry.moduleOutput === 'trigger'
+                    const seed = String(entry.content).trim()
+                    const parsed = 'Parsed module reply. [card-pre]' + (listener ? ' [module-pre]' : '')
+                    expect((events('current-chat:return')[0].value as Message[]).at(-1)!.data).toBe(parsed)
+                    expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate,
+                        $cardPreSaw: seed, $moduleParsed: 'yes', $cardPostSaw: parsed,
+                        ...(listener ? { $modulePreSaw: seed + ' [card-pre]' } : {}),
+                        ...(trigger ? { $modulePostSaw: parsed + ' [card-post]', $modulePostPrivilege: 'nil' } : {}),
+                    })
+                    expect(events('lua:notice')).toHaveLength(0)
+                    const reopened = createPersistentDataStore()
+                    await reopened.open()
+                    const saved = (await reopened.readConversation('character', 'conversation'))!
+                    expect(saved.value.message).toEqual(flushed.value.message)
+                    expect(saved.value.scriptstate).toEqual(flushed.value.scriptstate)
+                    result.observations.moduleOutput = { kind: entry.moduleOutput, parsed,
+                        editedChatId: trigger ? 'message-b' : null, reopenedRevision: saved.revision }
+                }
+                if (postParserLua) {
+                    const held = events('provider:flushed-before-reply')[0].value
+                    expect(held).toEqual({ messages: original.message, scriptstate: original.scriptstate })
+                    result.observations.beforeProviderReply = held
+                    const parsed = (events('current-chat:return')[0].value as Message[]).at(-1)!.data
+                    expect(parsed).toBe('Parsed post-output reply.')
+                    expect(first('current-chat:return')).toBeLessThan(first('send:return'))
+                    const absoluteIndex = original.message.length
+                    expect(events('process-output:enter')[0].value).toEqual({ data: entry.content, index: absoluteIndex })
+                    const earlierIndex = absoluteIndex - 2
+                    expect(original.message[earlierIndex].chatId).toBe(postParserLua.editedChatId)
+                    const luaText = 'Lua changed ' + parsed
+                    expect(storedOutput).toBe('After Lua: ' + luaText)
+                    expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $postParsed: 'yes',
+                        ...(postParserLua.crossMode ? { $postCrossMode: parsed } : {}),
+                        $postBefore: parsed, $luaIndex: String(absoluteIndex), $luaSaw: parsed, $luaBefore: parsed, $postAfter: luaText,
+                        ...(postParserLua.error ? { $luaLater: luaText } : {}),
+                    })
+                    if (entry.historyWindow) {
+                        const loaded = events('current-chat:enter')[0].value as Message[]
+                        expect(loaded.map(message => message.chatId).slice(0, -1)).toEqual(['post-reset', postParserLua.editedChatId, 'message-c'])
+                        expect((wire as { messages: { role: string; content: string }[] }).messages.filter(message => message.role !== 'system')).toEqual([
+                            { role: 'assistant', content: 'Synthetic visible answer.' },
+                            { role: 'user', content: 'Synthetic composer question.' },
+                        ])
+                    }
+                    const notices = events('lua:notice')
+                    expect(notices).toHaveLength(postParserLua.error ? 1 : 0)
+                    if (postParserLua.error) expect(notices[0].value).toEqual({ type: 'error',
+                        msg: expect.stringContaining(postParserLua.error),
+                    })
+                    result.observations.postParserLua = {
+                        parsed, absoluteIndex, earlierIndex, notice: notices.length ? { kind: 'error' } : null,
                     }
                 }
                 if (entry.id === 'output-trigger-unavailable-effect') {

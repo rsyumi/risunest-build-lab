@@ -142,9 +142,12 @@ async function consumeAndroidContentSpool(
     const nativeSource = { type: 'androidSpool' as const, token: source.token }
     try {
         if (/\.(json|lorebook)$/i.test(displayName)) {
-            // JSON-only formats retain the upstream converters; binary content never
-            // makes this IPC round trip. The native reader enforces a 128 MiB limit
-            // and returns the UTF-8 bytes, which Android streams instead of evaluating.
+            if (destination !== 'character') {
+                const { importNativeModuleJsonSource } = await import('../process/modules')
+                const result = await importNativeModuleJsonSource(nativeSource, displayName, context)
+                if (result !== undefined) return result
+            }
+            context.signal.throwIfAborted()
             const response = await invoke<ArrayBuffer | number[]>(
                 'native_content_source_metadata',
                 { token: source.token },

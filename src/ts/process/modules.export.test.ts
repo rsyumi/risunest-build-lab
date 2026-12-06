@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
     readImage: vi.fn(),
     saveAsset: vi.fn(async (_data: Uint8Array) => ''),
     exportRisum: vi.fn(),
+    exportCharx: vi.fn(),
     invoke: vi.fn(),
 }))
 
@@ -21,7 +22,10 @@ vi.mock('../storage/iosContentPicker', () => ({ importIOSContentFromPicker: mock
 vi.mock('../storage/androidContentPicker', () => ({ importAndroidContentFromPicker: mocks.importAndroid }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: mocks.open }))
 vi.mock('@tauri-apps/plugin-fs', () => ({ readFile: mocks.readFile }))
-vi.mock('../storage/nativeModuleRisumExportRoute', () => ({ exportNativeModuleRisumFromPicker: mocks.exportRisum }))
+vi.mock('../storage/nativeModuleExportRoute', () => ({
+    exportNativeModuleRisumFromPicker: mocks.exportRisum,
+    exportNativeModuleCharxFromPicker: mocks.exportCharx,
+}))
 vi.mock('@tauri-apps/api/core', async (original) => ({
     ...(await original<typeof import('@tauri-apps/api/core')>()), invoke: mocks.invoke,
 }))
@@ -82,7 +86,7 @@ vi.mock('../characters', () => ({ updateLorebooks: (books: unknown[]) => books }
 
 import { get } from 'svelte/store'
 import { language } from 'src/lang'
-import { exportModuleLegacy, importModule, importModuleData, importPreparedNativeModuleContent, readModule, type RisuModule } from './modules'
+import { exportModule, exportModuleLegacy, importModule, importModuleData, importPreparedNativeModuleContent, readModule, type RisuModule } from './modules'
 import { DBState } from '../stores.svelte'
 import {
     cancelActiveNativeFileOperation,
@@ -96,10 +100,39 @@ import { StdioModuleImportError } from './mcp/moduleImport'
 import { convertExternalLorebook } from './lorebook.svelte'
 import { decodeRPack } from '../rpack/rpack_js'
 
+function prepareModuleJson(
+    select: (name: string) => { module: RisuModule; location: 'module' | 'module-from-lorebook' } | 'compatibility-required' | 'stdio-module-import-blocked',
+) {
+    let receipt: ReturnType<typeof select>
+    mocks.invoke.mockImplementation(async (command, args) => {
+        const jobId = 'module-json-job'
+        if (command === 'native_file_job_start') {
+            expect(args.request).toMatchObject({ kind: 'prepare-content-import', importDestination: 'moduleJson' })
+            receipt = select(args.request.displayName)
+            return { jobId }
+        }
+        if (command === 'native_file_job_status') return {
+            jobId, kind: 'prepare-content-import',
+            state: typeof receipt === 'string' ? 'failed' : 'succeeded',
+            phase: 'complete',
+            progress: { completedBytes: 25, totalBytes: 25, completedItems: 1, totalItems: 1 },
+            ...(typeof receipt === 'string' && { error: { code: receipt, message: receipt } }),
+        }
+        if (command === 'native_file_job_prepared_content' && typeof receipt !== 'string') return {
+            casSessionId: jobId, format: 'module-json', assets: [],
+            metadata: { location: { kind: receipt.location } },
+            nativeMapping: { outcome: 'mapped', module: structuredClone(receipt.module) },
+        }
+        if (['asset_cas_job_seal_prepared_content', 'asset_cas_job_release', 'native_file_job_forget'].includes(command)) return true
+        throw new Error(`Unexpected native command: ${command}`)
+    })
+}
+
 describe('legacy module export', () => {
     beforeEach(() => {
         vi.clearAllMocks()
         mocks.platform = 'web'
+        prepareModuleJson(() => 'compatibility-required')
         dismissNativeFileOperationOutcome()
         DBState.db.modules = []
         const rpackMap = readFileSync('src/ts/rpack/rpack_map.bin')
@@ -140,6 +173,76 @@ describe('legacy module export', () => {
         expect(DBState.db.modules.map((module) => module.id)).toEqual(['installed'])
     })
 
+    it.each([
+        ['native', 'present'],
+        ['native', 'gone'],
+        ['compatibility', 'present'],
+        ['compatibility', 'gone'],
+    ] as const)('applies a %s JSON update only to the reviewed target when %s', async (path, target) => {
+        mocks.platform = 'desktop'
+        const installed = { id: 'installed', name: 'Previous', description: '' }
+        DBState.db.modules = [installed]
+        const { chooseContentUpdate, contentUpdateDialog, importAsContentUpdate, setContentUpdateChoice } = await import('../contentUpdate/flow.svelte')
+        mocks.open.mockResolvedValue(['C:/synthetic/update.json'])
+        const incoming = { type: 'risuModule', id: 'source', name: 'Updated', description: '' }
+        mocks.readFile.mockResolvedValue(new TextEncoder().encode(JSON.stringify(incoming)))
+        if (path === 'native') prepareModuleJson(() => ({
+            module: { ...incoming, id: 'native-id', updateLineage: incoming.id },
+            location: 'module',
+        }))
+        const imported = importAsContentUpdate('module', installed.id, importModule)
+        await vi.waitFor(() => expect(contentUpdateDialog.plan && !contentUpdateDialog.busy).toBeTruthy())
+        expect(contentUpdateDialog.target).toBe(installed.id)
+        for (const item of contentUpdateDialog.plan!.items) setContentUpdateChoice(item.id, 'theirs')
+        if (target === 'gone') DBState.db.modules = []
+        chooseContentUpdate('update')
+        if (target === 'gone') {
+            await expect(imported).resolves.toBeNull()
+            expect(DBState.db.modules).toEqual([])
+            expect(mocks.invoke).not.toHaveBeenCalledWith('asset_cas_job_seal_prepared_content', expect.anything())
+        } else {
+            await expect(imported).resolves.toBe(path === 'native' ? installed.id : 'module')
+            expect(DBState.db.modules).toHaveLength(1)
+            expect(DBState.db.modules[0]).toMatchObject({ id: installed.id, name: 'Updated', updateLineage: 'source' })
+        }
+        expect(mocks.readFile).toHaveBeenCalledTimes(path === 'native' ? 0 : 1)
+    })
+
+    it('does not install an updated trigger after its target gains low-level access during native sealing', async () => {
+        mocks.platform = 'desktop'
+        const installed: RisuModule = { id: 'installed', name: 'Synthetic', description: '', trigger: [], lowLevelAccess: false }
+        DBState.db.modules = [installed]
+        const { chooseContentUpdate, contentUpdateDialog, importAsContentUpdate, setContentUpdateChoice } = await import('../contentUpdate/flow.svelte')
+        mocks.open.mockResolvedValue(['C:/synthetic/update.json'])
+        const trigger = { comment: 'new trigger', type: 'start', conditions: [], effect: [] } as NonNullable<RisuModule['trigger']>[number]
+        prepareModuleJson(() => ({
+            module: { id: 'native-id', name: 'Synthetic', description: '', trigger: [trigger], updateLineage: 'source' },
+            location: 'module',
+        }))
+        const invoke = mocks.invoke.getMockImplementation()!
+        let releaseSeal!: () => void
+        const seal = new Promise<void>(resolve => { releaseSeal = resolve })
+        mocks.invoke.mockImplementation(async (command, args) => {
+            if (command === 'asset_cas_job_seal_prepared_content') await seal
+            return invoke(command, args)
+        })
+        const imported = importAsContentUpdate('module', installed.id, importModule)
+        try {
+            await vi.waitFor(() => expect(contentUpdateDialog.plan && !contentUpdateDialog.busy).toBeTruthy())
+            for (const item of contentUpdateDialog.plan!.items) setContentUpdateChoice(item.id, 'theirs')
+            chooseContentUpdate('update')
+            await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('asset_cas_job_seal_prepared_content', expect.anything()))
+            DBState.db.modules[0].lowLevelAccess = true
+        } finally {
+            releaseSeal()
+        }
+        await expect(imported).resolves.toBeNull()
+        expect(DBState.db.modules).toEqual([{ ...installed, lowLevelAccess: true }])
+        expect(alertConfirm).not.toHaveBeenCalled()
+        expect(mocks.invoke).toHaveBeenCalledWith('asset_cas_job_release', { sessionId: 'module-json-job', outcome: 'aborted' })
+        expect(mocks.readFile).not.toHaveBeenCalled()
+    })
+
     it('takes the update dialog down and stores nothing when a desktop JSON module import is cancelled while it asks', async () => {
         mocks.platform = 'desktop'
         DBState.db.modules = [{ id: 'installed', name: 'Lore', description: '', lorebook: [] }]
@@ -177,6 +280,22 @@ describe('legacy module export', () => {
         expect(alertConfirm).not.toHaveBeenCalled()
         expect(alertError).toHaveBeenCalledWith(expect.any(StdioModuleImportError))
         expect(alertNormal).not.toHaveBeenCalled()
+    })
+
+    it.each(['saved', 'cancelled', 'stale'] as const)('keeps a native CharX export %s on its selected module without storing a placeholder', async state => {
+        mocks.platform = 'desktop'
+        const module: RisuModule = { id: 'second', name: 'Synthetic', description: '', assets: [] }
+        DBState.db.modules = [{ id: 'first', name: 'Other', description: '' }, module]
+        if (state === 'stale') mocks.exportCharx.mockRejectedValueOnce(Object.assign(new Error('Revision changed'), { code: 'revision-conflict' }))
+        else mocks.exportCharx.mockResolvedValueOnce(state === 'saved' ? { revision: 12, sourceBytes: 29 } : null)
+        await expect(exportModule(module)).resolves.toBeUndefined()
+        expect(mocks.exportCharx).toHaveBeenCalledExactlyOnceWith(module)
+        expect(mocks.saveAsset).not.toHaveBeenCalled()
+        expect(fetch).not.toHaveBeenCalled()
+        expect(alertNormal).not.toHaveBeenCalled()
+        expect(DBState.db.modules[1]).toEqual(module)
+        if (state === 'stale') expect(alertError).toHaveBeenCalledExactlyOnceWith(expect.any(Error))
+        else expect(alertError).not.toHaveBeenCalled()
     })
 
     it('reports a native RISUM export refused while the library is busy, and leaves success to the export dialog', async () => {
@@ -235,14 +354,20 @@ describe('legacy module export', () => {
     it('imports every module picked on desktop in one dialog and says where each went', async () => {
         mocks.platform = 'desktop'
         mocks.open.mockResolvedValue(['C:/synthetic/first.json', 'C:/synthetic/second.lorebook'])
-        mocks.readFile.mockImplementation(async (path: string) => path.includes('first')
-            ? moduleJson('First')
-            : new TextEncoder().encode(JSON.stringify({ type: 'risu', name: 'Second', data: [] })))
+        prepareModuleJson(name => name === 'first.json'
+            ? { module: { id: 'first-installed', updateLineage: 'file-id', name: 'First', description: '' }, location: 'module' }
+            : { module: { id: 'second-installed', name: 'Second', description: '', lorebook: [] }, location: 'module-from-lorebook' })
 
-        await expect(importModule()).resolves.toBe('module')
+        await expect(importModule()).resolves.toBe('second-installed')
 
         expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }))
         expect(DBState.db.modules.map(module => module.name)).toEqual(['First', 'Second'])
+        expect(DBState.db.modules[0]).toMatchObject({ id: 'first-installed', updateLineage: 'file-id' })
+        expect(mocks.readFile).not.toHaveBeenCalled()
+        expect(mocks.invoke.mock.calls.filter(([command]) => command === 'asset_cas_job_release')).toEqual([
+            ['asset_cas_job_release', { sessionId: 'module-json-job', outcome: 'committed' }],
+            ['asset_cas_job_release', { sessionId: 'module-json-job', outcome: 'committed' }],
+        ])
         expect(get(nativeFileOperationOutcome)).toMatchObject({
             kind: 'import', state: 'succeeded', batch: {
                 total: 2, imported: 2, failures: [], declined: [],
@@ -254,9 +379,21 @@ describe('legacy module export', () => {
         })
 
         dismissNativeFileOperationOutcome()
+        DBState.db.modules = []
         mocks.open.mockResolvedValue(['C:/synthetic/first.json'])
-        await expect(importModule()).resolves.toBe('module')
+        await expect(importModule()).resolves.toBe('first-installed')
         expect(get(nativeFileOperationOutcome)).toMatchObject({ state: 'succeeded', location: { kind: 'module' } })
+    })
+
+    it('reports a native stdio refusal without reading raw JSON or offering consent', async () => {
+        mocks.platform = 'desktop'
+        mocks.open.mockResolvedValue(['C:/synthetic/blocked.json'])
+        prepareModuleJson(() => 'stdio-module-import-blocked')
+        await expect(importModule()).resolves.toBeNull()
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(expect.any(StdioModuleImportError))
+        expect(alertConfirm).not.toHaveBeenCalled()
+        expect(mocks.readFile).not.toHaveBeenCalled()
+        expect(DBState.db.modules).toEqual([])
     })
 
     it('imports every module picked on the web', async () => {

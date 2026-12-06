@@ -1,14 +1,15 @@
 use super::{
-    ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
+    ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
 };
-use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall}, Budget, Text};
+use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall}, Budget, Text, Value};
 use risunest_providers::{
     anthropic::{
         owner::{read_buffered, BufferedReply},
         project::Projected,
         request::{build_request, requests_streaming, requests_thinking, requests_tools, BuiltRequest},
         response::{Buffered, ParseContext},
+        stream::StreamSession,
         BuildError,
     },
     common::{attempts::AttemptRule, reformat::reformat},
@@ -17,6 +18,7 @@ use risunest_providers::{
 pub(super) struct AnthropicConfig {
     projected: Projected,
     extract_json: Option<Text>,
+    streaming: bool,
     #[cfg(test)]
     direct_url: Option<String>,
 }
@@ -30,8 +32,12 @@ impl std::fmt::Debug for AnthropicConfig {
 impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
-        Self { projected, extract_json, #[cfg(test)] direct_url: None }
+        Self { projected, extract_json, streaming: false, #[cfg(test)] direct_url: None }
     }
+
+    pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming; self }
+
+    pub(super) fn is_streaming(&self) -> bool { self.streaming }
 
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
 
@@ -102,7 +108,7 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
-        bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: Text::from_str("model", budget)?,
+        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
     };
     let mut tool_call = false;
     let request = build_request(&call, &projected.http_inputs(), &mut |_| {
@@ -110,8 +116,8 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
         Ok(None)
     }, budget)?;
     if tool_call { return Err(BuildError::Unsupported("toolCallHistory")); }
-    if requests_thinking(&request) { return Err(BuildError::Unsupported("thinking")); }
-    if requests_streaming(&request) { return Err(BuildError::Unsupported("useStreaming")); }
+    if !config.is_streaming() && requests_thinking(&request) { return Err(BuildError::Unsupported("thinking")); }
+    if requests_streaming(&request) != config.is_streaming() { return Err(BuildError::Unsupported("useStreaming")); }
     if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
     #[cfg(test)]
     let request = if let Some(url) = &config.direct_url {
@@ -196,6 +202,81 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &AnthropicCon
     let mut overloaded = false;
     let result = execute(messages, config, limits, context, &mut overloaded).await;
     (http::deliver(result, limits, context, sink).await, overloaded)
+}
+
+async fn publish_streamed(text: Text, reply_keys: &DiagnosticSecrets, delivery: &mut Delivery<'_>,
+    limits: TransportLimits, budget: &Budget, terminal: bool) -> Result<(), Failure> {
+    let text = reply_keys.output(text, budget)?;
+    delivery.publish_snapshot(Value::Text(text), limits, false, terminal).await
+}
+
+async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
+    context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
+    let budget = &context.budget;
+    let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
+    let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
+    let status = opened.status;
+    if status != 200 {
+        let body = http::read_body_text(opened, limits, context).await?;
+        let message = config.secrets(budget)?.shown(&body, budget)?;
+        *allow_retry = true;
+        return Err(http::diagnostic("http", Stage::Body, Some("stream-rejected"), Some(status), Some(message)));
+    }
+
+    let mut body = opened.into_body(limits, context)?;
+    let mut session = StreamSession::new();
+    let at = |error| transport::at(Stage::StreamJson, error);
+    let mut pending = false;
+    let result = loop {
+        let part = {
+            let pull = body.pull(&context.cancel);
+            tokio::pin!(pull);
+            if let Some(ready_at) = delivery.stream_ready_at().filter(|_| pending) {
+                tokio::select! { biased;
+                    _ = tokio::time::sleep_until(ready_at) => {
+                        publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?;
+                        pending = false;
+                        pull.await
+                    }
+                    part = &mut pull => part,
+                }
+            } else { pull.await }
+        };
+        let part = match part {
+            Ok(Some(part)) => part,
+            Ok(None) => break Ok(()),
+            Err(error) => break Err(http::read_failure(error.into(), status)),
+        };
+        if let Err(error) = session.push(part.bytes(), limits.max_line_bytes, limits.max_output_value_units, budget) {
+            break Err(match error {
+                BuildError::Budget(error) => at(error),
+                _ => http::diagnostic("decode", Stage::StreamJson, Some("unsupported-reply"), Some(status), None),
+            });
+        }
+        if delivery.stream_ready_at().is_some() { pending = true; }
+        else { publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?; }
+    };
+    drop(body);
+    if result.is_err() {
+        if pending && !context.cancel.is_cancelled() {
+            publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?;
+        }
+        return result;
+    }
+    let terminal = match session.finish(budget).map_err(at)? {
+        Some(text) => text,
+        None => session.snapshot(budget).map_err(at)?,
+    };
+    publish_streamed(terminal, &reply_keys, delivery, limits, budget, true).await
+}
+
+pub(super) async fn generate_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
+    context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool, bool) {
+    let mut delivery = Delivery::new(context, sink);
+    let mut allow_retry = false;
+    let result = execute_streamed(messages, config, limits, context, &mut delivery, &mut allow_retry).await;
+    (delivery.settle(result), false, allow_retry)
 }
 
 pub(super) fn retryable(failure: &Failure) -> bool {

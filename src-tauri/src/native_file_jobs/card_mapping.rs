@@ -9,14 +9,17 @@
 //! decodes plain base64 metadata the same way to map it; an RCC envelope declines, and a card with an inline payload is
 //! one the mapping finds invalid, so TS maps both.
 
-use super::{PreparedContent, PreparedContentFormat};
+use super::{content_cancelled, NativeJobError, PreparedContent, PreparedContentFormat};
 use base64::alphabet::STANDARD as STANDARD_ALPHABET;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use base64::engine::DecodePaddingMode;
 use base64::Engine as _;
 use risunest_formats::card_import::{map_prepared_card, PreparedAsset, PreparedCard};
 use risunest_formats::ids::{Ids, RandomIds};
-use risunest_formats::module_import::{map_prepared_risum, module_from_mapped_card};
+use risunest_formats::module_import::{
+    map_lorebook_editor_json, map_module_json_with_location, map_prepared_risum, map_regex_editor_json,
+    module_from_mapped_card, ModuleJsonLocation,
+};
 use risunest_ir::json::{parse_json, stringify};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::StageError;
@@ -30,6 +33,11 @@ use std::sync::{atomic::AtomicBool, Arc};
 pub(super) const MAPPING_LIMITS: Limits = Limits { max_owned_bytes: 1 << 28, max_json_bytes: 1 << 27, max_text_units: 1 << 27,
     max_values: 1 << 24, max_depth: 128, max_work: usize::MAX / 4 };
 
+// Decoding invalid UTF-8 and converting external rows can expand a content file beyond its input size.
+const EDITOR_JSON_LIMITS: Limits = Limits {
+    max_owned_bytes: 1 << 29, max_json_bytes: 1 << 29, max_text_units: 1 << 28, ..MAPPING_LIMITS
+};
+
 // The core crate's deep copies assume a stage thread's stack at `max_depth`; blocking pool threads have less.
 pub(super) const MAPPING_STACK_BYTES: usize = 8 << 20;
 
@@ -37,6 +45,7 @@ pub(super) const MAPPING_STACK_BYTES: usize = 8 << 20;
 // layout. The release build's mapping time and peak memory grow linearly with the card, to about 200 ms and 185 MiB at
 // 24 MiB; by 32 MiB `MAPPING_LIMITS` declines a text-heavy exported module after doing most of the work.
 pub(super) const MAX_MAPPED_CARD_BYTES: usize = 24 << 20;
+pub(super) const MODULE_JSON_COMPATIBILITY: &str = "compatibility-required";
 
 /// What the content was picked for, which the content import request names: a card imported as a module is also
 /// converted. A RISUM module is a module either way.
@@ -46,6 +55,9 @@ pub(crate) enum ContentDestination {
     #[default]
     Character,
     Module,
+    ModuleJson,
+    LorebookJson,
+    RegexJson,
 }
 
 /// What `native_file_job_prepared_content` returns: the prepared content and the port's mapping of it, and for a card
@@ -74,6 +86,8 @@ pub(crate) enum NativeMapping {
 pub(crate) enum Mapped {
     Character(Box<RawValue>),
     Module(Box<RawValue>),
+    Entries(Box<RawValue>),
+    Scripts(Box<RawValue>),
 }
 
 /// The `StageError` kind, or `Failed` when the input or the output could not cross to or from the port.
@@ -88,9 +102,162 @@ pub(crate) enum DeclineReason {
     Failed,
 }
 
-pub(crate) fn receipt(content: PreparedContent, destination: ContentDestination) -> PreparedContentReceipt {
+pub(crate) fn receipt(mut content: PreparedContent, destination: ContentDestination) -> PreparedContentReceipt {
+    match content.format {
+        PreparedContentFormat::LorebookJson => return editor_receipt(content, Mapped::Entries, "lorebookJson"),
+        PreparedContentFormat::RegexJson => return editor_receipt(content, Mapped::Scripts, "regexJson"),
+        _ => {}
+    }
+    if content.format == PreparedContentFormat::ModuleJson {
+        let native_mapping = content.metadata.as_object_mut()
+            .and_then(|metadata| metadata.remove("module"))
+            .and_then(|module| serde_json::value::to_raw_value(&module).ok())
+            .map_or_else(|| declined(DeclineReason::Failed, "moduleJson"), |module| {
+                NativeMapping::Mapped(Mapped::Module(module))
+            });
+        return PreparedContentReceipt { content, native_mapping, native_module_mapping: None };
+    }
     let (native_mapping, native_module_mapping) = map_content(&content, destination, &mut RandomIds(OsEntropy));
     PreparedContentReceipt { content, native_mapping, native_module_mapping }
+}
+
+fn editor_receipt(mut content: PreparedContent, mapped: fn(Box<RawValue>) -> Mapped, name: &str) -> PreparedContentReceipt {
+    let serialized = std::mem::replace(&mut content.metadata, serde_json::json!({}));
+    let native_mapping = match serialized {
+        serde_json::Value::String(rows) => mapping(Ok(rows), mapped, name),
+        _ => declined(DeclineReason::Failed, name),
+    };
+    PreparedContentReceipt { content, native_mapping, native_module_mapping: None }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum EditorJson {
+    Lorebook,
+    Regex,
+}
+
+impl EditorJson {
+    pub(super) fn format(self) -> PreparedContentFormat {
+        match self {
+            Self::Lorebook => PreparedContentFormat::LorebookJson,
+            Self::Regex => PreparedContentFormat::RegexJson,
+        }
+    }
+
+    pub(super) fn prepare(self, bytes: &[u8], cancel: Arc<AtomicBool>) -> Result<serde_json::Value, NativeJobError> {
+        let error = |error| self.format_error(error);
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("editor-json-mapping".into())
+                .stack_size(MAPPING_STACK_BYTES)
+                .spawn_scoped(scope, || {
+                    let budget = Budget::new(EDITOR_JSON_LIMITS, cancel).map_err(|err| error(err.into()))?;
+                    let rows = {
+                        let input = String::from_utf8_lossy(bytes);
+                        let parsed = parse_json(&input, &budget).map_err(|err| error(err.into()))?;
+                        match self {
+                            Self::Lorebook => map_lorebook_editor_json(parsed, &budget),
+                            Self::Regex => map_regex_editor_json(parsed, &budget),
+                        }
+                        .map_err(error)?
+                    };
+                    let rows = json_text(&rows, &budget, "editorJson").map_err(|refusal| match refusal {
+                        Refusal::Stage(err) => error(err),
+                        Refusal::Failed(_) => self.invalid_input(),
+                    })?;
+                    budget.check().map_err(|err| error(err.into()))?;
+                    Ok(serde_json::Value::String(rows))
+                })
+                .map_err(|error| NativeJobError::new("store-error", error.to_string()))?
+                .join()
+                .map_err(|_| NativeJobError::new("store-error", "Editor JSON mapping worker panicked"))?
+        })
+    }
+
+    pub(super) fn limit_error(self) -> NativeJobError {
+        match self {
+            Self::Lorebook => NativeJobError::new("native-lorebook-import-limit", "Lorebook JSON exceeds native import limits"),
+            Self::Regex => NativeJobError::new("native-regex-import-limit", "Regex JSON exceeds native import limits"),
+        }
+    }
+
+    fn invalid_input(self) -> NativeJobError {
+        let message = match self {
+            Self::Lorebook => "Lorebook JSON or its entries are invalid",
+            Self::Regex => "Regex JSON or its scripts are invalid",
+        };
+        NativeJobError::new("invalid-input", message)
+    }
+
+    fn format_error(self, error: StageError) -> NativeJobError {
+        match error {
+            StageError::Cancelled => content_cancelled(),
+            StageError::Limit(_) => self.limit_error(),
+            StageError::Invalid(name) if matches!(self, Self::Regex) && name == "regexEnvelope" =>
+                NativeJobError::new("invalid-regex-file", "File invaid or corrupted"),
+            StageError::Invalid(_) | StageError::Unsupported(_) => self.invalid_input(),
+            _ => NativeJobError::new("store-error", "Editor JSON mapping failed"),
+        }
+    }
+}
+
+pub(super) fn module_json_compatibility() -> NativeJobError {
+    NativeJobError::new(MODULE_JSON_COMPATIBILITY, "Module JSON requires the compatibility importer")
+}
+
+pub(super) fn prepare_module_json(
+    bytes: &[u8],
+    cancel: Arc<AtomicBool>,
+) -> Result<serde_json::Value, NativeJobError> {
+    let input = std::str::from_utf8(bytes).map_err(|_| module_json_compatibility())?;
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("module-json-mapping".into())
+            .stack_size(MAPPING_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                let budget = Budget::new(MAPPING_LIMITS, cancel)
+                    .map_err(|error| module_json_format_error(error.into()))?;
+                let parsed = parse_json(input, &budget)
+                    .map_err(|error| module_json_format_error(error.into()))?;
+                let (module, location) = map_module_json_with_location(
+                    &parsed, &mut RandomIds(OsEntropy), &budget,
+                )
+                .map_err(module_json_format_error)?;
+                drop(parsed);
+                let text = json_text(&module, &budget, "moduleJson").map_err(|refusal| match refusal {
+                    Refusal::Stage(error) => module_json_format_error(error),
+                    Refusal::Failed(_) => module_json_compatibility(),
+                })?;
+                drop(module);
+                if text.len() > MAX_MAPPED_CARD_BYTES {
+                    return Err(module_json_compatibility());
+                }
+                let module = serde_json::from_str::<serde_json::Value>(&text)
+                    .map_err(|_| module_json_compatibility())?;
+                budget.check().map_err(|error| module_json_format_error(error.into()))?;
+                let kind = match location {
+                    ModuleJsonLocation::Module => "module",
+                    ModuleJsonLocation::ModuleFromLorebook => "module-from-lorebook",
+                };
+                Ok(serde_json::json!({ "location": { "kind": kind }, "module": module }))
+            })
+            .map_err(|error| NativeJobError::new("store-error", error.to_string()))?
+            .join()
+            .map_err(|_| NativeJobError::new("store-error", "Module JSON mapping worker panicked"))?
+    })
+}
+
+fn module_json_format_error(error: StageError) -> NativeJobError {
+    match error {
+        StageError::Cancelled => content_cancelled(),
+        StageError::Invalid(name) if name == "stdioMcp" => NativeJobError::new(
+            "stdio-module-import-blocked", "Modules with a stdio MCP server cannot be imported",
+        ),
+        StageError::Invalid(_) | StageError::Unsupported(_) | StageError::Limit(_) => {
+            module_json_compatibility()
+        }
+        _ => NativeJobError::new("store-error", "Module JSON mapping failed"),
+    }
 }
 
 /// The port's mapping of a prepared JSON, PNG or CharX card, or of a RISUM module, and for a card imported as a module,

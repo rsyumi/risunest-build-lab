@@ -12,6 +12,7 @@
         captureSelectedConversationTarget,
         flushPendingData,
         persistentWorkingSetInputBlocked,
+        waitForNativeGenerationTarget,
     } from 'src/ts/storage/persistentDataRuntime.svelte'
     import { alertError } from 'src/ts/alert'
     import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator'
@@ -21,27 +22,34 @@
         const character = DBState.db?.characters?.[$selectedCharID]
         const chat = character?.chats?.[character.chatPage]
         const active = $activeRerollConversations
-        if (!chat?.rerollRecovery || active.includes(chat.id) || recovering.has(chat.id)) return
+        if ($persistentWorkingSetInputBlocked || !chat?.rerollRecovery || active.includes(chat.id) || recovering.has(chat.id)) return
         const target = captureSelectedConversationTarget()
         if (!target) return
-        recovering.add(chat.id)
-        const startIndex = chat.rerollRecovery.startIndex
+        const { characterId, conversationId } = target
+        const attemptId = chat.rerollRecovery.attemptId
+        recovering.add(conversationId)
         const isSelected = () => {
             const selected = DBState.db.characters[$selectedCharID]
             const current = selected?.chats[selected.chatPage]
-            return selected?.chaId === character.chaId && current?.id === chat.id ? current : null
+            return selected?.chaId === characterId && current?.id === conversationId
+                && current.rerollRecovery?.attemptId === attemptId ? current : null
         }
         void (async () => {
             let lease: Awaited<ReturnType<typeof acquireCompleteConversation>> | undefined
             let window: SelectedHistoryWindow | null = null
             try {
+                // A restored native ticket may still commit its output and recovery evidence together.
+                if (await waitForNativeGenerationTarget(target) === 'fenced') return
+                const startIndex = isSelected()?.rerollRecovery?.startIndex
+                const currentTarget = captureSelectedConversationTarget()
+                if (startIndex === undefined || currentTarget?.characterId !== characterId || currentTarget.conversationId !== conversationId) return
                 if (getHistoryWindowMemoryMode(true) !== null) {
                     // The tail from the message before the reroll holds everything recovery rewrites.
                     window = await openSelectedHistoryWindow({ tailStart: () => Math.max(startIndex - 1, 0) })
-                    if (!window || window.chat.id !== chat.id || !isSelected()) return
+                    if (!window || window.chat.id !== conversationId || window.chat.rerollRecovery?.attemptId !== attemptId || !isSelected()) return
                     recoverInterruptedReroll(window.chat, window.controller)
                 } else {
-                    lease = await acquireCompleteConversation('recover-reroll', target)
+                    lease = await acquireCompleteConversation('recover-reroll', currentTarget)
                     const current = isSelected()
                     if (!current) return
                     recoverInterruptedReroll(current, lease.session)
@@ -52,7 +60,7 @@
             } finally {
                 window?.release()
                 lease?.release()
-                recovering.delete(chat.id)
+                recovering.delete(conversationId)
             }
         })()
     })

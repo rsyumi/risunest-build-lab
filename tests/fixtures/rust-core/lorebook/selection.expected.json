@@ -3,7 +3,7 @@
   "generator": "benchmarks/rust-core-oracles/lorebook.oracle.test.ts",
   "fixtureSha256": "1d8a305367083cea56d280c9b0730a56733eb69720ab98a841eb8249016f80d7",
   "tsSourceSha256": {
-    "src/ts/process/lorebook.svelte.ts": "d19feb8e978fba89a9fef3882c314369b67824de1511fa1ea476c8321e2881e9",
+    "src/ts/process/lorebook.svelte.ts": "800b341eb1828c82a7dde119fbb4ddb69bb4d8ffe7141478622d2a8e18440b00",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
     "src/ts/process/historyWindowHistory.ts": "c090f7b109ace5581d0100bb2f126358bf8b77e66c8deeef3f8139c0a154871e",
     "src/ts/process/modules.ts": "051cf9c1240709d03d5d47779be0fc11f745bca335a361cb38cd41a8682171b3",

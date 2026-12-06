@@ -15,7 +15,7 @@ import { exportCharacterCard, importCharacterProcess } from "../characterCards"
 import { isTauri, isTauriDesktop, isTauriAndroid, isTauriIOS } from '../platform'
 import { open } from '../storage/fileSelection'
 import { readFile } from '@tauri-apps/plugin-fs'
-import type { NativeFileJobOptions, NativeFileJobSource } from '../storage/nativeFileJobs'
+import type { NativeFileJobOptions, NativeFileJobSource, PreparedNativeModuleJsonContent } from '../storage/nativeFileJobs'
 import { importContentBatch } from '../storage/contentImportBatch'
 import { runSharedNativeFileOperation, type SharedNativeFileOperationContext } from '../storage/nativeFileJobManager'
 import { convertJsonToModule, nativeModuleLocation, type ModuleImportLocation } from './moduleImportLocation'
@@ -98,6 +98,18 @@ export async function exportModule(module:RisuModule, arg:{
 } = {}){
     const alertEnd = arg.alertEnd ?? true
 
+    if (isTauri) {
+        const startedAt = Date.now()
+        try {
+            const { exportNativeModuleCharxFromPicker } = await import('../storage/nativeModuleExportRoute')
+            if (await exportNativeModuleCharxFromPicker(module) !== undefined) return
+        } catch (error) {
+            const { presentContentExportError } = await import('../storage/fileOperationErrorPresentation')
+            presentContentExportError(error, startedAt)
+            return
+        }
+    }
+
     const char = convertModuleToCharacter(module)
     if(!char.image){
         const res = await fetch('/none.webp')
@@ -127,7 +139,7 @@ export async function exportModuleLegacy(module:RisuModule, arg:{
     if(saveData && isTauri){
         const startedAt = Date.now()
         try {
-            const { exportNativeModuleRisumFromPicker } = await import('../storage/nativeModuleRisumExportRoute')
+            const { exportNativeModuleRisumFromPicker } = await import('../storage/nativeModuleExportRoute')
             // The export dialog reports how a native export ended.
             if(await exportNativeModuleRisumFromPicker(module) !== undefined) return new Uint8Array(0)
         } catch (error) {
@@ -340,11 +352,68 @@ export async function readModule(buf:Buffer):Promise<RisuModule> {
  * chooses that. Returns where the import went, or null when the user cancelled it.
  */
 async function commitImportedModuleData(module: RisuModule, location: ModuleImportLocation, signal: AbortSignal | undefined): Promise<ModuleImportLocation | null> {
-    const { commitImportedModule } = await import('../contentUpdate/flow.svelte')
-    const id = await commitImportedModule(module, async (value) => {
-        DBState.db.modules.push(value)
-    }, signal)
+    const { commitImportedWorkingSetModule } = await import('../contentUpdate/flow.svelte')
+    const id = await commitImportedWorkingSetModule(module, signal)
     return id !== null ? location : null
+}
+
+/** Undefined means native preparation declined and the caller may use the compatibility reader. */
+export async function importNativeModuleJsonSource(
+    source: NativeFileJobSource,
+    displayName: string,
+    context: SharedNativeFileOperationContext,
+): Promise<string | null | undefined> {
+    const [
+        { runNativePreparedContentRoute },
+        { NativeFileJobError, prepareNativeContentImport },
+    ] = await Promise.all([
+        import('../storage/nativePreparedContentRoute'),
+        import('../storage/nativeFileJobs'),
+    ])
+    let preparing = true
+    try {
+        const result = await runNativePreparedContentRoute(source, displayName, {
+            prepare: async (source, name, options) => {
+                const receipt = await prepareNativeContentImport(source, name, options, undefined, 'moduleJson')
+                preparing = false
+                return receipt
+            },
+            map: async (content) => {
+                if (content.format !== 'module-json') throw new Error('Expected prepared module JSON')
+                return content as PreparedNativeModuleJsonContent
+            },
+            activate: async (content, lifecycle, signal) => {
+                const { commitImportedWorkingSetModule } = await import('../contentUpdate/flow.svelte')
+                const seal = lifecycle.sealPreparedContent
+                if (!seal) throw new Error('Prepared module JSON cannot seal')
+                let sealed = false
+                let id: string | null = null
+                try {
+                    id = await commitImportedWorkingSetModule(content.nativeMapping.module as unknown as RisuModule, signal, async () => {
+                        await seal()
+                        sealed = true
+                    })
+                } finally {
+                    if (sealed && id === null) {
+                        try { await lifecycle.abortPreparedContent?.() } catch {}
+                    }
+                }
+                return id === null ? null : { id, location: content.metadata.location }
+            },
+        }, { signal: context.signal, onStatus: context.onStatus })
+        if (result === null) return null
+        context.setLocation(result.location)
+        return result.id
+    } catch (error) {
+        if (preparing && error instanceof NativeFileJobError) {
+            if (error.code === 'compatibility-required') return undefined
+            if (error.code === 'stdio-module-import-blocked') {
+                alertError(new StdioModuleImportError())
+                return null
+            }
+        }
+        throw error
+    }
 }
 
 export async function importModule() {
@@ -413,6 +482,10 @@ async function importDesktopModulePath(path: string, context: SharedNativeFileOp
         if (result.kind !== 'imported') return null
         context.setLocation(nativeModuleLocation(displayName))
         return result.value
+    }
+    if (/\.(json|lorebook)$/i.test(displayName)) {
+        const result = await importNativeModuleJsonSource({ type: 'desktopPath', path }, displayName, context)
+        if (result !== undefined) return result
     }
     context.signal.throwIfAborted()
     const location = await importModuleData({ name: displayName, data: await readFile(path), signal: context.signal })

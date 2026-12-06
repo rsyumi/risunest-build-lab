@@ -1,0 +1,10 @@
+{
+  "type": "risuModule",
+  "id": "cold-source",
+  "name": "Synthetic Cold JSON Module",
+  "description": "Synthetic module delivered through the Windows app launch.",
+  "updateBase": "foreign-base",
+  "regex": [
+    {"comment":"Synthetic cold regex","in":"cold needle","out":"cold replacement","type":"editoutput"}
+  ]
+}

@@ -584,6 +584,9 @@ export const subscribeActiveConversationViewportSource = (
 ): (() => void) => getPersistentDataRuntime().subscribeActiveConversationViewportSource(listener)
 export const captureSelectedConversationTarget = (): SelectedConversationTarget | null =>
     getPersistentDataRuntime().captureSelectedConversationTarget()
+
+export const waitForNativeGenerationTarget = (target: Parameters<PersistentDataRuntime['waitForNativeGenerationTarget']>[0]) =>
+    getPersistentDataRuntime().waitForNativeGenerationTarget(target)
 export const captureSelectedConversationAuthority = ():
     WindowedConversationPersistenceAuthority | null =>
     getPersistentDataRuntime().captureSelectedConversationAuthority()

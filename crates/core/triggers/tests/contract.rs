@@ -65,24 +65,39 @@ fn a_decline_the_run_itself_reaches_before_a_host_request_drops_its_effects() {
 fn buffered_output_failure_discards_message_edits_and_keeps_only_complete_chat_variable_writes() {
     let edit = r#"{"type":"v2ModifyChat","indexType":"value","index":"0","valueType":"value","value":"edited","indent":0}"#;
     let extract = r#"{"type":"extractRegex","value":"actual reply","regex":"^different$","flags":"","result":"$0","inputVar":"out"}"#;
+    let lua = r#"{"type":"triggerlua","code":"function onOutput(id) end"},"#;
     let budget = budget();
-    let card_trigger = trigger("output", "t", &format!("{SET_A},{edit},{extract}"));
-    let database = case_database(&format!(r#"{{"character":{{"lowLevelAccess":true,"triggerscript":[{card_trigger}]}}}}"#), &budget);
-    let card = character(&database, &budget);
-    for keep_failed_variables in [true, false] {
-        let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
-        let request = request(TriggerMode::Output, None, None, &budget);
-        admit_buffered_output(&input, &request, &mut JsPatternEngine::default(), &budget).unwrap();
-        let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).for_buffered_output(keep_failed_variables);
-        assert_eq!(run.run(request, &budget).unwrap_err(), StageError::Invalid(Cow::Borrowed("trigger-extract-null")));
-        let effects = run.take_effects();
-        if keep_failed_variables {
-            assert!(matches!(effects.as_slice(), [Effect::ChatVariable { name, value: Value::Text(value) }]
-                if name.equals_ascii(b"a") && value.equals_ascii(b"1")), "{effects:?}");
-        } else {
-            assert!(effects.is_empty(), "{effects:?}");
+    for middle in ["", lua] {
+        let card_trigger = trigger("output", "t", &format!("{SET_A},{edit},{middle}{extract}"));
+        let database = case_database(&format!(r#"{{"character":{{"lowLevelAccess":true,"triggerscript":[{card_trigger}]}}}}"#), &budget);
+        let card = character(&database, &budget);
+        for keep_failed_variables in [true, false] {
+            let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
+            let request = request(TriggerMode::Output, None, None, &budget);
+            let with_lua = !middle.is_empty();
+            admit_buffered_output(&input, &request, &mut JsPatternEngine::default(), with_lua, &budget).unwrap();
+            let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).for_buffered_output(keep_failed_variables);
+            if with_lua { run = run.with_lua(); }
+            let mut result = run.run(request, &budget);
+            if with_lua {
+                let Step::NeedsHost(HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), view, .. }) =
+                    result.unwrap() else { panic!("the buffered trigger must reach onOutput"); };
+                assert!(matches!(view.effects.as_slice(), [Effect::ChatVariable { name, .. }, Effect::Message(_)] if name.equals_ascii(b"a")));
+                assert!(run.take_effects().is_empty(), "a Lua yield cannot publish the buffered draft");
+                result = run.resume(HostReply::Lua(LuaReply {
+                    value: Value::Undefined, effects: Vec::new(), stop_sending: false,
+                }), &budget);
+            }
+            assert_eq!(result.unwrap_err(), StageError::Invalid(Cow::Borrowed("trigger-extract-null")));
+            let effects = run.take_effects();
+            if keep_failed_variables {
+                assert!(matches!(effects.as_slice(), [Effect::ChatVariable { name, value: Value::Text(value) }]
+                    if name.equals_ascii(b"a") && value.equals_ascii(b"1")), "{effects:?}");
+            } else {
+                assert!(effects.is_empty(), "{effects:?}");
+            }
+            assert!(run.take_effects().is_empty());
         }
-        assert!(run.take_effects().is_empty());
     }
     // Without low-level access the interpreter ignores the effect, so even an invalid pattern is not compiled.
     let ignored = extract.replace("^different$", "(");
@@ -91,7 +106,7 @@ fn buffered_output_failure_discards_message_edits_and_keeps_only_complete_chat_v
     let card = character(&database, &budget);
     let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
     let output = request(TriggerMode::Output, None, None, &budget);
-    admit_buffered_output(&input, &output, &mut JsPatternEngine::default(), &budget).unwrap();
+    admit_buffered_output(&input, &output, &mut JsPatternEngine::default(), false, &budget).unwrap();
     let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).for_buffered_output(true);
     let Step::Done(output) = run.run(output, &budget).unwrap() else { panic!("ignored effect must not reach the host") };
     assert!(matches!(output.effects.as_slice(), [Effect::ChatVariable { name, value: Value::Text(value) }]

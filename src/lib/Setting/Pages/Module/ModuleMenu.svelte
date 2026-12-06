@@ -258,7 +258,7 @@
             const module = DBState.db.modules.find(module => module.id === moduleId)
             if (module && scripts.length) {
                 module.regex ??= []
-                module.regex.push(...scripts)
+                for (const script of scripts) module.regex.push(script)
             }
         }}><HardDriveUploadIcon /></button>
     </div>

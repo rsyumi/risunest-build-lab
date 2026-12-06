@@ -5,7 +5,7 @@ use super::lua_scalar_adapter::{host, register_budgeted_values_api, Binding, Per
 use super::lua_variables::{RawOperation, ScopeKind, VariableFinish};
 use super::lua_view::{Assigned, Conversation, ConversationSnapshot, Overlay, PersonaProcessor, persona_field, author_note, record_value, with_records, property, ir_value, variable_input};
 use risunest_ir::chat::MessageRole;
-use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, ScriptMode};
+use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, ScriptMode, TriggerMode};
 use risunest_ir::{json, Budget, Charge, Error as IrError, Limits as IrLimits, OwnedVec, Text, TextBuilder, Value};
 use risunest_native_lua_experimental::{diagnostic, js_string_units, Cancellation, GateArgument, Gated, Limits, LuaError, LuaResult, Runtime,
     Scalar, ScalarReturn, Step, Terminal, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor};
@@ -23,7 +23,7 @@ pub(crate) const MODULES: [(&str, &str); 1] = [("json", JSON_MODULE)];
 
 /// A host panic during a request: the engine is dropped and the request fails.
 pub(super) const PANICKED: &str = "lua-host-panic";
-/// A request listener can fail and still leave the send and its earlier writes valid.
+/// A Lua listener or output handler can fail and still leave the send and its earlier writes valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase", tag = "kind")]
 pub(crate) enum RequestListenerNotice { Error, Timeout }
@@ -1119,8 +1119,13 @@ impl LuaHost {
         }
     }
 
-    /// The `runScripted` call of one `triggerlua` effect.
+    #[cfg(test)]
     pub(super) fn call(&mut self, call: Call<'_>) -> Result<CallOutcome, EditFailure> {
+        self.call_with_notice(call, None)
+    }
+
+    /// The `runScripted` call of one `triggerlua` effect.
+    fn call_with_notice(&mut self, call: Call<'_>, notice: Option<&RequestListenerNoticeSink>) -> Result<CallOutcome, EditFailure> {
         let mut edits = Vec::new();
         let journal = Journal::new(call.budget);
         let mut stop = false;
@@ -1189,11 +1194,16 @@ impl LuaHost {
                 }
                 // `callListenMain` returns the data it was given, `''` as JSON text or as is.
                 Run::Listener(None) => Value::Text(Text::from_str("", budget).map_err(ir)?),
-                Run::Failed(_) => { note("lua-handler-error", call.entry); Value::Undefined }
+                Run::Failed(_) => {
+                    note("lua-handler-error", call.entry);
+                    if let Some(notice) = notice { notice(RequestListenerNotice::Error); }
+                    Value::Undefined
+                }
                 // TS logs the timeout and keeps the engine; this host drops it, since its retired VM cannot run again.
                 Run::Terminal(Terminal::Deadline) => {
                     self.engines.remove(&key);
                     note("lua-listener-timeout", call.entry);
+                    if let Some(notice) = notice { notice(RequestListenerNotice::Timeout); }
                     Value::Undefined
                 }
                 Run::Terminal(Terminal::Cancelled) => {
@@ -1281,7 +1291,10 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
     let HostRequest::Lua { trigger, mode, payload, view } = request else { return Ok(unsupported(Cow::Borrowed("lua-request"))) };
     let index = match trigger {
         LuaTrigger::Edit { index } => index,
-        LuaTrigger::Effect { call, .. } => return trigger_reply(host, call, &view, &context, finish),
+        LuaTrigger::Effect { call, .. } => {
+            let notice = notice.filter(|_| matches!(mode, LuaMode::Trigger(TriggerMode::Output)));
+            return trigger_reply(host, call, &view, &context, finish, notice);
+        }
     };
     let mode = match mode {
         // `runLuaEditTrigger` returns the content for `editprocess` without running Lua.
@@ -1338,7 +1351,8 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
     Ok(HostReply::Lua(LuaReply { value: outcome.value, effects: outcome.saved.effects, stop_sending: false }))
 }
 
-fn trigger_reply(host: &mut LuaHost, call: LuaCall, view: &LuaView, context: &Context<'_>, finish: Option<VariableFinish>) -> Result<HostReply, EditFailure> {
+fn trigger_reply(host: &mut LuaHost, call: LuaCall, view: &LuaView, context: &Context<'_>, finish: Option<VariableFinish>,
+    notice: Option<&RequestListenerNoticeSink>) -> Result<HostReply, EditFailure> {
     let (Some(code), Some(entry)) = (call.code.as_unicode(), call.entry.as_unicode()) else {
         return Ok(unsupported(Cow::Borrowed("lua-call-text")));
     };
@@ -1347,8 +1361,8 @@ fn trigger_reply(host: &mut LuaHost, call: LuaCall, view: &LuaView, context: &Co
         Err(label) => return Ok(unsupported(Cow::Owned(label))),
     };
     let raw = matches!(context.records, Records::Snapshot(_) | Records::ProcessedSnapshot(_, _));
-    let result = host.call(Call { owner: context.owner, code, entry, low_level: call.low_level, deadline: call.deadline, source: &source,
-        cancellation: context.cancellation, budget: context.budget });
+    let result = host.call_with_notice(Call { owner: context.owner, code, entry, low_level: call.low_level, deadline: call.deadline, source: &source,
+        cancellation: context.cancellation, budget: context.budget }, notice.filter(|_| entry == "output"));
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(mut failure) => {

@@ -46,6 +46,8 @@ pub struct PromptInput {
     pub history_start: Option<usize>,
     /// The history window stopped when it encountered an `allBefore` row.
     pub history_ended_at_all_before: bool,
+    /// Include the system instruction used by a compatible API Continue.
+    pub continue_instruction: bool,
 }
 
 /// The stages a send runs through, each built over the same records.
@@ -188,8 +190,10 @@ impl PromptMachine {
     }
 }
 
-/// Refuses selected contributions the module-capable preparation stages do not execute.
-pub fn admit_selected_modules(modules: &SelectedModules, budget: &Budget) -> Result<(), StageError> {
+pub use crate::notes::SelectedModuleTriggers;
+
+/// Refuses unsupported module contributions and classifies the triggers used by the owner.
+pub fn admit_selected_modules(modules: &SelectedModules, budget: &Budget) -> Result<SelectedModuleTriggers, StageError> {
     notes::admit_selected_modules(modules, budget)
 }
 
@@ -564,7 +568,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let selection = history::select(&rows, &budget)?;
     // Every decline up to the lorebook selector comes before the first host request; one found after a host request TS
     // would make again ends the send (see `prepare`).
-    notes::admit(&db, character, conversation, &rows, &selection, modules, &budget)?;
+    let module_lua = notes::admit(&db, character, conversation, &rows, &selection, modules, &budget)?;
     // The start trigger runs after the greeting's editprocess hooks and Lua listeners, so the declines its records
     // decide come here.
     ctx.stages.triggers.admit(&start_trigger(), &budget)?;
@@ -641,7 +645,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     tokens += lore.count_depth(ctx).await?;
 
     let budget = ctx.budget();
-    let edits_request = character.has_lua_trigger(&budget)?;
+    let edits_request = module_lua || character.has_lua_trigger(&budget)?;
     if notes::uses_memory(&db, character, &budget)? {
         let mut input_chats = Vec::with_capacity(chats.len());
         let mut input_memos = OwnedVec::new(&budget)?;
@@ -710,6 +714,10 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         prompt.groups.last_chat.insert(0, index);
     }
 
+    if input.continue_instruction {
+        let index = prompt.add(PromptMessage::new(Role::System, Text::from_str("[Continue the last response]", &budget)?));
+        prompt.groups.post_everything.push(index);
+    }
     let mut formated = items::assemble(ctx, &mut prompt, &lore, &template, description, &memories, &db, character, prompt_settings,
         model, &state).await?;
     let budget = ctx.budget();
@@ -1402,7 +1410,7 @@ pub(crate) mod tests {
         let history_ended_at_all_before = history_window.is_some_and(|window|
             matches!(at(window, "endedAtAllBefore", budget), Value::Bool(true)));
         // The recording's Node 24.12 lowers with Unicode 16 tables under an untailored locale.
-        let input = PromptInput { root, preset, character, conversation, history_start, history_ended_at_all_before };
+        let input = PromptInput { root, preset, character, conversation, history_start, history_ended_at_all_before, continue_instruction: false };
         let scripts: Box<dyn ScriptRunner + Send> = if history_window.is_some() { window_scripts(&input, budget) }
             else if is_text(get(params, "decline", budget), "regex") { Box::new(NoRegex) }
             else { Box::new(HookScripts { hooks, pending: None }) };
@@ -1526,14 +1534,15 @@ pub(crate) mod tests {
             "trigger-decline-output-type", "trigger-decline-trigger-id", "trigger-decline-module-trigger", "lua-read-after-cbs-setvar",
             "lua-read-earlier-trigger-write", "lua-setchat", "lua-setchatrole", "lua-cutchat", "lua-addchat", "lua-insertchat", "lua-removechat",
             "lua-setfullchat", "lua-runtime-error", "lua-runtrigger-manual", "lua-low-level-on", "lua-low-level-off",
-            "lua-edit-request-listener", "lua-module-trigger"];
+            "lua-edit-request-listener", "lua-module-trigger", "lua-module-edit-request", "lua-module-edit-request-deselected",
+            "trigger-module-deselected"];
         let triggered: Vec<_> = params.iter().filter(|params| matches!(get(params, "observeTriggers", &budget), Some(Value::Bool(true))))
             .map(|params| string(at(params, "id", &budget))).collect();
         // Trigger rows these literal stages cannot reproduce: a `Math.random()` draw the literal CBS does not take, a
         // variable the lore stage writes, and a request trigger, which runs at the request this replay does not reach.
         let unreplayed = ["trigger-random-cbs-order", "trigger-lore-then-trigger-var", "trigger-decline-request-type"];
-        // Trigger rows TS sends that the machine refuses at start: effects the trigger runner does not run, and a selected
-        // module with triggers. The `lua-*` rows run Lua start triggers.
+        // This literal replay does not supply the application's captured modules or a Lua host. A selected module
+        // declines before the start trigger. The deselected module leaves the recorded prompt unchanged.
         let trigger_declines = [("trigger-decline-lua", "trigger-effect-triggerlua"), ("trigger-decline-command", "trigger-effect-command"),
             ("trigger-decline-run-llm", "trigger-effect-v2RunLLM"), ("trigger-decline-similarity", "trigger-effect-v2CheckSimilarity"),
             ("trigger-decline-module-trigger", "modules"), ("lua-read-after-cbs-setvar", "trigger-effect-triggerlua"),
@@ -1543,7 +1552,8 @@ pub(crate) mod tests {
             ("lua-removechat", "trigger-effect-triggerlua"), ("lua-setfullchat", "trigger-effect-triggerlua"),
             ("lua-runtime-error", "trigger-effect-triggerlua"), ("lua-runtrigger-manual", "trigger-effect-triggerlua"),
             ("lua-low-level-on", "trigger-effect-triggerlua"), ("lua-low-level-off", "trigger-effect-triggerlua"),
-            ("lua-edit-request-listener", "trigger-effect-triggerlua"), ("lua-module-trigger", "modules")];
+            ("lua-edit-request-listener", "trigger-effect-triggerlua"), ("lua-module-trigger", "modules"),
+            ("lua-module-edit-request", "modules")];
         if ollama {
             // These exact cases require the application's CBS, shared entropy and L05 composition; its comparator
             // consumes all fixture rows. This literal-stage replay retains the original cases and decline controls.
@@ -1647,7 +1657,7 @@ pub(crate) mod tests {
     #[test]
     fn the_ollama_literal_cases_reproduce_through_the_machine() {
         let (cases, declined, mismatches) = replay(OLLAMA_EXPECTED, OLLAMA_CASES, true);
-        assert_eq!((cases, declined), (87, 50));
+        assert_eq!((cases, declined), (90, 51));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 

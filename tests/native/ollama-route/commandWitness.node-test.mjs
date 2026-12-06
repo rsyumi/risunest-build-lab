@@ -8,6 +8,137 @@ const boundary = handler => {
     return { internals, witness: installCommandWitness(internals) }
 }
 
+test('stock notification capture is scoped to the synthetic run', async () => {
+    const body = { body: 'Synthetic finished reply.' }
+    const { witness } = boundary(async () => 'native result')
+    assert.equal(await witness.invoke('desktop_notify', body), 'native result')
+    witness.begin({ captureNotifications: true })
+    assert.equal(await witness.invoke('desktop_notify', body), undefined)
+    assert.deepEqual(witness.end().notifications, [body])
+    witness.begin()
+    assert.deepEqual(witness.snapshot().notifications, [])
+    assert.equal(await witness.invoke('desktop_notify', body), 'native result')
+    assert.deepEqual(witness.end().notifications, [body])
+})
+
+test('all-chats export records only the opted-in job and omits native paths', async () => {
+    const request = { kind: 'export-all-chats', characterId: 'synthetic-owner', expectedRevision: 3, destination: 'owned.json' }
+    const result = { revision: 3, sourceBytes: 44, sourceSha256: 'a'.repeat(64), characterCount: 1,
+        presetCount: 0, handoffPath: 'private-handoff.json' }
+    const terminal = { kind: 'export-all-chats', state: 'succeeded', result }
+    const { witness } = boundary(async command => command === 'native_file_job_start' ? { jobId: 'own-job' } : terminal)
+    witness.begin()
+    await witness.invoke('native_file_job_start', { request })
+    assert.deepEqual(witness.end().allChatsExports, [])
+    witness.begin({ captureAllChatsExport: true })
+    await witness.invoke('native_file_job_start', { request: { kind: 'export-dataset' } })
+    await witness.invoke('native_file_job_start', { request })
+    assert.equal(await witness.invoke('native_file_job_status', { jobId: 'unrelated-job' }), terminal)
+    assert.equal(witness.snapshot().allChatsExports[0].terminal, null)
+    assert.equal(await witness.invoke('native_file_job_status', { jobId: 'own-job' }), terminal)
+    assert.deepEqual(witness.end().allChatsExports, [{
+        characterId: 'synthetic-owner', requestKind: 'export-all-chats', expectedRevision: 3,
+        keys: ['characterId', 'destination', 'expectedRevision', 'kind'],
+        jobId: 'own-job', terminal: { kind: 'export-all-chats', state: 'succeeded', revision: 3, sourceBytes: 44,
+            sourceSha256: 'a'.repeat(64), characterCount: 1, presetCount: 0, hasHandoff: true },
+    }])
+    witness.begin({ captureAllChatsExport: true })
+    await witness.invoke('native_file_job_start', { request: { ...request, kind: 'export-chat', conversationId: 'unselected-chat' } })
+    await witness.invoke('native_file_job_status', { jobId: 'own-job' })
+    const [single] = witness.end().allChatsExports
+    assert.equal(single.requestKind, 'export-chat')
+    assert.equal(single.conversationId, 'unselected-chat')
+    assert.deepEqual(single.keys, ['characterId', 'conversationId', 'destination', 'expectedRevision', 'kind'])
+    assert.equal(Object.hasOwn(single, 'destination'), false)
+    witness.begin({ captureAllChatsExport: true })
+    await witness.invoke('native_file_job_start', { request: { ...request, kind: 'export-chat-txt',
+        conversationId: 'unselected-chat', userName: 'Synthetic speaker' } })
+    await witness.invoke('native_file_job_status', { jobId: 'own-job' })
+    const [txt] = witness.end().allChatsExports
+    assert.equal(txt.requestKind, 'export-chat-txt')
+    assert.equal(txt.conversationId, 'unselected-chat')
+    assert.equal(txt.userName, 'Synthetic speaker')
+    assert.deepEqual(txt.keys, ['characterId', 'conversationId', 'destination', 'expectedRevision', 'kind', 'userName'])
+})
+
+test('all-chats import distinguishes a native source descriptor and compatibility byte reads', async () => {
+    const request = { kind: 'import-all-chats', characterId: 'synthetic-owner',
+        expectedGeneration: 'own-generation', expectedRevision: 3, jobId: 'own-job',
+        source: { type: 'desktopPath', path: 'private-owned.json' } }
+    const terminal = { kind: 'import-all-chats', state: 'succeeded', result: { revision: 4, characterCount: 1,
+        sourceBytes: 44, sourceSha256: 'a'.repeat(64), warningCodes: ['all-chats-compatibility'] } }
+    const bytes = new ArrayBuffer(44)
+    const { witness } = boundary(async command => {
+        if (command === 'native_file_job_start') return { jobId: 'own-job' }
+        if (command === 'native_file_job_all_chats_source' || command === 'plugin:fs|read_file') return bytes
+        return terminal
+    })
+    witness.begin({ allChatsImportFilename: 'private-owned.json' })
+    await witness.invoke('native_file_job_start', { request })
+    await witness.invoke('native_file_job_status', { jobId: 'own-job' })
+    assert.equal(witness.snapshot().allChatsSourceReads, 0)
+    assert.equal(await witness.invoke('native_file_job_all_chats_source', { jobId: 'own-job' }), bytes)
+    assert.equal(await witness.invoke('plugin:fs|read_file', { path: 'C:/unrelated.json' }), bytes)
+    assert.equal(witness.snapshot().allChatsPluginReads, 0)
+    assert.equal(await witness.invoke('plugin:fs|read_file', { path: 'C:/case/private-owned.json' }), bytes)
+    const result = witness.end()
+    assert.equal(result.allChatsSourceReads, 1)
+    assert.equal(result.allChatsPluginReads, 1)
+    assert.deepEqual(result.allChatsImports[0].sourceKeys, ['path', 'type'])
+    assert.equal(result.allChatsImports[0].sourceType, 'desktopPath')
+    assert.equal(result.allChatsImports[0].requestedJobId, result.allChatsImports[0].jobId)
+    assert.deepEqual(result.allChatsImports[0].terminal.warningCodes, ['all-chats-compatibility'])
+    assert.deepEqual(result.allChatsImports[0].finalizations, [])
+    assert.equal(result.allChatsImports[0].terminal.afterGrant, false)
+    assert.equal(JSON.stringify(result).includes('private-owned.json'), false)
+})
+
+test('canonical all-chats import observes the activation grant for its staged job', async () => {
+    const request = { kind: 'import-all-chats', jobId: 'own-job', expectedRevision: 4 }
+    const staged = { kind: 'import-all-chats', state: 'waitingForInput', phase: 'awaiting-activation' }
+    const succeeded = { kind: 'import-all-chats', state: 'succeeded', result: { revision: 6 } }
+    let status = staged
+    const { witness } = boundary(async command => {
+        if (command === 'native_file_job_start') return { jobId: 'own-job' }
+        if (command === 'native_file_job_status') return status
+        return 'requested'
+    })
+    witness.begin({ allChatsImportFilename: 'owned.json' })
+    await witness.invoke('native_file_job_start', { request })
+    await witness.invoke('native_file_job_status', { jobId: 'another-job' })
+    assert.equal(witness.snapshot().allChatsImports[0].waitingForActivation, false)
+    await witness.invoke('native_file_job_status', { jobId: 'own-job' })
+    await witness.invoke('native_file_job_finalize', { jobId: 'another-job', expectedRevision: 5 })
+    assert.equal(await witness.invoke('native_file_job_finalize', { jobId: 'own-job', expectedRevision: 5 }), 'requested')
+    status = succeeded
+    await witness.invoke('native_file_job_status', { jobId: 'own-job' })
+    const [job] = witness.end().allChatsImports
+    assert.deepEqual(job.finalizations, [{ expectedRevision: 5, afterStaging: true, outcome: 'requested' }])
+    assert.equal(job.terminal.afterGrant, true)
+    assert.equal(job.terminal.revision, 6)
+})
+
+test('duplicate witness distinguishes inactive source body reads from copy rendering', async () => {
+    const args = { characterId: 'synthetic-character', conversationId: 'source', expectedRevision: 2,
+        expectedLibraryIdentity: 'own-library', requestId: 'copy-id' }
+    const receipt = { revision: 3, conversationId: args.requestId }
+    const { witness } = boundary(async command =>
+        command === 'pds_duplicate_chat' ? receipt : { value: { messages: [{ role: 'user' }], startIndex: 0 } })
+    witness.begin({ duplicateChatSource: args.conversationId })
+    await witness.invoke('pds_read_conversation_window', { query: { conversationId: args.requestId } })
+    assert.equal(witness.snapshot().duplicateSourceBodyReads, 0)
+    await witness.invoke('pds_read_conversation', { conversationId: args.conversationId })
+    await witness.invoke('pds_read_conversation_window', { query: { conversationId: args.conversationId } })
+    assert.equal(await witness.invoke('pds_duplicate_chat', args), receipt)
+    await witness.invoke('pds_read_conversation_window', { query: { conversationId: args.requestId } })
+    assert.deepEqual(witness.snapshot().duplicateDestinationReads, { complete: 0, windowed: 1, maxWindowRows: 1 })
+    await witness.invoke('pds_read_conversation', { conversationId: args.requestId })
+    const recorded = witness.end()
+    assert.equal(recorded.duplicateSourceBodyReads, 2)
+    assert.deepEqual(recorded.chatDuplicates, [{ ...args, result: receipt }])
+    assert.deepEqual(recorded.duplicateDestinationReads, { complete: 1, windowed: 1, maxWindowRows: 1 })
+})
+
 test('the witness preserves a readonly native invoke and keeps setup/readback out of product evidence', async () => {
     const result = { phase: 'running', ticket: { epoch: '1', sequence: '2' } }
     const history = { value: { startIndex: 45, messages: [{ data: 'synthetic stored row' }] } }
@@ -52,6 +183,25 @@ test('reserve records the ordinary intent and history multiplier without retaini
     const { events } = witness.end()
     assert.deepEqual(events.map(event => [event.intentKind, event.historyWindowMultiplier]), [['ordinary', 2], ['ordinary', null]])
     assert.equal(JSON.stringify(events).includes('unobserved payload'), false)
+})
+
+test('reserve-only mode blocks execution and other IPC before and during observation', async () => {
+    const forwarded = []
+    const { witness } = boundary(async command => { forwarded.push(command) })
+    witness.restrictToReservation()
+    await assert.rejects(witness.invoke('native_generation_execute', {}), /reservation-only-command-refused/)
+    witness.begin()
+    await witness.invoke('native_generation_host_init', {})
+    await witness.invoke('native_generation_reserve_ollama', {})
+    await witness.invoke('native_generation_status', {})
+    await witness.invoke('native_generation_cancel', {})
+    await assert.rejects(witness.invoke('native_generation_execute', {}), /reservation-only-command-refused/)
+    await assert.rejects(witness.invoke('native_request', { url: 'http://127.0.0.1:1', method: 'GET', header: '{}', body: '' }),
+        /reservation-only-command-refused/)
+    assert.throws(() => witness.inspect('native_generation_execute', {}), /inspection-command-refused/)
+    assert.deepEqual(witness.end().events.map(event => event.command), forwarded)
+    assert.deepEqual(forwarded, ['native_generation_host_init', 'native_generation_reserve_ollama',
+        'native_generation_status', 'native_generation_cancel'])
 })
 
 test('the product stream read exposes its real cursor and delta without an inspection path', async () => {

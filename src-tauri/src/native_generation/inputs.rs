@@ -14,7 +14,11 @@ pub(crate) enum SendMode {
 
 impl SendMode {
     pub(crate) fn is_ordinary(&self) -> bool { *self == Self::Ordinary }
+    pub(crate) fn is_continue(self) -> bool { matches!(self, Self::Continue { .. }) }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalEmbedding { InterruptOnStop, FinishOnStop }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -1,14 +1,33 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
-import { mkdirSync, mkdtempSync, rmdirSync, unlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { launchSpecification, nativeProfileEnvironment, nativeTestEntry, ownedCommandLinePattern, ownedProcessScript, readOwnedStreamCheckpoint } from './launch.mjs'
+import { coldModuleFilename, coldModuleScenario, launchSpecification, nativeProfileEnvironment, nativeTestEntry, ownedCommandLinePattern, ownedProcessScript, readOwnedStreamCheckpoint, stageColdModuleLaunch } from './launch.mjs'
 
 const profile = 'agent-ollama-012345abcdef-0'
 const executable = 'C:\\Synthetic UI\\RisuNest-test.exe'
+
+test('the owned module JSON is staged exclusively and delivered once to argv', () => {
+    const output = mkdtempSync(join(tmpdir(), 'risunest-cold-module-'))
+    const owned = join(output, coldModuleScenario)
+    mkdirSync(owned)
+    const path = join(realpathSync(owned), coldModuleFilename)
+    try {
+        assert.throws(() => stageColdModuleLaunch(output), /Only the owned cold module scenario/)
+        const args = stageColdModuleLaunch(owned)
+        assert.deepEqual(args(), [path])
+        assert.equal(JSON.parse(readFileSync(path)).id, 'cold-source')
+        assert.deepEqual(args(), [], 'The same profile reopens without the file argument')
+        assert.throws(() => stageColdModuleLaunch(owned), { code: 'EEXIST' })
+    } finally {
+        unlinkSync(path)
+        rmdirSync(owned)
+        rmdirSync(output)
+    }
+})
 
 test('normal and ignored-test launches keep separate arguments and profile inputs', () => {
     const environment = { SYNTHETIC: 'retained', [nativeProfileEnvironment]: 'personal' }

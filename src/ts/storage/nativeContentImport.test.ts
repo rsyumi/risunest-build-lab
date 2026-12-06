@@ -126,6 +126,51 @@ describe('native prepared content import', () => {
         expect(commands.slice(-2)).toEqual(['asset_cas_job_release', 'native_file_job_forget'])
     })
 
+    it.each([
+        { kind: 'invalid-location', lowLevelAccess: false },
+        { kind: 'module', lowLevelAccess: true },
+    ])('cleans a malformed prepared JSON module without entering compatibility: %j', async ({ kind, lowLevelAccess }) => {
+        const invoke = vi.fn(async (command: string) => {
+            if (command === 'native_file_job_start') return { jobId: 'content-1' }
+            if (command === 'native_file_job_status') return contentStatus('succeeded', 'complete')
+            if (command === 'native_file_job_prepared_content') return {
+                casSessionId: 'content-1', format: 'module-json', assets: [],
+                metadata: { location: { kind } },
+                nativeMapping: { outcome: 'mapped', module: { id: 'synthetic-id', lowLevelAccess } },
+            }
+            return true
+        })
+        await expect(prepareNativeContentImport(
+            { type: 'androidSpool', token: 'synthetic-token' }, 'module.json', {},
+            { isTauri: () => true, wait: async () => undefined, invoke }, 'moduleJson',
+        )).rejects.toMatchObject({ code: 'invalid-prepared-content' })
+        expect(invoke.mock.calls.slice(-2).map(([command]) => command)).toEqual(['asset_cas_job_release', 'native_file_job_forget'])
+    })
+
+    it.each([
+        ['lorebookJson', 'lorebook-json', 'entries', { metadata: { source: 'synthetic JSON' } }],
+        ['lorebookJson', 'lorebook-json', 'entries', { nativeMapping: { outcome: 'mapped', entries: {} } }],
+        ['lorebookJson', 'lorebook-json', 'entries', { nativeMapping: { outcome: 'mapped', entries: [], source: 'synthetic JSON' } }],
+        ['regexJson', 'regex-json', 'scripts', { nativeMapping: { outcome: 'mapped', entries: [] } }],
+        ['regexJson', 'regex-json', 'scripts', { nativeMapping: { outcome: 'mapped', scripts: [], source: 'synthetic JSON' } }],
+    ] as const)('rejects and releases a malformed %s receipt: %j', async (destination, format, field, invalid) => {
+        const invoke = vi.fn(async (command: string) => {
+            if (command === 'native_file_job_start') return { jobId: 'content-1' }
+            if (command === 'native_file_job_status') return contentStatus('succeeded', 'complete')
+            if (command === 'native_file_job_prepared_content') return {
+                casSessionId: 'content-1', format, assets: [], metadata: {},
+                nativeMapping: { outcome: 'mapped', [field]: [] },
+                ...invalid,
+            }
+            return true
+        })
+        await expect(prepareNativeContentImport(
+            { type: 'desktopPath', path: '/chosen/editor.json' }, 'editor.json', {},
+            { isTauri: () => true, wait: async () => undefined, invoke }, destination,
+        )).rejects.toMatchObject({ code: 'invalid-prepared-content' })
+        expect(invoke.mock.calls.slice(-2).map(([command]) => command)).toEqual(['asset_cas_job_release', 'native_file_job_forget'])
+    })
+
     it('aborts custody if cancelled while explicit content delivery is pending', async () => {
         const controller = new AbortController()
         const commands: string[] = []

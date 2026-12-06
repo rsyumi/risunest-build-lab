@@ -102,7 +102,9 @@ fn now() -> u64 {
 // Inputs the route refuses, with the refusal name.
 fn route_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        (json!({"preset":{"aiModel":"ollama-cloud"}}), "model"),
+        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":0}}), "ollamaRequestFormat"),
+        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":2}}), "ollamaRequestFormat"),
+        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":18}}), "ollamaRequestFormat"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
         // The host records whether to include preset and module regex.
@@ -115,7 +117,9 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         // TS runs a trigger led by `triggercode` in every mode, with that effect doing nothing; the route leaves it to TS.
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
         (json!({"root":{"plugins":[{"name":"synthetic-enabled-plugin","enabled":true,"version":"3.0"}]}}), "plugins"),
-        (json!({"root":{"enabledModules":["active"],"modules":[{"id":"active","regex":[{"type":"editprocess"}],"trigger":[{"type":"start","effect":[{"type":"v2StopTrigger"}]}]}]}}), "modules"),
+        (json!({"root":{"enabledModules":["active"],"modules":[{"id":"active","trigger":[{"type":"request","effect":[{"type":"v2StopTrigger"}]}]}]}}), "modules"),
+        (json!({"root":{"useStreaming":true,"enabledModules":["active"],"modules":[{"id":"active","trigger":[{
+            "type":"start","effect":[{"type":"v2SetVar","var":"streamed","value":"bad","operator":"="}]}]}]}}), "modules"),
         (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory-local-embedding"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
@@ -126,7 +130,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"preset":{"fallbackModels":{"model":["fallback"]}}}), "fallbackModels"),
         (json!({"root":{"ttsAutoSpeech":true}}), "ttsAutoSpeech"),
         (json!({"root":{"removeIncompleteResponse":true}}), "removeIncompleteResponse"),
-        (json!({"root":{"autoContinueChat":true}}), "autoContinueChat"),
+        (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
         (json!({"root":{"autoTranslate":true}}), "autoTranslate"),
         (json!({"root":{"inlayErrorResponse":true}}), "inlayErrorResponse"),
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
@@ -416,7 +420,13 @@ fn response_features_decline_before_the_prompt_probe_and_reservation() {
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"v2DeclareLocalVar","var":"constructor","value":"x","valueType":"value","indent":0}
         ]}]}}), "triggers"),
-        (json!({"root":{"autoContinueChat":false,"autoContinueMinTokens":1}}), "autoContinueMinTokens"),
+        (json!({"root":{"autoContinueChat":false,"autoContinueMinTokens":1,"useStreaming":true}}), "autoContinueMinTokens"),
+        (json!({"root":{"autoContinueChat":true},"conversation":{"rerollRecovery":{
+            "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
+            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
+            "firstOutput":{"id":"message-c","offset":0},
+            "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
+        }}}), "autoContinue.reroll"),
         (json!({"root":{"igpPrompt":"Synthetic auxiliary prompt"}}), "igpPrompt"),
         (json!({"character":{"viewScreen":"emotion","inlayViewScreen":false}}), "viewScreen"),
         (json!({"character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
@@ -768,7 +778,6 @@ fn buffered_openai_refuses_unserved_settings_and_request_builds_before_reservati
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
     let cases = [
         ("model", json!({"preset":{"customAPIFormat":1}})), // OpenAI Legacy Instruct
-        ("useStreaming", json!({"root":{"useStreaming":true}})),
         ("reverseProxyOobaMode", json!({"root":{"reverseProxyOobaMode":true}})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
@@ -776,6 +785,7 @@ fn buffered_openai_refuses_unserved_settings_and_request_builds_before_reservati
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
         ("tokenizer", json!({"root":{"customTokenizer":"mistral"}})),
         ("plugins", json!({})),
+        ("plugins", json!({"root":{"useStreaming":true}})),
         ("additional-parameter-prototype-key", json!({"root":{"additionalParams":[["constructor.x","true"]]}})),
         ("additional-parameter-receiver", json!({"root":{"additionalParams":[["model.x","true"]]}})),
         ("url-form", json!({"preset":{"forceReplaceUrl":""}})),
@@ -811,7 +821,142 @@ fn buffered_openai_refuses_unserved_settings_and_request_builds_before_reservati
 }
 
 #[test]
-fn buffered_anthropic_refuses_unserved_features_before_reservation() {
+fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
+    use crate::native_generation::{prepare::route_admission_host_requests, service::{self, GenerationError}};
+    for (model, settings, field) in [
+        ("gpt-5.5", json!({"genTime":2}), "multiGen"),
+        ("gpt-5-mini", json!({"genTime":2,"useStreaming":true}), "multiGen"),
+        ("gpt41-mini", json!({"genTime":"2","useStreaming":true}), "multiGen"),
+        ("gpt-5.5", json!({"cipherChat":true}), "cipherChat"),
+        ("gpt-unregistered-response-api", json!({}), "model"),
+        ("instructgpt35", json!({}), "model"),
+    ] {
+        let card = database(&json!({ "root": settings, "preset": { "aiModel": model } }));
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported(field.into());
+        assert_eq!(route_admission_host_requests(&snapshot), (Err(refusal.clone()), 0), "{model}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal), "{model}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{model}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{model}");
+    }
+}
+
+#[test]
+fn openrouter_declines_out_of_scope_presets_before_dispatch() {
+    use crate::native_generation::{prepare::route_admission_host_requests, service::{self, GenerationError}};
+    for (fields, name) in [
+        (json!({"openrouterRequestModel":"risu/free"}), "openrouter-free-model-unresolved"),
+        (json!({"openrouterRequestModel":"openrouter/auto","useInstructPrompt":true}), "openrouter-instruct-prompt"),
+    ] {
+        let mut card = database(&json!({"root":{"openrouterRequestModel":"openai/gpt-4o-mini", "useInstructPrompt":false}, "preset":fields}));
+        card["botPresets"][0]["aiModel"] = json!("openrouter");
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported(name.into());
+        assert!(matches!(service::precheck_provider(&snapshot.root, &snapshot.preset, intent.mode),
+            Err(GenerationError::Preparation(error)) if error == refusal));
+        assert_eq!(route_admission_host_requests(&snapshot), (Err(refusal.clone()), 0));
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+}
+
+#[test]
+fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
+    use crate::native_generation::{prepare::route_admission_host_requests, service::{self, GenerationError}};
+    let tool_history = json!({
+        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages": [
+            {"role":"char","chatId":"assistant","data":"<tool_call>known\u{f100}synthetic</tool_call>"},
+            {"role":"user","chatId":"user","data":"Continue the story."}
+        ]
+    });
+    for (model, patch, field) in [
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}), "tokenizer"),
+        ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
+        ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
+        ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
+        ("gemini-3-flash-preview", tool_history, "toolCallHistory"),
+        ("gemini-unregistered-flash", json!({}), "model"),
+        ("gemini-flash-latest-vertex", json!({}), "model"),
+        ("gemini-flash-latest", json!({"root":{"google":{"accessToken":"synthetic&extra=value"}}}), "google-key-form"),
+        ("gemini-2.5-flash-image", json!({}), "model"),
+    ] {
+        let mut card = database(&patch);
+        if card["google"].is_null() { card["google"] = json!({"accessToken":"synthetic"}); }
+        card["botPresets"][0]["aiModel"] = json!(model);
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported(field.into());
+        assert_eq!(route_admission_host_requests(&snapshot), (Err(refusal.clone()), 0), "{model}: {field}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+}
+
+#[test]
+fn send_triggers_read_the_captured_model_metadata() {
+    use crate::native_generation::prepare::{prepare_ollama_owned, route_admission_host_requests};
+    for (key, expected) in [("modelinternalid", Some("gemini-flash-lite-latest")), ("version", None)] {
+        let card = database(&json!({
+            "root": {"aiModel":"ollama-hosted","google":{"accessToken":"synthetic"}},
+            "preset": {"aiModel":"gemini-flash-lite-latest"},
+            "character": {"triggerscript":[{"type":"start","conditions":[],"effect":[
+                {"type":"v2SetVar","operator":"=","var":"key","valueType":"value","value":key,"indent":0},
+                {"type":"v2SetVar","operator":"=","var":"observed","valueType":"value","value":"{{metadata::{{getvar::key}}}}","indent":0}
+            ]}]}
+        }));
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        if let Some(expected) = expected {
+            assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
+            let attempt = prepare_ollama_owned(&snapshot);
+            assert!(attempt.result.is_ok());
+            assert!(attempt.variables.assignments.contains(&("observed".into(), json!(expected))));
+        } else {
+            assert_eq!(route_admission_host_requests(&snapshot), (Err(PreparationError::Unsupported("cbs.metadata".into())), 0));
+        }
+    }
+}
+
+#[test]
+fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_dispatch() {
+    use crate::native_generation::{prepare::route_admission_host_requests, service::{self, GenerationError}};
+    let tool_history = |id: &str| json!({
+        "preset": {"aiModel":"gpt-5.5-response-api"},
+        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages": [
+            {"role":"char","chatId":"assistant","data":format!("<tool_call> {id}\u{f100}synthetic</tool_call>")},
+            {"role":"user","chatId":"user","data":"Continue the story."}
+        ]
+    });
+    for (patch, field) in [
+        (json!({"preset":{"modelTools":["search"]}}), "tools"),
+        (json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
+        (tool_history("known"), "toolCallHistory"),
+    ] {
+        let mut card = database(&patch);
+        card["botPresets"][0]["aiModel"] = json!("gpt-5.5-response-api");
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported(field.into());
+        assert_eq!(route_admission_host_requests(&snapshot), (Err(refusal.clone()), 0), "{field}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+    let mut card = database(&tool_history("missing"));
+    card["openAIKey"] = json!("synthetic-responses-tool-history-key");
+    let (_directory, mut store, intent) = stored(&card);
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    assert_eq!(route_admission_host_requests(&snapshot).0, Ok(()));
+}
+
+#[test]
+fn anthropic_refuses_unserved_features_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, prepare::route_admission_host_requests, service::{self, GenerationError}};
 
     let cases = [
@@ -819,7 +964,8 @@ fn buffered_anthropic_refuses_unserved_features_before_reservation() {
         ("model", json!({"preset":{"aiModel":"anthropic.claude-3-opus-20240229-v1:0"}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
-        ("useStreaming", json!({"root":{"useStreaming":true}})),
+        ("plugins", json!({"root":{"useStreaming":true}})),
+        ("tools", json!({"root":{"useStreaming":true},"preset":{"modelTools":["synthetic"]}})),
         ("thinking", json!({"preset":{"aiModel":"claude-opus-4-7","thinkingType":"budget"}})),
         ("thinking", json!({"preset":{"thinkingTokens":128,"thinkingType":"budget"}})),
         ("promptCache", json!({"root":{"claude1HourCaching":true}})),
@@ -983,12 +1129,40 @@ fn time_checks_the_host_capture_and_case_uses_rust_tables() {
     }
 }
 
-// The model record the CBS stage reads is `getModelInfo('ollama-hosted')` as the TS oracle recorded it.
+#[test]
+fn ollama_cloud_declines_registered_body_interceptors_before_either_request_mode() {
+    use crate::native_generation::{cbs::PluginCapture, prepare::route_admission_host_requests, service::{self, GenerationError}};
+    for streaming in [false, true] {
+        let card = database(&json!({
+            "root": {"useStreaming": streaming, "ollamaRequestFormat": 15, "ollamaCloudModel": "synthetic-cloud:latest"},
+            "preset": {"aiModel": "ollama-cloud"}
+        }));
+        let (_directory, mut store, mut intent) = stored(&card);
+        let mut host = lore_host();
+        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
+        intent.host = Some(host);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(route_admission_host_requests(&snapshot).0, Ok(()));
+
+        intent.host.as_mut().unwrap().plugins.as_mut().unwrap().body_intercepters = 1;
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported("plugins".into());
+        assert_eq!(route_admission_host_requests(&snapshot), (Err(refusal.clone()), 0));
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+}
+
+// The model records the CBS stage reads are `getModelInfo` as the TS oracle recorded them.
 #[test]
 fn the_static_model_record_is_the_recorded_typescript_record() {
     let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/cbs/model-info.expected.json")).unwrap();
-    let case = expected["cases"].as_array().unwrap().iter().find(|case| case["id"] == "ollama-hosted").unwrap();
-    assert_eq!(case["result"]["json"], crate::native_generation::cbs::OLLAMA_HOSTED);
+    use crate::native_generation::cbs::{OLLAMA_CLOUD, OLLAMA_HOSTED};
+    for (id, record) in [("ollama-hosted", OLLAMA_HOSTED), ("ollama-cloud", OLLAMA_CLOUD)] {
+        let case = expected["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap();
+        assert_eq!(case["result"]["json"], record, "{id}");
+    }
 }
 
 // Stored records reach the machine as `JSON.parse` reads their JSON: property order, numbers and text.
@@ -1108,11 +1282,11 @@ fn every_admission_refusal_is_in_the_ledger() {
     // Names built at run time include boolean options, host refusals and pattern-engine limits.
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
-    // The Anthropic dry build also forwards reachable core errors for Custom API parameter overrides.
-    const BUILT: [&str; 18] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse",
+    // The provider projectors and dry builds also forward reachable core errors for authorization and parameter overrides.
+    const BUILT: [&str; 18] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
-        "memory-local-embedding"];
+        "memory-local-embedding", "google-key-form"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1129,7 +1303,8 @@ fn every_admission_refusal_is_in_the_ledger() {
     // The buffered reverse proxy also forwards the shared request parameter and URL refusals.
     let mut sources = vec![manifest.join("src/persistent_store/generation.rs"), manifest.join("src/native_tokenizer.rs"),
         manifest.join("../crates/core/providers/src/common/params.rs"),
-        manifest.join("../crates/core/providers/src/common/url.rs")];
+        manifest.join("../crates/core/providers/src/common/url.rs"),
+        manifest.join("../crates/core/providers/src/google/project.rs")];
     for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {
         for entry in std::fs::read_dir(manifest.join(directory)).unwrap() {
             let path = entry.unwrap().path();
@@ -1251,7 +1426,7 @@ fn every_reserved_send_prepares() {
     // The trigger rows the route declines are refused with their `decline`, and the three that stop the send end it; at
     // least as many inputs as the cases the route admits, plus two, reserve.
     let admitted = fixture["cases"].as_array().unwrap().iter().filter(|case| route_decline(case).is_none()).count();
-    assert_eq!((refused, stopped), (9, 3));
+    assert_eq!((refused, stopped), (7, 3));
     assert!(reserved >= admitted + 2, "{reserved}");
 }
 
@@ -1389,18 +1564,39 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
             assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
             snapshot.preset["maxContext"] = json!(280);
             assert_eq!(route_admission_host_requests(&snapshot), (Err(PreparationError::Unsupported("memory-request-hooks".into())), 0));
-            snapshot.root["hypaModel"] = json!("MiniLM");
-            assert_eq!(route_admission_host_requests(&snapshot),
-                (Err(PreparationError::Unsupported("memory-local-embedding".into())), 0));
+            snapshot.preset["maxContext"] = json!(4000);
         }
         if mode == "Hanurai" {
             for target in ["ada", "openai3small", "openai3large"] {
                 snapshot.root["hypaModel"] = json!(target);
                 assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0), "{target}");
             }
+        }
+        if matches!(mode, "Hanurai" | "HypaV2") {
+            snapshot.host = None;
+            snapshot.root["hypaModel"] = Value::Null;
+            let refused = (Err(PreparationError::Unsupported("memory-local-embedding".into())), 0);
+            assert_eq!(route_admission_host_requests(&snapshot), refused);
+            let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+            host.local_mini_lm = true;
+            snapshot.host = Some(host);
+            assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0), "{mode}");
+            snapshot.root["hypaModel"] = json!("MiniLMGPU");
+            assert_eq!(route_admission_host_requests(&snapshot), refused, "{mode}");
             snapshot.root["hypaModel"] = json!("MiniLM");
-            assert_eq!(route_admission_host_requests(&snapshot),
-                (Err(PreparationError::Unsupported("memory-local-embedding".into())), 0));
+            snapshot.root["useStreaming"] = json!(true);
+            assert_eq!(route_admission_host_requests(&snapshot), refused);
+            snapshot.root["useStreaming"] = json!(false);
+
+            // The pinned Stop policy must match the current memory mode when preparation reopens the ticket.
+            snapshot.streaming = Some(false);
+            assert_eq!(route_admission_host_requests(&snapshot), refused);
+            snapshot.host.as_mut().unwrap().finish_local_embedding_on_stop = true;
+            assert_eq!(route_admission_host_requests(&snapshot), (Ok(()), 0));
+            snapshot.root["hanuraiEnable"] = json!(false);
+            snapshot.root["hypav2"] = json!(false);
+            snapshot.root["hypaV3"] = json!(true);
+            assert_eq!(route_admission_host_requests(&snapshot), refused);
         }
     }
 }
@@ -1531,7 +1727,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
             "maxContext": prepared.max_context}), expected_turn, "{}", case["id"]);
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
-    assert_eq!(refused, 9);
+    assert_eq!(refused, 7);
 }
 
 // The conversation's `scriptstate` and `note` once the send stores `plan`, as its Variables effect writes them.
@@ -1596,8 +1792,10 @@ fn start_trigger_rows_run_natively_or_decline_before_host_requests() {
         if case.get("messages").is_none() { case["messages"] = fixture["effectMessages"].clone(); }
         case
     });
+    // The two module request-listener controls are compared through the full Send.
     let rows: Vec<Value> = fixture["cases"].as_array().unwrap().iter().cloned().chain(effects)
-        .filter(|case| case["observeTriggers"] == true).collect();
+        .filter(|case| case["observeTriggers"] == true
+            && !matches!(case["id"].as_str(), Some("lua-module-edit-request" | "lua-module-edit-request-deselected"))).collect();
     let (mut native, mut declined) = (0, 0);
     for case in &rows {
         let (_directory, mut store, mut intent) = stored(&database(case));
@@ -1675,7 +1873,7 @@ fn start_trigger_rows_run_natively_or_decline_before_host_requests() {
             }
         }
     }
-    assert_eq!((native, declined), (37, 9));
+    assert_eq!((native, declined), (40, 7));
 }
 
 // The admission that reserves a send runs no Lua: its probe answers each Lua call as a handler that returned and wrote
@@ -1987,14 +2185,13 @@ fn the_start_trigger_reads_the_effective_records_and_declines_before_host_reques
     // The template defaults of the selected preset, over the stored root mirror.
     assert_eq!(assignments(&snapshot_of(&row("trigger-template-default-preset"), None)),
         [("readTmpl".to_owned(), json!("preset-effective")), ("readBoth".to_owned(), json!("character-default"))]);
-    // A module the stored root mirror names but the selected preset does not select adds no trigger; selected, the
-    // route refuses it.
+    // The selected preset's module integration overrides the stored root mirror.
     let module = json!({"id":"mirror","name":"Mirror","trigger":start(json!([
         {"type":"v2SetVar","operator":"=","var":"fromMirror","valueType":"value","value":"yes","indent":0}]))});
     let integration = |selected: &str| database(&json!({"root":{"modules":[module],"enabledModules":[],"moduleIntergration":"mirror"},
         "preset":{"moduleIntergration":selected}}));
     assert_eq!(assignments(&snapshot_of(&integration(""), None)), Vec::<(String, Value)>::new());
-    assert_eq!(admit_ollama(&snapshot_of(&integration("mirror"), None)).err(), Some(PreparationError::Unsupported("modules".into())));
+    assert_eq!(assignments(&snapshot_of(&integration("mirror"), None)), [("fromMirror".to_owned(), json!("yes"))]);
     // Trigger case mapping can run without host capture.
     let upper = database(&json!({"character":{"triggerscript":start(json!([
         {"type":"v2ToUpperCase","outputVar":"upper","source":"\u{e0}b","sourceType":"value","indent":0}]))}}));
@@ -2116,7 +2313,7 @@ fn editoutput_static_admission_covers_unmatched_rules_before_any_host_or_reserva
     }
     for (patch, name) in [
         (json!({"root":{"dynamicAssets":true},"character":{"additionalAssets":[["asset","synthetic-path","txt"]]}}), "regex.dynamicAssets"),
-        (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) end"}]}]}}), "lua-output"),
+        (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) setChatRole(id, 0, 'user') end"}]}]}}), "lua-output"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
         (json!({"root":{"plugins":[{"enabled":true,"version":"3.0","name":"synthetic"}]}}), "plugins"),
     ] {
@@ -2690,13 +2887,93 @@ fn selected_module_lore_and_scripts_follow_canonical_order_and_regex_exclusion()
 }
 
 #[test]
+fn selected_declarative_start_triggers_use_card_and_module_order_and_permissions() {
+    use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
+    let set_order = |value: &str| json!({"type":"setvar","var":"openOrder","value":value,"operator":"="});
+    let trigger = |mode: &str, comment: &str, effects: Value| json!({"type":mode,"comment":comment,"conditions":[],"effect":effects});
+    let first = trigger("start", "", json!([
+        {"type":"v2RunLLM","value":"hi","valueType":"value","outputVar":"llm"},
+        set_order("{{getvar::openOrder}}>first"),
+        {"type":"v2RunTrigger","target":"card-manual","indent":0}
+    ]));
+    let mut second = trigger("start", "", json!([
+        set_order("{{getvar::openOrder}}>second"),
+        {"type":"v2ModifyChat","index":"0","indexType":"value","value":"Order: {{getvar::openOrder}}",
+            "valueType":"value","indent":0}
+    ]));
+    second["conditions"] = json!([{"type":"var","var":"openOrder","value":"card>first>manual","operator":"="}]);
+    let case = json!({
+        "root":{"enabledModules":["second","first"],"modules":[
+            {"id":"first","lowLevelAccess":false,"trigger":[first]},
+            {"id":"second","trigger":[second]},
+            {"id":"inactive","trigger":[trigger("start", "", json!([set_order("inactive")]))]}
+        ]},
+        "character":{"lowLevelAccess":true,"triggerscript":[
+            trigger("start", "", json!([set_order("card")])),
+            trigger("manual", "card-manual", json!([set_order("{{getvar::openOrder}}>manual")]))
+        ]}
+    });
+    let (_directory, mut store, intent) = stored(&database(&case));
+    let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    snapshot.entropy = Some(admit_ollama(&snapshot).unwrap().entropy);
+    let attempt = prepare_ollama_owned(&snapshot);
+    let expected = "Order: card>first>manual>second";
+    let mut rows = snapshot.history.messages.clone();
+    rows[0]["data"] = json!(expected);
+    assert_eq!(messages_after(&snapshot.history.messages, &attempt.variables), rows);
+    assert_eq!(stored_after(&snapshot.history.conversation, &attempt.variables).0,
+        json!({"preserve":"value","$openOrder":"card>first>manual>second"}));
+    let turn = attempt.result.unwrap().turn();
+    assert!(turn.messages.iter().any(|row| row.content == expected));
+}
+
+#[test]
+fn a_module_manual_target_is_screened_with_the_lua_callees_permissions_before_reservation() {
+    use crate::native_generation::{prepare::route_admission_host_requests, service::{self, GenerationError}};
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    for permitted in [false, true] {
+        let case = json!({"root":{"enabledModules":["caller","lua"],"modules":[
+            {"id":"caller","trigger":[{"type":"start","effect":[{"type":"v2RunTrigger","target":"request","indent":0}]}]},
+            {"id":"lua","lowLevelAccess":permitted,"trigger":[{"type":"start","effect":[
+                {"type":"triggerlua","code":"function onStart(id) end"}]}]}
+        ]},"character":{"lowLevelAccess":true}});
+        let (_directory, mut store, mut intent) = stored(&database(&case));
+        intent.host = Some(lore_host());
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        if permitted {
+            let refusal = PreparationError::Unsupported("lua-host:request".into());
+            assert_eq!(route_admission_host_requests(&snapshot), (Err(refusal.clone()), 0));
+            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+            assert!(service::active_generations(&store).unwrap().is_empty());
+        } else {
+            assert!(service::reserve_ollama(&mut store, &intent).is_ok());
+        }
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+}
+
+#[test]
 fn selected_unsupported_module_contributions_refuse_before_reservation_and_unselected_records_stay_dormant() {
-    use crate::native_generation::{prepare::admit_ollama, service};
-    for contribution in [
-        json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":""}]}]}),
-        json!({"assets":[["synthetic","asset","bin"]]}),
-        json!({"customModuleToggle":"synthetic-toggle"}),
-        json!({"mcp":{"url":"synthetic"}}),
+    use crate::native_generation::{prepare::{admit_ollama, route_admission_host_requests}, service::{self, GenerationError}};
+    for (contribution, reason) in [
+        (json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":""},{"type":"v2StopTrigger"}]}]}), "modules"),
+        (json!({"trigger":[{"type":"start","effect":[{"type":"v2StopTrigger"},{"type":"triggerlua","code":""}]}]}), "modules"),
+        (json!({"trigger":[{"type":"output","effect":[{"type":"v2SetVar","var":"late","value":"bad","operator":"="}]}]}), "modules"),
+        (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
+            {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","outputVar":"llm"}]}]}), "triggers"),
+        (json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') return value end)"}]}]}),
+            "lua-output"),
+        (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"function onOutput(id) setFullChat(id, {}) end"}]}]}),
+            "lua-output"),
+        (json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('edit' .. 'Output', function(id, value) return value end)"}]}]}),
+            "lua-edit-request"),
+        (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"_G['onOutput'] = function(id) end"}]}]}),
+            "lua-host:_G"),
+        (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
+            {"type":"triggerlua","code":"onStart = async(function(id) loadLoreBooksMain(id):await() end)"}]}]}), "lua-host:loadLoreBooksMain"),
+        (json!({"assets":[["synthetic","asset","bin"]]}), "modules"),
+        (json!({"customModuleToggle":"synthetic-toggle"}), "modules"),
+        (json!({"mcp":{"url":"synthetic"}}), "modules"),
     ] {
         for selected in [false, true] {
             let mut module = contribution.clone();
@@ -2706,12 +2983,13 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
             let (_directory, mut store, mut intent) = stored(&lore_database(&case));
             intent.host = Some(lore_host());
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-            let admitted = admit_ollama(&snapshot);
             if selected {
-                assert_eq!(admitted.unwrap_err(), PreparationError::Unsupported("modules".into()), "{contribution}");
-                assert!(service::reserve_ollama(&mut store, &intent).is_err());
+                let refused = PreparationError::Unsupported(reason.into());
+                assert_eq!(route_admission_host_requests(&snapshot), (Err(refused.clone()), 0), "{contribution}");
+                assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refused),
+                    "{contribution}");
             } else {
-                assert!(admitted.is_ok(), "{contribution}");
+                assert!(admit_ollama(&snapshot).is_ok(), "{contribution}");
                 assert!(service::reserve_ollama(&mut store, &intent).is_ok());
             }
             assert_eq!(store.revision().unwrap(), intent.target.expected_revision);

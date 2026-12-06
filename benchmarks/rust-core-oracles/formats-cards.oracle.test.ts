@@ -34,18 +34,22 @@ vi.mock('../../src/ts/storage/nativeCharacterCharxExportRoute', () => ({
 // The card export reads the portrait and asset files, each a 1x1 PNG, and writes the card file; the written bytes are
 // kept.
 const files = vi.hoisted(() => ({ written: [] as Uint8Array[] }))
+const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
 vi.mock('../../src/ts/globalApi.svelte', async (original) => ({
     ...(await original<typeof import('../../src/ts/globalApi.svelte')>()),
-    readImage: async () => Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')),
+    readImage: async () => png.slice(),
     downloadFile: async (_name: string, data: Uint8Array) => { files.written.push(data); return true },
 }))
 
 import {
-    createBaseV3, exportChar, exportCharacterCard, mapPreparedNativeCharacterCard, type PreparedNativeCharacterCardInput,
+    createBaseV3, exportChar, exportCharacterCard, importCharacterProcess, mapPreparedNativeCharacterCard, type PreparedNativeCharacterCardInput,
 } from '../../src/ts/characterCards'
 import { decodePreparedNativePngCardMetadata } from '../../src/ts/storage/nativePngCardAdapter'
-import { VirtualWriter } from '../../src/ts/globalApi.svelte'
+import { loadAsset, saveAsset, VirtualWriter } from '../../src/ts/globalApi.svelte'
 import { PngChunk } from '../../src/ts/pngChunk'
+import { getCharacterByIndex, normalizeDatabaseDefaults, setDatabase, type Database } from '../../src/ts/storage/database.svelte'
+import { initializeActiveWorkingSet } from '../../src/ts/storage/persistentDataRuntime.svelte'
+import { getRawPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { DBState } from '../../src/ts/stores.svelte'
 
 type Prepared = {
@@ -229,4 +233,61 @@ it('maps the card cases', async () => {
         if ((outcomes[index].confirms ?? 0) > 0) expect(entry.decline, entry.id).toBe('lowLevelAccess')
     })
     expect(settleOracle(set, results, settle)).toMatch(/written|matched/)
+})
+
+it('exports and reimports V2 PNG bytes with ordered VITS files only in VITS mode', async () => {
+    const initial = normalizeDatabaseDefaults({} as Database)
+    const store = getRawPersistentDataStore()
+    await store.open()
+    await store.replaceFromDatabase(initial)
+    setDatabase(structuredClone(initial))
+    await initializeActiveWorkingSet(DBState.db)
+
+    const voiceNames = ['voice-z', '10', '2', 'voice-a']
+    const expectedOrder = ['2', '10', 'voice-z', 'voice-a']
+    const payloads = new Map(voiceNames.map(name => [name, new TextEncoder().encode('Synthetic VITS file ' + name)]))
+    const voiceFiles: Record<string, string> = {}
+    for (const [name, bytes] of payloads) voiceFiles[name] = await saveAsset(bytes, 'oracle-v2-voice-' + name, 'voice.bin')
+
+    for (const ttsMode of ['vits', 'normal'] as const) {
+        const name = 'Synthetic V2 PNG ' + ttsMode
+        const character = {
+            name, image: 'oracle-portrait', desc: 'Synthetic V2 description.', globalLore: [],
+            emotionImages: [['smile', 'oracle-omitted-emotion']],
+            additionalAssets: [['attachment', 'oracle-omitted-attachment', 'png']],
+            vits: { id: 'oracle-v2-voice', name: 'Synthetic voice', files: voiceFiles }, ttsMode,
+        } satisfies Partial<Character>
+        const enabledNames = ttsMode === 'vits' ? expectedOrder : []
+        dialogs.errors.length = 0
+        const writer = new VirtualWriter()
+        await exportCharacterCard(character as Character, 'png', { spec: 'v2', writer })
+        expect(dialogs.errors, ttsMode).toEqual([])
+        const bytes = writer.buf.buffer
+        const chunks: { key: string; value: string }[] = []
+        for await (const chunk of PngChunk.readGenerator(bytes, { checkCrc: true })) {
+            if (chunk && 'key' in chunk) chunks.push(chunk)
+        }
+        const references = enabledNames.map((_, index) => String(index + 1))
+        expect(chunks.map(({ key }) => key), ttsMode).toEqual([
+            ...references.map(reference => 'chara-ext-asset_:' + reference), 'chara',
+        ])
+        expect(chunks.slice(0, -1).map(({ value }) => Uint8Array.from(Buffer.from(value, 'base64'))), ttsMode)
+            .toEqual(enabledNames.map(file => payloads.get(file)))
+        const card = JSON.parse(Buffer.from(chunks.at(-1)!.value, 'base64').toString('utf8'))
+        expect(card).toMatchObject({ spec: 'chara_card_v2', spec_version: '2.0', data: { name } })
+        const extension = card.data.extensions.risuai
+        expect(Object.entries(extension.vits)).toEqual(enabledNames.map((file, index) => [file, '__asset:' + references[index]]))
+        expect(extension).not.toHaveProperty('emotions')
+        expect(extension).not.toHaveProperty('additionalAssets')
+
+        const importedIndex = await importCharacterProcess({ name: name + '.png', data: bytes, quiet: true })
+        expect(importedIndex, ttsMode).toBeGreaterThanOrEqual(0)
+        expect(dialogs.errors, ttsMode).toEqual([])
+        const imported = getCharacterByIndex(importedIndex!)
+        expect(imported).toMatchObject({ name, desc: 'Synthetic V2 description.', ttsMode, emotionImages: [], additionalAssets: [] })
+        expect(await loadAsset(imported.image)).toEqual(png)
+        const files = Object.entries(imported.vits?.files ?? {})
+        expect(files.map(([file]) => file)).toEqual(enabledNames)
+        expect(await Promise.all(files.map(([, key]) => loadAsset(key)))).toEqual(enabledNames.map(file => payloads.get(file)))
+    }
 })

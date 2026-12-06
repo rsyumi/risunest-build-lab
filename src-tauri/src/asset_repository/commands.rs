@@ -1344,47 +1344,48 @@ fn seal_prepared_content_job_by_id(
     let content = native_jobs
         .prepared_content_receipt(session_id)
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
-    if content.format != crate::native_file_jobs::PreparedContentFormat::RisuModule {
-        return Err("prepared content does not own native RISUM roots".to_owned());
-    }
-    let mut expected = content
-        .assets
-        .iter()
-        .map(|asset| {
-            (
-                asset.object_hash.clone(),
-                asset.byte_size,
-                CasObjectRole::DirectObject,
-            )
-        })
-        .collect::<Vec<_>>();
-    let owner_head = content
-        .owner_head
-        .as_ref()
-        .ok_or_else(|| "prepared RISUM content has no owner head".to_owned())?;
-    if owner_head.present {
-        if owner_head.entry_count != content.assets.len() {
-            return Err("prepared RISUM owner head count does not match its assets".to_owned());
+    use crate::native_file_jobs::PreparedContentFormat;
+    let mut expected = Vec::new();
+    match content.format {
+        PreparedContentFormat::ModuleJson => {
+            if !content.assets.is_empty()
+                || content.owner_head.is_some()
+                || content.portrait_logical_id.is_some()
+                || content.module.is_some()
+            {
+                return Err("prepared module JSON cannot own native asset roots".to_owned());
+            }
         }
-        let manifest_hash = owner_head
-            .manifest_hash
-            .as_ref()
-            .ok_or_else(|| "prepared RISUM owner head has no manifest hash".to_owned())?;
-        let cas = PayloadCas::new(repository_root).map_err(|error| error.to_string())?;
-        let manifest_size = cas
-            .stat_object(manifest_hash)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "prepared RISUM owner manifest is missing".to_owned())?;
-        expected.push((
-            manifest_hash.clone(),
-            manifest_size,
-            CasObjectRole::OwnerManifest,
-        ));
-    } else if owner_head.manifest_hash.is_some()
-        || owner_head.entry_count != 0
-        || !content.assets.is_empty()
-    {
-        return Err("absent RISUM owner head is inconsistent".to_owned());
+        PreparedContentFormat::RisuModule => {
+            expected.extend(content.assets.iter().map(|asset| {
+                (asset.object_hash.clone(), asset.byte_size, CasObjectRole::DirectObject)
+            }));
+            let owner_head = content
+                .owner_head
+                .as_ref()
+                .ok_or_else(|| "prepared RISUM content has no owner head".to_owned())?;
+            if owner_head.present {
+                if owner_head.entry_count != content.assets.len() {
+                    return Err("prepared RISUM owner head count does not match its assets".to_owned());
+                }
+                let manifest_hash = owner_head
+                    .manifest_hash
+                    .as_ref()
+                    .ok_or_else(|| "prepared RISUM owner head has no manifest hash".to_owned())?;
+                let cas = PayloadCas::new(repository_root).map_err(|error| error.to_string())?;
+                let manifest_size = cas
+                    .stat_object(manifest_hash)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "prepared RISUM owner manifest is missing".to_owned())?;
+                expected.push((manifest_hash.clone(), manifest_size, CasObjectRole::OwnerManifest));
+            } else if owner_head.manifest_hash.is_some()
+                || owner_head.entry_count != 0
+                || !content.assets.is_empty()
+            {
+                return Err("absent RISUM owner head is inconsistent".to_owned());
+            }
+        }
+        _ => return Err("prepared content cannot seal native module roots".to_owned()),
     }
     let job = recover_job(jobs, repository_root, session_id)?;
     if job.kind() != CasJobKind::CardOrModuleContentImport
@@ -1392,7 +1393,7 @@ fn seal_prepared_content_job_by_id(
         || job.is_released()
         || !job.has_exact_pins(&expected)
     {
-        return Err("prepared RISUM CAS pin set does not match its receipt".to_owned());
+        return Err("prepared module CAS pin set does not match its receipt".to_owned());
     }
     job.seal(store, created_at_ms)
         .map_err(|error| error.to_string())
@@ -2441,6 +2442,40 @@ mod tests {
             .items
             .iter()
             .any(|item| item.object_hash == direct.content_hash));
+    }
+
+    #[test]
+    fn prepared_module_json_seals_empty_roots_without_changing_library_revision() {
+        let directory = TempDir::new().unwrap();
+        let native_jobs = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
+        let source = directory.path().join("module.json");
+        std::fs::write(&source, br#"{"type":"risuModule","id":"source-id","name":"Synthetic"}"#).unwrap();
+        let request = serde_json::from_value(json!({
+            "kind": "prepare-content-import",
+            "source": {"type": "desktopPath", "path": source},
+            "displayName": "module.json",
+            "importDestination": "moduleJson",
+        })).unwrap();
+        let started = native_jobs.start_content_for_test(request).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = native_jobs.status(&started.job_id).unwrap();
+            if status.state == JobState::Succeeded { break; }
+            assert!(!matches!(status.state, JobState::Failed | JobState::Cancelled), "{status:?}");
+            assert!(Instant::now() < deadline, "module JSON preparation timed out");
+            thread::yield_now();
+        }
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let before = store.revision().unwrap();
+        let mut sessions = CasJobSessions::default();
+        seal_prepared_content_job_by_id(
+            &native_jobs, directory.path(), &mut sessions, &mut store, &started.job_id, 7,
+        )
+        .unwrap();
+        let job = sessions.get(&started.job_id).unwrap();
+        assert!(job.is_sealed());
+        assert_eq!(job.pin_count(), 0);
+        assert_eq!(store.revision().unwrap(), before);
     }
 
     #[test]

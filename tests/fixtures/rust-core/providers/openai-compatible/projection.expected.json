@@ -1,17 +1,17 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-openai-compatible.oracle.test.ts",
-  "fixtureSha256": "ab7aa5490b563b168af1629c3760aaad3012e91402576e03014ee5528a86746f",
+  "fixtureSha256": "7e3b4360049d488bef243a4dda34170884c4bad74cd84074f975099b240f3154",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "2d280c8be7499f92798cc1d1f7f6e4dae3203e55decda7eb3ce2e07d55be4d79",
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/openAI/requests.ts": "40e18f700b28880cdf4717d1554149206ea4766412797649748d77a4d42167f1",
+    "src/ts/process/request/openAI/requests.ts": "51c962e0f07929efb5a7eb0faaa60dda63e6ab6f5efb2dd4a8b062a407c15ea3",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
-    "src/ts/model/modellist.ts": "1c4c97cf87d85b06d891531ef8ab65700a220840f116ba425173d0d8061033ae",
-    "src/ts/storage/database.svelte.ts": "7565a9014f26828f19dcf3ba97b3d6d93a70bcc0c839699075f2ed660240ecc6",
+    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
+    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
     "src/ts/process/files/inlays.ts": "df7aabb4237215fcd564643992d8ee22c68a0a3e9ae7f9b149d1751f93e1020a"
   },
@@ -55,6 +55,7 @@
           "openrouterKey": "",
           "nanogptKey": "",
           "nanogptRequestModel": "",
+          "nanogptRequestModelName": "",
           "nanogptUseSubscriptionEndpoint": false,
           "nanogptProvider": "",
           "OaiCompAPIKeys": {},
@@ -128,6 +129,7 @@
           "openrouterKey": "sk-synthetic-openrouter",
           "nanogptKey": "sk-synthetic-nanogpt",
           "nanogptRequestModel": "",
+          "nanogptRequestModelName": "Synthetic Catalog Label",
           "nanogptUseSubscriptionEndpoint": false,
           "nanogptProvider": "",
           "OaiCompAPIKeys": {
@@ -1567,6 +1569,28 @@
       "result": {
         "storedChanges": {
           "set": {},
+          "removed": []
+        }
+      }
+    },
+    {
+      "id": "nanogptRequestModelName-absent",
+      "result": {
+        "storedChanges": {
+          "set": {
+            "nanogptRequestModelName": ""
+          },
+          "removed": []
+        }
+      }
+    },
+    {
+      "id": "nanogptRequestModelName-null",
+      "result": {
+        "storedChanges": {
+          "set": {
+            "nanogptRequestModelName": ""
+          },
           "removed": []
         }
       }

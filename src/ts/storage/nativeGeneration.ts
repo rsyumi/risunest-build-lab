@@ -19,7 +19,7 @@ export type NativeGenerationCancelReason = 'user' | 'edit' | 'plugin' | 'authori
 
 export type NativeSendIntent =
     | { kind: 'ordinary' }
-    | { kind: 'continue'; usedContinueTokens?: number }
+    | { kind: 'continue'; usedContinueTokens?: number; parentTicket?: NativeGenerationTicket }
 
 export interface NativeGenerationReserveRequest {
     characterId: string
@@ -74,7 +74,7 @@ export type NativeHostExchange =
     | { state: 'more' | 'idle' | 'closed' }
 
 export type NativeGenerationReservation =
-    | { ticket: NativeGenerationTicket; localEmbedding?: true }
+    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true }
     | { unsupported: string }
 
 export type NativeGenerationFailureCategory =
@@ -100,6 +100,8 @@ export interface NativeGenerationStatus {
     conversationId: string
     phase: NativeGenerationPhase
     messageId: string
+    /** The source row of an issued Continue, before its ID is replaced. */
+    continuedMessageId?: string
     /** The reserved timestamp shared by the preview and the stored reply. */
     messageTime?: number
     checkpoint: NativeGenerationDecimal
@@ -114,18 +116,23 @@ export interface NativeGenerationStatus {
     stopped?: boolean
     dispatch: 'none' | 'issued' | 'uncertain'
     output: 'none' | 'committed' | 'unavailable'
+    /** A committed reply may ask the initiating Send to continue from that reply. */
+    followUp?: { kind: 'continue'; usedContinueTokens: number; unfinished: boolean }
     cancelDecision: NativeGenerationCancelReason | null
     failure: NativeGenerationFailure | null
     diagnosticsAvailable: boolean
     /** A transient notice for the Send that issued the ticket. */
     luaRequestNotice?: { kind: 'error' | 'timeout' }
-    /** A transient notice for the Send that processed the reply. */
+    /** A transient editOutput notice for the Send that processed the reply. */
     luaOutputNotice?: { kind: 'error' | 'timeout' }
+    /** A transient onOutput notice for the Send that processed the reply. */
+    luaOutputTriggerNotice?: { kind: 'error' | 'timeout' }
 }
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
-    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'luaRequestNotice' | 'luaOutputNotice'>
+    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId'
+    | 'luaRequestNotice' | 'luaOutputNotice' | 'luaOutputTriggerNotice'>
     & Partial<Pick<NativeGenerationStatus, 'streaming'>>
 
 export function observeNativeGenerationStatus(status: NativeGenerationStatus): NativeGenerationStatusObservation {
@@ -136,6 +143,8 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
         cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
         ...(status.luaRequestNotice && { luaRequestNotice: status.luaRequestNotice }),
         ...(status.luaOutputNotice && { luaOutputNotice: status.luaOutputNotice }),
+        ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: status.luaOutputTriggerNotice }),
+        ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
     }
 }
 

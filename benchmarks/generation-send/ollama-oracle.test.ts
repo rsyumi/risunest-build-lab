@@ -277,6 +277,32 @@ it('captures native preparation expectations from real sendChat and the built-in
         } })
     }
     expect(results.map(result => result.id)).toEqual(fixtures.cases.map(entry => entry.id))
+    const declarativeStart = results.find(result => result.id === 'trigger-decline-module-trigger')!
+    const declarativeDeselected = results.find(result => result.id === 'trigger-module-deselected')!
+    expect(declarativeStart.body).toBe(declarativeDeselected.body)
+    const moduleStart = results.find(result => result.id === 'lua-module-trigger')!
+    const moduleRequest = results.find(result => result.id === 'lua-module-edit-request')!
+    const deselectedRequest = results.find(result => result.id === 'lua-module-edit-request-deselected')!
+    const baseVariables = fixtures.conversation.scriptstate as RecordValue
+    for (const [result, variables] of [
+        [declarativeStart, { ...baseVariables, $moduleRan: 'yes' }],
+        [declarativeDeselected, baseVariables],
+        [moduleStart, { ...baseVariables, $moduleLua: 'character>first:nil>second' }],
+        [moduleRequest, { ...baseVariables, $requestModule: 'selected' }],
+        [deselectedRequest, baseVariables],
+    ] as const) {
+        expect(result.triggerObservation!.requestScriptstate, result.id).toEqual(variables)
+        expect(result.triggerObservation!.storedScriptstate, result.id).toEqual(variables)
+    }
+    const requestWithoutModule = JSON.parse(deselectedRequest.body)
+    const authorNote = requestWithoutModule.messages.at(-1)
+    expect(authorNote.content).toBe(fixtures.conversation.note)
+    expect(JSON.parse(moduleRequest.body)).toEqual({
+        ...requestWithoutModule,
+        messages: [...requestWithoutModule.messages.slice(0, -1), {
+            ...authorNote, content: authorNote.content + ' [selected module request]',
+        }],
+    })
     const effects: { id: string; outcome: string; database: unknown; assignedIndices: number[]; storedMessages: unknown[]; sendEffects: unknown; requests: number; body: string | null; error: string | null; loreObservation?: LoreObservation; triggerObservation?: TriggerObservation }[] = []
     for (const entry of fixtures.effects) {
         const database = normalizeDatabaseDefaults(databaseFor({ ...entry, messages: entry.messages ?? fixtures.effectMessages }))

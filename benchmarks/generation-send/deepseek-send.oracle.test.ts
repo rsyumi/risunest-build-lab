@@ -1,0 +1,261 @@
+import { afterAll, expect, it, vi } from 'vitest'
+import 'fake-indexeddb/auto'
+import { get } from 'svelte/store'
+import { readFileSync } from 'node:fs'
+
+const startup = vi.hoisted(() => ({ roots: [] as (() => void)[], ready: false, dispose: [] as (() => void)[] }))
+vi.mock('svelte/internal/client', async original => {
+    const actual = await original<typeof import('svelte/internal/client')>()
+    return { ...actual, effect_root: (fn: () => void) => {
+        if (startup.ready) return actual.effect_root(fn)
+        let dispose: (() => void) | undefined
+        startup.roots.push(() => { dispose = actual.effect_root(fn); startup.dispose.push(dispose) })
+        return () => dispose?.()
+    } }
+})
+vi.mock('../../src/ts/process/luaRuntime', async original => (await import('./happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
+
+vi.mock('@mlc-ai/web-tokenizers', async original => {
+    await original()
+    return { ...(globalThis as { tokenizers?: object }).tokenizers }
+})
+
+import { generationCancellation, reserveGeneration } from '../../src/ts/process/generationState'
+import { sendChat } from '../../src/ts/process/index.svelte'
+import { resetScriptCache } from '../../src/ts/process/scripts'
+import type { Message } from '../../src/ts/storage/database.svelte'
+import { createPersistentDataStore, getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
+import { readOracleCases } from '../rust-core-oracles/oracleFile'
+import {
+    databaseFor, installCase, observeAlerts, outputObservation, readBase, storedConversation, storedRecords,
+    writeFreshCapture,
+} from './openaiOracleSupport'
+
+const base = readBase(readOracleCases('native-generation/openai-compatible', 'send'))
+const endpoint = 'https://api.deepseek.com/beta/chat/completions'
+const key = 'synthetic-direct-deepseek-key-87fe'
+const boundPreset = 'preset-deepseek-bound'
+const priorThought = 'Synthetic carried reasoning.'
+const priorPrefix = 'Synthetic assistant prefix.'
+const partial = 'Synthetic partial 한글 🦊.'
+const tail = ' Synthetic final segment.'
+const thought = 'Synthetic DeepSeek reasoning.'
+const withThought = (text: string) => '<Thoughts>\n' + thought + '\n</Thoughts>\n' + text
+const assetPaths = {
+    legacy: '/token/deepseek/tokenizer.json',
+    v4: '/token/deepseek/v4/tokenizer.json',
+}
+
+type Profile = {
+    id: string
+    model: string
+    tokenizer: keyof typeof assetPaths
+    effort?: 'off' | 'high' | 'max'
+    streaming?: boolean
+    stopped?: boolean
+    userLast?: boolean
+    replyReasoning?: boolean
+}
+
+const profiles: Profile[] = [
+    { id: 'chat-buffered-prefix', model: 'deepseek-chat', tokenizer: 'legacy' },
+    { id: 'reasoner-buffered-prefix', model: 'deepseek-reasoner', tokenizer: 'legacy', replyReasoning: true },
+    { id: 'v4-pro-off-buffered', model: 'deepseek-v4-pro', tokenizer: 'v4', effort: 'off' },
+    { id: 'v4-flash-high-stream', model: 'deepseek-v4-flash', tokenizer: 'v4', effort: 'high', streaming: true, userLast: true, replyReasoning: true },
+    { id: 'v4-pro-max-bound-stop', model: 'deepseek-v4-pro', tokenizer: 'v4', effort: 'max', streaming: true, stopped: true, replyReasoning: true },
+]
+
+afterAll(() => {
+    for (const dispose of startup.dispose.splice(0)) dispose()
+    vi.restoreAllMocks()
+})
+
+type Reply = { contentType: 'application/json' | 'text/event-stream'; body: string; held?: boolean }
+const event = (delta: object, finish_reason: string | null = null) =>
+    'data: ' + JSON.stringify({ model: 'synthetic/upstream-choice', choices: [{ index: 0, delta, finish_reason }] }) + '\r\n\r\n'
+
+function generationReply(profile: Profile): Reply {
+    const reasoning = profile.replyReasoning ? { reasoning_content: thought } : {}
+    if (profile.streaming) {
+        const ending = event({ content: tail }, 'stop') + 'data: [DONE]\r\n\r\n'
+        return {
+            contentType: 'text/event-stream',
+            body: event({ ...reasoning, content: partial }) + (profile.stopped ? '' : ending),
+            held: profile.stopped,
+        }
+    }
+    return {
+        contentType: 'application/json',
+        body: JSON.stringify({ model: 'synthetic/upstream-choice',
+            choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', ...reasoning, content: partial + tail } }] }),
+    }
+}
+
+function fixtureResponse(reply: Reply, signal?: AbortSignal | null) {
+    const headers = { 'content-type': reply.contentType }
+    if (!reply.held) return new Response(reply.body, { headers })
+    return new Response(new ReadableStream<Uint8Array>({
+        start(stream) {
+            stream.enqueue(new TextEncoder().encode(reply.body))
+            signal?.addEventListener('abort', () => stream.error(signal.reason), { once: true })
+        },
+    }), { headers })
+}
+
+it('captures stock DeepSeek Send with both bundled tokenizers, carried reasoning and partial Stop', async () => {
+    for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
+    const assets = new Map(Object.values(assetPaths).map(path => [path, new Uint8Array(readFileSync('public' + path))]))
+    const { Tokenizer } = await import('@mlc-ai/web-tokenizers')
+    // Happy DOM does not supply a Node path for loading the tokenizer library's WASM.
+    const node = Object.getOwnPropertyDescriptor(process.versions, 'node')!
+    Object.defineProperty(process.versions, 'node', { ...node, value: undefined })
+    try {
+        const warm = await Tokenizer.fromJSON(assets.get(assetPaths.legacy)!.buffer)
+        warm.dispose()
+    } finally {
+        Object.defineProperty(process.versions, 'node', node)
+    }
+    const loadedAssets = new Set<string>()
+    const cases = []
+    for (const profile of profiles) {
+        const { id, streaming = false, stopped = false, userLast = false } = profile
+        const effectivePresetId = stopped ? boundPreset : 'preset-a'
+        const history = structuredClone(base.messages) as Message[]
+        history[0].data = 'First question. 한국어 처리와 일본어文章の分割を確かめます。 Quote this marker: <｜title｜>.'
+        history[1].data = '<Thoughts>' + priorThought + '</Thoughts>' + priorPrefix
+        if (!userLast) history.pop()
+        const database = databaseFor(base, {
+            root: {
+                OaiCompAPIKeys: { deepseek: key }, openAIKey: 'synthetic-non-deepseek-key',
+                usePlainFetch: true, useStreaming: streaming, requestRetrys: 0,
+                removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off',
+            },
+            preset: {
+                aiModel: profile.model, forceReplaceUrl: 'https://synthetic-proxy.invalid/v1/chat/completions',
+                deepseekThinkingType: profile.effort && profile.effort !== 'off' ? 'enabled' : 'off',
+                deepseekReasoningEffort: profile.effort === 'max' ? 'max' : 'high',
+                temperature: 37, top_p: 0.72, frequencyPenalty: 13, PresensePenalty: -20,
+            },
+            conversation: stopped ? { promptPresetId: boundPreset } : {},
+            messages: history,
+        })
+        if (stopped) {
+            const preset = database.botPresets[0]
+            database.botPresets = [
+                { ...preset, aiModel: 'deepseek-chat', deepseekThinkingType: 'off', deepseekReasoningEffort: 'high' },
+                { ...preset, id: boundPreset },
+            ]
+        }
+        const runtime = await installCase(database, 'deepseek-' + id, () => {
+            startup.ready = true
+            for (const activate of startup.roots.splice(0)) activate()
+        })
+        const records = await storedRecords()
+        const presets = [records.preset]
+        if (stopped) {
+            const bound = (await getPersistentDataStore().readPreset(boundPreset))!.value
+            presets.push(JSON.parse(JSON.stringify(bound)))
+        }
+        const before = (await storedConversation()).message
+        const requests: { url: string; method: string; headers: Record<string, string>; body: string; reply: Reply }[] = []
+        const unexpected: string[] = []
+        let transportSignal: AbortSignal | null | undefined
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            if (url === assetPaths[profile.tokenizer]) {
+                loadedAssets.add(url)
+                return new Response(assets.get(url)!)
+            }
+            if (url !== endpoint || !init) {
+                unexpected.push(url)
+                throw new Error('Unexpected DeepSeek fixture request')
+            }
+            const body = typeof init.body === 'string' ? init.body
+                : ArrayBuffer.isView(init.body) ? new TextDecoder().decode(init.body) : null
+            if (body === null) throw new Error('Expected a serialized DeepSeek request')
+            const headers = Object.fromEntries([...new Headers(init.headers)].map(([name, value]) => [name.toLowerCase(), value]))
+            const reply = generationReply(profile)
+            requests.push({ url, method: init.method ?? '', headers, body, reply })
+            transportSignal = init.signal
+            return fixtureResponse(reply, transportSignal)
+        })
+        const expectedText = stopped ? partial : partial + tail
+        const observedText = profile.replyReasoning ? withThought(expectedText) : expectedText
+        const abort = new AbortController()
+        const reservation = stopped ? reserveGeneration(() => abort.abort()) : null
+        if (stopped && !reservation) throw new Error('Could not reserve the stopped DeepSeek test')
+        const alerts = observeAlerts()
+        resetScriptCache()
+        const started = Date.now()
+        const pending = sendChat({ historyLimit: false, signal: abort.signal }, reservation ?? undefined)
+        let returned: boolean
+        let stoppedBeforeCleanup: boolean | undefined
+        let ended: number
+        try {
+            if (stopped) {
+                await vi.waitFor(() => expect(runtime.getActiveConversationSession()?.readLatest(1).messages[0]?.data)
+                    .toBe(observedText), { timeout: 10_000 })
+                const stop = get(generationCancellation)
+                if (!stop) throw new Error('Stop was unavailable in the DeepSeek harness')
+                stop()
+            }
+            returned = await pending
+            stoppedBeforeCleanup = transportSignal?.aborted
+            await runtime.flushPendingDataLocally('deepseek-result-' + id)
+            ended = Date.now()
+            await alerts.drain()
+        } finally {
+            abort.abort()
+            await pending.catch(() => {})
+            reservation?.release()
+            fetch.mockRestore()
+            alerts.unsubscribe()
+        }
+
+        expect(unexpected, id).toEqual([])
+        expect(alerts.shown, id).toEqual([])
+        expect(returned, id).toBe(!stopped)
+        if (stopped) expect(stoppedBeforeCleanup, id).toBe(true)
+        expect(requests, id).toHaveLength(1)
+        const request = requests[0]
+        expect(request, id).toMatchObject({ url: endpoint, method: 'POST', headers: {
+            authorization: 'Bearer ' + key, 'content-type': 'application/json',
+        } })
+        const body = JSON.parse(request.body)
+        expect(body, id).toMatchObject({ model: profile.model, stream: streaming, max_tokens: 64 })
+        expect(body.thinking, id).toEqual(profile.effort === 'off' ? { type: 'disabled' }
+            : profile.effort ? { type: 'enabled', reasoning_effort: profile.effort } : undefined)
+        if (profile.effort && profile.effort !== 'off') {
+            for (const field of ['temperature', 'top_p', 'presence_penalty', 'frequency_penalty']) expect(body, id).not.toHaveProperty(field)
+        }
+        if (userLast) {
+            expect(body.messages.at(-1), id).toMatchObject({ role: 'user', content: 'Second question.' })
+            expect(body.messages, id).toContainEqual({ role: 'assistant', content: priorPrefix })
+        } else {
+            expect(body.messages.at(-1), id).toEqual({
+                role: 'assistant', content: priorPrefix, prefix: true,
+                ...(profile.model === 'deepseek-chat' ? {} : { reasoning_content: priorThought }),
+            })
+        }
+        expect(request.body, id).not.toContain(key)
+
+        const reopened = createPersistentDataStore()
+        await reopened.open()
+        const saved = (await reopened.readConversation('character', 'conversation'))!.value.message
+        expect(saved.slice(0, before.length), id).toEqual(before)
+        expect(saved, id).toHaveLength(before.length + 1)
+        const output = outputObservation(saved.at(-1), started, ended)
+        expect(output, id).toMatchObject({
+            role: 'char', text: observedText, generationInfo: { model: profile.model },
+            timeWithinSend: true, chatIdIsGenerationId: true,
+        })
+        cases.push({ id, database: { root: records.root, presets, character: records.character },
+            effectivePresetId, requests, output, stopped })
+    }
+    expect([...loadedAssets].sort()).toEqual(Object.values(assetPaths).sort())
+    // These profiles receive the same text, so their input counts distinguish the tokenizers.
+    const chat = cases[0].output.generationInfo!.inputTokens
+    expect(chat).toBe(cases[1].output.generationInfo!.inputTokens)
+    expect(chat).not.toBe(cases[2].output.generationInfo!.inputTokens)
+    writeFreshCapture('RISUNEST_STOCK_DEEPSEEK_SEND_ORACLE', { schema: 1, cases })
+}, 120_000)

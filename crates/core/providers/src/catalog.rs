@@ -11,6 +11,9 @@ use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 
 mod anthropic;
+mod deepseek;
+mod google;
+mod openai;
 
 /// The stored database fields a projector reads, by their TS names ([`crate::openai_compatible::project::FIELDS`]).
 pub trait Source {
@@ -25,7 +28,7 @@ pub trait Source {
 /// `LLMProvider` (`src/ts/model/types.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, AsIs = 4, Aws = 11, Ollama = 16 }
+pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Aws = 11, DeepSeek = 12, NanoGPT = 15, Ollama = 16 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
 pub(crate) struct Entry {
@@ -53,8 +56,41 @@ const ENTRIES: &[Entry] = &[Entry {
     parameters: &["temperature", "top_p", "frequency_penalty", "presence_penalty", "repetition_penalty", "min_p", "top_a", "top_k", "thinking_tokens"],
     key_identifier: None,
 }, Entry {
+    id: "openrouter",
+    name: "OpenRouter",
+    short_name: None,
+    internal_id: None,
+    tokenizer: 0,
+    provider: Provider::AsIs,
+    format: LlmFormat::OpenAICompatible,
+    flags: &[LlmFlag::HasFullSystemPrompt, LlmFlag::HasImageInput, LlmFlag::HasStreaming],
+    parameters: &["temperature", "top_p", "frequency_penalty", "presence_penalty", "repetition_penalty", "min_p", "top_a", "top_k"],
+    key_identifier: None,
+}, Entry {
+    id: "nanogpt",
+    name: "NanoGPT",
+    short_name: None,
+    internal_id: None,
+    tokenizer: 0,
+    provider: Provider::NanoGPT,
+    format: LlmFormat::NanoGPT,
+    flags: &[LlmFlag::HasFullSystemPrompt, LlmFlag::HasImageInput, LlmFlag::HasStreaming, LlmFlag::OAICompletionTokens],
+    parameters: &["temperature", "top_p", "frequency_penalty", "presence_penalty"],
+    key_identifier: None,
+}, Entry {
     id: "ollama-hosted",
     name: "Local",
+    short_name: None,
+    internal_id: None,
+    tokenizer: 0,
+    provider: Provider::Ollama,
+    format: LlmFormat::Ollama,
+    flags: &[LlmFlag::HasFullSystemPrompt, LlmFlag::HasStreaming],
+    parameters: &["temperature", "top_p", "frequency_penalty", "presence_penalty"],
+    key_identifier: None,
+}, Entry {
+    id: "ollama-cloud",
+    name: "Cloud",
     short_name: None,
     internal_id: None,
     tokenizer: 0,
@@ -90,12 +126,33 @@ pub(crate) fn format_of(number: f64) -> Option<LlmFormat> {
     (number.fract() == 0.0 && (0.0..FORMATS.len() as f64).contains(&number)).then(|| FORMATS[number as usize])
 }
 
-pub(crate) fn entry(id: &Text) -> Option<&'static Entry> { ENTRIES.iter().chain(anthropic::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes())) }
+fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
+    let base = id.strip_suffix("-response-api")?;
+    openai::CHAT.iter().find(|entry| entry.id == base)
+}
+
+pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
+    ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(google::FLASH).chain(openai::CHAT)
+        .find(|entry| id.equals_ascii(entry.id.as_bytes()))
+        .or_else(|| id.as_unicode().and_then(direct_responses_entry))
+}
+
+/// Whether the static catalog entry uses the direct OpenAI Chat Completions API.
+pub fn is_direct_openai_chat(id: &str) -> bool { openai::CHAT.iter().any(|entry| entry.id == id) }
+
+/// Stock DeepSeek Beta Chat Completions models.
+pub fn is_direct_deepseek(id: &str) -> bool { deepseek::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// Stock Responses twins generated from the static OpenAI Chat Completions catalog.
+pub fn is_direct_openai_responses(id: &str) -> bool { direct_responses_entry(id).is_some() }
 
 /// Whether the static catalog entry uses the direct Anthropic Messages API.
 pub fn is_direct_anthropic(id: &str) -> bool {
     anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Anthropic && entry.format == LlmFormat::Anthropic)
 }
+
+/// Stock ordinary Flash and Flash Lite models of Google AI Studio.
+pub fn is_direct_gemini(id: &str) -> bool { google::FLASH.iter().any(|entry| entry.id == id) }
 
 /// The static model's `LLMTokenizer` number.
 pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }
@@ -104,19 +161,24 @@ pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.to
 /// stored flag that is not one of the `LLMFlags` numbers matches no flag, as `flags.includes` finds none for it.
 pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<ModelDescriptor, BuildError> {
     let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
+    let responses = model_id.as_unicode().is_some_and(is_direct_openai_responses);
     let flags = if stored::truthy(source.get("enableCustomFlags")) {
         stored::items(source.get("customFlags")).iter().filter_map(|item| match item {
             Value::Number(number) if number.fract() == 0.0 && (0.0..FLAGS.len() as f64).contains(number) => Some(FLAGS[*number as usize]),
             _ => None,
         }).collect()
-    } else { entry.flags.to_vec() };
+    } else {
+        let mut flags = entry.flags.to_vec();
+        if responses { flags.push(LlmFlag::HasPrefill); }
+        flags
+    };
     Ok(ModelDescriptor {
-        id: Text::from_str(entry.id, budget)?,
+        id: model_id.copy(budget)?,
         internal_id: Some(Text::from_str(entry.internal_id.unwrap_or(entry.id), budget)?),
-        format: entry.format,
+        format: if responses { LlmFormat::OpenAIResponseAPI } else { entry.format },
         flags,
         parameters: entry.parameters.iter().map(|name| Text::from_str(name, budget)).collect::<Result<_, _>>()?,
-        endpoint: None,
+        endpoint: (entry.provider == Provider::DeepSeek).then(|| Text::from_str(deepseek::ENDPOINT, budget)).transpose()?,
     })
 }
 
@@ -125,7 +187,10 @@ pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result
 pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<Value, BuildError> {
     let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
     let text = |value| Text::from_str(value, budget).map(Value::Text);
-    let format = if model_id.equals_ascii(b"reverse_proxy") {
+    let responses = model_id.as_unicode().is_some_and(is_direct_openai_responses);
+    let format = if responses {
+        Value::Number(LlmFormat::OpenAIResponseAPI as u8 as f64)
+    } else if model_id.equals_ascii(b"reverse_proxy") {
         let reader = stored::Reader { source, budget };
         Value::Number(reader.number("customAPIFormat", entry.format as u8 as f64)?)
     } else {
@@ -139,12 +204,18 @@ pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Re
     } else {
         let mut flags = OwnedVec::new(budget)?;
         for flag in entry.flags { flags.push(Value::Number(*flag as u8 as f64))?; }
+        if responses { flags.push(Value::Number(LlmFlag::HasPrefill as u8 as f64))?; }
         Value::Array(flags)
     };
+    let responses_name;
+    let name = if responses {
+        responses_name = format!("{} (Response API)", entry.name);
+        responses_name.as_str()
+    } else { entry.name };
     let mut record = Value::Object(OwnedVec::new(budget)?);
     for (key, value) in [
-        ("id", text(entry.id)?),
-        ("name", text(entry.name)?),
+        ("id", Value::Text(model_id.copy(budget)?)),
+        ("name", text(name)?),
         ("shortName", text(entry.short_name.unwrap_or(entry.name))?),
         ("internalID", text(entry.internal_id.unwrap_or(entry.id))?),
         ("provider", Value::Number(entry.provider as u8 as f64)),
@@ -169,14 +240,62 @@ mod tests {
     }
 
     #[test]
+    fn stock_responses_twin_keeps_its_wire_model_and_cbs_metadata() {
+        let b = budget();
+        let source = Fields(Vec::new());
+        let id = Text::from_str("gpt41-mini-response-api", &b).unwrap();
+        assert!(is_direct_openai_responses("gpt41-mini-response-api"));
+        assert!(!is_direct_openai_chat("gpt41-mini-response-api"));
+        assert!(!is_direct_openai_responses("gpt-unregistered-response-api"));
+        assert!(!is_direct_openai_responses("instructgpt35-response-api"));
+        let model = describe(&id, &source, &b).unwrap();
+        assert_eq!(model.id.as_unicode(), id.as_unicode());
+        assert_eq!(model.internal_id.as_ref().and_then(Text::as_unicode), Some("gpt-4.1-mini"));
+        assert_eq!(model.format, LlmFormat::OpenAIResponseAPI);
+        assert_eq!(model_tokenizer(&id), Some(2));
+        assert_eq!(model.flags.last(), Some(&LlmFlag::HasPrefill));
+        let record = model_record(&id, &source, &b).unwrap();
+        let expected = risunest_ir::parse_json(r#"{"id":"gpt41-mini-response-api","name":"GPT 4.1 Mini (Response API)","shortName":"GPT 4.1 Mini","internalID":"gpt-4.1-mini","provider":0,"format":18,"flags":[0,6,8,4],"tokenizer":2}"#, &b).unwrap();
+        let actual_json = risunest_ir::json::stringify(&record, &b).unwrap().unwrap();
+        let expected_json = risunest_ir::json::stringify(&expected, &b).unwrap().unwrap();
+        assert!(actual_json.equals(&expected_json));
+    }
+
+    #[test]
     fn reverse_proxy_is_described_and_other_ids_decline() {
         let b = budget();
         let model = describe(&Text::from_str("reverse_proxy", &b).unwrap(), &Fields(Vec::new()), &b).unwrap();
         assert_eq!(model.format, LlmFormat::OpenAICompatible);
         assert_eq!(model.flags, [LlmFlag::HasFullSystemPrompt, LlmFlag::HasStreaming]);
         assert_eq!(model.parameters.len(), 9);
-        for id in ["gpt4o", "", "Reverse_proxy", "xcustom:::one"] {
+        for id in ["gpt-unregistered-response-api", "instructgpt35", "", "Reverse_proxy", "xcustom:::one"] {
             assert!(matches!(describe(&Text::from_str(id, &b).unwrap(), &Fields(Vec::new()), &b), Err(BuildError::Unsupported("model"))), "{id}");
+        }
+    }
+
+    #[test]
+    fn stock_openai_chat_catalog_preserves_aliases_and_native_capabilities() {
+        let b = budget();
+        let source = Fields(Vec::new());
+        for (id, wire, tokenizer, developer, high) in [
+            ("gpt-5.5", "gpt-5.5", 2, true, true),
+            ("gpt-5-mini", "gpt-5-mini", 2, true, false),
+            ("gpt-5", "gpt-5", 2, true, false),
+            ("gpt41-mini", "gpt-4.1-mini", 2, false, false),
+            ("gpt35_16k_0613", "gpt-3.5-turbo-16k-0613", 1, false, false),
+        ] {
+            assert!(is_direct_openai_chat(id));
+            let model_id = Text::from_str(id, &b).unwrap();
+            let model = describe(&model_id, &source, &b).unwrap();
+            assert_eq!(model.id.as_unicode(), Some(id));
+            assert_eq!(model.internal_id.as_ref().and_then(Text::as_unicode), Some(wire));
+            assert_eq!(model_tokenizer(&model_id), Some(tokenizer));
+            assert!(model.flags.contains(&LlmFlag::HasStreaming));
+            assert_eq!(model.flags.contains(&LlmFlag::DeveloperRole), developer);
+            assert_eq!(model.parameters.iter().any(|parameter| parameter.equals_ascii(b"reasoning_effort_xhigh")), high);
+        }
+        for id in ["gpt-5-2025-08-07", "gpt-5.5-response-api", "gpt-4.1-mini", "instructgpt35", "reverse_proxy"] {
+            assert!(!is_direct_openai_chat(id), "{id}");
         }
     }
 

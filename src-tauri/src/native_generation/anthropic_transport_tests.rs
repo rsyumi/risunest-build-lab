@@ -15,7 +15,7 @@ pub(in crate::native_generation) const KEY: &str = "synthetic-an3-key-claude";
 pub(in crate::native_generation) const PROXY_KEY: &str = "synthetic-an3-key-proxy";
 const PATH: &str = "/v1/messages";
 
-struct TestSource(Value);
+pub(in crate::native_generation) struct TestSource(pub(in crate::native_generation) Value);
 
 impl Source for TestSource {
     fn get(&self, key: &str) -> Option<&Value> {
@@ -86,7 +86,7 @@ pub(in crate::native_generation) const OWNER: &str = include_str!("../../../test
 pub(in crate::native_generation) const OWNER_CASES: &str = include_str!("../../../tests/fixtures/rust-core/native-generation/anthropic/owner-response.cases.json");
 
 #[derive(Default)]
-struct Sink(Vec<Arc<Snapshot>>);
+pub(in crate::native_generation) struct Sink(Vec<Arc<Snapshot>>, Option<tokio::time::Instant>);
 
 #[async_trait]
 impl OutputSink for Sink {
@@ -95,6 +95,7 @@ impl OutputSink for Sink {
         self.0.push(snapshot);
         OfferResult::Accepted
     }
+    fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.1 }
 }
 
 fn reply(status: &str, body: impl AsRef<[u8]>) -> Reply {
@@ -112,6 +113,82 @@ async fn run(server: &Server, extra: Json) -> (Outcome, bool, Sink) {
     let mut sink = Sink::default();
     let (outcome, overloaded) = generate(messages(&context.budget), &config, limits.transport, &context, &mut sink).await;
     (outcome, overloaded, sink)
+}
+
+async fn run_streamed(server: &Server, extra: Json) -> (Outcome, bool, bool, Sink) {
+    let limits = OwnerLimits::production();
+    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+    let config = config(format!("{}{PATH}", server.origin), extra, &context.budget).with_streaming(true);
+    let mut sink = Sink::default();
+    let (outcome, overloaded, allow_retry) = generate_streamed(messages(&context.budget), &config, limits.transport, &context, &mut sink).await;
+    (outcome, overloaded, allow_retry, sink)
+}
+
+fn event(event: Json) -> Vec<u8> { format!("data: {event}\n\n").into_bytes() }
+
+#[tokio::test]
+async fn streamed_anthropic_uses_status_and_decodes_split_thinking_without_leaking_auth() {
+    let thought = event(json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"합성🐿️"}}));
+    let split = thought.windows(4).position(|bytes| bytes == "🐿".as_bytes()).unwrap() + 1;
+    for proxy in [false, true] {
+        let key = if proxy { PROXY_KEY } else { KEY };
+        let tail = event(json!({"type":"content_block_delta","delta":{"type":"text_delta","text":format!("development {key} 끝")}}));
+        let parts = vec![thought[..split].to_vec(), thought[split..].to_vec(), tail];
+        let headers: &[(&str, &str)] = if proxy { &[("Content-Type", "application/json")] } else { &[] };
+        let server = serve(|_, _| vec![respond("200 OK", headers, parts, End::Finish)]).await;
+        let extra = if proxy { json!({"aiModel":"reverse_proxy","customAPIFormat":2,"customProxyRequestModel":"synthetic-proxy-claude",
+            "forceReplaceUrl":format!("{}{PATH}", server.origin),"proxyKey":PROXY_KEY,"additionalParams":[["header::X-Trace", "development"]]}) }
+            else { json!({"additionalParams":[["header::X-Trace", "development"]],"applyAdditionalParamsToAll":true}) };
+        let (outcome, overload, allow_retry, sink) = run_streamed(&server, extra).await;
+        assert!(matches!(outcome.settlement, Settlement::Normal) && !overload && !allow_retry, "{outcome:?}");
+        let terminal = sink.0.last().unwrap();
+        assert!(terminal.terminal && !terminal.buffered);
+        let Value::Text(text) = &terminal.value else { panic!("expected terminal text"); };
+        assert_eq!(text.as_unicode(), Some("<Thoughts>\n합성🐿️</Thoughts>\n\ndevelopment [redacted] 끝"));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!((request.method.as_str(), request.path.as_str()), ("POST", PATH));
+        assert_eq!(request.header("x-api-key"), Some(key));
+        assert_eq!(request.header("x-trace"), Some("development"));
+        assert_eq!(serde_json::from_slice::<Json>(&request.body).unwrap()["stream"], true);
+    }
+}
+
+#[tokio::test]
+async fn streamed_anthropic_retry_requires_the_entire_rejected_response() {
+    let server = serve(|_, _| vec![reply("529 Overloaded", format!("Synthetic overloaded {KEY}"))]).await;
+    let (outcome, overload, allow_retry, sink) = run_streamed(&server, json!({"antiServerOverloads":true})).await;
+    assert!(!overload && allow_retry && sink.0.is_empty());
+    assert_eq!(failure(&outcome), ("http", Some(529), Some("stream-rejected"), "Synthetic overloaded [redacted]".into()));
+
+    for status in ["200 OK", "529 Overloaded"] {
+        let server = serve(|_, _| vec![respond(status, &[], Vec::new(), End::Reset)]).await;
+        let (outcome, overload, allow_retry, sink) = run_streamed(&server, json!({"antiServerOverloads":true})).await;
+        assert!(!overload && !allow_retry && sink.0.is_empty());
+        assert!(matches!(outcome.settlement, Settlement::Failed(Failure::Provider { stage: Stage::Body, .. })));
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn streamed_anthropic_flushes_only_prior_partial_text_on_parse_limit() {
+    let first = event(json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"Synthetic valid partial"}}));
+    let longer = event(json!({"type":"content_block_delta","delta":{"type":"text_delta","text":" discarded after limit"}}));
+    let server = serve(|_, _| vec![respond("200 OK", &[], vec![first, longer], End::Finish)]).await;
+    let mut limits = OwnerLimits::production();
+    limits.transport.max_output_value_units = 24;
+    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+    let config = config(format!("{}{PATH}", server.origin), json!({}), &context.budget).with_streaming(true);
+    let mut sink = Sink(Vec::new(), Some(tokio::time::Instant::now() + std::time::Duration::from_secs(30)));
+    let (outcome, overload, allow_retry) = generate_streamed(messages(&context.budget), &config, limits.transport, &context, &mut sink).await;
+    assert!(!overload && !allow_retry);
+    assert!(matches!(outcome.settlement, Settlement::Failed(Failure::Limit("output-value-units"))));
+    assert_eq!(sink.0.len(), 1);
+    assert!(!sink.0[0].terminal);
+    let Value::Text(partial) = &sink.0[0].value else { panic!("expected valid pending text"); };
+    assert_eq!(partial.as_unicode(), Some("Synthetic valid partial"));
+    assert_eq!(server.requests().len(), 1);
 }
 
 fn result_text(sink: &Sink) -> &str {

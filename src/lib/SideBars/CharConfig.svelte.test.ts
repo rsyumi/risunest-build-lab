@@ -4,10 +4,12 @@ import { mount, tick, unmount } from 'svelte'
 import { writable } from 'svelte/store'
 import { languageEnglish } from 'src/lang/en'
 import { DBState, CharConfigSubMenu, selectedCharID } from 'src/ts/stores.svelte'
+import { isLibraryFileOperationReserved } from 'src/ts/storage/libraryFileOperation'
 import CharConfig from './CharConfig.svelte'
 
 const mocks = vi.hoisted(() => ({
-    alertError: vi.fn(), selectMultiple: vi.fn(), selectSingle: vi.fn(), importRegex: vi.fn(), registerModel: vi.fn(),
+    alertError: vi.fn(), selectMultiple: vi.fn(), selectSingle: vi.fn(), registerModel: vi.fn(),
+    native: false, openRegexFile: vi.fn(), invoke: vi.fn(), readFile: vi.fn(),
     saveAsset: vi.fn(async () => 'assets/synthetic.bin'), mutate: vi.fn(), fileSrc: vi.fn(async () => ''),
     tokenizeAccurateList: vi.fn(async (texts: string[]) => texts.map(() => 1)),
 }))
@@ -17,7 +19,20 @@ vi.mock('src/ts/stores.svelte', () => {
         MobileGUI: writable(false), ShowRealmFrameStore: writable(false), hypaV3ModalOpen: writable(false) }
 })
 vi.mock('src/ts/tokenizer', () => ({ tokenizeAccurateList: mocks.tokenizeAccurateList }))
-vi.mock('src/ts/storage/database.svelte', () => ({}))
+vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => DBState.db }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({
+    runtime: mocks.native ? 'tauri' : 'web', os: 'windows',
+})))
+vi.mock('@tauri-apps/api/core', async original => ({
+    ...await original<typeof import('@tauri-apps/api/core')>(), invoke: mocks.invoke,
+}))
+vi.mock('@tauri-apps/plugin-dialog', async original => ({
+    ...await original<typeof import('@tauri-apps/plugin-dialog')>(), open: mocks.openRegexFile,
+}))
+vi.mock('@tauri-apps/plugin-fs', async () => (await import('src/ts/storage/tauriFs.testSupport')).pluginFsModule({
+    readFile: mocks.readFile,
+}))
+vi.mock('src/ts/mobileBackgroundTask', async () => (await import('src/ts/mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
 vi.mock('src/ts/characters', () => ({ getCharImage: vi.fn(async () => ''), addingEmotion: writable(false) }))
 vi.mock('src/ts/storage/characterArchive', () => ({ archiveIsAvailable: () => false }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.alertError }))
@@ -28,7 +43,9 @@ vi.mock('src/ts/globalApi.svelte', () => ({ getFileSrc: mocks.fileSrc, saveAsset
 vi.mock('src/ts/process/inlayScreen', () => ({}))
 vi.mock('src/ts/process/transformers', () => ({ registerOnnxModel: mocks.registerModel }))
 vi.mock('src/ts/process/modules', () => ({}))
-vi.mock('src/ts/process/scripts', () => ({ importRegex: mocks.importRegex }))
+vi.mock('src/ts/process/scripts', async () => ({
+    importRegex: (await import('src/ts/process/regexImport')).importRegex,
+}))
 vi.mock('src/ts/interchangeability', () => ({}))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({ mutatePersistentCharacterDetail: mocks.mutate }))
 vi.mock('./LoreBook/LoreBookSetting.svelte', () => ({ default: () => {} }))
@@ -62,6 +79,10 @@ function button(text: string) {
 }
 beforeEach(() => {
     vi.clearAllMocks()
+    mocks.native = false
+    mocks.invoke.mockReset()
+    mocks.openRegexFile.mockReset()
+    mocks.readFile.mockReset()
     mocks.fileSrc.mockReset().mockResolvedValue('')
     selectedCharID.set(0)
     DBState.db = { characters: ['First', 'Second'].map(chaId => ({
@@ -81,21 +102,79 @@ afterEach(async () => {
     document.body.replaceChildren()
 })
 
-it('imports regex into the current record of the original character after replacement and navigation', async () => {
-    const selection = deferred<any[]>()
-    mocks.importRegex.mockReturnValueOnce(selection.promise)
+const firstScript = { comment: 'First import', in: 'a', out: 'b', type: 'editinput' }
+const secondScript = { comment: 'Second import', in: 'c', out: 'd', type: 'editoutput', flag: 'gi', ableFlag: true, extra: { kept: true } }
+const importedScripts = [firstScript, secondScript]
+const regexPath = '/chosen/synthetic.json'
+
+function prepareRegexReceipt(scripts: unknown[], code?: string) {
+    mocks.invoke.mockImplementation(async (command: string) => {
+        if (command === 'native_file_job_start') return { jobId: 'regex-job' }
+        if (command === 'native_file_job_status') return {
+            kind: 'prepare-content-import', jobId: 'regex-job', state: code ? 'failed' : 'succeeded', phase: 'complete',
+            progress: { completedBytes: 34, completedItems: 1 },
+            ...(code && { error: { code, message: 'Synthetic regex error' } }),
+        }
+        if (command === 'native_file_job_prepared_content') return {
+            casSessionId: 'regex-job', format: 'regex-json', assets: [], metadata: {},
+            nativeMapping: { outcome: 'mapped', scripts },
+        }
+        if (command === 'asset_cas_job_release' || command === 'native_file_job_forget') return true
+        throw new Error(command)
+    })
+}
+
+it('imports native regex into the current record of the original character after replacement and reorder', async () => {
+    const selection = deferred<string>()
+    mocks.native = true
+    mocks.openRegexFile.mockReturnValueOnce(selection.promise)
+    prepareRegexReceipt(importedScripts)
     await setup(4)
     Array.from(document.querySelectorAll<HTMLButtonElement>('button.font-medium')).at(-1)!.click()
-    expect(mocks.importRegex).toHaveBeenCalledOnce()
-    DBState.db.characters[0] = { ...DBState.db.characters[0], customscript: [
-        { comment: 'Concurrent', in: '', out: '', type: 'editinput' },
-    ] }
-    selectedCharID.set(1)
+    await vi.waitFor(() => expect(mocks.openRegexFile).toHaveBeenCalledOnce())
+    const concurrent = { comment: 'Concurrent', in: '', out: '', type: 'editinput' as const }
+    DBState.db.characters = [DBState.db.characters[1], { ...DBState.db.characters[0], customscript: [concurrent] }]
     await tick()
-    selection.resolve([{ comment: 'Imported', in: '', out: '', type: 'editinput' }])
-    await vi.waitFor(() => expect(DBState.db.characters[0].customscript.map(script => script.comment)).toEqual(['Concurrent', 'Imported']))
-    expect(DBState.db.characters[1].customscript).toEqual([])
+    selection.resolve(regexPath)
+    await vi.waitFor(() => expect(DBState.db.characters[1].customscript).toEqual([concurrent, ...importedScripts]))
+    expect(DBState.db.characters[0].customscript).toEqual([])
+    expect(mocks.invoke).toHaveBeenCalledWith('native_file_job_start', { request: {
+        kind: 'prepare-content-import', source: { type: 'desktopPath', path: regexPath },
+        displayName: 'synthetic.json', importDestination: 'regexJson',
+    } })
+    expect(mocks.invoke).toHaveBeenCalledWith('asset_cas_job_release', { sessionId: 'regex-job', outcome: 'aborted' })
+    expect(mocks.readFile).not.toHaveBeenCalled()
+    expect(mocks.selectSingle).not.toHaveBeenCalled()
+    expect(mocks.alertError).not.toHaveBeenCalled()
 })
+
+it.each(['cancelled', 'empty', 'invalid-regex-file', 'invalid-input', 'native-regex-import-limit'] as const)(
+    'handles %s without changing which regex picker or character owns the import', async outcome => {
+        mocks.native = true
+        mocks.openRegexFile.mockResolvedValueOnce(outcome === 'cancelled' ? null : regexPath)
+        prepareRegexReceipt([], outcome === 'cancelled' || outcome === 'empty' ? undefined : outcome)
+        mocks.readFile.mockResolvedValueOnce(new TextEncoder().encode(JSON.stringify({ type: 'regex', data: importedScripts })))
+        await setup(4)
+        Array.from(document.querySelectorAll<HTMLButtonElement>('button.font-medium')).at(-1)!.click()
+        await vi.waitFor(() => expect(mocks.openRegexFile).toHaveBeenCalledOnce())
+        await vi.waitFor(() => expect(isLibraryFileOperationReserved()).toBe(false))
+        expect(DBState.db.characters[1].customscript).toEqual([])
+        expect(mocks.selectSingle).not.toHaveBeenCalled()
+        if (outcome === 'native-regex-import-limit') {
+            await vi.waitFor(() => expect(DBState.db.characters[0].customscript).toEqual(importedScripts))
+            expect(mocks.readFile).toHaveBeenCalledExactlyOnceWith(regexPath)
+        } else {
+            expect(DBState.db.characters[0].customscript).toEqual([])
+            expect(mocks.mutate).not.toHaveBeenCalled()
+            expect(mocks.readFile).not.toHaveBeenCalled()
+        }
+        if (outcome === 'cancelled') expect(mocks.invoke).not.toHaveBeenCalled()
+        else expect(mocks.invoke).toHaveBeenCalledWith('native_file_job_forget', { jobId: 'regex-job' })
+        if (outcome === 'invalid-regex-file') expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith('File invaid or corrupted')
+        else if (outcome === 'invalid-input') expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'invalid-input' }))
+        else expect(mocks.alertError).not.toHaveBeenCalled()
+    },
+)
 
 it.each(['vits', 'gptsovits'])('applies a pending %s selection to the original character', async (mode) => {
     DBState.db.characters[0].ttsMode = mode

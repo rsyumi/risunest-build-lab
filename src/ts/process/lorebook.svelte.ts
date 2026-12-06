@@ -16,6 +16,7 @@ import type { ConversationHistoryOperation } from "../storage/conversationHistor
 import { createCompatibilityConversationHistorySnapshot } from "../storage/conversationHistoryOperation";
 import { CONVERSATION_RANGE_MAX_LIMIT } from "../storage/persistentDataStore";
 import { setSelectedChatVariable } from "./selectedChatVariables";
+import { isTauri } from '../platform';
 
 export function addLorebook(type:number) {
     const selectedID = get(selectedCharID)
@@ -788,26 +789,39 @@ export async function importLoreBook(mode:'global'|'local'|'sglobal'){
     const characterId = character?.chaId
     const conversationId = mode === 'local' ? character?.chats[character.chatPage]?.id : undefined
     if (!characterId || (mode !== 'global' && !conversationId)) return
-    const file = await selectSingleFile(['json', 'lorebook'])
-    if (!file?.data) return
-
-    try {
-        const entries = lorebookFileEntries(JSON.parse(Buffer.from(file.data).toString('utf-8')))
+    const append = async (entries: loreBook[], signal?: AbortSignal) => {
+        signal?.throwIfAborted()
         if (!entries.length) return
         if (mode === 'global') {
-            await appendCharacterLorebook(characterId, entries)
+            await appendCharacterLorebook(characterId, entries, signal)
         } else {
             const { editSelectedChatList } = await import('../characters')
             await editSelectedChatList(characterId, 'import-chat-lore', (character) => {
+                signal?.throwIfAborted()
                 const chat = character.chats.find(chat => chat.id === conversationId)
                 if (!chat) return false
-                chat.localLore.push(...entries)
+                chat.localLore = [...chat.localLore, ...entries]
                 return null
             })
         }
+    }
+    try {
+        if (isTauri) {
+            const { importNativeLorebookFromPicker } = await import('../storage/nativeLorebookImportRoute')
+            await importNativeLorebookFromPicker(append, parseLorebookFile)
+            return
+        }
+        const file = await selectSingleFile(['json', 'lorebook'])
+        if (!file?.data) return
+        await append(parseLorebookFile(file.data))
     } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
         alertError(error)
     }
+}
+
+function parseLorebookFile(data: Uint8Array): loreBook[] {
+    return lorebookFileEntries(JSON.parse(Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf-8')))
 }
 
 /** The entries a lorebook file holds: RisuAI lorebook data, or converted external entries. */
@@ -818,10 +832,11 @@ export function lorebookFileEntries(imported: any): loreBook[] {
 }
 
 /** Appends entries to a character's own lorebook; false when the character no longer exists. */
-export async function appendCharacterLorebook(characterId: string, entries: loreBook[]): Promise<boolean> {
+export async function appendCharacterLorebook(characterId: string, entries: loreBook[], signal?: AbortSignal): Promise<boolean> {
     const { mutatePersistentCharacterDetail } = await import('../storage/persistentDataRuntime.svelte')
     return await mutatePersistentCharacterDetail(characterId, 'import-character-lore', ({ character }) => {
-        character.globalLore.push(...entries)
+        signal?.throwIfAborted()
+        character.globalLore = [...character.globalLore, ...entries]
     })
 }
 

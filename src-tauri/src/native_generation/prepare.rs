@@ -1,5 +1,5 @@
 use super::cbs::{Draws, Entropy, HostCapture, Recorder};
-use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, PreparationError, PreparationSnapshot};
+use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, LocalEmbedding, PreparationError, PreparationSnapshot};
 use super::preparation_effects::{lua_preparation_variables, preparation_plan, preparation_variables, saved_text, PreparedVariablePlan};
 use super::modules::Evaluation;
 use super::{memory_http::Operation, rng::Dependency};
@@ -88,13 +88,13 @@ impl PreparedSend {
 pub(crate) struct PreparationAttempt {
     pub result: Result<PreparedSend, PreparationError>,
     pub variables: PreparedVariablePlan,
-    pub(super) legacy_embedding_failed: bool,
+    pub(super) stoppable_embedding_failure: bool,
 }
 
 /// The admission that reserves a send: the clock reading and draws later runs replay, and whether its start trigger
 /// stopped the send, which the owned run must reach as well.
 #[derive(Debug)]
-pub(crate) struct Admission { pub entropy: Entropy, pub stops: bool, pub streaming: bool, pub local_embedding: bool }
+pub(crate) struct Admission { pub entropy: Entropy, pub stops: bool, pub streaming: bool, pub local_embedding: Option<LocalEmbedding> }
 
 // Request and streamed output triggers stay on the TS route, as does a trigger whose first
 // effect is `triggercode`, which TS runs in every mode (it has no effect case for `triggercode`, so that effect does
@@ -113,14 +113,13 @@ fn active_triggers(value: &Value, streaming: bool) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>, buffered_provider: bool, live_display: bool) -> Result<(), PreparationError> {
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
         Some(report) if report.edit_process != 0 => Err(unsupported("plugins.editProcess")),
         Some(report) if report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
-        // The OpenAI and Anthropic fetch labels invoke the sampled body interceptor registry.
-        Some(report) if buffered_provider && report.body_intercepters != 0 => Err(unsupported("plugins")),
+        Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
             Err(unsupported("plugins")),
         _ => Ok(()),
@@ -135,9 +134,25 @@ fn admit_view_screen(chara: &Value) -> Result<(), PreparationError> {
     Ok(())
 }
 
-fn admit_response_prompts(db: &Value) -> Result<(), PreparationError> {
-    if db["autoContinueMinTokens"].as_f64().is_some_and(|minimum| minimum > 0.0) {
-        return Err(unsupported("autoContinueMinTokens"));
+pub(super) fn auto_continue_settings(db: &Value) -> (f64, bool) {
+    (db["autoContinueMinTokens"].as_f64().unwrap_or(0.0), truth(&db["autoContinueChat"]))
+}
+
+fn admit_response_prompts(snapshot: &PreparationSnapshot, db: &Value, issued_preset: &Value, streaming: bool)
+    -> Result<(), PreparationError> {
+    let (minimum, unfinished) = auto_continue_settings(db);
+    if minimum > 0.0 || unfinished {
+        if streaming || Profile::select(issued_preset).ok() != Some(Profile::Ollama)
+            || Profile::select(&snapshot.preset).ok() != Some(Profile::Ollama) {
+            return Err(if minimum > 0.0 { unsupported("autoContinueMinTokens") } else { unsupported("autoContinueChat") });
+        }
+        let conversation = &snapshot.history.conversation;
+        let recovery = &conversation["rerollRecovery"];
+        if snapshot.mode.is_ordinary() && !recovery.is_null()
+            && !(super::send_mode::generating_reroll(conversation).is_some() && recovery["firstOutput"].is_null()
+                && recovery["outputs"].as_object().is_some_and(serde_json::Map::is_empty)) {
+            return Err(unsupported("autoContinue.reroll"));
+        }
     }
     if db["igpPrompt"].as_str().is_some_and(|prompt| !prompt.is_empty()) {
         return Err(unsupported("igpPrompt"));
@@ -150,6 +165,9 @@ fn admit_response_prompts(db: &Value) -> Result<(), PreparationError> {
 fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids: bool) -> Result<(Vec<&'a Value>, bool), PreparationError> {
     let chara = &snapshot.history.character;
     let profile = Profile::select(&snapshot.preset)?;
+    if snapshot.mode.is_continue() && profile != Profile::Ollama && !super::send_mode::compatible_continue(snapshot) {
+        return Err(unsupported("sendMode.continue"));
+    }
     let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
     let live_display = streaming && !snapshot.streaming_display_deferred()
         && !snapshot.host.as_ref().is_some_and(|host| host.display_recovery);
@@ -160,20 +178,20 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref(), profile != Profile::Ollama, live_display)?;
+    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
     if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
-    admit_response_prompts(db)?;
+    admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     if !array(&db["modelTools"]).is_empty() { return Err(unsupported("tools")); }
-    if profile == Profile::Ollama && truth(&db["applyAdditionalParamsToAll"])
+    if profile.is_ollama() && truth(&db["applyAdditionalParamsToAll"])
         && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
-    for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse"] {
+    for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
         if truth(&db[field]) { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
@@ -297,7 +315,8 @@ pub(super) fn prompt_input(snapshot: &PreparationSnapshot, budget: &Budget) -> R
     }
     Ok(PromptInput { root, preset: Some(ir_value(&snapshot.preset, 0, budget)?), character,
         conversation, history_start: snapshot.history.window.map(|window| window.start),
-        history_ended_at_all_before: snapshot.history.window.is_some_and(|window| window.ended_at_all_before) })
+        history_ended_at_all_before: snapshot.history.window.is_some_and(|window| window.ended_at_all_before),
+        continue_instruction: super::send_mode::compatible_continue(snapshot) })
 }
 
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
@@ -370,7 +389,22 @@ fn evaluation_with_budget(snapshot: &PreparationSnapshot, budget: &Budget) -> Re
     Evaluation::capture(prompt_input(snapshot, budget)?, budget)
 }
 
-pub(super) fn admit_response(snapshot: &PreparationSnapshot) -> Result<Evaluation, StageError> {
+fn admit_module_lua(snapshot: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
+    -> Result<(), PreparationError> {
+    let buffered = !streaming && snapshot.mode.is_ordinary();
+    super::lua_admission::screen_selected_modules(&snapshot.history.character, evaluation.module_lua.as_slice(),
+        &snapshot.history.messages, buffered)
+}
+
+fn admit_module_start(snapshot: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
+    -> Result<(), PreparationError> {
+    if evaluation.module_start && (streaming || !snapshot.mode.is_ordinary()) { return Err(unsupported("modules")); }
+    admit_module_lua(snapshot, evaluation, streaming)?;
+    super::lua_admission::screen_module_manual_targets(&snapshot.history.character, evaluation.module_lua.as_slice(),
+        evaluation.module_manual_targets.as_slice(), &snapshot.history.messages)
+}
+
+pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Value) -> Result<Evaluation, StageError> {
     let check = || -> Result<Evaluation, PreparationError> {
         let db = effective_settings(snapshot)?;
         let chara = &snapshot.history.character;
@@ -379,17 +413,19 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot) -> Result<Evaluatio
         // which this response neither increments nor normalizes again.
         if active_triggers(&chara["triggerscript"], streaming) { return Err(unsupported("triggers")); }
         super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
-        if super::lua_admission::has_output_listener(chara) {
+        if super::lua_admission::has_output_listener(chara) || super::lua_admission::has_output_trigger(chara) {
             super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-            super::lua_admission::require_thread(chara)?;
+            super::lua_admission::require_thread(chara, false)?;
         }
         plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
-        admit_response_prompts(&db)?;
-        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoContinueChat", "autoTranslate", "inlayErrorResponse", "promptInfoInsideChat"] {
+        admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
+        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse", "promptInfoInsideChat"] {
             if truth(&db[field]) { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
+        admit_module_lua(snapshot, &evaluation, streaming)?;
+        if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
         admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
         Ok(evaluation)
     };
@@ -432,15 +468,55 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
     if truth(&db["dynamicAssets"]) && matches!(chara["type"].as_str(), Some("simple" | "character"))
         && !array(&chara["additionalAssets"]).is_empty() { return Err(unsupported("regex.dynamicAssets")); }
     let run = || -> Result<(), StageError> {
-        if super::triggers::has_card_output(&chara["triggerscript"]) {
-            super::triggers::BufferedOutput::admit_card(&evaluation.input, snapshot.host.as_ref(), budget)?;
+        if snapshot.mode.is_continue() {
+            if let Some(row) = snapshot.history.messages.last() {
+                admit_continue_base(snapshot, &evaluation.input, row, budget)?;
+            }
+        }
+        let modules = (!evaluation.module_lua.as_slice().is_empty()).then_some(&evaluation.modules);
+        if modules.is_some() || super::triggers::has_card_output(chara) {
+            let lua = modules.is_some() || super::lua_admission::has_output_trigger(chara);
+            super::triggers::BufferedOutput::admit_selected(&evaluation.input, modules, snapshot.host.as_ref(), lua, budget)?;
         }
         let mut scripts = output_scripts(snapshot, evaluation, budget, &Draws::Fresh)?;
-        scripts.admit_output(snapshot.history.total() as i64, budget, |replacement| {
+        let admit_replacement = |replacement: &[u16]| {
             super::cbs::admit_output_replacement(&evaluation.input, snapshot.host.as_ref(), replacement, budget)
-        })
+        };
+        let total = snapshot.history.total() as i64;
+        scripts.admit_output(total, budget, admit_replacement)?;
+        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, budget, admit_replacement)?; }
+        Ok(())
     };
     run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
+}
+
+fn admit_continue_base(snapshot: &PreparationSnapshot, input: &PromptInput, row: &Value, budget: &Budget)
+    -> Result<(), StageError> {
+    let Some(source) = row["data"].as_str() else { return Ok(()); };
+    let _charge = budget.reserve_owned(source.len().saturating_mul(2))?;
+    let units = source.encode_utf16().collect::<Vec<_>>();
+    if !risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) { return Ok(()); }
+    super::cbs::admit_output_replacement(input, snapshot.host.as_ref(), &units, budget).map_err(|error| match error {
+        StageError::Unsupported(_) => StageError::Unsupported(Cow::Borrowed("continue.base")),
+        error => error,
+    })
+}
+
+fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariablePlan, probing: bool)
+    -> Result<(), PreparationError> {
+    let Some(edits) = plan.messages.as_ref().filter(|_| snapshot.mode.is_continue()) else { return Ok(()); };
+    let offset = snapshot.history.offset();
+    if edits.count() <= offset {
+        // The owned failure still keeps the writes that removed the target.
+        return if probing { Ok(()) } else { Err(PreparationError::Invalid("continue-empty-conversation".into())) };
+    }
+    if edits.start + edits.delete_count != edits.base_count { return Ok(()); }
+    let row = edits.rows.last().or_else(|| {
+        edits.start.checked_sub(offset + 1).and_then(|index| snapshot.history.messages.get(index))
+    }).ok_or_else(|| PreparationError::Invalid("continue-empty-conversation".into()))?;
+    let (budget, evaluation) = evaluation(snapshot)?;
+    admit_continue_base(snapshot, &evaluation.input, row, &budget)
+        .map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,7 +525,7 @@ enum ProbeDisposition { Complete, Stop, RuntimeFailure, Decline }
 struct Machine {
     outcome: Result<PromptOutcome, PreparationError>, effects: Vec<Effect>, probe: ProbeDisposition, exact_counts: bool,
     /// An admission's conversion of the effects its probe completed, and whether the send can store them.
-    #[cfg_attr(not(test), allow(dead_code))] plan: Option<PreparedVariablePlan>,
+    plan: Option<PreparedVariablePlan>,
     stored: Result<(), PreparationError>,
     #[cfg_attr(not(test), allow(dead_code))] lore_failure: Option<risunest_lorebook::selector::LoreFailureSite>,
     /// The host requests other than Lua the run made.
@@ -513,7 +589,11 @@ impl MachineTrace {
     }
 }
 
-pub(super) struct MachineCore { machine: PromptMachine, trace: MachineTrace }
+pub(super) struct MachineCore {
+    machine: PromptMachine,
+    trace: MachineTrace,
+    pub(super) module_lua: Arc<OwnedVec<(Text, bool)>>,
+}
 
 pub(super) struct RawMachineCompletion {
     pub(super) outcome: Result<PromptOutcome, StageError>,
@@ -532,6 +612,9 @@ impl MachineCore {
     }
     pub(super) fn waiting_on_hypa_v3_summary(&self) -> bool { self.trace.memory_cut.pending(Dependency::HypaV3Summary) }
     pub(super) fn waiting_on_hypa_v3_embedding(&self) -> bool { self.trace.memory_cut.pending(Dependency::HypaV3Embedding) }
+    pub(super) fn waiting_on_local_embedding(&self) -> bool {
+        self.trace.memory_cut.pending(Dependency::LocalEmbedding) || self.waiting_on_hypa_v3_embedding()
+    }
     pub(super) fn waiting_on_memory_http(&self) -> bool {
         self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
             || self.waiting_on_hypa_v3_embedding()
@@ -611,12 +694,12 @@ impl RawMachineCompletion {
             lua_served: trace.lua_served.load(Ordering::Acquire), memory_drew_after_cut: trace.memory_cut.drew() }
     }
     pub(super) fn finish(self, snapshot: &PreparationSnapshot, names: Names) -> PreparationAttempt {
-        let legacy_embedding_failed = self.trace.memory_cut.pending(Dependency::LegacyEmbeddingFailed)
+        let stoppable_embedding_failure = self.trace.memory_cut.pending(Dependency::StoppableEmbeddingFailure)
             || matches!(&self.outcome, Err(StageError::Invalid(name)) if name == LEGACY_QUERY_MEMO);
         let machine = self.report(snapshot, false);
         let mut variables = PreparedVariablePlan::default();
         let result = finish_preparation(snapshot, machine, names, &mut variables);
-        PreparationAttempt { result, variables, legacy_embedding_failed }
+        PreparationAttempt { result, variables, stoppable_embedding_failure }
     }
 }
 
@@ -624,22 +707,24 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
     admission: bool, draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>)
     -> Result<MachineCore, RawMachineCompletion> {
     let mut trace = MachineTrace { lua_served: draws.lua_served(), ..MachineTrace::default() };
+    let Evaluation { input, modules, module_lua, .. } = evaluation;
     let build = || -> Result<PromptMachine, StageError> {
         let to_stage = |error| match error {
             PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
             _ => invalid("provider-profile"),
         };
         let counter = profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
-        let Evaluation { input, modules } = evaluation;
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
         let capture = super::lore::capture(&input, &modules, budget)?;
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
-        // Anthropic's dry build and the memory policy need the same exact counts as the owned send.
-        trace.exact_counts = (admission && Profile::select(&snapshot.preset).map_err(to_stage)? == Profile::Anthropic)
-            || capture.bearing() || trigger_counts || super::memory::active(snapshot, db)
-            || (admission && super::lua_admission::has_edit_triggers(&snapshot.history.character));
+        // The native text-only request check and the memory policy need the same exact counts as the owned send.
+        trace.exact_counts = (admission && (
+            matches!(Profile::select(&snapshot.preset).map_err(to_stage)?, Profile::Anthropic | Profile::Gemini)
+            || snapshot.preset["aiModel"].as_str().is_some_and(risunest_providers::catalog::is_direct_deepseek)
+        )) || capture.bearing() || trigger_counts || super::memory::active(snapshot, db)
+            || (admission && (!module_lua.as_slice().is_empty() || super::lua_admission::has_edit_triggers(&snapshot.history.character)));
         let runtime = super::rng::RunEntropy::new(draws, admission);
         trace.memory_cut = runtime.cut.clone();
         let text = SharedText::new(super::cbs::processor_with_runtime(&input, budget, runtime.rng.clone(), runtime.clock.clone(),
@@ -666,7 +751,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         Ok(PromptMachine::with_captured_modules(input, stages, PromptPolicy::Owned, modules))
     };
     match build() {
-        Ok(machine) => Ok(MachineCore { machine, trace }),
+        Ok(machine) => Ok(MachineCore { machine, trace, module_lua: Arc::new(module_lua) }),
         Err(error) => Err(RawMachineCompletion { outcome: Err(error), effects: Vec::new(), trace }),
     }
 }
@@ -716,7 +801,7 @@ fn serve_to_completion(mut progress: CoreYield, snapshot: &PreparationSnapshot, 
         progress = match progress {
             CoreYield::Done(completion) => return completion,
             CoreYield::NeedsHost { mut core, request: request @ HostRequest::Lua { .. } } => {
-                let (reply, ran) = super::lua_admission::answer_in_test(request, snapshot, &mut records, budget)
+                let (reply, ran) = super::lua_admission::answer_in_test(request, snapshot, &mut records, core.module_lua.as_slice(), budget)
                     .unwrap_or_else(|error| (HostReply::Unsupported(Cow::Owned(format!("lua-host:{error:?}"))), false));
                 if ran { core.served_lua(&reply); }
                 core.resume(reply, budget)
@@ -798,9 +883,9 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     -> Result<PreparedOllamaTurn, PreparationError>
 {
     let (messages, before_request, buffered_messages) = match profile {
-        Profile::OpenAiCompatible | Profile::Anthropic => (Vec::new(), None, Some(output.messages)),
-        Profile::Ollama if before_request => (Vec::new(), Some(output.messages), None),
-        Profile::Ollama => (lower_messages(&output.messages, unescape), None, None),
+        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini => (Vec::new(), None, Some(output.messages)),
+        Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
+        Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, None),
     };
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
@@ -828,10 +913,11 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
 fn admit_with_probe(snapshot: &PreparationSnapshot, observe: impl FnOnce(usize)) -> Result<Admission, PreparationError> {
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, true)?;
-    super::lua_admission::require_thread(&snapshot.history.character)?;
     let (budget, evaluation) = evaluation(snapshot)?;
+    admit_module_start(snapshot, &evaluation, streaming)?;
+    super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
     let profile = Profile::select(&snapshot.preset)?;
-    let config = profile.capture_buffered(snapshot)?;
+    let config = profile.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     let recorder = Recorder::new();
@@ -839,6 +925,9 @@ fn admit_with_probe(snapshot: &PreparationSnapshot, observe: impl FnOnce(usize))
     let machine = run_machine(snapshot, &db, &scripts, evaluation, &budget, &draws);
     observe(machine.host_requests);
     if machine.memory_drew_after_cut { return Err(unsupported("memory-draws")); }
+    if !machine.lua_reached && matches!(&machine.outcome, Ok(PromptOutcome::Ready(_))) {
+        if let Some(plan) = &machine.plan { qualify_continue_edits(snapshot, plan, true)?; }
+    }
     let (exact_counts, stops) = (machine.exact_counts, machine.probe == ProbeDisposition::Stop || machine.lua_reached);
     let output = probe_result(machine)?;
     if let (Some(config), Some(output)) = (config, output) {
@@ -846,7 +935,7 @@ fn admit_with_probe(snapshot: &PreparationSnapshot, observe: impl FnOnce(usize))
     }
     let entropy = snapshot.entropy.clone().unwrap_or_else(|| recorder.entropy());
     if !exact_counts && entropy.drew() && memory_card_repeats(snapshot, &db) { return Err(unsupported("cbs.random-draws")); }
-    let local_embedding = super::memory::hypa_v3_local_embedding(snapshot, &db);
+    let local_embedding = super::memory::local_embedding(snapshot, &db);
     Ok(Admission { entropy, stops, streaming, local_embedding })
 }
 
@@ -885,8 +974,9 @@ pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), al
 fn start_owned_with(snapshot: &PreparationSnapshot, cache: Option<(&Operation, NativeCache)>, evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>)
     -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
-    let (scripts, _) = admit(snapshot, &db, false)?;
+    let (scripts, streaming) = admit(snapshot, &db, false)?;
     let (budget, evaluation) = evaluation()?;
+    admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     let draws = snapshot.entropy.as_ref()
@@ -907,7 +997,7 @@ pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation,
 pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> PreparationAttempt {
     match start_owned_with(snapshot, None, || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names),
-        Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), legacy_embedding_failed: false },
+        Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), stoppable_embedding_failure: false },
     }
 }
 
@@ -928,6 +1018,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
     match outcome {
         PromptOutcome::Ready(output) => {
             conversion?;
+            qualify_continue_edits(snapshot, variables, false)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
             let profile = Profile::select(&snapshot.preset)?;
             prepared_turn(output, variables, names, profile, before_request).map(PreparedSend::Turn)
@@ -953,7 +1044,7 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
     let result = finish_preparation(snapshot, Machine { outcome, effects, probe: ProbeDisposition::Decline, exact_counts: false,
         plan: None, stored: Ok(()), lore_failure: None, host_requests: 0, lua_reached: false, lua_served: false, memory_drew_after_cut: false }, names, &mut variables);
-    PreparationAttempt { result, variables, legacy_embedding_failed: false }
+    PreparationAttempt { result, variables, stoppable_embedding_failure: false }
 }
 
 /// The variable and author note plan the admission that reserves the send converts from its probe's effects.

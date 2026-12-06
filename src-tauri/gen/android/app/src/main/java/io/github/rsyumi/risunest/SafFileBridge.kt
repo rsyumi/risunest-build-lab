@@ -92,6 +92,12 @@ private val MANAGED_DOWNLOAD_NAME = Regex(
 private val MANAGED_DATASET_NAME = Regex(
   "risu-dataset-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\\.json",
 )
+private val MANAGED_ALL_CHATS_NAME = Regex(
+  "risu-all-chats-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\\.json",
+)
+private val MANAGED_CHAT_TEXT_NAME = Regex(
+  "risu-all-chats-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\\.txt",
+)
 private const val MANAGED_SCREENSHOT_FILE = "archive.zip.part"
 private const val MANAGED_SCREENSHOT_OWNERSHIP = "ownership"
 private const val MANAGED_SCREENSHOT_READY = "ready"
@@ -696,6 +702,12 @@ private val MANAGED_HANDOFF_KINDS = listOf(
   },
   ManagedHandoffKind(MANAGED_DATASET_NAME, SafDestinationSourceKind.RISU_SAVE, true) { id ->
     listOf("risu-dataset-$id.json")
+  },
+  ManagedHandoffKind(MANAGED_ALL_CHATS_NAME, SafDestinationSourceKind.RISU_SAVE, true) { id ->
+    listOf("risu-all-chats-$id.json")
+  },
+  ManagedHandoffKind(MANAGED_CHAT_TEXT_NAME, SafDestinationSourceKind.DOWNLOAD, true) { id ->
+    listOf("risu-all-chats-$id.txt")
   },
   ManagedHandoffKind(MANAGED_DOWNLOAD_NAME, SafDestinationSourceKind.DOWNLOAD) { id ->
     listOf("risu-download-$id.bin")

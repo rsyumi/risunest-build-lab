@@ -118,6 +118,150 @@
           {"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value, meta)\n  setChatVar(id, \"luaBeforeError\", value)\n  error(\"Synthetic nonfatal L7 listener\")\nend)\n"}
         ]}]
       }
+    },
+    {
+      "id": "output-lua-trigger-order",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "content": "seed{setvar::postParsed::yes}}Parsed post-output reply.",
+      "postParserLua": {"editedChatId":"message-b","crossMode":true},
+      "conversation": {"scriptstate":{"$mood":"bright","preserve":"value"}},
+      "messages": [
+        {"role":"user","data":"Synthetic earlier question.","chatId":"message-a"},
+        {"role":"char","data":"Synthetic earlier answer.","chatId":"message-b","futureMessage":{"preserve":true}},
+        {"role":"user","data":"Synthetic composer question.","chatId":"message-c"}
+      ],
+      "character": {
+        "customscript":[{"type":"editoutput","in":"^seed","out":"{"}],
+        "triggerscript":[
+          {"comment":"Read the parsed row from a Lua-leading start record","type":"start","conditions":[],"effect":[
+            {"type":"triggerlua","code":"function onOutput(id)\n  setChatVar(id, \"postCrossMode\", getChatData(id, getChatLength(id) - 1))\nend\n"}
+          ]},
+          {"comment":"Compose declarative writes with the post-parser Lua handler","type":"output","conditions":[],"effect":[
+            {"type":"v2GetLastMessage","outputVar":"postBefore","indent":0},
+            {"type":"triggerlua","code":"function onOutput(id)\n  local replyIndex = getChatLength(id) - 1\n  local reply = getChatData(id, replyIndex)\n  setChatVar(id, \"luaIndex\", tostring(replyIndex))\n  setChatVar(id, \"luaSaw\", reply)\n  setChatVar(id, \"luaBefore\", getChatVar(id, \"postBefore\"))\n  setChat(id, replyIndex - 2, \"Earlier row rewritten by onOutput.\")\n  setChat(id, replyIndex, \"Lua changed \" .. reply)\nend\n"},
+            {"type":"v2GetLastMessage","outputVar":"postAfter","indent":0},
+            {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"After Lua: {{getvar::postAfter}}","valueType":"value","indent":0}
+          ]}
+        ]
+      }
+    },
+    {
+      "id": "output-lua-trigger-windowed-error-prefix",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "historyWindow": true,
+      "content": "seed{setvar::postParsed::yes}}Parsed post-output reply.",
+      "postParserLua": {"editedChatId":"post-visible","error":"Synthetic nonfatal onOutput"},
+      "conversation": {"scriptstate":{"$mood":"bright","preserve":"value"}},
+      "messages": [
+        {"role":"char","data":"Synthetic hidden answer.","chatId":"post-hidden","futureMessage":{"preserve":true}},
+        {"role":"char","data":"Synthetic boundary.","chatId":"post-reset","disabled":"allBefore"},
+        {"role":"char","data":"Synthetic visible answer.","chatId":"post-visible","futureMessage":{"preserve":true}},
+        {"role":"user","data":"Synthetic composer question.","chatId":"message-c"}
+      ],
+      "character": {
+        "customscript":[{"type":"editoutput","in":"^seed","out":"{"}],
+        "triggerscript":[
+          {"comment":"Compose declarative writes with the post-parser Lua handler","type":"output","conditions":[],"effect":[
+            {"type":"v2GetLastMessage","outputVar":"postBefore","indent":0},
+            {"type":"triggerlua","code":"function onOutput(id)\n  local replyIndex = getChatLength(id) - 1\n  local reply = getChatData(id, replyIndex)\n  setChatVar(id, \"luaIndex\", tostring(replyIndex))\n  setChatVar(id, \"luaSaw\", reply)\n  setChatVar(id, \"luaBefore\", getChatVar(id, \"postBefore\"))\n  setChat(id, replyIndex - 2, \"Earlier row rewritten by onOutput.\")\n  setChat(id, -1, \"Lua changed \" .. reply)\n  error(\"Synthetic nonfatal onOutput\")\nend\n"},
+            {"type":"v2GetLastMessage","outputVar":"postAfter","indent":0},
+            {"type":"triggerlua","code":"function onOutput(id)\n  setChatVar(id, \"luaLater\", getChatVar(id, \"postAfter\"))\nend\n"},
+            {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"After Lua: {{getvar::postAfter}}","valueType":"value","indent":0}
+          ]}
+        ]
+      }
+    },
+    {
+      "id": "output-lua-module-listener-selected",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "moduleOutput": "listener",
+      "content": "  seed{setvar::moduleParsed::yes}}Parsed module reply. \n",
+      "output": "Parsed module reply. [card-pre] [module-pre] [card-post]",
+      "conversation": {"scriptstate":{"$mood":"bright","preserve":"value"}},
+      "earlyOutput": "{{setvar::moduleParsed::yes}}Parsed module reply. [card-pre] [module-pre]",
+      "messages": [
+        {"role":"user","data":"Synthetic earlier question.","chatId":"message-a"},
+        {"role":"char","data":"Synthetic earlier answer.","chatId":"message-b","futureMessage":{"preserve":true}},
+        {"role":"user","data":"Synthetic composer question.","chatId":"message-c"}
+      ],
+      "root": {
+        "enabledModules": ["lua-output-listener-module"],
+        "modules": [
+          {"id":"lua-output-listener-module","name":"Synthetic output listener","description":"","lowLevelAccess":true,"trigger":[{"comment":"Read the card listener output","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value)\n  setChatVar(id, \"modulePreSaw\", value)\n  return value .. \" [module-pre]\"\nend)\n"}]}]},
+          {"id":"lua-output-trigger-module","name":"Synthetic output trigger","description":"","lowLevelAccess":false,"trigger":[{"comment":"Use module permissions and change the appended reply and an earlier row","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":"onOutput = async(function(id)\n  local index = getChatLength(id) - 1\n  local reply = getChatData(id, index)\n  local lore = loadLoreBooksMain(id, 0):await()\n  setChatVar(id, \"modulePostPrivilege\", tostring(lore))\n  setChatVar(id, \"modulePostSaw\", reply)\n  setChat(id, index - 2, \"Earlier row rewritten by the selected module.\")\n  setChat(id, -1, reply .. \" [module-post]\")\nend)\n"}]}]}
+        ]
+      },
+      "character": {
+        "lowLevelAccess": true,
+        "customscript": [{"type":"editoutput","in":"^seed","out":"{"}],
+        "triggerscript": [
+          {"comment":"Observe the reply before the selected modules","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value)\n  setChatVar(id, \"cardPreSaw\", value)\n  return value .. \" [card-pre]\"\nend)\n"}]},
+          {"comment":"Observe the parsed and appended reply before the selected modules","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id)\n  local reply = getChatData(id, getChatLength(id) - 1)\n  setChatVar(id, \"cardPostSaw\", reply)\n  setChat(id, -1, reply .. \" [card-post]\")\nend\n"}]}
+        ]
+      }
+    },
+    {
+      "id": "output-lua-module-trigger-selected",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "moduleOutput": "trigger",
+      "content": "  seed{setvar::moduleParsed::yes}}Parsed module reply. \n",
+      "output": "Parsed module reply. [card-pre] [card-post] [module-post]",
+      "conversation": {"scriptstate":{"$mood":"bright","preserve":"value"}},
+      "earlyOutput": "{{setvar::moduleParsed::yes}}Parsed module reply. [card-pre]",
+      "messages": [
+        {"role":"user","data":"Synthetic earlier question.","chatId":"message-a"},
+        {"role":"char","data":"Synthetic earlier answer.","chatId":"message-b","futureMessage":{"preserve":true}},
+        {"role":"user","data":"Synthetic composer question.","chatId":"message-c"}
+      ],
+      "root": {
+        "enabledModules": ["lua-output-trigger-module"],
+        "modules": [
+          {"id":"lua-output-listener-module","name":"Synthetic output listener","description":"","lowLevelAccess":true,"trigger":[{"comment":"Read the card listener output","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value)\n  setChatVar(id, \"modulePreSaw\", value)\n  return value .. \" [module-pre]\"\nend)\n"}]}]},
+          {"id":"lua-output-trigger-module","name":"Synthetic output trigger","description":"","lowLevelAccess":false,"trigger":[{"comment":"Use module permissions and change the appended reply and an earlier row","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":"onOutput = async(function(id)\n  local index = getChatLength(id) - 1\n  local reply = getChatData(id, index)\n  local lore = loadLoreBooksMain(id, 0):await()\n  setChatVar(id, \"modulePostPrivilege\", tostring(lore))\n  setChatVar(id, \"modulePostSaw\", reply)\n  setChat(id, index - 2, \"Earlier row rewritten by the selected module.\")\n  setChat(id, -1, reply .. \" [module-post]\")\nend)\n"}]}]}
+        ]
+      },
+      "character": {
+        "lowLevelAccess": true,
+        "customscript": [{"type":"editoutput","in":"^seed","out":"{"}],
+        "triggerscript": [
+          {"comment":"Observe the reply before the selected modules","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value)\n  setChatVar(id, \"cardPreSaw\", value)\n  return value .. \" [card-pre]\"\nend)\n"}]},
+          {"comment":"Observe the parsed and appended reply before the selected modules","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id)\n  local reply = getChatData(id, getChatLength(id) - 1)\n  setChatVar(id, \"cardPostSaw\", reply)\n  setChat(id, -1, reply .. \" [card-post]\")\nend\n"}]}
+        ]
+      }
+    },
+    {
+      "id": "output-lua-module-deselected",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "moduleOutput": "deselected",
+      "content": "  seed{setvar::moduleParsed::yes}}Parsed module reply. \n",
+      "output": "Parsed module reply. [card-pre] [card-post]",
+      "conversation": {"scriptstate":{"$mood":"bright","preserve":"value"}},
+      "earlyOutput": "{{setvar::moduleParsed::yes}}Parsed module reply. [card-pre]",
+      "messages": [
+        {"role":"user","data":"Synthetic earlier question.","chatId":"message-a"},
+        {"role":"char","data":"Synthetic earlier answer.","chatId":"message-b","futureMessage":{"preserve":true}},
+        {"role":"user","data":"Synthetic composer question.","chatId":"message-c"}
+      ],
+      "root": {
+        "enabledModules": [],
+        "modules": [
+          {"id":"lua-output-listener-module","name":"Synthetic output listener","description":"","lowLevelAccess":true,"trigger":[{"comment":"Read the card listener output","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value)\n  setChatVar(id, \"modulePreSaw\", value)\n  return value .. \" [module-pre]\"\nend)\n"}]}]},
+          {"id":"lua-output-trigger-module","name":"Synthetic output trigger","description":"","lowLevelAccess":false,"trigger":[{"comment":"Use module permissions and change the appended reply and an earlier row","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":"onOutput = async(function(id)\n  local index = getChatLength(id) - 1\n  local reply = getChatData(id, index)\n  local lore = loadLoreBooksMain(id, 0):await()\n  setChatVar(id, \"modulePostPrivilege\", tostring(lore))\n  setChatVar(id, \"modulePostSaw\", reply)\n  setChat(id, index - 2, \"Earlier row rewritten by the selected module.\")\n  setChat(id, -1, reply .. \" [module-post]\")\nend)\n"}]}]}
+        ]
+      },
+      "character": {
+        "lowLevelAccess": true,
+        "customscript": [{"type":"editoutput","in":"^seed","out":"{"}],
+        "triggerscript": [
+          {"comment":"Observe the reply before the selected modules","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value)\n  setChatVar(id, \"cardPreSaw\", value)\n  return value .. \" [card-pre]\"\nend)\n"}]},
+          {"comment":"Observe the parsed and appended reply before the selected modules","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id)\n  local reply = getChatData(id, getChatLength(id) - 1)\n  setChatVar(id, \"cardPostSaw\", reply)\n  setChat(id, -1, reply .. \" [card-post]\")\nend\n"}]}
+        ]
+      }
     }
   ]
 }

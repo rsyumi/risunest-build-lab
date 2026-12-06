@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     characterProcess: vi.fn(),
     nativeCharacter: vi.fn(),
     nativeModule: vi.fn(),
+    nativeModuleJson: vi.fn(),
     moduleData: vi.fn(),
     preset: vi.fn(),
     appendLorebook: vi.fn(),
@@ -91,6 +92,7 @@ vi.mock('../characterCards', () => ({
 vi.mock('../process/modules', () => ({
     importModuleData: mocks.moduleData,
     importPreparedNativeModuleContent: mocks.nativeModule,
+    importNativeModuleJsonSource: mocks.nativeModuleJson,
 }))
 vi.mock('../process/lorebook.svelte', () => ({
     lorebookFileEntries: (imported: { data: unknown[] }) => imported.data,
@@ -184,6 +186,7 @@ beforeEach(() => {
         return mocks.db.characters.length - 1
     })
     mocks.nativeModule.mockResolvedValue({ kind: 'imported', value: 'native-module' })
+    mocks.nativeModuleJson.mockResolvedValue(undefined)
     mocks.moduleData.mockResolvedValue({ kind: 'module-from-lorebook' })
     mocks.preset.mockResolvedValue(3)
     mocks.appendLorebook.mockResolvedValue(true)
@@ -241,6 +244,21 @@ describe('one dropped file', () => {
         if (result.kind === 'preset') {
             expect(mocks.preset).toHaveBeenCalledExactlyOnceWith({ name: 'preset.risup', data: encode('{"type":"risu","data":[]}') })
         }
+    })
+
+    it('uses the prepared source for a dropped module JSON without invoking the raw converter', async () => {
+        classify('module.json', { kind: 'module', format: 'json' })
+        mocks.nativeModuleJson.mockImplementation(async (_source, _name, context) => {
+            context.setLocation({ kind: 'module' })
+            return 'native-json-id'
+        })
+        await submitImportDelivery(drop(dropped('module.json', '{"type":"risuModule","name":"Module","id":"source"}')))
+        expect(mocks.nativeModuleJson).toHaveBeenCalledExactlyOnceWith(
+            { type: 'desktopPath', path: expect.stringContaining('/content-import-inbox/') },
+            'module.json', expect.anything(),
+        )
+        expect(mocks.moduleData).not.toHaveBeenCalled()
+        expect(outcomes).toEqual([expect.objectContaining({ state: 'succeeded', location: { kind: 'module' } })])
     })
 
     it('imports a dropped .preset file, which the preset picker also accepts', async () => {
@@ -367,6 +385,7 @@ describe('destination choices', () => {
         expect(request.lorebookCharacter).toEqual({ chaId: 'alice', name: 'Alice' })
         expect(request.defaults[request.items[0].id]).toEqual({ lorebookTarget: { type: 'character', chaId: 'alice', name: 'Alice' } })
         expect(mocks.appendLorebook).toHaveBeenCalledExactlyOnceWith('alice', [{ key: 'synthetic' }])
+        expect(mocks.nativeModuleJson).not.toHaveBeenCalled()
         expect(mocks.moduleData).not.toHaveBeenCalled()
         expect(outcomes).toEqual([expect.objectContaining({
             state: 'succeeded', location: { kind: 'character-lorebook', chaId: 'alice', characterName: 'Alice' },

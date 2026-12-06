@@ -7,9 +7,8 @@ import { type Chat, type character, type customscript, type Database, type loreB
 import { downloadFile } from "../globalApi.svelte";
 import { getStartupExclusions } from "../storage/deviceSettings";
 import { isStartupExcluded } from "../storage/recoveryMode.svelte";
-import { alertError, alertNormal, type alertData } from "../alert";
+import { alertNormal, type alertData } from "../alert";
 import { language } from "src/lang";
-import { selectSingleFile } from "../util";
 import { assetRegex, type CbsConditions, risuChatParser as risuChatParserOrg, type simpleCharacterArgument } from "../parser/parser.svelte";
 import { getModuleAssets, getModuleRegexScripts, type RisuModule } from "./modules";
 import { HypaProcesser } from "./memory/hypamemory";
@@ -131,32 +130,7 @@ export function exportRegex(s?:customscript[]){
     alertNormal(language.successExport)
 }
 
-export async function importRegex(o?:customscript[]):Promise<customscript[]>{
-    o = o ?? []
-    const filedata = (await selectSingleFile(['json']))?.data
-    if(!filedata){
-        return o
-    }
-    let db = getDatabase()
-    try {
-        const imported= JSON.parse(Buffer.from(filedata).toString('utf-8'))
-        if(imported.type === 'regex' && imported.data){
-            const datas:customscript[] = imported.data
-            const script = o
-            for(const data of datas){
-                script.push(data)
-            }
-            return o
-        }
-        else{
-            alertError("File invaid or corrupted")
-        }
-
-    } catch (error) {
-        alertError(error)
-    }
-    return o
-}
+export { importRegex } from './regexImport'
 
 let bestMatchCache = new Map<string, string>()
 let processScriptCache = createScriptCache()

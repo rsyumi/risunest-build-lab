@@ -101,9 +101,9 @@ fn form_encode(value: &Text) -> Result<String, BuildError> {
 }
 
 /// A key interpolated into the query as it is must read the same after `fetch` has parsed the URL.
-fn raw_key(key: &Text) -> Result<String, BuildError> {
-    let plain = key.as_unicode().filter(|plain| plain.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'~' | b'*')));
-    plain.map(str::to_owned).ok_or(BuildError::Unsupported("google-key-form"))
+pub(super) fn raw_key(key: &Text) -> Result<&str, BuildError> {
+    key.as_unicode().filter(|plain| plain.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'~' | b'*')))
+        .ok_or(BuildError::Unsupported("google-key-form"))
 }
 
 fn tool_chat(call: &DecodedToolCall, budget: &Budget) -> Result<(Chat, Chat), BuildError> {

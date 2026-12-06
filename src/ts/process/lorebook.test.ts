@@ -1,10 +1,33 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { get, writable } from 'svelte/store'
 
 const live = vi.hoisted(() => ({
     session: null as import('../storage/activeConversationSession').ActiveConversationSession | null,
     deferTokenCounts: false,
 }))
+const native = vi.hoisted(() => ({
+    platform: 'web' as 'web' | 'desktop' | 'android' | 'ios',
+    invoke: vi.fn(),
+    open: vi.fn(),
+    pick: vi.fn(),
+    discard: vi.fn(async () => {}),
+    openBytes: vi.fn(),
+    readFile: vi.fn(),
+}))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
+    runtime: native.platform === 'web' ? 'web' : 'tauri',
+    os: native.platform === 'ios' || native.platform === 'android' ? native.platform : 'windows',
+})))
+vi.mock('@tauri-apps/api/core', async original => ({
+    ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke,
+}))
+vi.mock('@tauri-apps/plugin-dialog', async original => ({
+    ...await original<typeof import('@tauri-apps/plugin-dialog')>(), open: native.open,
+}))
+vi.mock('@tauri-apps/plugin-fs', async () => (await import('../storage/tauriFs.testSupport')).pluginFsModule({
+    open: native.openBytes, readFile: native.readFile,
+}))
+vi.mock('../mobileBackgroundTask', async () => (await import('../mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
 
 vi.mock('../parser/chatVar.svelte', () => ({
     getChatVar: vi.fn(),
@@ -27,7 +50,8 @@ vi.mock('../parser/parser.svelte', async () => (await import('src/ts/parser/pars
     risuChatParser: vi.fn((text: string) => text),
 }))
 
-vi.mock('../util', () => ({
+vi.mock('../util', async original => ({
+    fileAccept: (await original<typeof import('../util')>()).fileAccept,
     findCharacterbyId: vi.fn(),
     pickHashRand: vi.fn(() => 0),
     selectSingleFile: vi.fn(),
@@ -63,27 +87,154 @@ import {
 } from '../storage/conversationHistoryOperation'
 import { importLoreBook, loadLoreBookV3Prompt } from './lorebook.svelte'
 import { selectSingleFile } from '../util'
+import { alertError } from '../alert'
+import { editSelectedChatList } from '../characters'
+import { readableFile } from '../storage/tauriFs.testSupport'
 
-test.each(['global', 'local'] as const)('imports %s lore into the original ID after list replacement and reorder', async (mode) => {
-    selectedCharID.set(0)
-    const fixture = (id: string) => ({ type: 'character', chaId: id, globalLore: [], chatPage: 0,
-        chats: [{ id: 'original-chat', localLore: [], message: [] }, { id: 'other-chat', localLore: [], message: [] }] })
-    DBState.db = { characters: [fixture('First'), fixture('Second')] } as any
-    let choose!: (file: any) => void
-    vi.mocked(selectSingleFile).mockReturnValueOnce(new Promise(resolve => { choose = resolve }))
-    const pending = importLoreBook(mode)
-    DBState.db.characters = DBState.db.characters.map(character => structuredClone(character)).reverse()
-    DBState.db.characters[1].chats.reverse()
-    DBState.db.characters[1].chatPage = 1
-    selectedCharID.set(1)
-    choose({ name: 'synthetic.json', data: new TextEncoder().encode(JSON.stringify({ type: 'risu', data: [{ key: 'Synthetic' }] })) })
-    await pending
-    const original = DBState.db.characters[1]
-    const lore = mode === 'global' ? original.globalLore : original.chats.find(chat => chat.id === 'original-chat')!.localLore
-    expect(lore).toEqual([{ key: 'Synthetic' }])
-    expect(DBState.db.characters[0].globalLore).toEqual([])
-    expect(DBState.db.characters[0].chats.every(chat => chat.localLore.length === 0)).toBe(true)
-    selectedCharID.set(0)
+describe('lorebook editor import', () => {
+    const entries = [{ key: 'Synthetic one', id: 'retained' }, { key: 'Synthetic two', mode: 'child' }]
+    const file = { path: '/owned/selection/source', name: 'synthetic.lorebook', bytes: 36, mimeType: 'application/json' }
+    const jobId = 'lorebook-1'
+    const prepareJob = (entries: unknown[], state = 'succeeded') => {
+        native.invoke.mockImplementation(async (cmd: string) => {
+            if (cmd === 'app_paths_roots') return { data: '/owned' }
+            if (cmd === 'plugin:ios-native|pick_files') return native.pick(false)
+            if (cmd === 'plugin:ios-native|discard_file') return native.discard()
+            if (cmd === 'native_file_job_start') return { jobId }
+            if (cmd === 'native_file_job_status') return {
+                jobId, state: state === 'limit' ? 'failed' : state, kind: 'prepare-content-import', phase: 'complete',
+                progress: { completedBytes: file.bytes, completedItems: 1 },
+                ...(state === 'failed' && { error: { code: 'invalid-input', message: 'Invalid synthetic lorebook' } }),
+                ...(state === 'limit' && { error: { code: 'native-lorebook-import-limit', message: 'Synthetic native import budget' } }),
+            }
+            if (cmd === 'native_file_job_prepared_content') return {
+                casSessionId: jobId, format: 'lorebook-json', assets: [], metadata: {},
+                nativeMapping: { outcome: 'mapped', entries },
+            }
+            if (cmd === 'asset_cas_job_release' || cmd === 'native_file_job_forget') return true
+            throw new Error(cmd)
+        })
+    }
+    beforeEach(() => {
+        selectedCharID.set(0)
+        const fixture = (id: string) => ({ type: 'character', chaId: id, globalLore: [], chatPage: 0,
+            chats: [{ id: 'original-chat', localLore: [], message: [] }, { id: 'other-chat', localLore: [], message: [] }] })
+        DBState.db = { characters: [fixture('First'), fixture('Second')] } as any
+        vi.mocked(selectSingleFile).mockReset()
+        vi.mocked(alertError).mockClear()
+        vi.mocked(editSelectedChatList).mockClear()
+        native.open.mockReset()
+        native.pick.mockReset()
+        native.discard.mockClear()
+        native.invoke.mockReset()
+        native.openBytes.mockReset()
+        native.readFile.mockReset()
+    })
+    afterEach(() => {
+        native.platform = 'web'
+        selectedCharID.set(0)
+        delete window.RisuNativeFileSelection
+    })
+
+    test.each([
+        ['web', 'global'], ['web', 'local'], ['desktop', 'global'], ['desktop', 'local'],
+        ['android', 'global'], ['ios', 'local'],
+    ] as const)('imports %s %s lore into the original ID after list replacement and reorder', async (platform, mode) => {
+        native.platform = platform
+        const mobile = platform === 'android' || platform === 'ios'
+        const path = mobile ? file.path : '/chosen/synthetic.lorebook'
+        const picker = platform === 'web' ? vi.mocked(selectSingleFile) : mobile ? native.pick : native.open
+        let choose!: () => void
+        const choice = new Promise<void>(resolve => { choose = resolve })
+        if (platform === 'web') {
+            vi.mocked(selectSingleFile).mockReturnValueOnce(choice.then(() => ({
+                name: file.name, data: new TextEncoder().encode(JSON.stringify({ type: 'risu', data: entries })),
+            })))
+        } else {
+            const nativePicker = mobile ? native.pick : native.open
+            nativePicker.mockReturnValueOnce(choice.then(() => mobile ? { cancelled: false, files: [file] } : path))
+        }
+        if (platform === 'android') window.RisuNativeFileSelection = { pick: native.pick, discard: native.discard }
+        prepareJob(entries)
+        const pending = importLoreBook(mode)
+        await vi.waitFor(() => expect(picker).toHaveBeenCalledOnce())
+        DBState.db.characters = DBState.db.characters.map(character => structuredClone(character)).reverse()
+        DBState.db.characters[1].chats.reverse()
+        selectedCharID.set(1)
+        choose()
+        await pending
+        const original = DBState.db.characters[1]
+        const lore = mode === 'global' ? original.globalLore : original.chats.find(chat => chat.id === 'original-chat')!.localLore
+        expect(lore).toEqual(entries)
+        expect(original.chats.find(chat => chat.id === 'other-chat')!.localLore).toEqual([])
+        expect(DBState.db.characters[0].globalLore).toEqual([])
+        expect(DBState.db.characters[0].chats.every(chat => chat.localLore.length === 0)).toBe(true)
+        expect(alertError).not.toHaveBeenCalled()
+        if (platform === 'web') {
+            expect(native.invoke).not.toHaveBeenCalled()
+        } else {
+            expect(selectSingleFile).not.toHaveBeenCalled()
+            expect(native.openBytes).not.toHaveBeenCalled()
+            expect(native.readFile).not.toHaveBeenCalled()
+            expect(native.invoke).toHaveBeenCalledWith('native_file_job_start', { request: {
+                kind: 'prepare-content-import', source: { type: 'desktopPath', path },
+                displayName: file.name, importDestination: 'lorebookJson',
+            } })
+            expect(native.invoke).toHaveBeenCalledWith('asset_cas_job_release', { sessionId: jobId, outcome: 'aborted' })
+            if (mobile) expect(native.discard).toHaveBeenCalledOnce()
+        }
+    })
+
+    test.each(['desktop', 'android'] as const)('reuses the selected %s path after a native budget refusal', async platform => {
+        native.platform = platform
+        const bytes = new TextEncoder().encode(JSON.stringify({ type: 'risu', data: entries }))
+        const handle = readableFile(bytes)
+        const path = platform === 'android' ? file.path : '/chosen/synthetic.lorebook'
+        prepareJob([], 'limit')
+        if (platform === 'android') {
+            window.RisuNativeFileSelection = { pick: native.pick, discard: native.discard }
+            native.pick.mockResolvedValue({ cancelled: false, files: [{ ...file, bytes: bytes.length }] })
+            native.openBytes.mockImplementation(async () => {
+                expect(native.discard).not.toHaveBeenCalled()
+                return handle
+            })
+        } else {
+            native.open.mockResolvedValue(path)
+            native.readFile.mockResolvedValue(bytes)
+        }
+        await importLoreBook('local')
+        expect(DBState.db.characters[0].chats[0].localLore).toEqual(entries)
+        expect(selectSingleFile).not.toHaveBeenCalled()
+        expect(alertError).not.toHaveBeenCalled()
+        expect(native.invoke).toHaveBeenCalledWith('native_file_job_forget', { jobId })
+        expect(native.invoke.mock.calls.map(([command]) => command)).not.toContain('native_file_job_prepared_content')
+        if (platform === 'android') {
+            expect(native.pick).toHaveBeenCalledExactlyOnceWith(false)
+            expect(native.openBytes).toHaveBeenCalledExactlyOnceWith(path, { read: true })
+            expect(handle.close).toHaveBeenCalledBefore(native.discard)
+            expect(native.discard).toHaveBeenCalledExactlyOnceWith(path)
+        } else {
+            expect(native.open).toHaveBeenCalledOnce()
+            expect(native.readFile).toHaveBeenCalledExactlyOnceWith(path)
+        }
+    })
+
+    test.each(['picker cancelled', 'empty', 'failed', 'cancelled', 'removed chat'] as const)('does not append after %s', async outcome => {
+        native.platform = 'desktop'
+        native.open.mockImplementationOnce(async () => {
+            if (outcome === 'removed chat') DBState.db.characters[0].chats.shift()
+            return outcome === 'picker cancelled' ? null : '/chosen/synthetic.lorebook'
+        })
+        prepareJob(outcome === 'empty' ? [] : entries, outcome === 'failed' || outcome === 'cancelled' ? outcome : 'succeeded')
+        await importLoreBook('local')
+        expect(DBState.db.characters[0].chats.flatMap(chat => chat.localLore)).toEqual([])
+        if (outcome !== 'removed chat') expect(editSelectedChatList).not.toHaveBeenCalled()
+        expect(native.readFile).not.toHaveBeenCalled()
+        if (outcome === 'failed') expect(alertError).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid-input' }))
+        else expect(alertError).not.toHaveBeenCalled()
+        if (outcome === 'picker cancelled') expect(native.invoke).not.toHaveBeenCalled()
+        else expect(native.invoke).toHaveBeenCalledWith('native_file_job_forget', { jobId })
+    })
 })
 
 type Lore = {

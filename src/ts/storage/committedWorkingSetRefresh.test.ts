@@ -87,6 +87,49 @@ async function makeRuntime(name: string, database = makeDatabase('Initial')) {
 }
 
 describe('committed working-set refresh fence', () => {
+    it('projects an inserted chat without rereading the unchanged, complete selected conversation', async () => {
+        const initial = makeDatabase('Synthetic')
+        const source = initial.characters[0].chats[0]
+        source.message = [{ role: 'user', data: 'Resident source history', chatId: 'message-a' }]
+        const { runtime, state, store } = await makeRuntime(
+            'committed-chat-duplicate-' + crypto.randomUUID(), initial,
+        )
+        state.captureWorkingSetDatabase = state.current
+        state.getSelectedConversationId = () => {
+            const character = state.current().characters[0]
+            return character.chats[character.chatPage ?? 0]?.id ?? null
+        }
+        expect(runtime.getSelectedConversationMode()).toBe('complete')
+        const acquire = store.acquireRevision.bind(store)
+        const fullReads = vi.fn()
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            const readConversation = lease.readConversation.bind(lease)
+            vi.spyOn(lease, 'readConversation').mockImplementation((charId, chatId) => {
+                fullReads(charId, chatId)
+                return readConversation(charId, chatId)
+            })
+            return lease
+        })
+        const token = await runtime.capturePersistentMutationToken('duplicate-chat')
+        const fence = await runtime.acquireDestructiveReplacementFence(token)
+        try {
+            const committed = structuredClone(initial)
+            committed.characters[0].chats.unshift({ ...source, id: 'copy-a', name: 'First (Copy)' })
+            committed.characters[0].chatPage = 1
+            const { revision } = await store.replaceFromDatabase(committed, fence.revision)
+            await expect(fence.refreshCommittedWorkingSet(revision, {
+                changeSet: { root: false, presets: false, pluginStorage: false,
+                    characterIds: ['char-a'], conversations: [{ characterId: 'char-a', conversationId: 'copy-a' }], wholeLibrary: false },
+                unchangedSelectedConversation: { characterId: 'char-a', conversationId: 'chat-a' },
+            })).resolves.toMatchObject({ projection: 'applied', revision })
+        } finally { await fence.release() }
+        const retained = state.current().characters[0]
+        expect(retained.chats.map(chat => chat.id)).toEqual(['copy-a', 'chat-a'])
+        expect(retained.chats[retained.chatPage]).toEqual(source)
+        expect(fullReads).not.toHaveBeenCalled()
+    })
+
     it('discards obsolete dirty state after a remote commit and permits later local saves', async () => {
         const { runtime, state, store } = await makeRuntime(
             `committed-refresh-dirty-${crypto.randomUUID()}`,

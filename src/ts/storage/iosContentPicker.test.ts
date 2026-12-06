@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
     pick: vi.fn(), discard: vi.fn(), read: vi.fn(),
-    character: vi.fn(), module: vi.fn(), jsonCharacter: vi.fn(), jsonModule: vi.fn(),
+    character: vi.fn(), module: vi.fn(), jsonCharacter: vi.fn(), jsonModule: vi.fn(), nativeModuleJson: vi.fn(),
     run: vi.fn(), source: vi.fn(), status: vi.fn(), beginBatch: vi.fn(), beginBatchItem: vi.fn(), recordBatchItem: vi.fn(),
     location: vi.fn(),
     controller: undefined as AbortController | undefined,
@@ -17,6 +17,7 @@ vi.mock('../characterCards', () => ({
 }))
 vi.mock('../process/modules', () => ({
     importPreparedNativeModuleContent: mocks.module, importModuleData: mocks.jsonModule,
+    importNativeModuleJsonSource: mocks.nativeModuleJson,
 }))
 vi.mock('./database.svelte', () => ({ getDatabase: () => ({ characters: [{ chaId: 'json-character' }] }) }))
 vi.mock('./nativeFileJobManager', () => ({ runSharedNativeFileOperation: mocks.run }))
@@ -70,6 +71,19 @@ describe('iOS native content picker', () => {
         expect(mocks.location).toHaveBeenCalledExactlyOnceWith(
             name.endsWith('.charx') ? { kind: 'module-from-charx' } : { kind: 'module' })
         expect(mocks.discard).toHaveBeenCalledOnce()
+    })
+
+    it('keeps a staged module JSON file until native activation completes', async () => {
+        mocks.pick.mockResolvedValue({ files: [{ ...picked, name: 'source.JSON' }], failures: [] })
+        mocks.nativeModuleJson.mockImplementation(async (source, name) => {
+            expect(source).toEqual({ type: 'desktopPath', path: picked.path })
+            expect(name).toBe('source.JSON')
+            expect(mocks.discard).not.toHaveBeenCalled()
+            return 'json-module-id'
+        })
+        await expect(importIOSContentFromPicker('module')).resolves.toBe('json-module-id')
+        expect(mocks.read).not.toHaveBeenCalled()
+        expect(mocks.discard).toHaveBeenCalledExactlyOnceWith(picked.path)
     })
 
     it.each(['character', 'module'] as const)('preserves the %s JSON compatibility path', async destination => {

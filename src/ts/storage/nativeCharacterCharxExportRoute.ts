@@ -6,6 +6,7 @@ import type { CharacterDetail, DataRevision } from './persistentDataStore'
 import { getPersistentDataStore } from './persistentDataStoreFactory'
 import { readPinnedCharacterDetail } from './persistentRecordIterator'
 import {
+    runNativeCharacterExportWithFallback,
     runNativeCharacterCharxExport,
     type NativeCharacterCharxExportInput,
     type NativeFileJobOptions,
@@ -88,23 +89,22 @@ export async function exportNativeCharacterCharxFromPicker(
         chooseDestination: () =>
             dependencies.chooseDestination(input.suggestedName, input.container),
     }, options, dependencies, 'dialog', async (flow, options) => {
-        const character = await dependencies.readCharacter(input.characterId, flow.expectedRevision)
-        const projected = input.projectCharacter(character)
-        const rendition = input.container === 'appended-charx-jpeg'
-            ? await dependencies.preparePortrait?.(character, flow.expectedRevision, 'appended-charx-jpeg', options.signal) : undefined
+        const readCharacter = () => dependencies.readCharacter(input.characterId, flow.expectedRevision)
+        const portraitCharacter = input.container === 'appended-charx-jpeg' && dependencies.preparePortrait ? await readCharacter() : undefined
+        const rendition = portraitCharacter
+            ? await dependencies.preparePortrait?.(portraitCharacter, flow.expectedRevision, 'appended-charx-jpeg', options.signal) : undefined
         try {
-            options.signal?.throwIfAborted()
-            return await dependencies.runExport(
-                {
-                    characterId: input.characterId,
-                    destination: flow.destination,
-                    expectedRevision: flow.expectedRevision,
-                    ...(rendition ? { portraitRendition: rendition.descriptor } : {}),
-                    ...(input.container ? { container: input.container } : {}),
-                    card: projected.card,
-                    module: projected.module,
-                },
-                options,
+            const request = {
+                characterId: input.characterId,
+                destination: flow.destination,
+                expectedRevision: flow.expectedRevision,
+                ...(rendition ? { portraitRendition: rendition.descriptor } : {}),
+                ...(input.container ? { container: input.container } : {}),
+            }
+            return await runNativeCharacterExportWithFallback<ReturnType<typeof input.projectCharacter>>(
+                flow.expectedRevision, () => dependencies.runtime().revision, options.signal,
+                projection => dependencies.runExport(projection ? { ...request, ...projection } : request, options),
+                async () => input.projectCharacter(portraitCharacter ?? await readCharacter()),
             )
         } finally { await rendition?.release() }
     })

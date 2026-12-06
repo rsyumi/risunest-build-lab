@@ -383,7 +383,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 Err(error) => {
                     abandonment.armed = false;
                     return Completion::finished(CompletionValue::Prepared { snapshot, attempt: PreparationAttempt {
-                        result: Err(error), variables: Default::default(), legacy_embedding_failed: false } }, resources);
+                        result: Err(error), variables: Default::default(), stoppable_embedding_failure: false } }, resources);
                 }
             },
             TaskValue::Core(progress) => progress,
@@ -419,9 +419,12 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     return Completion::failed(error.into(), FailureState::Core(core), resources);
                 }
                 match request {
-                    HostRequest::Embed(request) if core.waiting_on_hypa_v3_embedding() && context.is_some() => {
-                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, resources.stop.as_ref()).await {
-                            Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: resources.stop.clone() },
+                    HostRequest::Embed(request) if core.waiting_on_local_embedding() && context.is_some() => {
+                        // Hanurai and HypaV2 finish their reached inference after a user Stop, while HypaV3
+                        // can interrupt this dependency. Renderer loss and hard cancellation still close the port.
+                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding());
+                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop).await {
+                            Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: stop.cloned() },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }
@@ -460,8 +463,9 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let (snapshot, names) = context.take().unwrap();
                         let (mut records, operation) = (std::mem::take(&mut resources.lua), resources.operation.clone());
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
+                        let module_lua = core.module_lua.clone();
                         let handle = tokio::task::spawn_blocking(move || {
-                            let answer = lua_admission::answer(request, &snapshot, &mut records, operation.budget(), notice);
+                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice);
                             (snapshot, names, records, answer)
                         });
                         let Ok((snapshot, names, records, answer)) = handle.await else {

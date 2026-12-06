@@ -1,11 +1,12 @@
 use super::{
     anthropic_transport::{self, AnthropicConfig},
+    gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
-    ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
+    ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
-    operation::{Checkpoint, Owner, Phase, Status, Ticket},
+    operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Refusal, StreamPreview},
     preparation_effects::{saved_text, PreparedVariablePlan},
     prepare::{lower_messages, unescape_text, PreparedOllamaTurn},
@@ -90,15 +91,17 @@ pub(crate) struct OwnerHost {
     user_agent: Arc<str>,
     request_listener_notice: Option<RequestListenerNoticeSink>,
     output_listener_notice: Option<RequestListenerNoticeSink>,
+    output_trigger_notice: Option<RequestListenerNoticeSink>,
 }
 
 impl OwnerHost {
     pub(super) fn user_agent(&self) -> &str { &self.user_agent }
     pub(super) fn request_listener_notice(&self) -> Option<RequestListenerNoticeSink> { self.request_listener_notice.clone() }
-    pub(super) fn output_listener_notice(&self) -> Option<RequestListenerNoticeSink> { self.output_listener_notice.clone() }
-    pub(super) fn with_listener_notices(mut self, request: RequestListenerNoticeSink, output: RequestListenerNoticeSink) -> Self {
+    pub(super) fn with_listener_notices(mut self, request: RequestListenerNoticeSink, output: RequestListenerNoticeSink,
+        output_trigger: RequestListenerNoticeSink) -> Self {
         self.request_listener_notice = Some(request);
         self.output_listener_notice = Some(output);
+        self.output_trigger_notice = Some(output_trigger);
         self
     }
 
@@ -106,12 +109,13 @@ impl OwnerHost {
         if user_agent.len() > MAX_USER_AGENT_BYTES || reqwest::header::HeaderValue::from_str(user_agent).is_err() {
             return Err(invalid("user-agent"));
         }
-        Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None })
+        Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None })
     }
 }
 
 pub(crate) struct ReadyOllamaConfig {
     host: String,
+    cloud: Option<CloudRequest>,
     model: String,
     streaming: bool,
     think: Option<Think>,
@@ -120,8 +124,8 @@ pub(crate) struct ReadyOllamaConfig {
 }
 
 impl ReadyOllamaConfig {
-    pub(super) fn new(host: String, model: String, streaming: bool, think: Option<Think>, model_label: String, owner: &OwnerHost) -> Self {
-        Self { host, model, streaming, think, model_label, user_agent: owner.user_agent.clone() }
+    pub(super) fn new(host: String, cloud: Option<CloudRequest>, model: String, streaming: bool, think: Option<Think>, model_label: String, owner: &OwnerHost) -> Self {
+        Self { host, cloud, model, streaming, think, model_label, user_agent: owner.user_agent.clone() }
     }
     pub(crate) fn model_label(&self) -> &str { &self.model_label }
     pub(crate) fn captured(&self) -> CapturedOllamaConfig<'_> {
@@ -442,19 +446,21 @@ fn flush_preparing(store: &mut PersistentStore, scope: &str, ticket: &Ticket, id
 
 pub(super) enum ReadyConfig {
     Ollama(ReadyOllamaConfig),
-    Buffered { provider: BufferedProvider, messages: Vec<PromptMessage>, before_request: bool },
+    Compatible { provider: CompatibleProvider, messages: Vec<PromptMessage>, before_request: bool },
 }
 
-pub(super) enum BufferedProvider {
+pub(super) enum CompatibleProvider {
     OpenAiCompatible(Box<OpenAiConfig>),
     Anthropic(Box<AnthropicConfig>),
+    Gemini(Box<GeminiConfig>),
 }
 
-impl BufferedProvider {
+impl CompatibleProvider {
     pub(super) fn dry_check(&self, messages: Vec<PromptMessage>) -> Result<(), super::inputs::PreparationError> {
         match self {
             Self::OpenAiCompatible(config) => openai_transport::dry_check(messages, config),
             Self::Anthropic(config) => anthropic_transport::dry_check(messages, config),
+            Self::Gemini(config) => gemini_transport::dry_check(messages, config),
         }
     }
 
@@ -462,14 +468,25 @@ impl BufferedProvider {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
+            Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
         }
     }
 
-    async fn generate(&self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
-        sink: &mut dyn OutputSink) -> (transport::Outcome, bool) {
+    async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
+        sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
         match self {
-            Self::OpenAiCompatible(config) => (Box::pin(openai_transport::generate(prompt, config, limits, context, sink)).await, false),
-            Self::Anthropic(config) => Box::pin(anthropic_transport::generate(prompt, config, limits, context, sink)).await,
+            Self::OpenAiCompatible(config) if config.is_streaming() => {
+                let (outcome, allow_retry) = Box::pin(openai_transport::generate_streamed(prompt, config, limits, context, sink)).await;
+                (outcome, false, allow_retry)
+            }
+            Self::OpenAiCompatible(config) => (Box::pin(openai_transport::generate(prompt, config, limits, context, sink)).await, false, true),
+            Self::Gemini(config) => Box::pin(gemini_transport::generate(prompt, config, limits, context, sink)).await,
+            Self::Anthropic(config) if config.is_streaming() =>
+                Box::pin(anthropic_transport::generate_streamed(prompt, config, limits, context, sink)).await,
+            Self::Anthropic(config) => {
+                let (outcome, overloaded) = Box::pin(anthropic_transport::generate(prompt, config, limits, context, sink)).await;
+                (outcome, overloaded, true)
+            }
         }
     }
 }
@@ -477,6 +494,7 @@ impl BufferedProvider {
 enum BufferedAttempts {
     OpenAi { remaining: u32 },
     Anthropic { rule: AttemptRule, tries: f64 },
+    Gemini { rule: AttemptRule, tries: f64 },
 }
 
 impl BufferedAttempts {
@@ -484,7 +502,8 @@ impl BufferedAttempts {
         match *self {
             Self::OpenAi { remaining } => remaining != 0,
             // Overloads spend the smallest possible share of the remaining budget.
-            Self::Anthropic { rule, mut tries } => matches!(rule.after_failure(&mut tries, true), Next::Retry { .. }),
+            Self::Anthropic { rule, mut tries } | Self::Gemini { rule, mut tries } =>
+                matches!(rule.after_failure(&mut tries, true), Next::Retry { .. }),
         }
     }
 
@@ -496,18 +515,33 @@ impl BufferedAttempts {
                 Next::Retry { wait_ms: 0 }
             }
             Self::Anthropic { rule, tries } if anthropic_transport::retryable(failure) => rule.after_failure(tries, overloaded),
+            Self::Gemini { rule, .. } if overloaded && rule.half_on_overload => Next::Retry { wait_ms: 0 },
+            Self::Gemini { rule, tries } => rule.after_failure(tries, false),
             _ => Next::Stop,
         }
     }
 }
 
 impl ReadyConfig {
+    fn is_streaming(&self) -> bool {
+        match self {
+            Self::Ollama(config) => config.streaming,
+            Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => config.is_streaming(),
+            Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => config.is_streaming(),
+            Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
+        }
+    }
+
     fn label(&self) -> String {
         match self {
-            Self::Ollama(config) => format!("{OLLAMA_MODEL_LABEL_PREFIX}{}", config.model_label()),
-            Self::Buffered { provider, .. } => match provider {
-                BufferedProvider::OpenAiCompatible(config) => config.model_label(),
-                BufferedProvider::Anthropic(config) => config.model_label(),
+            Self::Ollama(config) => {
+                let prefix = if config.cloud.is_some() { "Ollama Cloud " } else { OLLAMA_MODEL_LABEL_PREFIX };
+                format!("{prefix}{}", config.model_label())
+            }
+            Self::Compatible { provider, .. } => match provider {
+                CompatibleProvider::OpenAiCompatible(config) => config.model_label(),
+                CompatibleProvider::Anthropic(config) => config.model_label(),
+                CompatibleProvider::Gemini(config) => config.model_label(),
             },
         }
     }
@@ -534,12 +568,12 @@ impl std::fmt::Debug for ReadyOllama {
 
 impl ReadyOllama {
     pub(super) fn set_output_notice(&mut self, host: &OwnerHost) {
-        self.response.set_output_notice(host.output_listener_notice());
+        self.response.set_output_notices(host.output_listener_notice.clone(), host.output_trigger_notice.clone());
     }
 
     pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyConfig, status: Status,
         snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
-        let streaming = matches!(&config, ReadyConfig::Ollama(config) if config.streaming);
+        let streaming = config.is_streaming();
         let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(streaming));
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
         Self { variables, owner, lifecycle, prepared, config, status, response, after_request, preparation_retention: None, host_port: None }
@@ -550,7 +584,7 @@ impl ReadyOllama {
     pub(super) fn set_prepared_variables(&mut self, variables: super::preparation_effects::PreparedVariablePlan) { self.variables = variables; }
     pub(super) fn attach_host_port(&mut self, port: impl FnOnce() -> Option<Arc<HostPort>>) {
         if self.after_request || self.prepared.before_request.is_some()
-            || matches!(self.config, ReadyConfig::Buffered { before_request: true, .. }) {
+            || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) {
             self.host_port = port();
         }
     }
@@ -565,15 +599,49 @@ impl ReadyOllama {
     pub(crate) fn config(&self) -> &ReadyOllamaConfig {
         match &self.config {
             ReadyConfig::Ollama(config) => config,
-            ReadyConfig::Buffered { .. } => panic!("expected Ollama configuration"),
+            ReadyConfig::Compatible { .. } => panic!("expected Ollama configuration"),
         }
     }
     #[cfg(test)]
+    pub(super) fn set_openai_direct_test_url(&mut self, url: String) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select OpenAI Chat Completions");
+        };
+        config.set_direct_test_url(url);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_openrouter_test_origin(&mut self, origin: &str) {
+        self.set_openai_direct_test_url(format!("{origin}/api/v1/chat/completions"));
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_nanogpt_test_origin(&mut self, origin: &str) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select NanoGPT Chat Completions");
+        };
+        config.set_nanogpt_test_origin(origin);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_deepseek_test_origin(&mut self, origin: &str) {
+        self.set_openai_direct_test_url(format!("{origin}/beta/chat/completions"));
+    }
+
+    #[cfg(test)]
     pub(super) fn set_anthropic_test_url(&mut self, url: String) {
-        let ReadyConfig::Buffered { provider: BufferedProvider::Anthropic(config), .. } = &mut self.config else {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Anthropic");
         };
         config.set_direct_test_url(url);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_gemini_test_origin(&mut self, origin: &str) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select Gemini");
+        };
+        config.set_test_origin(origin);
     }
 
     #[cfg(test)]
@@ -583,14 +651,21 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
-    pub(super) fn set_openai_config(&mut self, config: OpenAiConfig, messages: Vec<ir::chat::PromptMessage>) {
-        self.set_buffered_config(BufferedProvider::OpenAiCompatible(Box::new(config)), messages);
+    pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
+        let ReadyConfig::Ollama(config) = &mut self.config else { panic!("expected Ollama configuration"); };
+        config.cloud.as_mut().expect("expected captured Cloud configuration").use_loopback(origin, None);
+        config.host = origin.to_owned();
     }
 
     #[cfg(test)]
-    pub(super) fn set_buffered_config(&mut self, provider: BufferedProvider, messages: Vec<PromptMessage>) {
+    pub(super) fn set_openai_config(&mut self, config: OpenAiConfig, messages: Vec<ir::chat::PromptMessage>) {
+        self.set_buffered_config(CompatibleProvider::OpenAiCompatible(Box::new(config)), messages);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_buffered_config(&mut self, provider: CompatibleProvider, messages: Vec<PromptMessage>) {
         let before_request = self.prepared.before_request.take().is_some();
-        self.config = ReadyConfig::Buffered { provider, messages, before_request };
+        self.config = ReadyConfig::Compatible { provider, messages, before_request };
     }
 }
 
@@ -725,6 +800,7 @@ struct CheckpointSink {
     stream: Option<StreamingOutput>,
     max_output_bytes: usize,
     state: OfferState,
+    follow_up: Option<FollowUp>,
     refusal: Option<Diagnostic>,
     after_request: bool,
     host_port: Option<Arc<HostPort>>,
@@ -937,6 +1013,7 @@ impl OutputSink for CheckpointSink {
             Ok(storage) => storage,
             Err(error) => return self.refuse(error),
         };
+        self.follow_up = storage.follow_up;
         if self.stream.is_some() && self.cancel.is_cancelled() {
             return OfferResult::Rejected(ConsumerStop::Cancelled);
         }
@@ -1258,10 +1335,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
         output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None };
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
-    let live_output = match &data.config {
-        ReadyConfig::Ollama(config) if config.streaming => Some(lifecycle.start_stream(info.clone())),
-        _ => None,
-    };
+    let live_output = data.config.is_streaming().then(|| lifecycle.start_stream(info.clone()));
     let (data, claim) = {
         let (owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
         // A renderer command may hold device admission for a moment; one try would end the send as interrupted.
@@ -1317,7 +1391,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     }
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
-        state: OfferState::Idle, refusal: None, after_request, host_port: if after_request { host_port.clone() } else { None }, info, dispatched };
+        state: OfferState::Idle, follow_up: None, refusal: None, after_request,
+        host_port: if after_request { host_port.clone() } else { None }, info, dispatched };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
             if let Some(messages) = prepared.before_request.take() {
@@ -1336,9 +1411,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let sink = &mut observed;
             #[cfg(not(all(test, target_os = "windows")))]
             let sink = &mut sink;
-            Box::pin(transport::generate(&prepared, &config.captured(), limits.transport, &context, sink)).await
+            Box::pin(transport::generate(&prepared, &config.captured(), config.cloud.as_ref(), limits.transport, &context, sink)).await
         }
-        ReadyConfig::Buffered { provider, mut messages, before_request } => {
+        ReadyConfig::Compatible { mut provider, mut messages, before_request } => {
             if !before_request {
                 if let Err(error) = super::prepare::unescape_messages(&mut messages, &context.budget) {
                     let failure = transport::at(Stage::Request, error);
@@ -1359,7 +1434,10 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let mut previous_hook_result = None;
             loop {
                 let may_retry = attempts.may_retry();
-                let attempt = if before_request {
+                let attempt = if matches!(&provider, CompatibleProvider::Gemini(config) if config.has_retry_request()) {
+                    // The Google handler repeats the wire request before returning to the outer hook/retry loop.
+                    Ok(Vec::new())
+                } else if before_request {
                     match buffered_hook_attempt(&mut messages, &mut previous_hook_result, host_port.as_deref(), &context, first, may_retry).await {
                         Ok(prompt) => Ok(prompt),
                         Err(refusal) => {
@@ -1371,12 +1449,20 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 } else if !may_retry { Ok(std::mem::take(&mut messages)) }
                 else { copy_attempt_messages(&messages, &context.budget).map_err(|error| transport::at(Stage::Request, error)) };
                 first = false;
-                let (outcome, overloaded) = match attempt {
+                let (outcome, overloaded, allow_retry) = match attempt {
                     Ok(prompt) => provider.generate(prompt, limits.transport, &context, &mut sink).await,
-                    Err(failure) => (transport::Delivery::new(&context, &mut sink).settle(Err(failure)), false),
+                    Err(failure) => (transport::Delivery::new(&context, &mut sink).settle(Err(failure)), false, false),
                 };
+                // Streams retry only after a complete rejected response, before any stream is accepted.
+                if !allow_retry { break outcome; }
                 let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
                 let offered = sink.response.is_none() || outcome.last_accepted.is_some() || outcome.in_flight.is_some();
+                if overloaded && matches!(attempts, BufferedAttempts::Gemini { rule, .. } if !rule.half_on_overload) {
+                    // requestChatData waits even if this overload exhausts the outer retry count.
+                    if let Err(error) = wait_for_retry(&context.cancel, 1000).await {
+                        break transport::Delivery::new(&context, &mut sink).settle(Err(error));
+                    }
+                }
                 let Next::Retry { wait_ms } = attempts.after_failure(failure, overloaded, offered) else { break outcome; };
                 if wait_ms != 0 {
                     if let Err(failure) = wait_for_retry(&context.cancel, wait_ms).await {
@@ -1437,7 +1523,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 Some(failure) => fail(Diagnostic { failure, message: None, prefix: None }),
                 None if interrupted => cancelled,
                 None => match &outcome.settlement {
-                    Settlement::Normal | Settlement::Failed(Failure::DeliveryUnknown) => TerminalDecision::Normal { sequence, output_hash },
+                    Settlement::Normal | Settlement::Failed(Failure::DeliveryUnknown) => TerminalDecision::Normal { sequence, output_hash, follow_up: sink.follow_up },
                     settlement => fail(transport_failed(settlement)),
                 },
             }
@@ -1447,7 +1533,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let committed = match failure {
                 Some(failure) => TerminalDecision::Failed { failure },
                 None if interrupted => cancelled.clone(),
-                None => TerminalDecision::Normal { sequence, output_hash: output_hash.clone() },
+                None => TerminalDecision::Normal { sequence, output_hash: output_hash.clone(), follow_up: sink.follow_up },
             };
             let uncommitted = if interrupted { cancelled } else { fail(transport_failure(&Failure::DeliveryUnknown)) };
             lifecycle.defer(Pending::Offer { sequence, output_hash, committed, uncommitted, stream });

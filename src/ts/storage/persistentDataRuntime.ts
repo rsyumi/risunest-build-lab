@@ -14,6 +14,7 @@ import {
     type NativeGenerationGuardStatus,
     type NativeGenerationGuardTarget,
     type NativeGenerationGuardTicket,
+    type NativeGenerationHoldOutcome,
     type NativeGenerationSettlement,
 } from './nativeGenerationGuard'
 import { NATIVE_GENERATION_STATUS_WAIT_MS, NativeGenerationUnknownTicketError, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
@@ -621,6 +622,7 @@ export interface PersistentDataRuntime {
     /** Cancels every guarded ticket and waits up to the bound for settlement, then fences the rest. */
     closeNativeGenerations(boundMs: number): Promise<NativeGenerationCloseResult>
     getNativeGenerationGuards(): NativeGenerationGuardEntry[]
+    waitForNativeGenerationTarget(target: NativeGenerationGuardTarget): Promise<NativeGenerationHoldOutcome>
 }
 
 /** Why a native generation's committed state could not be adopted into the working set. */
@@ -644,6 +646,8 @@ export interface PersistentDestructiveReplacementFence {
 export interface PersistentCommittedWorkingSetRefreshOptions {
     forceScalableProjection?: boolean
     changeSet?: ReplacementChangeSet
+    /** For a known local successor which did not edit the selected conversation. */
+    unchangedSelectedConversation?: Pick<SelectedConversationTarget, 'characterId' | 'conversationId'>
 }
 
 function unitIntentAffectedKeys(mutations: readonly PersistentUnitMutation[], conversations: readonly ConversationMutation[]): string[] {
@@ -1440,6 +1444,7 @@ export function createPersistentDataRuntime(
             activeCharacterIds: ReadonlySet<string>
         },
         changeSet?: ReplacementChangeSet,
+        unchangedSelectedConversation?: PersistentCommittedWorkingSetRefreshOptions['unchangedSelectedConversation'],
     ): Promise<{ database: Database; deferred: boolean; windowedMetadata?: PersistentConversationMetadata }> => {
         const lease = await dependencies.store.acquireRevision(revision)
         let primaryError: unknown
@@ -1458,8 +1463,14 @@ export function createPersistentDataRuntime(
                     windowedMetadata = metadata.value
                 }
             }
-            const shell = windowedMetadata && createMetadataOnlySelectedConversation(windowedMetadata.conversation)
-            const keepConversation = shell ? (id: string) => id === shell.id ? shell : null : undefined
+            const unchanged = unchangedSelectedConversation
+            const resident = workingSet.selectedConversationMode === 'complete' && unchanged &&
+                unchanged.characterId === pinned.selectedCharacterId && unchanged.conversationId === pinned.selectedConversationId
+                ? previous?.characters.find(character => character.chaId === unchanged.characterId)
+                    ?.chats.find(chat => chat.id === unchanged.conversationId)
+                : undefined
+            const kept = windowedMetadata ? createMetadataOnlySelectedConversation(windowedMetadata.conversation) : resident
+            const keepConversation = kept ? (id: string) => id === kept.id ? kept : null : undefined
             if (previous && isProjectedWorkingSet(previous)) {
                 try {
                     const keys = changeSet
@@ -1559,11 +1570,17 @@ export function createPersistentDataRuntime(
             const selectedConversationId =
                 dependencies.state.getSelectedConversationId?.() ?? null
             const activeCharacterIds = activatedLibraryGuard ? new Set<string>() : workingSet.activeCharacterIds
+            const changes = options?.changeSet
+            const unchanged = options?.unchangedSelectedConversation
+            const canReuse = !activatedLibraryGuard && unchanged && changes && !changes.wholeLibrary &&
+                revision === coordinator.revision + 1 &&
+                !changes.conversations.some(target => target.characterId === unchanged.characterId &&
+                    target.conversationId === unchanged.conversationId)
             const project = () => projectRefreshedWorkingSet(revision, {
                 selectedCharacterId: activatedLibraryGuard ? null : selectedCharacterId,
                 selectedConversationId: activatedLibraryGuard ? null : selectedConversationId,
                 activeCharacterIds,
-            }, activatedLibraryGuard ? captureChanges({wholeLibrary: true}) : options?.changeSet)
+            }, activatedLibraryGuard ? captureChanges({wholeLibrary: true}) : changes, canReuse ? unchanged : undefined)
             let projected = await project()
             // A fenced install cannot read a body afterwards, so a preset applied once the presets were read is read again.
             while (lacksResidentPresetBody(projected.database.botPresets)) projected = await project()
@@ -2820,6 +2837,9 @@ export function createPersistentDataRuntime(
         },
         closeNativeGenerations: (boundMs) => trackNative(nativeGuard.close(boundMs)),
         getNativeGenerationGuards: () => nativeGuard.snapshot(),
+        waitForNativeGenerationTarget: ({ characterId, conversationId }) => nativeGuard.holdConflict([
+            { kind: 'conversation', key1: characterId, key2: conversationId },
+        ])?.settled ?? Promise.resolve('released'),
         publishCurrentOfficialRevision: () =>
             coordinator.publishCurrentOfficialRevision(),
         hasPendingOfficialPublication: () =>

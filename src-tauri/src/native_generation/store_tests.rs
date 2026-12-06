@@ -534,11 +534,11 @@ fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows
     let raw_prefix = raw_window_prefix(&store, &intent.target, expected.start);
     assert_eq!(raw_prefix.len(), expected.start);
     let whole = OllamaIntent { history_window: None, ..intent.clone() };
-    assert!(matches!(store.generation_reserve_ollama(&whole),
+    assert!(matches!(store.generation_reserve_ollama(&whole, None),
         Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyReadLimit"));
     assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
 
-    let (ticket, ..) = store.generation_reserve_ollama(&intent).unwrap();
+    let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
     drop(store);
     let mut store = PersistentStore::open(directory.path()).unwrap();
     let original = projection_lease(&mut store);
@@ -567,7 +567,7 @@ fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows
 #[test]
 fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
     let (_directory, mut store, intent, expected) = over_cap_window_fixture();
-    let (ticket, ..) = store.generation_reserve_ollama(&intent).unwrap();
+    let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
     let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else {
         panic!("reservation refused to start");
     };
@@ -599,7 +599,7 @@ fn windowed_reservation_becomes_stale_after_a_prefix_insert() {
     edit_effect_history(&mut store, expected.start as i64 + 1, 0,
         vec![json!({"role":"user","data":"","disabled":true}); MAX_WINDOW_MESSAGES - 3]);
     intent.target.expected_revision = store.revision().unwrap();
-    let (ticket, ..) = store.generation_reserve_ollama(&intent).unwrap();
+    let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
     let mut writer = store.open_native_job_store().unwrap();
     edit_effect_history(&mut writer, 0, 0, vec![json!({"role":"user","data":"concurrent prefix insert"})]);
     let owner = Owner { ticket: ticket.clone(), session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
@@ -664,7 +664,7 @@ fn hypa_v3_window_reopens_with_real_memos_and_fences_the_summary_and_selection_s
         let (reservation, _, _) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
         assert_eq!(reservation.history.offset(), 3);
         assert_eq!(reservation.hypa_v3_window.unwrap().effective_memos, ["prefix-id", "boundary-id", "recent-id"]);
-        let (ticket, ..) = store.generation_reserve_ollama(&intent).unwrap();
+        let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
         drop(store);
         let mut store = PersistentStore::open(directory.path()).unwrap();
         let owner = Owner { ticket, session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
@@ -803,7 +803,7 @@ fn selected_history_row_cap_declines_before_creating_a_ticket() {
         "messages":messages,
     })));
     intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
-    assert!(matches!(store.generation_reserve_ollama(&intent),
+    assert!(matches!(store.generation_reserve_ollama(&intent, None),
         Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyWindowLimit"));
     assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
@@ -1413,12 +1413,12 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         expected["chatId"] = json!("00000000-0000-4000-8000-000000000000");
         let bound = serde_json::to_vec(&expected).unwrap().len();
         assert!(serde_json::to_vec(&before["message"][0]).unwrap().len() < bound - 1);
-        assert!(matches!(store.generation_reserve_ollama_limited(&intent, 1, bound - 1),
+        assert!(matches!(store.generation_reserve_ollama_limited(&intent, None, 1, bound - 1),
             Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyReadLimit"));
         assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert_eq!(effects_conversation(&store), before);
-        let reservation = store.generation_reserve_ollama_limited(&intent, 1, bound);
+        let reservation = store.generation_reserve_ollama_limited(&intent, None, 1, bound);
         if !preset_chain.is_empty() {
             assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "presetChain"));
             assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
@@ -1900,7 +1900,7 @@ fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_o
     let bytes = messages.iter().map(|message| serde_json::to_vec(message).unwrap().len()).sum::<usize>();
     for (max_messages, max_bytes) in [(count - 1, bytes), (count, bytes - 1)] {
         assert_error(store.generation_snapshot_limited(&intent.target, true, max_messages, max_bytes), "history-limit");
-        let result = store.generation_reserve_ollama_limited(&intent, max_messages, max_bytes);
+        let result = store.generation_reserve_ollama_limited(&intent, None, max_messages, max_bytes);
         assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name)))
             if name == "historyReadLimit"), "{result:?}");
         assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
@@ -1913,7 +1913,7 @@ fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_o
     }
 
     let missing = OllamaIntent { effective_preset_id: "missing-preset".into(), ..intent.clone() };
-    let result = store.generation_reserve_ollama_limited(&missing, count, bytes);
+    let result = store.generation_reserve_ollama_limited(&missing, None, count, bytes);
     assert!(matches!(result, Err(GenerationError::Store(StoreError::Validation { message })) if message == "native-generation:missing-preset"));
     assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
 }
@@ -2307,10 +2307,17 @@ fn snapshot_restore_keeps_receipts_but_does_not_revive_output_ownership() {
 
 #[test]
 fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutation() {
-    let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "generating", "startIndex": 1,
-        "anchorId": "synthetic-user", "original": [], "responseCount": 1, "outputs": {} });
+    let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "prepared", "startIndex": 1,
+        "anchorId": "synthetic-user", "original": [{"role":"char","data":"Original."}], "responseCount": 1, "outputs": {} });
+    let mut generating = recovery.clone();
+    generating["phase"] = json!("generating");
     for (patch, mode, refusal) in [
         (json!({ "conversation": { "rerollRecovery": recovery }, "preset": { "mainPrompt": "{{screenheight}}" } }),
+            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
+        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": generating } }),
+            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
+        (json!({ "root": { "useStreaming": true }, "preset": { "aiModel": "gpt-5-mini" },
+            "conversation": { "rerollRecovery": generating } }),
             SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
         (json!({ "messages": [], "preset": { "mainPrompt": "{{screenheight}}" } }),
             SendMode::Continue { used_continue_tokens: 0 }, PreparationError::Invalid("continue-empty-conversation".into())),
@@ -2328,6 +2335,173 @@ fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutati
         assert_eq!(store.generation_status(&reserved).unwrap().phase, Phase::Reserved);
         assert_eq!(store.revision().unwrap(), revision);
         assert_eq!(effects_conversation(&store), before);
+    }
+}
+
+#[test]
+fn buffered_reroll_commits_the_exact_reply_and_protects_the_attempt_across_a_revision_race() {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "generating", "startIndex": 2,
+        "anchorId": "anchor", "original": [{"role":"char","data":"Original.","chatId":"original","future":{"z":1,"a":false}}],
+        "responseCount": 1, "outputs": {}, "followingIds": ["independent"] });
+    let messages = json!([
+        {"role":"user","data":"Earlier.","chatId":"earlier","future":{"z":1,"a":false}},
+        {"role":"user","data":"Reset.","disabled":"allBefore","chatId":"reset"},
+        {"role":"user","data":"Question.","chatId":"anchor"}
+    ]);
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+        max_context: 200.into(), stage3: 0, stage4_started: None };
+    let output = checkpoint(1, "Final candidate.");
+    for (model, windowed, replaced) in [
+        ("ollama-hosted", false, false), ("ollama-hosted", true, false), ("ollama-hosted", true, true),
+        ("gpt-5-mini", false, false), ("gpt-5-mini-response-api", false, false), ("gemini-2.5-flash", false, false),
+        ("openrouter", true, false), ("nanogpt", false, false), ("deepseek-chat", false, false),
+    ] {
+        let database = super::preparation_tests::database(&json!({
+            "root": {"useStreaming":false, "google":{"accessToken":"synthetic"}, "nanogptRequestModel":"synthetic/model"},
+            "preset": {"aiModel":model, "openrouterRequestModel":"openrouter/auto"},
+            "conversation":{"rerollRecovery":recovery},"messages":messages
+        }));
+        let (directory, mut store, mut intent) = super::preparation_tests::stored(&database);
+        if windowed { intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 }); }
+        let (owner, _) = issued(&mut store, &intent);
+        let status = store.generation_status(&owner.ticket).unwrap();
+        let current = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
+        assert_eq!(current.history.offset(), usize::from(windowed));
+        let revision = store.revision().unwrap();
+        let receipts = receipt_count(&store);
+        let original_bytes = raw_window_prefix(&store, &intent.target, 3);
+        let mut other_attempt = recovery.clone();
+        other_attempt["attemptId"] = json!("other-reroll");
+        if replaced {
+            let mut concurrent = store.open_native_job_store().unwrap();
+            let value = other_attempt.clone();
+            BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+                concurrent.commit(&WorkingSetCommit { expected_revision: concurrent.revision().unwrap(),
+                    unit_mutations: Some(vec![lww::UnitMutation::Set {
+                        key: UnitKey::new(&["conversation", "character", "conversation", "rerollRecovery"]).unwrap(), value,
+                    }]), ..Default::default() }).unwrap();
+            })));
+        }
+        let plan = PreparedVariablePlan::default();
+        let committed = store.generation_output_commit(&owner, &output, &plan, &info).unwrap();
+        if replaced {
+            assert_eq!(committed.phase, Phase::Stale);
+            assert_eq!(committed.checkpoint.0, 0);
+            assert!(execution(&store, &owner.ticket).output_receipt.is_none());
+        } else {
+            assert_eq!(committed.checkpoint.0, 1);
+            assert_eq!(store.generation_output_commit(&owner, &output, &plan, &info).unwrap(), committed);
+            assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
+        }
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
+        drop(store);
+        let reopened = PersistentStore::open(directory.path()).unwrap();
+        let saved = effects_conversation(&reopened);
+        let rows = saved["message"].as_array().unwrap();
+        assert_eq!(&rows[..3], messages.as_array().unwrap().as_slice());
+        assert_eq!(raw_window_prefix(&reopened, &intent.target, 3), original_bytes);
+        let evidence = reopened.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+        let recovery_key = r#"["conversation","character","conversation","rerollRecovery"]"#;
+        if replaced {
+            assert_eq!(rows.len(), 3);
+            assert_eq!(saved["rerollRecovery"], other_attempt);
+            assert!(!evidence.affected_unit_keys.iter().any(|key| key == recovery_key));
+        } else {
+            let mut expected = recovery.clone();
+            expected["firstOutput"] = json!({"id":status.message_id,"offset":1});
+            expected["outputs"][&status.message_id] = rows[3].clone();
+            assert_eq!(rows.len(), 4);
+            assert_eq!(rows[3]["generationInfo"]["generationId"], status.message_id);
+            assert_eq!(saved["rerollRecovery"], expected);
+            assert_eq!(serde_json::to_string(&saved["rerollRecovery"]["outputs"][&status.message_id]).unwrap(),
+                serde_json::to_string(&rows[3]).unwrap());
+            let receipt = execution(&reopened, &owner.ticket).output_receipt.unwrap();
+            assert_eq!(receipt.receipt_revision, revision + 1);
+            assert!(evidence.affected_unit_keys.iter().any(|key| key == recovery_key));
+        }
+    }
+}
+
+#[test]
+fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_lost_acknowledgement() {
+    let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "generating", "startIndex": 1,
+        "anchorId": "anchor", "original": [{"role":"char","data":"Original.","chatId":"original","future":{"keep":1}}],
+        "responseCount": 1, "outputs": {}, "followingIds": ["independent"] });
+    let prefix = json!([
+        {"role":"user","data":"Question.","chatId":"anchor"},
+        {"role":"char","data":"Independent row.","chatId":"independent","future":{"keep":2}},
+    ]);
+    let database = super::preparation_tests::database(&json!({
+        "root":{"autoContinueMinTokens":100},"conversation":{"rerollRecovery":recovery},"messages":prefix
+    }));
+    let (directory, mut store, mut intent) = super::preparation_tests::stored(&database);
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
+        max_context: 200.into(), stage3: 1, stage4_started: None };
+    let (mut owner, _) = issued(&mut store, &intent);
+    let mut text = "Initial.";
+    store.generation_checkpoint_with(&owner, &checkpoint(1, text), Some(&info)).unwrap();
+    for (used_continue_tokens, replaced) in [(4, "Initial. More."), (7, "Initial. More. Last.")] {
+        let follow_up = FollowUp::Continue { used_continue_tokens, unfinished: false };
+        let settled = store.generation_settle_owned(&owner, TerminalDecision::Normal {
+            sequence: 1, output_hash: text_hash(text), follow_up: Some(follow_up),
+        }).unwrap();
+        assert_eq!((settled.phase, settled.follow_up), (Phase::Completed, Some(follow_up)));
+        let parent = owner.ticket.clone();
+        intent.target.expected_revision = store.revision().unwrap();
+        let prior_journal = journal_body(&store);
+        intent.mode = SendMode::Continue { used_continue_tokens };
+        assert!(matches!(store.generation_reserve_ollama(&intent, None),
+            Err(GenerationError::Preparation(PreparationError::Unsupported(ref name))) if name == "sendMode.reroll"));
+        intent.mode = SendMode::Continue { used_continue_tokens: used_continue_tokens + 1 };
+        assert!(matches!(store.generation_reserve_ollama(&intent, Some(&parent)),
+            Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:auto-continue-parent"));
+        assert_eq!(journal_body(&store), prior_journal);
+        intent.mode = SendMode::Continue { used_continue_tokens };
+
+        let (ticket, ..) = store.generation_reserve_ollama(&intent, Some(&parent)).unwrap();
+        assert_eq!(store.generation_status(&ticket).unwrap().continued_message_id.as_deref(), Some(settled.message_id.as_str()));
+        let frozen = journal_body(&store);
+        assert!(matches!(store.generation_reserve_ollama(&intent, Some(&parent)),
+            Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:auto-continue-parent"));
+        assert_eq!(journal_body(&store), frozen);
+        let (child, lifecycle) = ready_owned_ticket(&mut store, &ticket);
+        owner = child;
+        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
+
+        let output = checkpoint(1, replaced);
+        let committed = if used_continue_tokens == 7 {
+            let committed = checkpoint_with_lagging_journal_and_info(&mut store, &owner, &output, Some(&info));
+            assert!(store.generation_status(&ticket).unwrap().pending_commit);
+            drop(store);
+            store = PersistentStore::open(directory.path()).unwrap();
+            store.generation_cancel_for(&ticket, CancelReason::User).unwrap();
+            let stopped = store.generation_settle_owned(&owner, normal(1, replaced)).unwrap();
+            assert_eq!((stopped.phase, stopped.follow_up, stopped.committed_revision),
+                (Phase::Cancelled, None, committed.committed_revision));
+            committed
+        } else {
+            let peer = store.open_native_job_store().unwrap();
+            let admission = peer.acquire_intent_admission().unwrap();
+            // Release the other writer after this output has actually encountered its lock.
+            lww::ON_ADMISSION_CONTENTION.with(|hook| *hook.borrow_mut() = Some(Box::new(move || drop(admission))));
+            store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &info).unwrap()
+        };
+        let revision = store.revision().unwrap();
+        assert_eq!(committed.committed_revision, Some(revision));
+        assert!(matches!(store.generation_resolve_output(&owner, 1, &text_hash(replaced)).unwrap(),
+            OutputResolution::Committed(receipt) if receipt.receipt_revision == revision));
+        assert_eq!(store.revision().unwrap(), revision);
+        let saved = effects_conversation(&store);
+        let rows = saved["message"].as_array().unwrap();
+        assert_eq!(&rows[..2], prefix.as_array().unwrap().as_slice());
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2]["data"], replaced);
+        let mut expected = recovery.clone();
+        expected["firstOutput"] = json!({"id":committed.message_id,"offset":1});
+        expected["outputs"][&committed.message_id] = rows[2].clone();
+        assert_eq!(saved["rerollRecovery"], expected);
+        text = replaced;
     }
 }
 
@@ -2513,7 +2687,12 @@ fn owned_fixture_with(conversations: usize, configuration: &Value) -> (tempfile:
 fn ready_owned(store: &mut PersistentStore, intent: &OllamaIntent) -> (Owner, String) {
     let mut intent = intent.clone();
     intent.target.expected_revision = store.revision().unwrap();
-    let owner = effects_owner(store, &intent);
+    let ticket = service::reserve_ollama(store, &intent).unwrap();
+    ready_owned_ticket(store, &ticket)
+}
+
+fn ready_owned_ticket(store: &mut PersistentStore, ticket: &Ticket) -> (Owner, String) {
+    let Start::Started { owner, .. } = store.generation_start_preparation(ticket).unwrap() else { panic!("preparation not started") };
     store.generation_ensure_history_ids(&owner).unwrap();
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
     crate::native_generation::prepare::prepare_ollama(&snapshot).unwrap();
@@ -2544,7 +2723,7 @@ fn text_hash(text: &str) -> String {
 }
 
 fn normal(sequence: u64, text: &str) -> TerminalDecision {
-    TerminalDecision::Normal { sequence, output_hash: text_hash(text) }
+    TerminalDecision::Normal { sequence, output_hash: text_hash(text), follow_up: None }
 }
 
 fn failure() -> TerminalDecision {
@@ -2796,6 +2975,57 @@ fn journal_lagging_owned_output_resolves_once_from_its_receipt() {
     restarted.session = Some(uuid::Uuid::new_v4().to_string());
     store.generation_replace_record(&owner.ticket, &previous, &restarted).unwrap();
     assert_eq!(store.generation_recover(&owner.ticket).unwrap().phase, Phase::Interrupted);
+}
+
+#[test]
+fn windowed_continue_recovers_the_replacement_and_only_maps_retained_normalized_ids() {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    let data = super::preparation_tests::database(&json!({ "messages": [
+        {"role":"user","data":"Hidden.","chatId":"hidden","future":{"keep":true}},
+        {"role":"char","data":"Reset.","chatId":"reset","disabled":"allBefore"},
+        {"role":"user","data":"Question."},
+        {"role":"char","data":"Original.","chatId":null,"future":{"row":"kept"}}
+    ] }));
+    let (directory, mut store, mut intent) = super::preparation_tests::stored(&data);
+    intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+    intent.history_window = Some(HistoryWindowRequest { multiplier: 2.0 });
+    let original = projection_lease(&mut store);
+    let hidden = raw_window_prefix(&store, &intent.target, 2);
+    let (owner, _) = issued(&mut store, &intent);
+    let witness = service::capture_normalization_witness(&store, &owner.ticket, &original, &[2, 3]).unwrap();
+    let dispatched = store.generation_status(&owner.ticket).unwrap();
+    let continued = dispatched.continued_message_id.as_deref().unwrap();
+    assert!(canonical_uuid(continued));
+    let prior = effects_conversation(&store);
+    assert_eq!(prior["message"][3]["chatId"], continued);
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
+        max_context: 200.into(), stage3: 1, stage4_started: None };
+    let output = checkpoint(1, "Original. More.");
+    let committed = checkpoint_with_lagging_journal_and_info(&mut store, &owner, &output, Some(&info));
+    assert!(store.generation_status(&owner.ticket).unwrap().pending_commit);
+    let exact = store.generation_resolve_output(&owner, 1, &text_hash(&output.text)).unwrap();
+    assert!(matches!(&exact, OutputResolution::Committed(receipt) if Some(receipt.receipt_revision) == committed.committed_revision));
+    assert_eq!(store.generation_resolve_output(&owner, 1, &text_hash(&output.text)).unwrap(), exact);
+    let settled = store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap();
+    assert_eq!(settled.phase, Phase::Completed);
+    let current = projection_lease(&mut store);
+    let proof = mapped(projected(&store, &owner.ticket, &witness, &original, &current));
+    assert_eq!((proof.original_count, proof.current_count, proof.prefix_count), (4, 4, 3));
+    assert_eq!(proof.rows.len(), 1);
+    assert_eq!((proof.rows[0].original_index, proof.rows[0].current_index), (2, 2));
+    assert_eq!(prior["message"][2]["chatId"], proof.rows[0].assigned_id);
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    assert_eq!(reopened.generation_status(&owner.ticket).unwrap(), settled);
+    assert_eq!(raw_window_prefix(&reopened, &intent.target, 2), hidden);
+    let saved = effects_conversation(&reopened);
+    let rows = saved["message"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[2], prior["message"][2]);
+    assert_eq!(rows[3]["chatId"], settled.message_id);
+    assert_eq!(rows[3]["generationInfo"]["generationId"], settled.message_id);
+    assert_eq!(rows[3]["future"], prior["message"][3]["future"]);
+    assert_eq!(rows[3]["data"], output.text);
 }
 
 #[test]
@@ -5581,8 +5811,9 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
     use crate::native_generation::preparation_effects::buffered_response_variables;
     use risunest_ir::{stage::{Effect, MessageEdit}, Text, Value as Ir};
     use risunest_prompt::response::ResponseEffect;
-    for conflict in [false, true] {
-        let (directory, mut store, intent) = effects_fixture(json!({"conversation":{"scriptstate":{"$mood":"old"}}}));
+    for (continuing, conflict) in [(false, false), (false, true), (true, false)] {
+        let (directory, mut store, mut intent) = effects_fixture(json!({"conversation":{"scriptstate":{"$mood":"old"}}}));
+        if continuing { intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
         let (owner, _) = issued(&mut store, &intent);
         let before = stored_rows(&store);
         let start = before.len() - 2;
@@ -5591,12 +5822,18 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
         let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
         let budget = plan_budget();
         let text = |value| Text::from_str(value, &budget).unwrap();
-        let plan = buffered_response_variables(&snapshot, vec![
+        let mut effects = vec![
             ResponseEffect::Conversation(Effect::ChatVariable { name: text("mood"), value: Ir::Text(text("bright")) }),
             ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData {
                 index: start as f64, data: Ir::Text(text("Rewritten earlier row.")),
             })),
-        ]).unwrap();
+        ];
+        if continuing {
+            effects.push(ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData {
+                index: (before.len() - 1) as f64, data: Ir::Text(text("Visible reply.")),
+            })));
+        }
+        let plan = buffered_response_variables(&snapshot, effects).unwrap();
         let mut concurrent = store.open_native_job_store().unwrap();
         BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
             let variables = json!({"$mood": if conflict { "foreign" } else { "old" }, "$unrelated": "concurrent"});
@@ -5626,8 +5863,9 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
             assert_eq!(effects_conversation(&reopened)["scriptstate"], json!({"$mood":"bright", "$unrelated":"concurrent"}));
             let rows = stored_rows(&reopened);
             assert_eq!(&rows[..start], &before[..start]);
-            assert_eq!(&rows[start..before.len()], &edited);
-            assert_eq!(rows.len(), before.len() + 1);
+            let retained = edited.len() - usize::from(continuing);
+            assert_eq!(&rows[start..start + retained], &edited[..retained]);
+            assert_eq!(rows.len(), before.len() + usize::from(!continuing));
             assert_eq!(rows.last().unwrap()["data"], "Visible reply.");
         }
     }

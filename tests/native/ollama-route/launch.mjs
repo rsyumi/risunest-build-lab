@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 // Called only after the runner verifies a fresh owned agent profile against the attached app.
@@ -23,6 +23,22 @@ export function readOwnedStreamCheckpoint(nativeData, ticket) {
 
 export const nativeTestEntry = 'ollama_ui_verification::run_app'
 export const nativeProfileEnvironment = 'RISUNEST_OLLAMA_UI_PROFILE'
+export const coldModuleScenario = 'MODULE-JSON-COLD'
+export const coldModuleFilename = 'synthetic-cold-module.json'
+
+export function stageColdModuleLaunch(caseOutput) {
+    const directory = realpathSync(caseOutput)
+    assert.equal(basename(directory), coldModuleScenario, 'Only the owned cold module scenario can stage an argv file')
+    const path = join(directory, coldModuleFilename)
+    const fixture = readFileSync(new URL(`../../fixtures/ui/${coldModuleFilename}`, import.meta.url))
+    writeFileSync(path, fixture, { flag: 'wx' })
+    let first = true
+    return () => {
+        if (!first) return []
+        first = false
+        return [path]
+    }
+}
 
 export function launchSpecification(mode, profile, environment = {}) {
     assert.ok(['binary', 'test-executable'].includes(mode), 'Known native UI launch mode')

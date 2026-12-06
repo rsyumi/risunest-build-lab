@@ -294,6 +294,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn output_handler_notices_keep_reached_writes_and_distinguish_initialization_errors() {
+        let mut config = config();
+        config.deadlines.listener = Duration::from_millis(250);
+        let thread = LuaThread::spawn(config).unwrap();
+        let budget = budget();
+        for (entry, trigger_mode, ending, expected_notice) in [
+            ("output", TriggerMode::Output, Some("error('Synthetic handler error')"), Some(RequestListenerNotice::Error)),
+            ("output", TriggerMode::Output, Some("while true do end"), Some(RequestListenerNotice::Timeout)),
+            ("output", TriggerMode::Output, Some("return nil"), None),
+            ("output", TriggerMode::Output, None, None),
+            ("start", TriggerMode::Start, Some("error('Synthetic start error')"), None),
+        ] {
+            let function = if entry == "output" { "onOutput" } else { "onStart" };
+            let code = match ending {
+                Some(ending) => format!("function {function}(id) setChatVar(id, 'first', 'one') setChatVar(id, 'second', 'two') {ending} end"),
+                None => "error('Synthetic initialization error')".to_owned(),
+            };
+            let mut job = job(&code, LuaDeadline::Listener, &budget);
+            let HostRequest::Lua { mode, trigger: LuaTrigger::Effect { call, .. }, .. } = &mut job.request else { unreachable!() };
+            *mode = LuaMode::Trigger(trigger_mode);
+            call.entry = Text::from_str(entry, &budget).unwrap();
+            let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = notices.clone();
+            job.request_listener_notice = Some(Arc::new(move |notice| observed.lock().unwrap().push(notice)));
+
+            let reply = response_once(thread.submit(job).ok().unwrap());
+            if ending.is_some() {
+                let Ok(HostReply::Lua(LuaReply { value: Value::Undefined, effects, stop_sending: false })) = reply else { panic!("{entry}: {reply:?}") };
+                assert!(matches!(effects.as_slice(), [
+                    Effect::ChatVariable { name: first, value: Value::Text(one) },
+                    Effect::ChatVariable { name: second, value: Value::Text(two) },
+                ] if first.as_unicode() == Some("first") && one.as_unicode() == Some("one")
+                    && second.as_unicode() == Some("second") && two.as_unicode() == Some("two")), "{effects:?}");
+            } else {
+                assert!(matches!(&reply, Ok(HostReply::Failed { message })
+                    if message.as_unicode().is_some_and(|message| message.contains("Synthetic initialization error"))), "{reply:?}");
+            }
+            assert_eq!(*notices.lock().unwrap(), expected_notice.into_iter().collect::<Vec<_>>(), "{entry}: {ending:?}");
+        }
+    }
+
     fn panic_job(code: &str, panic: bool, budget: &Budget) -> LuaJob {
         let mut job = job(code, LuaDeadline::Listener, budget);
         if panic {

@@ -5,7 +5,7 @@
 use super::BuildError;
 use crate::common::js::{self, J};
 use crate::common::jsprop::{nullish, read, read_optional, stringify, truthy, Thrown};
-use crate::common::owner::{bound_message, buffered_failure, json_parse_error, response_text, error_message, stream_start_failure};
+use crate::common::owner::{bound_message, buffered_failure, json_parse_error, response_text, error_message, stream_start_failure_from_text};
 use crate::common::wire;
 use risunest_ir::provider::{FailureCategory, ProviderFailure};
 use risunest_ir::{json, Budget, Error, Text, Value};
@@ -57,8 +57,12 @@ fn fall_back(original: Text, ctx: &ReplyContext, status: u16, budget: &Budget) -
 
 /// A stream whose first response was not a 200.
 pub fn read_stream_start(status: u16, body: &[u8], ctx: &ReplyContext, budget: &Budget) -> Result<Buffered, BuildError> {
-    let (text, failure) = stream_start_failure(status, body, budget)?;
+    read_stream_start_text(status, response_text(body, budget)?, ctx, budget)
+}
+
+pub fn read_stream_start_text(status: u16, text: Text, ctx: &ReplyContext, budget: &Budget) -> Result<Buffered, BuildError> {
     if contains(&text, "RESOURCE_EXHAUSTED") { return fall_back(text, ctx, status, budget); }
+    let failure = stream_start_failure_from_text(status, &text, budget)?;
     Ok(Buffered::Fail { text, server_error: false, failure })
 }
 
@@ -69,7 +73,10 @@ fn string_of(value: &J, budget: &Budget) -> Result<Text, BuildError> {
 
 /// The reply to a request sent without streaming.
 pub fn read_buffered(status: u16, body: &[u8], ctx: &ReplyContext, budget: &Budget) -> Result<Buffered, BuildError> {
-    let text = response_text(body, budget)?;
+    read_buffered_text(status, response_text(body, budget)?, ctx, budget)
+}
+
+pub fn read_buffered_text(status: u16, text: Text, ctx: &ReplyContext, budget: &Budget) -> Result<Buffered, BuildError> {
     if !(200..300).contains(&status) {
         // `JSON.stringify(await res.text())`.
         let quoted = string_of(&J::Str(text.copy(budget)?), budget)?;

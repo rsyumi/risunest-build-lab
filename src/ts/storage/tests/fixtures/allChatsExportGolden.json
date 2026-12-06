@@ -1,0 +1,108 @@
+{
+  "database": {
+    "authorNotePresets": [
+      {"id":"notes","name":"First","text":"Shared note 🧭"},
+      {"id":"notes","name":"Second","text":"Duplicate note"}
+    ],
+    "characters": [
+      {
+        "type": "character",
+        "chaId": "synthetic-all-chats-owner",
+        "name": "Synthetic; all chats.",
+        "chatPage": 1,
+        "chatFolders": [
+          {"id":"folder-z","name":"Z first","folded":true,"customFolder":{"depth":2}},
+          {"id":"folder-a","name":"A second","folded":false}
+        ],
+        "chats": [
+          {
+            "id": "chat-z",
+            "name": "First chat",
+            "fmIndex": -1,
+            "message": [
+              {"role":"user","data":"first body 🧭","extraMessage":{"tag":"keep"}},
+              {"role":"char","data":"second body","chatId":"reply-z","responseVariants":{
+                "groupId":"reply-z","selectedId":"reply-z:0","candidates":[
+                  {"id":"reply-z:0","messages":[{"role":"char","data":"second body","chatId":"reply-z"}]},
+                  {"id":"reply-z:1","messages":[{"role":"char","data":"alternate reply","chatId":"reply-z"}]}
+                ]
+              }}
+            ],
+            "note": "stored link 🧭",
+            "authorNotePreset": {"id":"notes","fingerprint":"14:48a7cf8f"},
+            "bindedBotPreset": "old-binding",
+            "promptPresetId": "current-binding",
+            "localLore": [],
+            "folderId": "folder-z",
+            "customChat": {"kind":"extension"}
+          },
+          {
+            "id": "chat-a",
+            "name": "Second chat",
+            "fmIndex": -1,
+            "message": [{"role":"user","data":"other chat"}],
+            "note": "edited independently",
+            "authorNotePreset": {"id":"notes","fingerprint":"9:7c972359"},
+            "localLore": [],
+            "folderId": "folder-a"
+          },
+          {
+            "id": "chat-m",
+            "name": "Third chat",
+            "fmIndex": -1,
+            "message": [],
+            "note": "deleted copy",
+            "authorNotePreset": {"id":"missing","fingerprint":"12:959b4293"},
+            "localLore": []
+          }
+        ]
+      }
+    ]
+  },
+  "exported": {
+    "type": "risuAllChats",
+    "ver": 2,
+    "data": [
+      {
+        "id": "chat-z",
+        "name": "First chat",
+        "fmIndex": -1,
+        "message": [
+          {"role":"user","data":"first body 🧭","extraMessage":{"tag":"keep"}},
+          {"role":"char","data":"second body","chatId":"reply-z","responseVariants":{
+            "groupId":"reply-z","selectedId":"reply-z:0","candidates":[
+              {"id":"reply-z:0","messages":[{"role":"char","data":"second body","chatId":"reply-z"}]},
+              {"id":"reply-z:1","messages":[{"role":"char","data":"alternate reply","chatId":"reply-z"}]}
+            ]
+          }}
+        ],
+        "note": "Shared note 🧭",
+        "promptPresetId": "current-binding",
+        "localLore": [],
+        "folderId": "folder-z",
+        "customChat": {"kind":"extension"}
+      },
+      {
+        "id": "chat-a",
+        "name": "Second chat",
+        "fmIndex": -1,
+        "message": [{"role":"user","data":"other chat"}],
+        "note": "edited independently",
+        "localLore": [],
+        "folderId": "folder-a"
+      },
+      {
+        "id": "chat-m",
+        "name": "Third chat",
+        "fmIndex": -1,
+        "message": [],
+        "note": "",
+        "localLore": []
+      }
+    ],
+    "folders": [
+      {"id":"folder-z","name":"Z first","folded":true,"customFolder":{"depth":2}},
+      {"id":"folder-a","name":"A second","folded":false}
+    ]
+  }
+}

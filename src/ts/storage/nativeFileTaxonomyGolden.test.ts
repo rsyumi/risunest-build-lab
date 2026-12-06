@@ -20,11 +20,12 @@ const HANDOFF_KIND_TO_JOB_KINDS: Record<
     'raw-recovery': ['export-raw-recovery'],
     'portable-backup': ['export-portable-backup'],
     'legacy-backup': ['export-compatible-local-backup'],
-    'character-charx': ['export-character-charx'],
+    'character-charx': ['export-character-charx', 'export-module-charx'],
     'character-card': ['export-character-card'],
     'risu-module': ['export-risu-module'],
     preset: ['export-preset'],
     'dataset-export': ['export-dataset'],
+    'all-chats-export': ['export-all-chats'],
     // The renderer also writes download handoffs; gallery jobs recover theirs.
     download: ['export-gallery-file', 'export-gallery-zip'],
 }
@@ -47,17 +48,19 @@ describe('native file taxonomy golden fixture', () => {
 
     it('accepts every managed handoff grammar and captures the export id', () => {
         for (const grammar of taxonomy.managedHandoffs) {
-            for (const pattern of jobPatterns(grammar.kind)) {
+            for (const job of HANDOFF_KIND_TO_JOB_KINDS[grammar.kind]) {
+                const pattern = ANDROID_SAF_HANDOFF_ID_PATTERNS[job]!
                 for (const suffix of grammar.suffixes) {
+                    const expected = job === 'export-module-charx' && suffix !== '.charx' ? undefined : taxonomy.uuid
                     const name = `${grammar.prefix}${taxonomy.uuid}${suffix}`
                     const path = `C:\\app\\${taxonomy.handoffDirectory.replaceAll('/', '\\')}\\${name}`
-                    expect(pattern.exec(path)?.[1], name).toBe(taxonomy.uuid)
+                    expect(pattern.exec(path)?.[1], name).toBe(expected)
                     expect(
                         pattern.exec(
                             `/data/app/${taxonomy.handoffDirectory}/${name}`,
                         )?.[1],
                         name,
-                    ).toBe(taxonomy.uuid)
+                    ).toBe(expected)
                 }
             }
         }

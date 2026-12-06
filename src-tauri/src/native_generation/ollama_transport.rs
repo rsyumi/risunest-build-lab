@@ -2,12 +2,13 @@ use super::{
     memory_http::poll_response_finish,
     ollama_decode::{self as decode, Cancellation, Chunk, ChunkSource, DecodeError, DecodeLimits, Pipeline},
     prepare::PreparedOllamaTurn,
+    provider_http::{header_value, DiagnosticSecrets},
 };
 use risunest_ir::{self as ir, chat::PromptMessage, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
 use async_trait::async_trait;
-use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
+use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
 use serde::{Serialize, ser::{SerializeSeq, Serializer}};
-use std::{io, mem::size_of, sync::Arc, task::{Context, Poll}};
+use std::{io, mem::size_of, sync::Arc, task::{Context, Poll}, time::Duration};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(untagged)]
@@ -23,6 +24,95 @@ pub(crate) struct CapturedOllamaConfig<'a> {
     pub think: Option<Think>,
     // Raw navigator metadata, not the SDK's attempted browser-controlled UA value.
     pub browser_user_agent: &'a str,
+}
+
+const CLOUD_HOST: &str = "https://ollama.com";
+const CLOUD_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+
+pub(super) struct CloudRequest {
+    authorization: Option<HeaderValue>,
+    #[cfg(test)]
+    loopback: Option<Url>,
+    #[cfg(test)]
+    timeout: Option<Duration>,
+}
+
+impl CloudRequest {
+    pub(super) fn new(key: &str) -> Result<Self, Failure> {
+        let authorization = if key.is_empty() {
+            None
+        } else {
+            let invalid = || Failure::Type { stage: Stage::Request, operation: "header-value" };
+            let mut value = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| invalid())?;
+            value.to_str().map_err(|_| invalid())?;
+            value.set_sensitive(true);
+            Some(value)
+        };
+        Ok(Self {
+            authorization,
+            #[cfg(test)]
+            loopback: None,
+            #[cfg(test)]
+            timeout: None,
+        })
+    }
+
+    fn endpoint(&self, limits: TransportLimits, budget: &Budget) -> Result<(Url, Charge), Failure> {
+        let (url, charge) = endpoint(CLOUD_HOST, limits, budget)?;
+        #[cfg(test)]
+        if let Some(loopback) = &self.loopback {
+            assert_eq!(url.as_str(), "https://ollama.com/api/chat");
+            return Ok((loopback.clone(), charge));
+        }
+        Ok((url, charge))
+    }
+
+    fn idle_timeout(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(timeout) = self.timeout { return timeout; }
+        CLOUD_IDLE_TIMEOUT
+    }
+
+    fn credential(&self) -> Option<&str> {
+        self.authorization.as_ref()?.to_str().ok()?.strip_prefix("Bearer ")
+    }
+
+    fn request_header(&self) -> Option<HeaderValue> {
+        let authorization = self.authorization.as_ref()?;
+        let raw = authorization.to_str().expect("validated Cloud Authorization");
+        let mut header = HeaderValue::from_str(header_value(raw)).expect("trimmed valid Authorization");
+        header.set_sensitive(true);
+        Some(header)
+    }
+
+    fn redact_failure(&self, mut failure: Failure, budget: &Budget) -> Result<Failure, Failure> {
+        if !matches!(&failure, Failure::Sdk { .. } | Failure::Http { .. }) { return Ok(failure); }
+        let Some(key) = self.credential() else { return Ok(failure); };
+        let secrets = DiagnosticSecrets::for_credential(Some(key), budget)?;
+        let redact = |value| {
+            let units = secrets.shown(value, budget)?;
+            Text::from_units(&units, budget).map_err(|error| at(Stage::Body, error))
+        };
+        match &mut failure {
+            Failure::Sdk { message, .. } => *message = redact(message)?,
+            Failure::Http { message, error, .. } => {
+                *message = redact(message)?;
+                *error = Value::Null;
+            }
+            _ => (),
+        }
+        Ok(failure)
+    }
+
+    #[cfg(test)]
+    pub(super) fn use_loopback(&mut self, origin: &str, timeout: Option<Duration>) {
+        let mut url = Url::parse(origin).unwrap();
+        assert_eq!(url.scheme(), "http");
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        url.set_path("/api/chat");
+        self.loopback = Some(url);
+        self.timeout = timeout;
+    }
 }
 #[derive(Clone, Copy)]
 pub(crate) struct TransportLimits {
@@ -87,6 +177,30 @@ pub(super) fn at(stage: Stage, error: CompatError) -> Failure {
 fn text(value: &str, budget: &Budget, stage: Stage) -> Result<Text, Failure> { Text::from_str(value, budget).map_err(|error| at(stage, error)) }
 fn empty(budget: &Budget, stage: Stage) -> Result<Value, Failure> { Ok(Value::Text(text("", budget, stage)?)) }
 
+fn redact_output(value: Value, secrets: &DiagnosticSecrets, budget: &Budget) -> Result<Value, Failure> {
+    budget.work(1).map_err(|error| at(Stage::Transform, error))?;
+    match value {
+        Value::Text(value) => secrets.output(value, budget).map(Value::Text),
+        Value::Array(mut items) => {
+            for item in items.as_mut_slice() {
+                *item = redact_output(std::mem::replace(item, Value::Undefined), secrets, budget)?;
+            }
+            Ok(Value::Array(items))
+        }
+        Value::Object(mut fields) => {
+            for (name, item) in fields.as_mut_slice() {
+                let copy = name.copy(budget).map_err(|error| at(Stage::Transform, error))?;
+                if !name.equals(&secrets.output(copy, budget)?) {
+                    return Ok(Value::Text(text("[redacted]", budget, Stage::Transform)?));
+                }
+                *item = redact_output(std::mem::replace(item, Value::Undefined), secrets, budget)?;
+            }
+            Ok(Value::Object(fields))
+        }
+        other => Ok(other),
+    }
+}
+
 pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, pub terminal: bool, pub(super) buffered: bool, _charge: Charge }
 impl std::fmt::Debug for Snapshot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.debug_struct("Snapshot").field("sequence", &self.sequence).finish_non_exhaustive() }
@@ -142,11 +256,16 @@ fn output_value_units(value: &Value, maximum: usize, budget: &Budget) -> Result<
 }
 pub(super) struct Delivery<'a> {
     sink: &'a mut dyn OutputSink, cancel: &'a Cancellation, budget: &'a Budget,
+    cloud: bool, output_secrets: Option<DiagnosticSecrets>,
     last: Option<Arc<Snapshot>>, in_flight: Option<Arc<Snapshot>>, next: u64,
 }
 impl<'a> Delivery<'a> {
     pub(super) fn new(context: &'a TransportContext, sink: &'a mut dyn OutputSink) -> Self {
-        Self { sink, cancel: &context.cancel, budget: &context.budget, last: None, in_flight: None, next: 1 }
+        Self::with_budget(&context.cancel, &context.budget, sink)
+    }
+
+    fn with_budget(cancel: &'a Cancellation, budget: &'a Budget, sink: &'a mut dyn OutputSink) -> Self {
+        Self { sink, cancel, budget, cloud: false, output_secrets: None, last: None, in_flight: None, next: 1 }
     }
 
     pub(super) fn settle(self, result: Result<(), Failure>) -> Outcome {
@@ -168,8 +287,13 @@ impl<'a> Delivery<'a> {
         self.publish_snapshot(value, limits, true, true).await
     }
 
-    async fn publish_snapshot(&mut self, value: Value, limits: TransportLimits, buffered: bool, terminal: bool) -> Result<(), Failure> {
+    pub(super) fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.sink.stream_ready_at() }
+
+    pub(super) async fn publish_snapshot(&mut self, mut value: Value, limits: TransportLimits, buffered: bool, terminal: bool) -> Result<(), Failure> {
         self.budget.check().map_err(|error| at(Stage::Credit, error))?;
+        if let Some(secrets) = &self.output_secrets {
+            value = redact_output(value, secrets, self.budget)?;
+        }
         output_value_units(&value, limits.max_output_value_units, self.budget)?;
         if let Value::Text(value) = &value {
             if value.utf8_accounting_len(self.budget).map_err(|error| at(Stage::Transform, error))? > limits.max_output_bytes {
@@ -649,8 +773,34 @@ fn joined_size(previous: &Text, bytes: usize, next: Option<&Text>, budget: &Budg
         previous.len_units().saturating_add(next.len_units())))
 }
 
+#[derive(Default)]
+struct CloudFraming { depth: usize, in_string: bool, escaped: bool }
+
+impl CloudFraming {
+    fn closes_object(&mut self, character: char) -> bool {
+        if self.escaped {
+            self.escaped = false;
+        } else if character == '\\' && self.in_string {
+            self.escaped = true;
+        } else if character == '"' {
+            self.in_string = !self.in_string;
+        } else if !self.in_string {
+            match character {
+                '{' => self.depth += 1,
+                '}' => {
+                    self.depth = self.depth.saturating_sub(1);
+                    return self.depth == 0;
+                }
+                _ => (),
+            }
+        }
+        false
+    }
+}
+
 async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: TransportLimits) -> Result<(), Failure> {
     let mut state = StreamState::new(delivery.budget)?;
+    let mut framing = delivery.cloud.then(CloudFraming::default);
     let mut pending = None;
     let paced = delivery.sink.stream_ready_at().is_some();
     loop {
@@ -677,10 +827,16 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
             let eof = part.is_none();
             let decoded = state.decoder.decode(part.as_ref().map_or(&[][..], Chunk::bytes), eof, delivery.budget)
                 .map_err(|error| at(Stage::Body, error))?;
-            for segment in decoded.as_unicode().expect("network decoder emits Unicode").split_inclusive('\n') {
-                let newline = segment.ends_with('\n');
-                state.append_line(if newline { &segment[..segment.len() - 1] } else { segment }, limits, delivery.budget)?;
-                if newline {
+            let mut remaining = decoded.as_unicode().expect("network decoder emits Unicode");
+            while !remaining.is_empty() {
+                let boundary = match &mut framing {
+                    Some(framing) => remaining.find(|character| framing.closes_object(character) || character == '\n'),
+                    None => remaining.find('\n'),
+                };
+                let (frame, rest) = remaining.split_at(boundary.map_or(remaining.len(), |index| index + 1));
+                remaining = rest;
+                state.append_line(frame.strip_suffix('\n').unwrap_or(frame), limits, delivery.budget)?;
+                if boundary.is_some() {
                     if let Some(terminal) = state.advance(limits, delivery.budget)? {
                         if terminal { return Ok(true); }
                         let prefix = state.prefix();
@@ -731,10 +887,19 @@ struct OpenResponse {
     body: Pipeline, _client: reqwest::Client, _metadata: ResponseMetadata,
     _url_charge: Charge, _agent_charge: Charge, _body_charge: Charge, _extra_body_charge: Option<Charge>,
 }
-async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfig<'_>, limits: TransportLimits, budget: &Budget, cancel: &Cancellation) -> Result<OpenResponse, Failure> {
+fn exposes_cloud_credential(history: &[Url], next: &Url) -> bool {
+    let Some(previous) = history.last() else { return false; };
+    let same_authority = |url: &Url| {
+        url.host_str() == next.host_str() && url.port_or_known_default() == next.port_or_known_default()
+    };
+    // reqwest has already dropped sensitive headers if a previous hop changed authority.
+    previous.scheme() == "https" && next.scheme() == "http" && history.iter().all(same_authority)
+}
+
+async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, budget: &Budget, cancel: &Cancellation) -> Result<OpenResponse, Failure> {
     limits.validate()?;
     budget.check().map_err(|error| at(Stage::Request, error))?;
-    let (url, _url_charge) = endpoint(config.host, limits, budget)?;
+    let (url, _url_charge) = match cloud { Some(cloud) => cloud.endpoint(limits, budget)?, None => endpoint(config.host, limits, budget)? };
     if config.browser_user_agent.len() > limits.max_user_agent_bytes { return Err(Failure::Limit("user-agent-bytes")); }
     let _agent_charge = budget.reserve_owned(config.browser_user_agent.len()).map_err(|error| at(Stage::Request, error))?;
     let agent = user_agent(config.browser_user_agent, limits.max_user_agent_bytes)?;
@@ -744,20 +909,57 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
     };
     #[cfg(all(test, target_os = "windows"))]
     crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::RequestFormatted);
-    let redirect = reqwest::redirect::Policy::custom(|attempt| {
-        if !matches!(attempt.url().scheme(), "http" | "https") || !attempt.url().username().is_empty() || attempt.url().password().is_some() {
-            attempt.error("Redirect URL is not fetchable")
-        } else { reqwest::redirect::Policy::limited(20).redirect(attempt) }
-    });
-    let client = crate::platform_tls::client_builder().no_gzip().no_brotli().no_deflate().no_zstd()
-        .retry(reqwest::retry::never()).redirect(redirect).build().map_err(|_| Failure::Network { stage: Stage::Request })?;
+    let builder = crate::platform_tls::client_builder();
+    let builder = if let Some(cloud) = cloud {
+        let authenticated = cloud.authorization.is_some();
+        #[cfg(test)]
+        let loopback = cloud.loopback.is_some();
+        #[cfg(test)]
+        let builder = if loopback { builder.no_proxy() } else { builder };
+        builder.read_timeout(cloud.idle_timeout()).redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            #[cfg(test)]
+            if loopback && attempt.url().host_str() != Some("127.0.0.1") {
+                return attempt.error("Expected a synthetic loopback redirect");
+            }
+            if authenticated && exposes_cloud_credential(attempt.previous(), attempt.url()) {
+                return attempt.error("Refusing to forward authorization over plaintext");
+            }
+            reqwest::redirect::Policy::limited(10).redirect(attempt)
+        }))
+    } else {
+        builder.no_gzip().no_brotli().no_deflate().no_zstd()
+            .retry(reqwest::retry::never()).redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if !matches!(attempt.url().scheme(), "http" | "https") || !attempt.url().username().is_empty() || attempt.url().password().is_some() {
+                    attempt.error("Redirect URL is not fetchable")
+                } else { reqwest::redirect::Policy::limited(20).redirect(attempt) }
+            }))
+    };
+    let client = builder.build().map_err(|_| Failure::Network { stage: Stage::Request })?;
     let request = client.post(url).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json")
-        .header(USER_AGENT, agent).header(ACCEPT_ENCODING, "gzip, deflate, br, zstd").body(bytes);
+        .header(USER_AGENT, agent).body(bytes);
+    let send = async {
+        let failed = |_| Failure::Network { stage: Stage::Headers };
+        if let Some(cloud) = cloud {
+            let request = match cloud.request_header() {
+                Some(value) => request.header(AUTHORIZATION, value),
+                None => request,
+            };
+            let logged = risunest_network_log::reqwest::RequestBuilderExt::send_logged(request, "native-generation-ollama");
+            tokio::time::timeout(cloud.idle_timeout(), logged).await
+                .map_err(|_| Failure::Network { stage: Stage::Headers })?.map_err(failed)
+        } else {
+            let request = request.header(ACCEPT_ENCODING, "gzip, deflate, br, zstd");
+            risunest_network_log::reqwest::RequestBuilderExt::send_logged(request, "native-generation-ollama").await.map_err(failed)
+        }
+    };
     let response = tokio::select! { biased;
         _ = cancel.cancelled() => return Err(Failure::Cancelled),
-        response = risunest_network_log::reqwest::RequestBuilderExt::send_logged(request, "native-generation-ollama") => response.map_err(|_| Failure::Network { stage: Stage::Headers })?,
+        response = send => response?,
     };
-    let metadata = response_metadata(&response, limits, budget)?;
+    let mut metadata = response_metadata(&response, limits, budget)?;
+    if cloud.is_some() {
+        metadata.reason = text(response.status().canonical_reason().unwrap_or(""), budget, Stage::Headers)?;
+    }
     let body = pipeline(response, limits, budget)?;
     if !(200..300).contains(&metadata.status) {
         return Err(http_failure(body, metadata, limits, cancel, budget).await?);
@@ -789,7 +991,7 @@ pub(crate) struct BufferedOllamaRequest<'a> {
 // A subrequest shares the main transport's request, decoding and cleanup, without a generation delivery sink.
 pub(crate) async fn buffered(request: BufferedOllamaRequest<'_>, config: &CapturedOllamaConfig<'_>, limits: TransportLimits,
     budget: &Budget, cancel: &Cancellation) -> Result<Value, Failure> {
-    let response = response_body(RequestPayload::Memory(request.body), config, limits, budget, cancel).await?;
+    let response = response_body(RequestPayload::Memory(request.body), config, None, limits, budget, cancel).await?;
     let names = ReplyNames::Memory { user_name: request.user_name, messages: request.messages };
     let value = buffered_body(response.body, names, limits, budget, cancel).await?;
     budget.check().map_err(|error| at(Stage::Transform, error))?;
@@ -802,8 +1004,8 @@ pub(crate) async fn buffered(request: BufferedOllamaRequest<'_>, config: &Captur
     Ok(value)
 }
 
-async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, limits: TransportLimits, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
-    let response = response_body(RequestPayload::Main(prepared), config, limits, delivery.budget, delivery.cancel).await?;
+async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
+    let response = response_body(RequestPayload::Main(prepared), config, cloud, limits, delivery.budget, delivery.cancel).await?;
     if config.streaming { return stream(response.body, delivery, limits).await; }
     let value = buffered_body(response.body, ReplyNames::Main(prepared), limits, delivery.budget, delivery.cancel).await?;
     delivery.publish_buffered(value, limits).await
@@ -816,10 +1018,20 @@ impl TransportContext {
         Ok(Self { budget, cancel })
     }
 }
-pub(crate) async fn generate(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, limits: TransportLimits,
+pub(super) async fn generate(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> Outcome {
     let mut delivery = Delivery::new(context, sink);
-    let result = execute(prepared, config, limits, &mut delivery).await;
+    delivery.cloud = cloud.is_some();
+    if let Some(key) = cloud.and_then(CloudRequest::credential) {
+        match DiagnosticSecrets::for_output_credential(key, &context.budget) {
+            Ok(secrets) => delivery.output_secrets = Some(secrets),
+            Err(failure) => return delivery.settle(Err(failure)),
+        }
+    }
+    let result = execute(prepared, config, cloud, limits, &mut delivery).await.map_err(|failure| match cloud {
+        Some(cloud) => cloud.redact_failure(failure, &context.budget).unwrap_or_else(|error| error),
+        None => failure,
+    });
     delivery.settle(result)
 }
 #[cfg(test)]
@@ -832,6 +1044,19 @@ mod tests {
     fn limits() -> TransportLimits {
         TransportLimits { decode: wire::limits(), max_request_bytes: 65536, max_url_bytes: 4096, max_user_agent_bytes: 4096,
             max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
+    }
+
+    #[test]
+    fn cloud_blocks_only_a_downgrade_that_would_preserve_bearer() {
+        let url = |value: &str| Url::parse(value).unwrap();
+        let first = url("https://ollama.com/api/chat");
+        let same_authority = url("http://ollama.com:443/plain");
+        assert!(exposes_cloud_credential(std::slice::from_ref(&first), &same_authority));
+        assert!(!exposes_cloud_credential(std::slice::from_ref(&first), &url("http://ollama.com/plain")));
+        assert!(!exposes_cloud_credential(std::slice::from_ref(&first), &url("https://ollama.com/secure")));
+        assert!(!exposes_cloud_credential(std::slice::from_ref(&first), &url("http://synthetic.invalid:443/plain")));
+        let foreign = url("https://synthetic.invalid/redirected");
+        assert!(!exposes_cloud_credential(&[first, foreign], &url("http://synthetic.invalid:443/plain")));
     }
     fn prepared() -> PreparedOllamaTurn {
         PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
@@ -907,7 +1132,7 @@ mod tests {
             let mut encoded = wire::encode(coding, b"{\"message\":{\"content\":\"terminal\"},\"done\":true}\n");
             if header == "gzip, br" { encoded = wire::encode(Coding::Brotli, &encoded); }
             let (body, closed, _) = wire::pipeline(vec![wire::Action::Data(encoded), wire::Action::Hold(Arc::new(Notify::new()))], header, wire::limits(), &budget);
-            let mut delivery = Delivery { sink: &mut sink, cancel: &cancel, budget: &budget, last: None, in_flight: None, next: 1 };
+            let mut delivery = Delivery::with_budget(&cancel, &budget, &mut sink);
             {
                 let pending = stream(body, &mut delivery, limits()); tokio::pin!(pending);
                 tokio::select! {
@@ -929,7 +1154,7 @@ mod tests {
             let cancel = Cancellation::new(); let budget = wire::budget(&cancel);
             let mut sink = Sink { gate, entered: Arc::new(Notify::new()), accepted: Arc::new(AtomicBool::new(false)) };
             let (body, closed, _) = wire::pipeline(vec![wire::Action::Data(b"{\"done\":true}\n".to_vec()), wire::Action::Error], "", wire::limits(), &budget);
-            let mut delivery = Delivery { sink: &mut sink, cancel: &cancel, budget: &budget, last: None, in_flight: None, next: 1 };
+            let mut delivery = Delivery::with_budget(&cancel, &budget, &mut sink);
             let result = stream(body, &mut delivery, limits()).await;
             assert_eq!(result.is_ok(), normal); assert!(closed.load(Ordering::Acquire));
             assert_eq!(delivery.last.is_some(), normal); assert_eq!(delivery.in_flight.is_some(), unknown);
@@ -968,7 +1193,7 @@ mod tests {
         let third = b"{\"message\":{\"content\":\"c\"}}\n".to_vec();
         let (body, _, _) = wire::pipeline(vec![wire::Action::Data(first), wire::Action::Data(third),
             wire::Action::Hold(Arc::default())], "", wire::limits(), &budget);
-        let mut delivery = Delivery { sink: &mut sink, cancel: &cancel, budget: &budget, last: None, in_flight: None, next: 1 };
+        let mut delivery = Delivery::with_budget(&cancel, &budget, &mut sink);
         let result = tokio::time::timeout(std::time::Duration::from_secs(20), stream(body, &mut delivery, limits()))
             .await.expect("a stalled provider must not hold a due preview");
         let outcome = delivery.settle(result);
@@ -992,7 +1217,7 @@ mod tests {
             let b = r#"{"message":{"content":"b"}}"#;
             let later = last.map_or_else(|| b.to_owned(), |last| format!("{b}\n{last}\n")).into_bytes();
             let (body, _, _) = wire::pipeline(vec![wire::Action::Data(first), wire::Action::Data(later)], "", wire::limits(), &budget);
-            let mut delivery = Delivery { sink: &mut sink, cancel: &cancel, budget: &budget, last: None, in_flight: None, next: 1 };
+            let mut delivery = Delivery::with_budget(&cancel, &budget, &mut sink);
             let mut limits = limits();
             limits.max_output_bytes = max_bytes;
             let result = stream(body, &mut delivery, limits).await;
@@ -1048,7 +1273,7 @@ mod tests {
             let cancel = Cancellation::new(); let budget = wire::budget(&cancel);
             let selected = Arc::new(AtomicU8::new(0)); let entered = Arc::new(Notify::new()); let release = Arc::new(Notify::new());
             let mut sink = SelectiveSink { mode: selected.clone(), entered: entered.clone(), release: release.clone() };
-            let mut delivery = Delivery { sink: &mut sink, cancel: &cancel, budget: &budget, last: None, in_flight: None, next: 1 };
+            let mut delivery = Delivery::with_budget(&cancel, &budget, &mut sink);
             delivery.publish(Value::Text(text("accepted", &budget, Stage::Transform).unwrap()), limits()).await.unwrap();
             selected.store(mode, Ordering::Release);
             let result;
@@ -1085,7 +1310,7 @@ mod tests {
     async fn publication_units_apply_to_arrays_and_text_without_becoming_a_cumulative_counter() {
         let cancel = Cancellation::new(); let budget = wire::budget(&cancel);
         let mut sink = Sink { gate: Gate::Accept, entered: Arc::new(Notify::new()), accepted: Arc::new(AtomicBool::new(false)) };
-        let mut delivery = Delivery { sink: &mut sink, cancel: &cancel, budget: &budget, last: None, in_flight: None, next: 1 };
+        let mut delivery = Delivery::with_budget(&cancel, &budget, &mut sink);
         let mut tiny = limits(); tiny.max_output_bytes = 1; tiny.max_output_value_units = 2;
         for number in ["[1]", "[2]"] { delivery.publish(parse(number, &budget), tiny).await.unwrap(); }
         assert_eq!(delivery.last.as_ref().unwrap().sequence, 2);

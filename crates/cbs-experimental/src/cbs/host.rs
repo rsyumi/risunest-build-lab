@@ -78,6 +78,7 @@ struct Data {
     modules: Vec<Module>,
     module_lorebooks: Vec<Option<Json>>,
     model_info: Option<Json>,
+    model_metadata_only: bool,
     language: Option<Units>,
     platform: Platform,
     local_time: Option<LocalTime>,
@@ -220,7 +221,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     let Database {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
         mut global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules,
-        module_lorebooks, model_info, language, platform, local_time,
+        module_lorebooks, model_info, model_metadata_only, language, platform, local_time,
     } = database;
     let mut variables = HashMap::new();
     let mut unreadable = HashSet::new();
@@ -272,7 +273,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     let data = Data {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, model, sub_model, jailbreak_toggle,
         max_context, trigger_id, viewport, modules, module_lorebooks: module_lorebooks.iter().map(defined).collect(),
-        model_info: model_info.as_ref().map(json), language, platform, local_time,
+        model_info: model_info.as_ref().map(json), model_metadata_only, language, platform, local_time,
     };
     let host = Host {
         data: Arc::new(data),
@@ -1345,22 +1346,25 @@ pub(super) fn prefillsupported(c: &mut Call) -> Result<Out, String> {
 }
 pub(super) fn metadata(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
-    let Some(key) = c.args.first() else { return Ok(Out::Preserve) };
+    let Some(key) = c.args.first() else {
+        return if data.model_metadata_only { Err("declined:metadata".into()) } else { Ok(Out::Preserve) };
+    };
     let platform = &data.platform;
     let lowered = String::from_utf16_lossy(&super::text::lower(key));
     match lowered.as_str() {
-        "mobile" | "node" => text(&units("0")),
-        "local" => text(&units(if platform.tauri { "1" } else { "0" })),
-        "version" => text(&platform.app_version),
-        "majorversion" | "majorver" | "major" => text(&split(&platform.app_version, &[46])[0]),
-        "language" | "locale" | "lang" => Ok(data.language.clone().map_or(Out::Preserve, Out::Text)),
-        "browserlanguage" | "browserlocale" | "browserlang" => text(&platform.browser_language),
         "modelshortname" => model_name(&data, &["shortName", "name", "id"]),
         "modelname" => model_name(&data, &["name", "id"]),
         "modelinternalid" => model_name(&data, &["internalID", "id"]),
         "modelformat" => model_field(&data, "format"),
         "modelprovider" => model_field(&data, "provider"),
         "modeltokenizer" => model_field(&data, "tokenizer"),
+        _ if data.model_metadata_only => Err("declined:metadata".into()),
+        "mobile" | "node" => text(&units("0")),
+        "local" => text(&units(if platform.tauri { "1" } else { "0" })),
+        "version" => text(&platform.app_version),
+        "majorversion" | "majorver" | "major" => text(&split(&platform.app_version, &[46])[0]),
+        "language" | "locale" | "lang" => Ok(data.language.clone().map_or(Out::Preserve, Out::Text)),
+        "browserlanguage" | "browserlocale" | "browserlang" => text(&platform.browser_language),
         "imateapot" => text(&units("\u{1fad6}")),
         "risutype" => text(&units(if platform.tauri { "local" } else { "web" })),
         "maxcontext" => Ok(Out::Text(number_string(data.max_context))),

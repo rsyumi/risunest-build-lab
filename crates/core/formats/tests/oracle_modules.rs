@@ -10,7 +10,9 @@ use risunest_formats::card_export::project_charx;
 use risunest_formats::card_import::{PreparedAsset, PreparedCard};
 use risunest_formats::ids::Ids;
 use risunest_formats::module_export::{convert_module_to_character, needs_none_image, risum_metadata, set_none_image};
-use risunest_formats::module_import::{map_module_json, map_prepared_charx_module, map_prepared_risum};
+use risunest_formats::module_import::{
+    map_lorebook_editor_json, map_module_json, map_prepared_charx_module, map_prepared_risum, map_regex_editor_json,
+};
 use risunest_ir::budget::{Budget, Limits};
 use risunest_ir::clock::Fixed;
 use risunest_ir::json::{parse_json, stringify};
@@ -187,6 +189,8 @@ fn replay() {
     let mut failures = Vec::new();
     let mut matched = std::collections::BTreeMap::<String, usize>::new();
     let (mut rejected, mut declined) = (0, 0);
+    let mut editor_lorebooks = 0;
+    let mut editor_regex = 0;
     for (case, record) in cases.iter().zip(recorded) {
         let id = string(member(case, "id", &budget).unwrap());
         assert_eq!(id, string(member(record, "id", &budget).unwrap()));
@@ -194,6 +198,24 @@ fn replay() {
         let result = member(record, "result", &budget).unwrap();
         // Each case gets its own budget, so a long case cannot use up the next one's work.
         let budget = self::budget();
+        if id == "json-risu-lorebook" || id.starts_with("json-external-entries-") {
+            let source = stringify(member(case, "data", &budget).unwrap(), &budget).unwrap().unwrap();
+            let actual = map_lorebook_editor_json(parse_json(source.as_unicode().unwrap(), &budget).unwrap(), &budget).unwrap();
+            let ts = parse_json(&string(member(result, "ok", &budget).unwrap()), &budget).unwrap();
+            let expected = stringify(member(&ts, "lorebook", &budget).unwrap(), &budget).unwrap().unwrap();
+            let actual = stringify(&actual, &budget).unwrap().unwrap();
+            assert!(actual.equals(&expected), "{id}: editor expected {expected:?}, got {actual:?}");
+            editor_lorebooks += 1;
+        }
+        if matches!(id.as_str(), "json-regex" | "json-regex-data-empty-array") {
+            let source = stringify(member(case, "data", &budget).unwrap(), &budget).unwrap().unwrap();
+            let actual = map_regex_editor_json(parse_json(source.as_unicode().unwrap(), &budget).unwrap(), &budget).unwrap();
+            let ts = parse_json(&string(member(result, "ok", &budget).unwrap()), &budget).unwrap();
+            let expected = stringify(member(&ts, "regex", &budget).unwrap(), &budget).unwrap().unwrap();
+            let actual = stringify(&actual, &budget).unwrap().unwrap();
+            assert!(actual.equals(&expected), "{id}: editor expected {expected:?}, got {actual:?}");
+            editor_regex += 1;
+        }
         let outcome = run(&kind, case, &budget);
         if let Some(name) = member(case, "decline", &budget).map(string) {
             match &outcome {
@@ -234,6 +256,8 @@ fn replay() {
         assert!(matched.get(kind).copied().unwrap_or(0) > 0, "no {kind} case matched");
     }
     assert!(rejected > 0 && declined > 0);
+    assert_eq!(editor_lorebooks, 6);
+    assert_eq!(editor_regex, 2);
     println!("module oracle: matched {matched:?}, {rejected} rejected, {declined} declined");
 }
 

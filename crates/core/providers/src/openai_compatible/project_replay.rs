@@ -19,7 +19,7 @@ const CASES: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/pro
 const EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/providers/openai-compatible/projection.expected.json");
 
 const DECLINED: [(&str, &str); 7] = [
-    ("aiModel-absent", "model"), ("aiModel-null", "model"),
+    ("aiModel-absent", "format"), ("aiModel-null", "format"),
     ("forceReplaceUrl-absent", "url-form"), ("forceReplaceUrl-null", "url-form"),
     ("jsonSchemaEnabled-true", "schema-from-database"),
     ("customAPIFormat-mistral-declines", "format"), ("customAPIFormat-unknown-declines", "format"),
@@ -205,7 +205,11 @@ fn projected_requests_match_the_typescript_sends() {
         }
         if let Some(class) = entry.get("difference") { classes.push(class.string()); }
         if entry.has("declines") {
-            let name = entry.need("declines").string();
+            let name = match id.as_str() {
+                // The database defaults both cases to a known Gemini model. Only the OpenAI wire format is unavailable.
+                "aiModel-absent" | "aiModel-null" => "format".to_owned(),
+                _ => entry.need("declines").string(),
+            };
             assert!(matches!(&outcome, Err(BuildError::Unsupported(found)) if *found == name), "{id}: expected the decline `{name}`, got {outcome:?}");
             declined.push((id, name));
             continue;

@@ -63,7 +63,7 @@ class SafFileTaxonomyGoldenTest {
     ).findAll(json).map { match ->
       HandoffGrammar(match.groupValues[1], match.groupValues[2], quotedStrings(match.groupValues[3]))
     }.toList()
-    check(grammars.size == 9) { "expected 9 managed handoff grammars, found ${grammars.size}" }
+    check(grammars.size == 10) { "expected 10 managed handoff grammars, found ${grammars.size}" }
     val exportBlock = Regex("\"risuSaveExport\"\\s*:\\s*\\{([^}]*)\\}").find(json)?.groupValues?.get(1)
       ?: error("fixture risuSaveExport block is missing")
     fun exportString(name: String): String =
@@ -210,15 +210,16 @@ class SafFileTaxonomyGoldenTest {
     val handoffs = appDataRoot.resolve("native-file-jobs/handoffs")
     assertTrue(handoffs.mkdirs())
     for (grammar in taxonomy.grammars) {
-      val expectedSourceKind = when (grammar.kind) {
-        "legacy-backup" -> SafDestinationSourceKind.LEGACY_BACKUP
-        "download" -> SafDestinationSourceKind.DOWNLOAD
-        "raw-recovery", "portable-backup", "character-charx", "character-card", "risu-module",
-        "dataset-export", "preset" ->
-          SafDestinationSourceKind.RISU_SAVE
-        else -> error("unexpected managed handoff kind ${grammar.kind}")
-      }
       for (suffix in grammar.suffixes) {
+        val expectedSourceKind = when (grammar.kind) {
+          "legacy-backup" -> SafDestinationSourceKind.LEGACY_BACKUP
+          "download" -> SafDestinationSourceKind.DOWNLOAD
+          "all-chats-export" ->
+            if (suffix == ".txt") SafDestinationSourceKind.DOWNLOAD else SafDestinationSourceKind.RISU_SAVE
+          "raw-recovery", "portable-backup", "character-charx", "character-card", "risu-module",
+          "dataset-export", "preset" -> SafDestinationSourceKind.RISU_SAVE
+          else -> error("unexpected managed handoff kind ${grammar.kind}")
+        }
         val source = handoffs.resolve("${grammar.prefix}${taxonomy.uuid}$suffix")
         source.writeBytes(byteArrayOf(1))
         assertNotNull(

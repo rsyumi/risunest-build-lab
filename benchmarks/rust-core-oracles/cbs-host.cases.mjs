@@ -12,7 +12,7 @@ const write = (set, cases) => {
 }
 write('case-table', [{ id: 'all-code-points' }])
 write('case-table-webview', [{ id: 'all-code-points' }])
-write('model-info', [{ id: 'ollama-hosted' }])
+write('model-info', [{ id: 'ollama-hosted' }, { id: 'ollama-cloud' }])
 write('history-window', [{
     id: 'absolute-reads-and-edits',
     historyStart: 1007,

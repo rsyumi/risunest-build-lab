@@ -12,6 +12,8 @@ pub(crate) mod script_access;
 pub(crate) mod asset_object_catalog;
 pub(crate) mod asset_residency;
 pub(crate) mod commands;
+pub(crate) mod all_chats_import;
+pub(crate) mod duplicate_chat;
 pub(crate) mod commit;
 pub(crate) mod conflict_copy;
 pub(crate) mod compaction;
@@ -2663,6 +2665,21 @@ impl PersistentStore {
             Arc::clone(&self.active_readers),
         )?;
         reader.publish_detached_asset_roots()?;
+        Ok(PreparedRisuSaveExport {
+            revision,
+            lease,
+            snapshots_dir: self.snapshots_dir.clone(),
+            database_path: self.database_path.clone(),
+            reader: Some(reader),
+        })
+    }
+
+    pub(crate) fn prepare_all_chats_export(&mut self, revision: i64) -> StoreResult<PreparedRisuSaveExport> {
+        let (lease, reader) = snapshot::acquire_revision(
+            &self.database_path,
+            revision,
+            Arc::clone(&self.active_readers),
+        )?;
         Ok(PreparedRisuSaveExport {
             revision,
             lease,

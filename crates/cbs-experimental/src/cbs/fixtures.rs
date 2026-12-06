@@ -586,6 +586,7 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
         modules,
         module_lorebooks: values(field(capture, "moduleLorebooks"), budget).unwrap_or_default(),
         model_info: Some(value(field(capture, "modelInfo").unwrap(), budget)),
+        model_metadata_only: false,
         language: optional_text(field(capture, "language")),
         platform: Platform {
             tauri: matches!(field(environment, "tauri"), Some(Json::Bool(true))),

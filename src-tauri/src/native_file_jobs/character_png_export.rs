@@ -11,7 +11,7 @@ use crate::asset_repository::PayloadCas;
 use crate::import_export_jobs::png_card::PngCardLimits;
 use crate::persistent_store::{
     export::{self, destination},
-    PreparedRisuSaveExport, StoreResult,
+    PreparedRisuSaveExport, RevisionReadLease, StoreResult,
 };
 #[cfg(test)]
 use base64::Engine as _;
@@ -255,10 +255,156 @@ fn write_png_card(
     Ok(())
 }
 
-pub(crate) fn export_character_png(
+pub(super) enum PngCardMetadata {
+    V2(Option<Value>),
+    V3(Option<Value>),
+}
+
+fn resolve_v2_metadata(
+    character: &Value,
+    character_id: &str,
+    supplied: Option<Value>,
+    job: &JobControl,
+) -> Result<Value, NativeJobError> {
+    let metadata = match supplied {
+        Some(metadata) => metadata,
+        None => {
+            character_json_export::project_metadata(character, job, |character, remaining, budget| {
+                let card = risunest_formats::card_export::create_base_v2(character, budget)?;
+                character_json_export::lower_metadata(&card, remaining, budget)
+            })?
+        }
+    };
+    let character = character
+        .as_object()
+        .ok_or_else(|| invalid_input("pinned character must be an object"))?;
+    if character.get("chaId").and_then(Value::as_str) != Some(character_id) {
+        return Err(invalid_input("pinned character identity changed"));
+    }
+    if metadata.get("spec").and_then(Value::as_str) != Some("chara_card_v2")
+        || metadata.get("spec_version").and_then(Value::as_str) != Some("2.0")
+    {
+        return Err(invalid_input("native CCv2 PNG export requires CCv2 metadata"));
+    }
+    let data = metadata
+        .get("data")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid_input("CCv2 card data must be an object"))?;
+    if data.get("name") != character.get("name") {
+        return Err(invalid_input("CCv2 metadata does not match the pinned character"));
+    }
+    let risuai = metadata
+        .pointer("/data/extensions/risuai")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid_input("CCv2 risuai extensions must be an object"))?;
+    if data.contains_key("assets")
+        || risuai.contains_key("emotions")
+        || risuai.contains_key("additionalAssets")
+        || !risuai.get("vits").and_then(Value::as_object).is_some_and(|vits| vits.is_empty())
+    {
+        return Err(invalid_input("CCv2 compatibility metadata must not supply asset references"));
+    }
+    character_json_export::validate_character_card_scripts(character, risuai, "CCv2")?;
+    Ok(metadata)
+}
+
+fn v2_asset_sources(
+    character: &Value,
+    metadata: &mut Value,
+    reader: &RevisionReadLease,
+    repository: &PayloadCas,
+    job: &JobControl,
+    limits: PngCardLimits,
+) -> Result<Vec<JsonAssetSource>, NativeJobError> {
+    if character.get("ttsMode").and_then(Value::as_str) != Some("vits") {
+        return Ok(Vec::new());
+    }
+    let Some(vits) = character
+        .get("vits")
+        .filter(|value| !matches!(value, Value::Null | Value::Bool(false)))
+    else {
+        return Ok(Vec::new());
+    };
+    let files = vits
+        .get("files")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid_input("pinned character VITS files must be an object"))?;
+    if files.len() > limits.max_embedded_asset_count {
+        return Err(NativeJobError::too_large("card", "PNG embedded asset count exceeds its limit"));
+    }
+    let mut ordered = files.iter().collect::<Vec<_>>();
+    // Object.keys lists array indices before the other keys in insertion order.
+    ordered.sort_by_key(|(name, _)| {
+        name.parse::<u32>()
+            .ok()
+            .filter(|index| index.to_string() == name.as_str())
+            .unwrap_or(u32::MAX)
+    });
+    let references = metadata
+        .pointer_mut("/data/extensions/risuai/vits")
+        .and_then(Value::as_object_mut)
+        .expect("validated CCv2 VITS reference object");
+    let mut sources = Vec::with_capacity(ordered.len());
+    for (name, value) in ordered {
+        if job.is_cancel_requested() {
+            return Err(cancelled("PNG export cancelled while preparing VITS files"));
+        }
+        let key = value
+            .as_str()
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| invalid_input("pinned character VITS file must be an asset key"))?;
+        let source = character_json_export::cas_source(key, None, reader, repository, job)?;
+        // Assigning a string to this inherited property has no effect on the JS reference object.
+        if name == "__proto__" {
+            if matches!(&source, JsonAssetSource::Cas { size, .. } if *size > limits.max_embedded_asset_bytes) {
+                return Err(NativeJobError::too_large("card", "PNG unreferenced VITS asset exceeds the importer limit"));
+            }
+        } else {
+            references.insert(name.clone(), Value::String(format!("__asset:{}", sources.len() + 1)));
+        }
+        sources.push(source);
+    }
+    Ok(sources)
+}
+
+fn v3_asset_sources(
+    character: &export::ProjectedCharacter,
+    metadata: &mut Value,
+    reader: &RevisionReadLease,
+    repository: &PayloadCas,
+    job: &JobControl,
+) -> Result<Vec<JsonAssetSource>, NativeJobError> {
+    let sources = character_json_export::json_asset_sources(
+        &character.value,
+        character.additional_asset_entries.as_deref(),
+        metadata,
+        reader,
+        repository,
+        job,
+    )?;
+    let assets = metadata
+        .pointer_mut("/data/assets")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| invalid_input("CCv3 assets must be an array"))?;
+    let mut embedded = Vec::new();
+    for (asset, source) in assets.iter_mut().zip(sources) {
+        let Some(source) = source else { continue };
+        if asset.get("uri").and_then(Value::as_str) == Some("ccdefault:") {
+            continue;
+        }
+        embedded.push(source);
+        asset
+            .as_object_mut()
+            .ok_or_else(|| invalid_input("CCv3 asset must be an object"))?
+            .insert("uri".to_owned(), Value::String(format!("__asset:{}", embedded.len())));
+    }
+    Ok(embedded)
+}
+
+pub(super) fn export_character_png(
     prepared: PreparedRisuSaveExport,
     character_id: &str,
-    metadata: Value,
+    metadata: PngCardMetadata,
     owned_directory: &Path,
     handoff_directory: &Path,
     destination_path: Option<&Path>,
@@ -283,7 +429,7 @@ pub(crate) fn export_character_png(
 fn export_character_png_with_release<F>(
     mut prepared: PreparedRisuSaveExport,
     character_id: &str,
-    mut metadata: Value,
+    metadata: PngCardMetadata,
     owned_directory: &Path,
     handoff_directory: &Path,
     destination_path: Option<&Path>,
@@ -303,82 +449,36 @@ where
         job.start(JobPhase::WritingExport).map_err(job_error)?;
         let repository =
             PayloadCas::new(prepared.repository_root().map_err(store_error)?).map_err(io_error)?;
-        let (portrait, mut sources) = {
+        let v2 = matches!(&metadata, PngCardMetadata::V2(_));
+        let (metadata, portrait, sources) = {
             let reader = prepared.reader().map_err(store_error)?;
-            let projected = export::projected_character(
-                &reader.connection,
-                &prepared.snapshots_dir,
-                &reader.target,
-                character_id,
-            )
-            .map_err(store_error)?;
-            character_json_export::validate_metadata(&projected.value, character_id, &metadata)?;
-            let sources = character_json_export::json_asset_sources(
-                &projected.value,
-                projected.additional_asset_entries.as_deref(),
-                &metadata,
-                reader,
-                &repository,
-                job,
-            )?;
-            let portrait = portrait_bytes(&projected.value, reader, &repository, job)?;
+            let (character, metadata, sources) = match metadata {
+                PngCardMetadata::V2(supplied) => {
+                    let character = export::pinned_character(&reader.connection, &reader.target, character_id)
+                        .map_err(store_error)?;
+                    let mut metadata = resolve_v2_metadata(&character, character_id, supplied, job)?;
+                    let sources = v2_asset_sources(&character, &mut metadata, reader, &repository, job, limits)?;
+                    (character, metadata, sources)
+                }
+                PngCardMetadata::V3(supplied) => {
+                    let character = export::projected_character(
+                        &reader.connection, &prepared.snapshots_dir, &reader.target, character_id,
+                    ).map_err(store_error)?;
+                    let mut metadata = character_json_export::resolve_metadata(&character.value, character_id, supplied, job)?;
+                    let sources = v3_asset_sources(&character, &mut metadata, reader, &repository, job)?;
+                    (character.value, metadata, sources)
+                }
+            };
+            let portrait = portrait_bytes(&character, reader, &repository, job)?;
             let portrait = super::portrait_rendition::apply(portrait, rendition)?;
-            (portrait, sources)
+            (metadata, portrait, sources)
         };
-        let assets = metadata
-            .pointer_mut("/data/assets")
-            .and_then(Value::as_array_mut)
-            .ok_or_else(|| invalid_input("CCv3 assets must be an array"))?;
-        for (asset, source) in assets.iter().zip(&mut sources) {
-            if asset.get("uri").and_then(Value::as_str) == Some("ccdefault:") {
-                *source = None;
-            }
-        }
-        let mut next_reference = 0_u64;
-        let references = sources
-            .iter()
-            .enumerate()
-            .map(|(index, source)| {
-                let Some(_) = source else { return Ok(None) };
-                next_reference = next_reference
-                    .checked_add(1)
-                    .ok_or_else(|| invalid_input("PNG asset reference overflow"))?;
-                let reference = next_reference.to_string();
-                assets[index]
-                    .as_object_mut()
-                    .ok_or_else(|| invalid_input("CCv3 asset must be an object"))?
-                    .insert(
-                        "uri".to_owned(),
-                        Value::String(format!("__asset:{reference}")),
-                    );
-                Ok(Some(reference))
-            })
-            .collect::<Result<Vec<_>, NativeJobError>>()?;
-        if next_reference > limits.max_embedded_asset_count as u64 {
+        if sources.len() > limits.max_embedded_asset_count {
             return Err(NativeJobError::too_large("card", "PNG embedded asset count exceeds its limit"));
         }
-        let embedded_asset_bytes = sources.iter().flatten().try_fold(
-            0_u64,
-            |total, source| -> Result<u64, NativeJobError> {
-                let size = match source {
-                    JsonAssetSource::Cas { size, .. } => *size,
-                    JsonAssetSource::FallbackPortrait => FALLBACK_PORTRAIT.len() as u64,
-                };
-                if size > limits.max_embedded_asset_bytes {
-                    return Err(NativeJobError::too_large("card", "PNG embedded asset exceeds the importer limit"));
-                }
-                total
-                    .checked_add(size)
-                    .ok_or_else(|| invalid_input("PNG embedded asset total length overflow"))
-            },
-        )?;
-        if embedded_asset_bytes > limits.max_embedded_asset_total_bytes {
-            return Err(NativeJobError::too_large("card", "PNG embedded asset total exceeds its limit"));
-        }
+        let keyword = if v2 { "chara" } else { "ccv3" };
         let metadata_length = serialized_json_length(&metadata)?;
-        if metadata_length as u64 > limits.max_card_metadata_bytes {
-            return Err(NativeJobError::too_large("card", "PNG card metadata exceeds the importer limit"));
-        }
+        validate_card_text_lengths(keyword, metadata_length, &sources, v2, limits)?;
         let portrait = prepare_png_portrait(portrait, PngExportLimits::default(), || {
             job.is_cancel_requested()
         })?;
@@ -392,24 +492,19 @@ where
         let chunks = parse_chunks(&portrait)?;
         output.write_all(PNG_SIGNATURE).map_err(io_error)?;
         let mut completed_items = 0_u64;
-        let total_items = next_reference;
+        let total_items = sources.len() as u64;
         for chunk in chunks {
             if job.is_cancel_requested() {
                 return Err(cancelled("PNG export cancelled while writing chunks"));
             }
             if chunk.kind == *b"IEND" {
-                write_base64_json_text_chunk(
-                    &mut output,
-                    "ccv3",
-                    &metadata,
-                    metadata_length,
-                    &|| job.is_cancel_requested(),
-                )?;
-                for (source, reference) in sources.iter().zip(&references) {
-                    let (Some(source), Some(reference)) = (source, reference) else {
-                        continue;
-                    };
-                    write_asset_text_chunk(&mut output, reference, source, &repository, job)?;
+                if !v2 {
+                    write_base64_json_text_chunk(
+                        &mut output, keyword, &metadata, metadata_length, &|| job.is_cancel_requested(),
+                    )?;
+                }
+                for (index, source) in sources.iter().enumerate() {
+                    write_asset_text_chunk(&mut output, &asset_keyword(index), source, &repository, job)?;
                     completed_items += 1;
                     job.set_progress(JobProgress {
                         completed_bytes: 0,
@@ -418,6 +513,11 @@ where
                         total_items: Some(total_items),
                     })
                     .map_err(job_error)?;
+                }
+                if v2 {
+                    write_base64_json_text_chunk(
+                        &mut output, keyword, &metadata, metadata_length, &|| job.is_cancel_requested(),
+                    )?;
                 }
                 write_chunk(&mut output, &chunk.kind, chunk.data)?;
             } else if chunk.kind != *b"tEXt" || !owned_text_chunk(chunk.data) {
@@ -501,7 +601,12 @@ where
             handoff_path,
             publication: None,
         })
-    })();
+    })().map_err(|error| {
+        if error.code == "job-error" && job.is_cancel_requested() {
+            return cancelled("PNG export cancelled");
+        }
+        error
+    });
     match release_reader.take() {
         Some(release_reader) => super::error::finish_with_release(
             outcome,
@@ -558,12 +663,11 @@ fn read_verified_object(
 
 fn write_asset_text_chunk(
     output: &mut impl Write,
-    reference: &str,
+    keyword: &str,
     source: &JsonAssetSource,
     repository: &PayloadCas,
     job: &JobControl,
 ) -> Result<(), NativeJobError> {
-    let keyword = format!("chara-ext-asset_:{reference}");
     let (size, expected_hash, mut input): (u64, Option<&str>, Box<dyn Read>) = match source {
         JsonAssetSource::Cas { hash, size, .. } => (
             *size,
@@ -579,19 +683,7 @@ fn write_asset_text_chunk(
             Box::new(Cursor::new(FALLBACK_PORTRAIT)),
         ),
     };
-    if size > PngCardLimits::default().max_embedded_asset_bytes {
-        return Err(NativeJobError::too_large("card", "PNG embedded asset exceeds the importer limit"));
-    }
-    let encoded = size
-        .checked_add(2)
-        .map(|value| value / 3)
-        .and_then(|value| value.checked_mul(4))
-        .ok_or_else(|| invalid_input("PNG embedded asset length overflow"))?;
-    let data_length = u64::try_from(keyword.len() + 1)
-        .unwrap()
-        .checked_add(encoded)
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| NativeJobError::too_large("card", "PNG embedded asset chunk exceeds its limit"))?;
+    let data_length = base64_text_length(keyword, size)?;
     output
         .write_all(&data_length.to_be_bytes())
         .map_err(io_error)?;
@@ -756,8 +848,59 @@ impl Write for CountingWriter {
 fn serialized_json_length(value: &Value) -> Result<usize, NativeJobError> {
     let mut counter = CountingWriter::default();
     serde_json::to_writer(&mut counter, value)
-        .map_err(|error| invalid_input(format!("CCv3 metadata cannot be encoded: {error}")))?;
+        .map_err(|error| invalid_input(format!("PNG card metadata cannot be encoded: {error}")))?;
     Ok(counter.bytes)
+}
+
+fn asset_keyword(index: usize) -> String {
+    format!("chara-ext-asset_:{}", index + 1)
+}
+
+fn base64_text_length(keyword: &str, decoded_bytes: u64) -> Result<u32, NativeJobError> {
+    decoded_bytes
+        .checked_add(2)
+        .map(|bytes| bytes / 3)
+        .and_then(|bytes| bytes.checked_mul(4))
+        .and_then(|bytes| bytes.checked_add(keyword.len() as u64 + 1))
+        .filter(|&bytes| bytes <= MAX_PNG_CHUNK_BYTES as u64)
+        .map(|bytes| bytes as u32)
+        .ok_or_else(|| NativeJobError::too_large("card", "PNG text chunk exceeds its limit"))
+}
+
+fn validate_card_text_lengths(
+    keyword: &str,
+    metadata_length: usize,
+    sources: &[JsonAssetSource],
+    v2: bool,
+    limits: PngCardLimits,
+) -> Result<(), NativeJobError> {
+    let metadata_length = metadata_length as u64;
+    if metadata_length > limits.max_card_metadata_bytes {
+        return Err(NativeJobError::too_large("card", "PNG card metadata exceeds the importer limit"));
+    }
+    let mut recognized_bytes = u64::from(base64_text_length(keyword, metadata_length)?);
+    let mut embedded_asset_bytes = 0_u64;
+    for (index, source) in sources.iter().enumerate() {
+        let size = match source {
+            JsonAssetSource::Cas { size, .. } => *size,
+            JsonAssetSource::FallbackPortrait => FALLBACK_PORTRAIT.len() as u64,
+        };
+        if !v2 && size > limits.max_embedded_asset_bytes {
+            return Err(NativeJobError::too_large("card", "PNG embedded asset exceeds the importer limit"));
+        }
+        embedded_asset_bytes = embedded_asset_bytes.checked_add(size)
+            .ok_or_else(|| invalid_input("PNG embedded asset total length overflow"))?;
+        let encoded = base64_text_length(&asset_keyword(index), size)?;
+        recognized_bytes = recognized_bytes.checked_add(u64::from(encoded))
+            .ok_or_else(|| invalid_input("PNG recognized metadata length overflow"))?;
+    }
+    if embedded_asset_bytes > limits.max_embedded_asset_total_bytes {
+        return Err(NativeJobError::too_large("card", "PNG embedded asset total exceeds its limit"));
+    }
+    if recognized_bytes > limits.max_recognized_metadata_bytes {
+        return Err(NativeJobError::too_large("card", "PNG recognized metadata exceeds the importer limit"));
+    }
+    Ok(())
 }
 
 fn write_base64_json_text_chunk(
@@ -770,17 +913,7 @@ fn write_base64_json_text_chunk(
     if keyword.is_empty() || keyword.as_bytes().len() > 79 || keyword.as_bytes().contains(&0) {
         return Err(invalid_input("PNG text keyword is invalid"));
     }
-    let encoded = u64::try_from(value_length)
-        .map_err(|_| invalid_input("PNG text payload length does not fit this platform"))?
-        .checked_add(2)
-        .map(|length| length / 3)
-        .and_then(|length| length.checked_mul(4))
-        .ok_or_else(|| invalid_input("PNG text payload length overflow"))?;
-    let data_length = u64::try_from(keyword.len() + 1)
-        .unwrap()
-        .checked_add(encoded)
-        .and_then(|length| u32::try_from(length).ok())
-        .ok_or_else(|| NativeJobError::too_large("card", "PNG text chunk is too large"))?;
+    let data_length = base64_text_length(keyword, value_length as u64)?;
     output
         .write_all(&data_length.to_be_bytes())
         .map_err(io_error)?;
@@ -1050,7 +1183,7 @@ mod tests {
             let error = export_character_png_with_release(
                 prepared,
                 "png-publication",
-                metadata,
+                PngCardMetadata::V3(Some(metadata)),
                 &owned,
                 &handoffs,
                 (!portable).then_some(destination.as_path()),
@@ -1096,7 +1229,7 @@ mod tests {
         let error = export_character_png(
             prepared,
             "png-publication",
-            metadata,
+            PngCardMetadata::V3(Some(metadata)),
             &owned,
             &directory.path().join("handoffs"),
             Some(&destination),
@@ -1126,7 +1259,7 @@ mod tests {
         let error = export_character_png(
             prepared,
             "png-publication",
-            metadata,
+            PngCardMetadata::V3(Some(metadata)),
             &owned,
             &directory.path().join("handoffs"),
             None,
@@ -1137,6 +1270,246 @@ mod tests {
         assert_eq!(error.code, "cancelled");
         assert_eq!(test_remote::fetched(directory.path()), 1);
         assert!(cas.stat_object(&held).unwrap().is_none());
+    }
+
+    #[test]
+    fn ccv2_png_reimports_the_pinned_portrait_and_ordered_vits_slots() {
+        use crate::native_file_jobs::card_mapping::{map_content, ContentDestination, Mapped, NativeMapping};
+        use crate::native_file_jobs::{content, create_owned_directory, open_job_source, JobSource};
+
+        let directory = TempDir::new().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let cas = PayloadCas::new(directory.path()).unwrap();
+        let clean_portrait = synthetic_png();
+        let old_card_portrait = before_iend(clean_portrait.clone(), &[chunk(b"tEXt", b"ccv3\0old card")]);
+        let portrait = alias("assets/portrait.png", &old_card_portrait, "png", &cas);
+        let omitted = alias("assets/omitted.bin", b"not in CCv2 metadata", "bin", &cas);
+        let voices = [
+            ("voice-z", alias("assets/voice-z.bin", b"voice z", "bin", &cas)),
+            ("10", alias("assets/voice-10.bin", b"voice ten", "bin", &cas)),
+            ("2", alias("assets/voice-2.bin", b"voice two", "bin", &cas)),
+            ("voice-a", alias("assets/voice-a.bin", b"voice a", "bin", &cas)),
+        ];
+        let files: serde_json::Map<String, Value> = voices.iter()
+            .map(|(name, asset)| (name.to_string(), json!(asset.key)))
+            .collect();
+        let characters = ["vits", "normal"].map(|mode| json!({
+            "type": "character", "chaId": mode, "name": format!("CCv2 {mode}"),
+            "image": portrait.key, "globalLore": [], "chats": [],
+            "emotionImages": [["smile", omitted.key]],
+            "additionalAssets": [["extra", omitted.key, "bin"]],
+            "ttsMode": mode, "vits": {"id": "synthetic", "name": "Voice", "files": files},
+        }));
+        let staging = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&staging, &json!({})).unwrap();
+        store.replace_put_presets(&staging, &[]).unwrap();
+        store.replace_add_characters(&staging, &characters).unwrap();
+        let aliases = [portrait.clone(), omitted].into_iter()
+            .chain(voices.iter().map(|(_, asset)| asset.clone()))
+            .collect::<Vec<_>>();
+        store.replace_put_asset_aliases(&staging, &aliases).unwrap();
+        let revision = store.replace_commit(&staging, Some(0)).unwrap().revision;
+
+        let registry = JobRegistry::default();
+        let jobs_root = directory.path().join("native-file-jobs").join("jobs");
+        fs::create_dir_all(&jobs_root).unwrap();
+        for mode in ["vits", "normal"] {
+            let owned = directory.path().join(format!("{mode}-owned"));
+            fs::create_dir(&owned).unwrap();
+            let destination = directory.path().join(format!("{mode}.png"));
+            let job = registry.create(JobKind::ExportCharacterCard).unwrap();
+            let result = export_character_png(
+                store.prepare_risu_save_export(revision).unwrap(),
+                mode,
+                PngCardMetadata::V2(None),
+                &owned,
+                &directory.path().join("handoffs"),
+                Some(&destination),
+                &job,
+                None,
+            ).unwrap();
+            assert_eq!(result.revision, revision);
+            let png = fs::read(&destination).unwrap();
+            let chunks = parse_chunks(&png).unwrap();
+            let texts = chunks.iter()
+                .filter(|chunk| chunk.kind == *b"tEXt")
+                .map(|chunk| chunk.data.split(|byte| *byte == 0).next().unwrap())
+                .collect::<Vec<_>>();
+            let expected_keys: &[&[u8]] = if mode == "vits" {
+                &[b"chara-ext-asset_:1", b"chara-ext-asset_:2", b"chara-ext-asset_:3", b"chara-ext-asset_:4", b"chara"]
+            } else {
+                &[b"chara"]
+            };
+            assert_eq!(texts.as_slice(), expected_keys);
+            if mode == "vits" {
+                let exact = chunks.iter().filter(|chunk| chunk.kind == *b"tEXt")
+                    .map(|chunk| chunk.data.len() as u64).sum::<u64>();
+                let bounded = directory.path().join("bounded");
+                fs::create_dir(&bounded).unwrap();
+                let limits = PngCardLimits {
+                    max_embedded_asset_bytes: 3,
+                    max_recognized_metadata_bytes: exact,
+                    ..PngCardLimits::default()
+                };
+                let mut export_with_limit = |limits| {
+                    let job = registry.create(JobKind::ExportCharacterCard).unwrap();
+                    export_character_png_with_release(
+                        store.prepare_risu_save_export(revision).unwrap(),
+                        mode,
+                        PngCardMetadata::V2(None),
+                        &bounded,
+                        &directory.path().join("handoffs"),
+                        Some(&destination),
+                        &job,
+                        limits,
+                        PreparedRisuSaveExport::release_reader,
+                        None,
+                    )
+                };
+                let error = export_with_limit(PngCardLimits { max_recognized_metadata_bytes: exact - 1, ..limits }).unwrap_err();
+                assert_eq!(error.code, "payload-too-large");
+                assert_eq!(error.message, "PNG recognized metadata exceeds the importer limit");
+                assert_eq!(fs::read(&destination).unwrap(), png);
+                assert!(fs::read_dir(&bounded).unwrap().next().is_none());
+                export_with_limit(limits).unwrap();
+                let parsed = parse_png_card(&mut fs::File::open(&destination).unwrap(), &bounded, limits, || false).unwrap();
+                assert_eq!(parsed.embedded_assets.len(), voices.len());
+            }
+            let import_job = registry.create(JobKind::PrepareContentImport).unwrap();
+            let imported = create_owned_directory(&jobs_root, &import_job.id()).unwrap();
+            let source = open_job_source(directory.path(), &JobSource::DesktopPath {
+                path: destination.to_string_lossy().into_owned(),
+            }).unwrap();
+            let receipt = content::prepare_content(
+                source, "card.png", ContentDestination::Character, &imported, directory.path(), &import_job,
+            ).unwrap();
+            let encoded = receipt.metadata["chara"].as_str().unwrap();
+            let metadata: Value = serde_json::from_slice(&STANDARD.decode(encoded).unwrap()).unwrap();
+            assert_eq!(metadata["spec"], "chara_card_v2");
+            assert_eq!(metadata["spec_version"], "2.0");
+            let risuai = &metadata["data"]["extensions"]["risuai"];
+            assert!(risuai.get("emotions").is_none());
+            assert!(risuai.get("additionalAssets").is_none());
+            assert!(metadata["data"].get("assets").is_none());
+            assert_eq!(receipt.assets[0].object_hash, hex::encode(Sha256::digest(&clean_portrait)));
+            let (mapped, _) = map_content(
+                &receipt, ContentDestination::Character,
+                &mut risunest_formats::ids::RandomIds(risunest_ir::rng::OsEntropy),
+            );
+            let NativeMapping::Mapped(Mapped::Character(mapped)) = mapped else {
+                panic!("CCv2 PNG reimport declined: {mapped:?}");
+            };
+            let character: Value = serde_json::from_str(mapped.get()).unwrap();
+            assert_eq!(character["ttsMode"], mode);
+            assert_eq!(character["image"], receipt.assets[0].logical_id);
+            if mode == "vits" {
+                let numbered = [&voices[2], &voices[1], &voices[0], &voices[3]];
+                assert_eq!(receipt.assets.len(), 5);
+                let keys = risuai["vits"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
+                assert_eq!(keys, ["2", "10", "voice-z", "voice-a"]);
+                for (index, (key, source)) in numbered.into_iter().enumerate() {
+                    let reimported = &receipt.assets[index + 1];
+                    assert_eq!(risuai["vits"][*key], format!("__asset:{}", index + 1));
+                    assert_eq!(reimported.object_hash.as_str(), source.object_hash.as_deref().unwrap());
+                    assert_eq!(character["vits"]["files"][*key], reimported.logical_id);
+                }
+            } else {
+                assert_eq!(risuai["vits"], json!({}));
+                assert_eq!(receipt.assets.len(), 1);
+            }
+        }
+        assert_eq!(store.revision().unwrap(), revision);
+    }
+
+    #[test]
+    fn ccv2_png_metadata_retry_is_revision_pinned_and_cancel_safe() {
+        let directory = TempDir::new().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let description = "x".repeat(super::super::card_mapping::MAX_MAPPED_CARD_BYTES + 1);
+        let character = json!({
+            "type": "character", "chaId": "large-card", "name": "Large card",
+            "desc": description, "globalLore": [], "chats": [],
+        });
+        let staging = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&staging, &json!({})).unwrap();
+        store.replace_put_presets(&staging, &[]).unwrap();
+        store.replace_add_characters(&staging, std::slice::from_ref(&character)).unwrap();
+        let revision = store.replace_commit(&staging, Some(0)).unwrap().revision;
+        let owned = directory.path().join("owned");
+        let handoffs = directory.path().join("handoffs");
+        fs::create_dir(&owned).unwrap();
+        let destination = directory.path().join("large.png");
+        fs::write(&destination, b"previous PNG").unwrap();
+        let registry = JobRegistry::default();
+        let job = registry.create(JobKind::ExportCharacterCard).unwrap();
+        let error = export_character_png(
+            store.prepare_risu_save_export(revision).unwrap(),
+            "large-card", PngCardMetadata::V2(None), &owned, &handoffs, Some(&destination), &job, None,
+        ).unwrap_err();
+        assert_eq!(error.code, "native-character-export-declined");
+        assert_eq!(fs::read(&destination).unwrap(), b"previous PNG");
+        assert!(fs::read_dir(&owned).unwrap().next().is_none());
+
+        let mut card = json!({"spec": "chara_card_v2", "spec_version": "2.0", "data": {
+            "name": "Large card", "extensions": {"risuai": {"vits": {}}},
+        }});
+        let mut forged = card.clone();
+        forged["data"]["extensions"]["risuai"]["vits"]["stale"] = json!("__asset:9");
+        let job = registry.create(JobKind::ExportCharacterCard).unwrap();
+        let error = export_character_png(
+            store.prepare_risu_save_export(revision).unwrap(),
+            "large-card", PngCardMetadata::V2(Some(forged)), &owned, &handoffs, Some(&destination), &job, None,
+        ).unwrap_err();
+        assert_eq!(error.code, "invalid-input");
+        assert_eq!(fs::read(&destination).unwrap(), b"previous PNG");
+
+        let cancelled_owned = directory.path().join("cancelled");
+        fs::create_dir(&cancelled_owned).unwrap();
+        let job = registry.create(JobKind::ExportCharacterCard).unwrap();
+        let error = export_character_png_with_release(
+            store.prepare_risu_save_export(revision).unwrap(),
+            "large-card",
+            PngCardMetadata::V2(Some(card.clone())),
+            &cancelled_owned,
+            &handoffs,
+            Some(&destination),
+            &job,
+            PngCardLimits::default(),
+            |prepared| {
+                job.request_cancel().unwrap();
+                prepared.release_reader()
+            },
+            None,
+        ).unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        assert_eq!(fs::read(&destination).unwrap(), b"previous PNG");
+
+        card["data"]["description"] = character["desc"].clone();
+        let job = registry.create(JobKind::ExportCharacterCard).unwrap();
+        let result = export_character_png(
+            store.prepare_risu_save_export(revision).unwrap(),
+            "large-card", PngCardMetadata::V2(Some(card)), &owned, &handoffs, Some(&destination), &job, None,
+        ).unwrap();
+        assert_eq!(result.revision, revision);
+        let import_dir = directory.path().join("imported");
+        fs::create_dir(&import_dir).unwrap();
+        let parsed = parse_png_card(
+            &mut fs::File::open(&destination).unwrap(), &import_dir, PngCardLimits::default(), || false,
+        ).unwrap();
+        let card: Value = serde_json::from_slice(&STANDARD.decode(parsed.chara.unwrap()).unwrap()).unwrap();
+        assert!(card["data"]["description"] == character["desc"]);
+        assert!(parsed.embedded_assets.is_empty());
+        assert!(store.list_asset_aliases(None).unwrap().value.is_empty());
+        assert_eq!(store.revision().unwrap(), revision);
+
+        let next = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&next, &json!({})).unwrap();
+        store.replace_put_presets(&next, &[]).unwrap();
+        let current = store.replace_commit(&next, Some(revision)).unwrap().revision;
+        assert!(matches!(
+            store.prepare_risu_save_export(revision).err().unwrap(),
+            StoreError::RevisionConflict { expected, actual } if expected == revision && actual == current
+        ));
     }
 
     #[test]
@@ -1151,6 +1524,7 @@ mod tests {
             "type": "character", "chaId": "png-character", "name": "PNG Card",
             "image": portrait.key, "ccAssets": [],
             "additionalAssets": [["exact", asset.key, "bin"]],
+            "desc": "Pinned PNG description", "globalLore": [],
             "emotionImages": [], "triggerscript": [], "customscript": [], "chats": []
         });
         let staging = store.replace_begin().unwrap().staging_id;
@@ -1195,7 +1569,8 @@ mod tests {
             PngCardLimits { max_embedded_asset_total_bytes: asset.size as u64 - 1, ..limits },
         ] {
             let refused = export_character_png_with_release(
-                store.prepare_risu_save_export(revision).unwrap(), "png-character", metadata.clone(),
+                store.prepare_risu_save_export(revision).unwrap(), "png-character",
+                PngCardMetadata::V3(Some(metadata.clone())),
                 &owned, &directory.path().join("handoffs"), Some(&destination),
                 &JobRegistry::default().create(JobKind::ExportCharacterCard).unwrap(),
                 refused_limits, PreparedRisuSaveExport::release_reader,
@@ -1207,7 +1582,7 @@ mod tests {
         export_character_png_with_release(
             prepared,
             "png-character",
-            metadata,
+            PngCardMetadata::V3(None),
             &owned,
             &directory.path().join("handoffs"),
             Some(&destination),
@@ -1234,6 +1609,7 @@ mod tests {
         assert_eq!(parsed.embedded_assets[0].sha256, asset.object_hash.unwrap());
         let card = STANDARD.decode(parsed.ccv3.unwrap()).unwrap();
         let card: Value = serde_json::from_slice(&card).unwrap();
+        assert_eq!(card["data"]["description"], "Pinned PNG description");
         assert_eq!(card["data"]["assets"][0]["uri"], "__asset:1");
         assert_eq!(card["data"]["assets"][1]["uri"], "ccdefault:");
     }
@@ -1277,7 +1653,8 @@ mod tests {
             fs::create_dir(&owned).unwrap();
             let destination = directory.path().join("card.png");
             export_character_png_with_release(
-                store.prepare_risu_save_export(revision).unwrap(), "png-publication", metadata,
+                store.prepare_risu_save_export(revision).unwrap(), "png-publication",
+                PngCardMetadata::V3(Some(metadata)),
                 &owned, &directory.path().join("handoffs"), Some(&destination),
                 &JobRegistry::default().create(JobKind::ExportCharacterCard).unwrap(),
                 PngCardLimits::default(), PreparedRisuSaveExport::release_reader, None,
@@ -1319,7 +1696,7 @@ mod tests {
         export_character_png(
             prepared,
             "png-publication",
-            metadata,
+            PngCardMetadata::V3(Some(metadata)),
             &owned,
             &directory.path().join("handoffs"),
             Some(&destination),

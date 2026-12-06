@@ -1,6 +1,6 @@
 use super::{
     cbs::HostCapture,
-    inputs::{array, text, truth, PreparationError, PreparationSnapshot},
+    inputs::{array, text, truth, LocalEmbedding, PreparationError, PreparationSnapshot},
     memory_http::Operation,
     memory_retrieval::{self, PolicyRetrieval},
     ollama_transport::{CapturedOllamaConfig, Think, ThinkLevel},
@@ -95,21 +95,38 @@ pub(super) fn hypa_v3_similarity_active(snapshot: &PreparationSnapshot) -> bool 
     hypa_v3_active(snapshot, &snapshot.root) && V3Preset::selected(&snapshot.root).is_some_and(|preset| preset.similarity_ratio() > 0.0)
 }
 
-fn local_mini_lm(snapshot: &PreparationSnapshot, db: &Value) -> bool {
-    snapshot.host.as_ref().is_some_and(|host| host.local_mini_lm)
+fn local_mini_lm(snapshot: &PreparationSnapshot, db: &Value, policy: LocalEmbedding) -> bool {
+    // Reservation reduces the renderer capability to the selected lane; an already reserved send cannot
+    // change which side observes its Stop if memory settings change while the ticket waits.
+    let finish_on_stop = policy == LocalEmbedding::FinishOnStop;
+    snapshot.host.as_ref().is_some_and(|host| host.local_mini_lm
+        && (snapshot.streaming.is_none() || host.finish_local_embedding_on_stop == finish_on_stop))
         && (db["hypaModel"].is_null() || db["hypaModel"] == "MiniLM")
 }
 
-pub(super) fn hypa_v3_local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> bool {
-    snapshot.mode.is_ordinary() && hypa_v3_active(snapshot, db) && local_mini_lm(snapshot, db)
-        && V3Preset::selected(db).is_some_and(|preset| !preset.boolean("useExperimentalImpl") && preset.similarity_ratio() > 0.0)
+fn full_history_local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> bool {
+    snapshot.mode.is_ordinary() && snapshot.history.window.is_none()
+        && !snapshot.streaming.unwrap_or_else(|| truth(&db["useStreaming"]))
+        && local_mini_lm(snapshot, db, LocalEmbedding::FinishOnStop)
+}
+
+pub(super) fn local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> Option<LocalEmbedding> {
+    if !snapshot.mode.is_ordinary() { return None; }
+    if (hanurai_active(snapshot) || hypa_v2_active(snapshot)) && full_history_local_embedding(snapshot, db) {
+        return Some(LocalEmbedding::FinishOnStop);
+    }
+    if hypa_v3_active(snapshot, db) && local_mini_lm(snapshot, db, LocalEmbedding::InterruptOnStop)
+        && V3Preset::selected(db).is_some_and(|preset| !preset.boolean("useExperimentalImpl") && preset.similarity_ratio() > 0.0) {
+        return Some(LocalEmbedding::InterruptOnStop);
+    }
+    None
 }
 
 fn qualified_v3_preset<'a>(snapshot: &PreparationSnapshot, db: &'a Value) -> Result<V3Preset<'a>, PreparationError> {
     let unsupported = super::inputs::unsupported;
     let preset = V3Preset::selected(db).ok_or_else(|| unsupported("memory"))?;
     if preset.boolean("useExperimentalImpl") { return Err(unsupported("memory")); }
-    if preset.similarity_ratio() > 0.0 && remote_embedding(db).is_none() && !local_mini_lm(snapshot, db) {
+    if preset.similarity_ratio() > 0.0 && remote_embedding(db).is_none() && !local_mini_lm(snapshot, db, LocalEmbedding::InterruptOnStop) {
         return Err(unsupported("memory-local-embedding"));
     }
     Ok(preset)
@@ -130,7 +147,9 @@ pub(super) fn eligibility(snapshot: &PreparationSnapshot, db: &Value) -> Result<
     let reason = if !snapshot.mode.is_ordinary() { "memory" }
     else if truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) {
         if snapshot.history.window.is_some() { "memory" }
-        else if remote_embedding(db).is_none() { "memory-local-embedding" }
+        else if remote_embedding(db).is_none() && !full_history_local_embedding(snapshot, db) {
+            "memory-local-embedding"
+        }
         else { return Ok(()); }
     }
     else if truth(&db["hypaV3"]) {
@@ -328,6 +347,9 @@ impl<R: Retrieval> RouteRetrieval<R> {
                 Ok(step)
             }
             Err(StageError::Host(message)) => {
+                if matches!(self.dependency, Dependency::LocalEmbedding) {
+                    self.cut.wait(Dependency::StoppableEmbeddingFailure);
+                }
                 let key = self.credential.as_ref().and_then(Text::as_unicode);
                 let shown = DiagnosticSecrets::for_credential(key, budget).and_then(|secrets| secrets.shown_units(&message, budget))
                     .unwrap_or_else(|_| "Memory embedding request failed.".encode_utf16().collect());
@@ -371,7 +393,7 @@ struct LegacyRetrieval<R> {
 
 impl<R> LegacyRetrieval<R> {
     fn step(&self, result: Result<Step<RetrievalOutput>, StageError>) -> Result<Step<RetrievalOutput>, StageError> {
-        if matches!(&result, Err(StageError::Host(_))) { self.cut.wait(Dependency::LegacyEmbeddingFailed); }
+        if matches!(&result, Err(StageError::Host(_))) { self.cut.wait(Dependency::StoppableEmbeddingFailure); }
         result
     }
 }
@@ -407,7 +429,9 @@ fn hanurai_stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnapsho
         },
         context_limit_error: Text::from_str(context_limit_error, budget)?,
     };
-    let retrieval = route_retrieval(db, false, cut, Dependency::Embedding, cache, probe, budget)?;
+    let local = full_history_local_embedding(snapshot, db);
+    let dependency = if local { Dependency::LocalEmbedding } else { Dependency::Embedding };
+    let retrieval = route_retrieval(db, local, cut, dependency, cache, probe, budget)?;
     Ok(Box::new(Hanurai::new(config, tokens, retrieval)))
 }
 
@@ -537,7 +561,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
             }).transpose()?,
         };
         let stored = snapshot.history.conversation.get("hypaV3Data").map(|value| ir_value(value, 0, budget)).transpose()?;
-        let retrieval = route_retrieval(db, local_mini_lm(snapshot, db), cut.clone(), Dependency::HypaV3Embedding, cache, probe || config.similar_memory_ratio <= 0.0, budget)?;
+        let retrieval = route_retrieval(db, local_mini_lm(snapshot, db, LocalEmbedding::InterruptOnStop), cut.clone(), Dependency::HypaV3Embedding, cache, probe || config.similar_memory_ratio <= 0.0, budget)?;
         let policy = HypaV3::new(config, stored, tokens, retrieval, QualifiedSummary(summary), rng);
         let policy = if probe { policy.with_similarity_probe() } else { policy };
         return Ok((Box::new(V3Stage { policy, cut, probe }), pending_refusal));
@@ -575,7 +599,9 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
             chunk_size: setting("hypaChunkSize", 3000.0)?,
         };
         let stored = snapshot.history.conversation.get("hypaV2Data").map(|value| ir_value(value, 0, budget)).transpose()?;
-        let retrieval = route_retrieval(db, false, cut.clone(), Dependency::Embedding, cache, probe, budget)?;
+        let local = full_history_local_embedding(snapshot, db);
+        let dependency = if local { Dependency::LocalEmbedding } else { Dependency::Embedding };
+        let retrieval = route_retrieval(db, local, cut.clone(), dependency, cache, probe, budget)?;
         let policy = HypaV2::new(config, stored, tokens, retrieval, QualifiedSummary(summary));
         return Ok((Box::new(V2Stage { policy, cut, probe }), pending_refusal));
     }

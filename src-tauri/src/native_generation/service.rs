@@ -1,6 +1,6 @@
-use super::{inputs::{text, OllamaIntent, PreparationError, PreparationSnapshot, SendMode}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
+use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, SendMode}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
-use super::{ollama_transport::{Think, ThinkLevel}, owner::{self, BufferedProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
+use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::Profile;
 use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, sync_selection::SyncTarget, PersistentStore, StoreError, StoreResult};
 use risunest_memory::hypa_v3::{HistoryWindowMemos, HistoryWindowPlan};
@@ -96,13 +96,13 @@ async fn preparing_segment<T: Send + 'static>(access: &Arc<dyn owner::OwnerStore
 
 enum CapturedSettings {
     Ollama(CapturedOllama),
-    Buffered(BufferedProvider),
+    Compatible(CompatibleProvider),
 }
 
 impl CapturedSettings {
     fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
-        match Profile::select(&snapshot.preset)?.capture_buffered(snapshot)? {
-            Some(provider) => Ok(Self::Buffered(provider)),
+        match Profile::select(&snapshot.preset)?.capture_provider(snapshot)? {
+            Some(provider) => Ok(Self::Compatible(provider)),
             None => capture_snapshot_ollama(snapshot).map(Self::Ollama),
         }
     }
@@ -110,31 +110,37 @@ impl CapturedSettings {
     fn ready(self, prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost) -> ReadyConfig {
         match self {
             Self::Ollama(config) => ReadyConfig::Ollama(config.ready(host)),
-            Self::Buffered(provider) => {
-                let messages = prepared.buffered_messages.take().expect("buffered profile prepared a provider prompt");
+            Self::Compatible(provider) => {
+                let messages = prepared.buffered_messages.take().expect("profile prepared a provider prompt");
                 let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
-                ReadyConfig::Buffered { provider, messages, before_request }
+                ReadyConfig::Compatible { provider, messages, before_request }
             }
         }
     }
 }
 
-struct CapturedOllama { host: String, model: String, streaming: bool, think: Option<Think>, model_label: String }
+struct CapturedOllama { host: String, cloud: Option<CloudRequest>, model: String, streaming: bool, think: Option<Think>, model_label: String }
 
 impl CapturedOllama {
     fn ready(self, host: &OwnerHost) -> ReadyOllamaConfig {
-        ReadyOllamaConfig::new(self.host, self.model, self.streaming, self.think, self.model_label, host)
+        ReadyOllamaConfig::new(self.host, self.cloud, self.model, self.streaming, self.think, self.model_label, host)
     }
 }
 
 fn capture_snapshot_ollama(snapshot: &PreparationSnapshot) -> Result<CapturedOllama, PreparationError> {
-    let streaming = Profile::Ollama.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
-    capture_ollama(&snapshot.root, streaming)
+    let profile = Profile::select(&snapshot.preset)?;
+    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
+    capture_ollama(&snapshot.root, streaming, profile)
 }
 
-fn capture_ollama(settings: &Value, streaming: bool) -> Result<CapturedOllama, PreparationError> {
-    let host = text(settings, "ollamaURL", "")?.to_owned();
-    let model = text(settings, "ollamaModel", "")?.to_owned();
+fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> {
+    let (host, cloud, model, label_field) = if profile == Profile::OllamaCloud {
+        let key = text(settings, "ollamaApiKey", "")?;
+        let cloud = CloudRequest::new(key).map_err(|_| super::inputs::unsupported("ollamaApiKey"))?;
+        (String::new(), Some(cloud), text(settings, "ollamaCloudModel", "")?, "ollamaCloudModelName")
+    } else {
+        (text(settings, "ollamaURL", "")?.to_owned(), None, text(settings, "ollamaModel", "")?, "ollamaModelName")
+    };
     let think = match settings["ollamaThinkingMode"].as_str() {
         Some("off") => Some(Think::Boolean(false)),
         Some("on") => Some(Think::Boolean(true)),
@@ -143,22 +149,23 @@ fn capture_ollama(settings: &Value, streaming: bool) -> Result<CapturedOllama, P
         Some("high") => Some(Think::Level(ThinkLevel::High)),
         _ => None,
     };
-    let model_label = match settings["ollamaModelName"].as_str() { Some(name) if !name.is_empty() => name.to_owned(), _ => model.clone() };
-    Ok(CapturedOllama { host, model, streaming, think, model_label })
+    let model_label = match settings[label_field].as_str() { Some(name) if !name.is_empty() => name.to_owned(), _ => model.to_owned() };
+    Ok(CapturedOllama { host, cloud, model: model.to_owned(), streaming, think, model_label })
 }
 
 #[cfg(test)]
 pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent) -> Result<Ticket, GenerationError> {
-    reserve_ollama_with_route(store, intent).map(|(ticket, ..)| ticket)
+    reserve_ollama_with_route(store, intent, None).map(|(ticket, ..)| ticket)
 }
 
-pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent) -> Result<(Ticket, bool, bool), GenerationError> {
+pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent,
+    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
     owner::reconcile(store)?;
     // Decision O4: sync-bound devices stay on the TS route until native receive protection lands.
     if matches!(store.external_selection()?.target, SyncTarget::Server(_) | SyncTarget::External(_)) {
         return Err(PreparationError::Unsupported("syncBinding".into()).into());
     }
-    store.generation_reserve_ollama(intent)
+    store.generation_reserve_ollama(intent, parent_ticket)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -249,7 +256,7 @@ pub(crate) fn history_window_row(
 pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode) -> Result<(), GenerationError> {
     let profile = Profile::select(preset)?;
     let streaming = profile.check_streaming(mode, root, None)?;
-    if profile == Profile::Ollama { capture_ollama(root, streaming)?; }
+    if profile.is_ollama() { capture_ollama(root, streaming, profile)?; }
     Ok(())
 }
 
@@ -582,7 +589,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         Some(CapturedSettings::capture(snapshot))
     } else { None };
     let stoppable_memory_failure = matches!(&attempt.result, Err(PreparationError::Memory(_)))
-        && (attempt.legacy_embedding_failed || super::memory::hypa_v2_active(snapshot) || super::memory::hypa_v3_active(snapshot, &snapshot.root));
+        && (attempt.stoppable_embedding_failure || super::memory::hypa_v2_active(snapshot) || super::memory::hypa_v3_active(snapshot, &snapshot.root));
     let error = match (&attempt.result, outer_failed, &captured) {
         (Err(error), _, _) => Some(error.clone()),
         (Ok(PreparedSend::Stopped), _, _) => None,

@@ -4,7 +4,7 @@
   "entries": [
     { "id": "send.entry", "module": "src/ts/process/index.svelte.ts", "kind": "function", "symbol": "sendChat", "class": "allowed-webview" },
     { "id": "send.preparation", "module": "src/ts/process/index.svelte.ts", "kind": "function", "symbol": "sendChatInternal", "class": "must-be-native" },
-    { "id": "send.history-window", "module": "src/ts/process/index.svelte.ts", "kind": "function", "symbol": "prepareGenerationHistoryWindow", "class": "must-be-native" },
+    { "id": "send.history-window", "module": "src/ts/process/historyWindowGeneration.ts", "kind": "function", "symbol": "prepareHistoryWindow", "class": "must-be-native" },
     { "id": "request.wrapper", "module": "src/ts/process/request/request.ts", "kind": "function", "symbol": "requestChatDataUnderHold", "class": "must-be-native" },
     { "id": "request.main", "module": "src/ts/process/request/request.ts", "kind": "function", "symbol": "requestChatDataMain", "class": "must-be-native" },
     { "id": "request.ollama", "module": "src/ts/process/request/request.ts", "kind": "function", "symbol": "requestOllama", "class": "must-be-native" },

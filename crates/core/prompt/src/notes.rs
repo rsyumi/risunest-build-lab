@@ -7,7 +7,7 @@ use crate::history::{self, Selection};
 use crate::machine::{js, message, unsupported, Ctx, Prompt};
 use risunest_ir::chat::Role;
 use risunest_ir::stage::StageError;
-use risunest_ir::{Budget, Text, Value};
+use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::character::Character;
 use risunest_records::conversation::Conversation;
 use risunest_records::message::Message;
@@ -18,23 +18,24 @@ use risunest_records::settings::Settings;
 
 /// Refuses the inputs whose TS behavior this stage does not reproduce yet, from the stored records alone.
 pub(crate) fn admit(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>, rows: &[Message<'_>],
-    selection: &Selection, modules: Option<&SelectedModules>, budget: &Budget) -> Result<(), StageError> {
+    selection: &Selection, modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
     // `sendChat` prepares a group chat through its members.
     if character.is_group(budget)? { return Err(unsupported("groupChat")); }
     // `activatePresetChainForRequest` picks a preset at random before preparation; a falsy chain picks none.
     if db.truthy("presetChain", budget)? { return Err(unsupported("presetChain")); }
     // Stores the prompt text on the response and runs the Lua `editRequest` listeners a second time.
     if db.truthy("promptInfoInsideChat", budget)? { return Err(unsupported("promptInfoInsideChat")); }
-    match modules {
-        Some(modules) => admit_selected_modules(modules, budget)?,
+    let module_lua = match modules {
+        Some(modules) => !admit_selected_modules(modules, budget)?.lua.as_slice().is_empty(),
         None if modules_active(db, character, conversation, budget)? => return Err(unsupported("modules")),
-        None => {}
-    }
+        None => false,
+    };
     // `additionalInformations` searches the text with embeddings.
     if character.truthy("additionalText", budget)? { return Err(unsupported("additionalText")); }
     // `characterFormatUpdate` moves these into the author note before a send.
     if character.truthy("postHistoryInstructions", budget)? { return Err(unsupported("postHistoryInstructions")); }
-    history::admit(rows, selection, character, budget)
+    history::admit(rows, selection, character, budget)?;
+    Ok(module_lua)
 }
 
 // Legacy constructors remain closed to every canonically selected module.
@@ -43,13 +44,20 @@ fn modules_active(db: &Settings<'_>, character: Character<'_>, conversation: Con
     Ok(!select_conversation_modules_with_integration(&sources, db.get("moduleIntergration", budget)?, budget)?.is_empty())
 }
 
-pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget) -> Result<(), StageError> {
+pub struct SelectedModuleTriggers {
+    pub lua: OwnedVec<(Text, bool)>,
+    pub declarative_start: bool,
+    pub manual_targets: OwnedVec<Text>,
+}
+
+pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget) -> Result<SelectedModuleTriggers, StageError> {
+    let mut classified = SelectedModuleTriggers {
+        lua: OwnedVec::new(budget)?, declarative_start: false, manual_targets: OwnedVec::new(budget)?,
+    };
     for module in modules.records() {
         budget.work(1)?;
-        for key in [b"trigger".as_slice(), b"assets"] {
-            if module.get(key, budget)?.is_some_and(|value| !value.stored_list().is_empty()) {
-                return Err(unsupported("modules"));
-            }
+        if module.get(b"assets", budget)?.is_some_and(|value| !value.stored_list().is_empty()) {
+            return Err(unsupported("modules"));
         }
         if module.get(b"customModuleToggle", budget)?.is_some_and(Value::truthy) {
             return Err(unsupported("modules"));
@@ -57,8 +65,48 @@ pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget)
         if let Some(mcp) = module.get(b"mcp", budget)? {
             if mcp.get(b"url", budget)?.is_some_and(Value::truthy) { return Err(unsupported("modules")); }
         }
+        if let Some(triggers) = module.get(b"trigger", budget)?.and_then(Value::array) {
+            let low_level = module.get(b"lowLevelAccess", budget)?.is_some_and(Value::truthy);
+            for trigger in triggers {
+                let Some(effects) = trigger.get(b"effect", budget)?.and_then(Value::array) else {
+                    return Err(unsupported("modules"));
+                };
+                if let [effect] = effects {
+                    if is_text(effect.get(b"type", budget)?, "triggerlua") {
+                        let code = effect.get(b"code", budget)?.unwrap_or(&Value::Undefined);
+                        let code = match code.stored_text(budget)? {
+                            Some(text) => text,
+                            None => Text::from_str("", budget)?,
+                        };
+                        classified.lua.push((code, low_level))?;
+                        continue;
+                    }
+                }
+                if !is_text(trigger.get(b"type", budget)?, "start") {
+                    return Err(unsupported("modules"));
+                }
+                classified.declarative_start = true;
+                for effect in effects {
+                    budget.work(1)?;
+                    let Some(Value::Text(kind)) = effect.get(b"type", budget)? else {
+                        return Err(unsupported("modules"));
+                    };
+                    // The usual start runner admits the declarative operations. Embedded script effects would bypass
+                    // the standalone Lua contribution's screens or run in phases the owner does not serve.
+                    if kind.equals_ascii(b"triggerlua") || kind.equals_ascii(b"triggercode") {
+                        return Err(unsupported("modules"));
+                    }
+                    let target = if kind.equals_ascii(b"runtrigger") { b"value".as_slice() }
+                        else if kind.equals_ascii(b"v2RunTrigger") { b"target".as_slice() }
+                        else { continue };
+                    if let Some(Value::Text(name)) = effect.get(target, budget)? {
+                        classified.manual_targets.push(name.copy(budget)?)?;
+                    }
+                }
+            }
+        }
     }
-    Ok(())
+    Ok(classified)
 }
 
 /// Whether the send takes the memory branch instead of trimming.

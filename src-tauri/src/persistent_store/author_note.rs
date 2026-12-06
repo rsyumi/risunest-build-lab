@@ -15,11 +15,26 @@ pub(crate) fn fingerprint(text: &str) -> String {
 
 /// The preset a conversation reads its author's note from, while its note still matches the link.
 pub(crate) fn matching_preset_id(conversation: &Value) -> Option<&str> {
+    matching_preset_id_in(conversation.as_object()?)
+}
+
+fn matching_preset_id_in(conversation: &serde_json::Map<String, Value>) -> Option<&str> {
     let link = conversation.get("authorNotePreset")?;
     let id = link.get("id")?.as_str()?;
     let expected = link.get("fingerprint")?.as_str()?;
     let note = conversation.get("note").and_then(Value::as_str).unwrap_or("");
     (fingerprint(note) == expected).then_some(id)
+}
+
+pub(super) fn materialize_chat_export(conversation: &mut serde_json::Map<String, Value>, presets: &HashMap<&str, &str>) {
+    if let Some(id) = matching_preset_id_in(conversation) {
+        let text = presets.get(id).copied().unwrap_or_default().to_owned();
+        conversation.insert("note".to_owned(), Value::String(text));
+    } else if conversation.get("note").is_none_or(Value::is_null) {
+        conversation.insert("note".to_owned(), Value::String(String::new()));
+    }
+    conversation.shift_remove("authorNotePreset");
+    conversation.shift_remove("bindedBotPreset");
 }
 
 /// Preset texts by id, skipping entries the app does not read.

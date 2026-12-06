@@ -640,6 +640,7 @@ std::thread_local! {
     static BACKUP_CAPTURE_PINNED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static BACKUP_CAPTURE_RELEASED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static FAIL_ADMISSION_PHASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static ON_ADMISSION_CONTENTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static BEFORE_COMMIT_ADMISSION: std::cell::RefCell<Option<Box<dyn FnOnce(&WorkingSetCommit)>>> = const { std::cell::RefCell::new(None) };
     static BEFORE_REPLAY_PHASE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static AFTER_REPLACEMENT_INPUT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -1509,6 +1510,8 @@ impl PersistentStore {
             if let Some(admission) = IntentAdmissionGuard::try_acquire(self.device_store()?.connection(), &self.connection)? {
                 return Ok(admission);
             }
+            #[cfg(test)]
+            ON_ADMISSION_CONTENTION.with(|hook| hook.borrow_mut().take()).map(|release| release());
             if !backoff.as_mut().is_some_and(AdmissionBackoff::pause) { return Err(StoreError::CommitBusy); }
         }
     }
@@ -1820,7 +1823,7 @@ impl PersistentStore {
         };
         self.recover_intents_holding(opening, &admission)
     }
-    fn recover_intents_holding(&mut self, opening: bool, admission: &IntentAdmissionGuard) -> StoreResult<bool> {
+    pub(super) fn recover_intents_holding(&mut self, opening: bool, admission: &IntentAdmissionGuard) -> StoreResult<bool> {
         // Completion already removes settled rows, so most calls find nothing to prune or replay.
         let (settled, pending): (bool, bool) = self.device_store()?.connection().query_row(
             "SELECT EXISTS(SELECT 1 FROM lww_intent_rows WHERE request_id NOT IN (SELECT request_id FROM lww_intents WHERE complete=0))

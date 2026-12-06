@@ -36,6 +36,16 @@ fn is_punctuation(unit: u16) -> bool {
         || (0x3000..=0x303f).contains(&unit)
 }
 
+/// The carried count includes earlier rounds even when their text is also part of this round's response.
+pub fn auto_continue_tokens(text: &Text, count: u32, carried: u64, minimum: f64, on_unfinished: bool) -> Option<(u64, bool)> {
+    let total = count as f64 + carried as f64;
+    let below_minimum = minimum > 0.0 && total < minimum;
+    if !below_minimum && !on_unfinished { return None; }
+    let unfinished = text.units().filter(|unit| !is_whitespace(*unit)).last()
+        .is_some_and(|last| !is_punctuation(last));
+    (below_minimum || (on_unfinished && unfinished)).then_some((total as u64, unfinished))
+}
+
 /// `trimUntilPunctuation(s)` (`src/ts/util.ts:494-500`): drops the last UTF-16 unit while the last unit of the trimmed
 /// text is not punctuation. The whitespace after the last punctuation stays, and a text that trims to nothing is kept.
 pub fn trim_until_punctuation(text: &Text, budget: &Budget) -> Result<Text, StageError> {
@@ -126,6 +136,24 @@ mod tests {
         // A combining mark ends a sentence.
         let mark = text(&[0x61, 0x0301], &budget);
         assert_eq!(units(&trim_until_punctuation(&mark, &budget).unwrap()), vec![0x61, 0x0301]);
+    }
+
+    #[test]
+    fn auto_continue_uses_the_accumulated_count_and_typescript_sentence_endings() {
+        let budget = budget();
+        let text = |text: &str| Text::from_str(text, &budget).unwrap();
+        assert_eq!(auto_continue_tokens(&text("Enough."), 4, 2, 7.0, true), Some((6, false)));
+        assert_eq!(auto_continue_tokens(&text("Enough."), 4, 3, 7.0, true), None);
+        assert_eq!(auto_continue_tokens(&text("unfinished"), 4, 6, 7.0, true), Some((10, true)));
+        assert_eq!(auto_continue_tokens(&text("unfinished"), 4, 0, 7.0, false), Some((4, true)));
+        assert_eq!(auto_continue_tokens(&text("unfinished"), 4, 6, 7.0, false), None);
+        for end in ["\u{02b0}", "\u{0301}", "\u{05bf}", "。", "⁉", "?", "…"] {
+            assert_eq!(auto_continue_tokens(&text(&format!("End{end}\u{feff} ")), 5, 0, 0.0, true), None);
+        }
+        for unfinished in ["unfinished \u{feff}", "tail 🦊", "word\u{0085}"] {
+            assert_eq!(auto_continue_tokens(&text(unfinished), 5, 0, 0.0, true), Some((5, true)));
+        }
+        assert_eq!(auto_continue_tokens(&text(" \u{feff}\t"), 1, 0, 0.0, true), None);
     }
 
     #[test]

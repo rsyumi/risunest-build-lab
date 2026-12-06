@@ -26,6 +26,7 @@ mod loopback {
     struct Shared {
         status: &'static str,
         body: String,
+        summary: Option<(Vec<u8>, String)>,
         requests: watch::Sender<usize>,
         dropped: watch::Sender<usize>,
         released: watch::Sender<bool>,
@@ -56,9 +57,13 @@ mod loopback {
 
     // A held reply waits for `release` or for the client to close the connection.
     pub async fn serve(status: &'static str, body: &str, hold: bool) -> Server {
+        serve_replies(status, body, hold, None).await
+    }
+
+    pub async fn serve_replies(status: &'static str, body: &str, hold: bool, summary: Option<(Vec<u8>, String)>) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let shared = Arc::new(Shared { status, body: body.to_owned(), requests: watch::channel(0).0, dropped: watch::channel(0).0,
+        let shared = Arc::new(Shared { status, body: body.to_owned(), summary, requests: watch::channel(0).0, dropped: watch::channel(0).0,
             released: watch::channel(!hold).0, user_agents: Mutex::new(Vec::new()), bodies: Mutex::new(Vec::new()) });
         let accepted = shared.clone();
         let task = tokio::spawn(async move {
@@ -69,18 +74,22 @@ mod loopback {
 
     async fn handle(mut stream: TcpStream, shared: Arc<Shared>) {
         let Some((agent, body)) = read_request(&mut stream).await else { return };
+        let summary_reply = shared.summary.as_ref().filter(|(request, _)| request == &body).map(|(_, reply)| reply);
         shared.user_agents.lock().unwrap().push(agent);
         shared.bodies.lock().unwrap().push(body);
         shared.requests.send_modify(|value| *value += 1);
-        let mut released = shared.released.subscribe();
-        let release = async move { while !*released.borrow_and_update() { if released.changed().await.is_err() { break; } } };
-        let mut probe = [0; 1];
-        tokio::select! {
-            _ = release => {}
-            _ = stream.read(&mut probe) => { shared.dropped.send_modify(|value| *value += 1); return; }
+        if summary_reply.is_none() {
+            let mut released = shared.released.subscribe();
+            let release = async move { while !*released.borrow_and_update() { if released.changed().await.is_err() { break; } } };
+            let mut probe = [0; 1];
+            tokio::select! {
+                _ = release => {}
+                _ = stream.read(&mut probe) => { shared.dropped.send_modify(|value| *value += 1); return; }
+            }
         }
-        let head = format!("HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", shared.status, shared.body.len());
-        if stream.write_all(head.as_bytes()).await.is_ok() && stream.write_all(shared.body.as_bytes()).await.is_ok() { let _ = stream.shutdown().await; }
+        let reply = summary_reply.unwrap_or(&shared.body);
+        let head = format!("HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", shared.status, reply.len());
+        if stream.write_all(head.as_bytes()).await.is_ok() && stream.write_all(reply.as_bytes()).await.is_ok() { let _ = stream.shutdown().await; }
     }
 
     async fn read_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
@@ -277,84 +286,145 @@ async fn windowed_hypa_v3_refuses_experimental_and_local_similarity_before_reser
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_hypa_v3_replays_cold_and_warm_and_settles_a_held_query() {
+    compare_local_minilm("hypav3-remote-similarity-picks-middle", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_minilm_hanurai_replays_cold_and_warm_and_finishes_inference_after_stop() {
+    compare_local_minilm("hanurai-remote-embedding", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_minilm_hypa_v2_replays_cold_and_warm_and_finishes_inference_after_stop() {
+    compare_local_minilm("hypav2-remote-embedding", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_minilm_hypa_v2_without_documents_still_queries_recent_chats() {
+    compare_local_minilm("hypav2-remote-embedding", true).await;
+}
+
+async fn compare_local_minilm(case_id: &str, no_documents: bool) {
     use super::host_port::HostExchange;
     use base64::{Engine, engine::general_purpose::STANDARD};
 
-    // Keep the same ranking, prompt, and durable result as ordinary V3's observed TypeScript Send.
-    // Only the inference boundary changes from the embedding HTTP response to a WebView answer.
-    const ID: &str = "hypav3-remote-similarity-picks-middle";
+    // Only the inference boundary changes from the captured embedding HTTP response to a WebView answer.
     let corpus: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
     let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.expected.json")).unwrap();
-    let entry = corpus["cases"].as_array().unwrap().iter().find(|case| case["id"] == ID).unwrap();
-    let result = &capture["cases"].as_array().unwrap().iter().find(|case| case["id"] == ID).unwrap()["result"];
+    let entry = corpus["cases"].as_array().unwrap().iter().find(|case| case["id"] == case_id).unwrap();
+    let hypa_v2 = entry["mode"] == "hypav2";
+    let drains_on_stop = hypa_v2 || entry["mode"] == "hanurai";
+    let steps = entry["steps"].as_array().unwrap();
+    let doc_position = usize::from(hypa_v2);
+    let documents = steps[doc_position]["vectors"].as_array().unwrap();
+    let dimensions = documents[0].as_array().unwrap().len();
+    let result = &capture["cases"].as_array().unwrap().iter().find(|case| case["id"] == case_id).unwrap()["result"];
+    let cache = if no_documents { (0, 0) }
+        else { (result["embeddingCache"].as_array().unwrap().len() as u64, (documents.len() * dimensions * 4) as u64) };
     let trace = result["trace"].as_array().unwrap();
     let main = trace.last().unwrap()["body"].as_str().unwrap();
     let output = &result["output"]["data"];
-    let server = serve("200 OK", &reply(output.clone()), true).await;
+    let summary = (hypa_v2 && !no_documents).then(|| {
+        (trace[0]["body"].as_str().unwrap().as_bytes().to_vec(), reply(steps[0]["content"].clone()))
+    });
+    let summary_count = usize::from(summary.is_some());
+    let server = loopback::serve_replies("200 OK", &reply(output.clone()), true, summary).await;
     let base = &corpus["base"];
     let mut root = base["root"].as_object().unwrap().clone();
     root.extend(entry["root"].as_object().unwrap().clone());
     root.remove("hypaCustomSettings");
-    root.insert("hypaModel".into(), json!("MiniLM"));
+    if drains_on_stop { root.remove("hypaModel"); }
+    else { root.insert("hypaModel".into(), json!("MiniLM")); }
+    if hypa_v2 { root.remove("supaMemoryKey"); }
+    if no_documents { root.insert("supaModelType".into(), json!("distilbart")); }
     root.insert("ollamaURL".into(), json!(server.origin));
     let mut conversation = base["conversation"].as_object().unwrap().clone();
-    conversation.extend(entry["conversation"].as_object().unwrap().clone());
+    if let Some(fields) = entry["conversation"].as_object() { conversation.extend(fields.clone()); }
     conversation.insert("message".into(), base["messages"].clone());
     let mut character = base["character"].clone();
-    let conversations = ["conversation", "warm", "stopped", "failed", "lost"].map(|id| {
+    let mut attempts = vec![("conversation", Phase::Completed), ("warm", Phase::Completed), ("stopped", Phase::Cancelled)];
+    if drains_on_stop { attempts.extend([("stopped-documents", Phase::Cancelled), ("stopped-error", Phase::Cancelled)]); }
+    else { attempts.push(("failed", Phase::Failed)); }
+    attempts.push(("lost", Phase::Failed));
+    if no_documents { attempts.truncate(1); }
+    let conversations = attempts.iter().map(|(id, _)| {
         let mut copy = conversation.clone();
         copy.insert("id".into(), json!(id));
+        if hypa_v2 && *id == "stopped-error" {
+            copy.insert("hypaV2Data".into(), json!({"lastMainChunkID":0,"chunks":[],"mainChunks":[]}));
+        }
         Value::Object(copy)
-    });
+    }).collect::<Vec<_>>();
     character["chats"] = json!(conversations);
-    let mut harness = setup_database(Value::Object(root), base["preset"].clone(), character);
+    let mut preset = base["preset"].as_object().unwrap().clone();
+    if !no_documents {
+        if let Some(fields) = entry["preset"].as_object() { preset.extend(fields.clone()); }
+    }
+    let mut harness = setup_database(Value::Object(root), Value::Object(preset), character);
     let dormant_port = bounded(harness.reservation()).await;
     assert!(matches!(dormant_port, Reservation::Unsupported { unsupported } if unsupported == "memory-local-embedding"));
     assert!(harness.active().await.is_empty());
 
     let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},
         "regexExcluded":false,"localMiniLM":true});
-    for (index, (conversation_id, phase)) in [("conversation", Phase::Completed), ("warm", Phase::Completed),
-        ("stopped", Phase::Cancelled), ("failed", Phase::Failed), ("lost", Phase::Failed)].into_iter().enumerate() {
+    for (index, (conversation_id, phase)) in attempts.into_iter().enumerate() {
+        let stop_on_documents = conversation_id == "stopped-documents";
+        let stop_then_error = conversation_id == "stopped-error";
         let renderer_lost = conversation_id == "lost";
+        let drains = drains_on_stop && phase == Phase::Cancelled;
+        if stop_on_documents {
+            with_store_mut(harness.state(), |store| store.device_store_mut()?.clear_hypa_embeddings()).unwrap();
+        }
+        let cold = index == 0 || stop_on_documents;
         let before = with_store(harness.state(), |store| store.read_conversation("character", conversation_id, None))
             .unwrap().unwrap().value;
         let usage = || with_store(harness.state(), |store| store.device_store()?.hypa_embedding_usage()).unwrap();
+        let device_revision = with_store(harness.state(), |store| store.device_store()?.revision()).unwrap();
         let requests_before = server.requests();
-        assert_eq!(usage(), if index == 0 { (0, 0) } else { (3, 24) });
+        assert_eq!(usage(), if cold { (0, 0) } else { cache });
         let mut request = harness.reserve_request();
         request["conversationId"] = json!(conversation_id);
         request["host"] = host.clone();
         let reserved = bounded(harness.reserve_request_value(request)).await.unwrap();
-        let Reservation::Ticket { ticket, local_embedding: true } = reserved else { panic!("MiniLM must reserve: {reserved:?}") };
+        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop } = reserved
+            else { panic!("MiniLM must reserve: {reserved:?}") };
+        assert_eq!(finish_local_embedding_on_stop, drains_on_stop);
         let consumer = uuid::Uuid::new_v4().to_string();
         let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
             consumer.clone(), true, holding, answer, wait);
         assert!(matches!(exchange(None, None, None).await.unwrap(), HostExchange::Idle), "dry admission offers no inference");
-        assert_eq!(usage(), if index == 0 { (0, 0) } else { (3, 24) });
+        assert_eq!(usage(), if cold { (0, 0) } else { cache });
         assert_eq!(server.requests(), requests_before);
 
         let execution = spawn_execute(&harness, &ticket);
-        let first = usize::from(index > 0);
-        let last = if phase == Phase::Completed { trace.len() - 1 } else { 2 };
+        let first_query = doc_position + 1;
+        let first = doc_position + usize::from(!cold || no_documents);
+        let last = if phase == Phase::Completed || (drains && !stop_then_error) { trace.len() - 1 } else { first_query + 1 };
         for position in first..last {
             let expected_input: Value = serde_json::from_str(trace[position]["body"].as_str().unwrap()).unwrap();
-            let texts = if position == 0 { expected_input["input"].clone() } else { json!([expected_input["input"]]) };
+            let texts = if position == doc_position { expected_input["input"].clone() } else { json!([expected_input["input"]]) };
             let offered = exchange(None, None, Some(25_000)).await.unwrap();
             let HostExchange::Call { id, .. } = offered else { panic!("expected a MiniLM call: {offered:?}") };
             assert_eq!(serde_json::to_value(&offered).unwrap()["call"], json!({"kind":"embed","model":"MiniLM","texts":texts}));
-            assert_eq!(server.requests(), requests_before, "all inference finishes before primary dispatch");
-            if position == 1 { assert_eq!(usage(), (3, 24), "document cache is durable before a query"); }
-            let answer = if phase == Phase::Failed && !renderer_lost {
+            assert_eq!(server.requests(), requests_before + summary_count, "all inference finishes before primary dispatch");
+            if position == first_query { assert_eq!(usage(), cache, "expected document cache before a query"); }
+            if drains && position == doc_position + usize::from(!stop_on_documents) {
+                let stopped = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+                assert_eq!((stopped.phase, stopped.cancel_decision), (Phase::Running, Some(CancelReason::User)));
+                assert!(matches!(exchange(Some(id), None, None).await.unwrap(), HostExchange::Idle),
+                    "the held inference stays active after Stop for this memory mode");
+                if stop_on_documents { assert_eq!(usage(), (0, 0), "no document reply arrived before Stop"); }
+            }
+            let answer = if stop_then_error || (phase == Phase::Failed && !renderer_lost) {
                 json!({"ok":false,"message":"Synthetic MiniLM query failure."})
             } else {
-                let vectors = entry["steps"][position]["vectors"].as_array().unwrap();
+                let vectors = steps[position]["vectors"].as_array().unwrap();
                 let bytes = vectors.iter().flat_map(|row| row.as_array().unwrap())
                     .flat_map(|component| (component.as_f64().unwrap() as f32).to_le_bytes()).collect::<Vec<_>>();
-                json!({"ok":true,"value":{"dimensions":2,"data":STANDARD.encode(bytes)}})
+                json!({"ok":true,"value":{"dimensions":dimensions,"data":STANDARD.encode(bytes)}})
             };
             let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer.to_string()})).unwrap();
-            if phase == Phase::Cancelled || renderer_lost {
+            if (phase == Phase::Cancelled && !drains) || renderer_lost {
                 if renderer_lost { harness.state().reset_renderer_session().unwrap(); }
                 else { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
                 assert!(match exchange(Some(id), None, Some(25_000)).await.unwrap() {
@@ -369,7 +439,13 @@ async fn local_minilm_hypa_v3_replays_cold_and_warm_and_settles_a_held_query() {
             exchange(Some(id), Some(part), None).await.unwrap();
         }
         if index == 0 {
-            server.requested(1).await;
+            server.requested(requests_before + summary_count + 1).await;
+            if hypa_v2 && !no_documents {
+                let saved = harness.conversation();
+                assert_eq!(saved["hypaV2Data"], trace.last().unwrap()["jsonMemory"]["hypaV2Data"]["value"],
+                    "V2 memory is durable before the held primary response");
+                assert_eq!(saved["lastMemory"], before["lastMemory"]);
+            }
             assert!(matches!(commands::release_preparation_host(harness.handle(), ticket.clone(), consumer).await.unwrap(),
                 HostExchange::Closed));
             let issued = harness.status(&ticket).await;
@@ -380,29 +456,49 @@ async fn local_minilm_hypa_v3_replays_cold_and_warm_and_settles_a_held_query() {
         bounded(execution).await.unwrap().unwrap();
         let status = harness.settled(&ticket).await;
         assert_eq!(status.phase, phase, "{conversation_id}");
-        assert_eq!(server.requests(), requests_before + usize::from(phase == Phase::Completed));
+        assert_eq!(server.requests(), requests_before + summary_count + usize::from(phase == Phase::Completed));
+        let bodies = server.bodies();
+        if summary_count > 0 {
+            assert_eq!(bodies[requests_before].as_slice(), trace[0]["body"].as_str().unwrap().as_bytes(), "exact summary wire");
+        }
         let reopened = PersistentStore::open(harness._directory.path()).unwrap();
         let restored = reopened.read_conversation("character", conversation_id, None).unwrap().unwrap().value;
-        assert_eq!(reopened.device_store().unwrap().hypa_embedding_usage().unwrap(), (3, 24));
+        assert_eq!(reopened.device_store().unwrap().hypa_embedding_usage().unwrap(), cache);
+        if !cold { assert_eq!(reopened.device_store().unwrap().revision().unwrap(), device_revision); }
         if phase == Phase::Completed {
             assert_eq!(status.dispatch, RouteDispatch::Issued);
             assert_eq!(status.output, RouteOutput::Committed);
-            assert_eq!(server.bodies().last().unwrap(), main.as_bytes());
-            for field in ["hypaV3Data", "lastMemory"] {
-                assert_eq!(restored[field], result["afterReloadStored"][field]["value"], "{conversation_id}: {field}");
+            if no_documents {
+                let primary: Value = serde_json::from_slice(bodies.last().unwrap()).unwrap();
+                let messages = primary["messages"].as_array().unwrap();
+                let tail = before["message"].as_array().unwrap().last().unwrap();
+                assert!(messages.iter().any(|message| message["content"] == tail["data"]));
+                assert_eq!(restored["hypaV2Data"], json!({"lastMainChunkID":0,"chunks":[],"mainChunks":[]}));
+                assert_eq!(restored["lastMemory"], before["lastMemory"]);
+            } else {
+                assert_eq!(bodies.last().unwrap(), main.as_bytes());
+                for field in ["supaMemoryData", "hypaV2Data", "hypaV3Data", "lastMemory"] {
+                    let captured = &result["afterReloadStored"][field];
+                    assert_eq!(restored.get(field), captured.get("value"), "{conversation_id}: {field}");
+                }
             }
             let messages = restored["message"].as_array().unwrap();
             assert_eq!(&messages[..messages.len()-1], before["message"].as_array().unwrap());
             assert_eq!(messages.last().unwrap()["data"], *output);
         } else {
             assert_eq!((status.dispatch, status.output), (RouteDispatch::None, RouteOutput::None));
-            assert_eq!(restored, before);
+            let mut expected = before;
+            if hypa_v2 && drains && !stop_then_error {
+                expected["hypaV2Data"] = result["afterReloadStored"]["hypaV2Data"]["value"].clone();
+            }
+            assert_eq!(restored, expected);
             if phase == Phase::Cancelled { assert!(status.failure.is_none()); }
             else {
                 let failure = status.failure.unwrap();
                 let message = if renderer_lost { "MiniLM embedding host is unavailable." } else { "Synthetic MiniLM query failure." };
                 assert_eq!(failure.category, "memory");
-                assert_eq!(failure.sdk_message.as_deref(), Some(format!("[HypaV3] Similarity search failed: Error: {message}").as_str()));
+                let expected = if drains_on_stop { message.to_owned() } else { format!("[HypaV3] Similarity search failed: Error: {message}") };
+                assert_eq!(failure.sdk_message.as_deref(), Some(expected.as_str()));
             }
         }
         if index == 0 {
@@ -577,7 +673,7 @@ async fn custom_api_command_uses_the_bound_numeric_format_and_persists_the_reply
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reservation_declines_missing_unknown_and_continue_intents_before_work() {
+async fn reservation_declines_missing_unknown_and_invalid_intents_before_work() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let harness = setup(&server.origin, json!({}), None);
     let ticket = harness.reserve().await;
@@ -588,9 +684,6 @@ async fn reservation_declines_missing_unknown_and_continue_intents_before_work()
         (None, "sendMode"),
         (Some(json!({})), "sendMode"),
         (Some(json!({ "kind": "future", "usedContinueTokens": "future format", "extra": true })), "sendMode"),
-        (Some(json!({ "kind": "continue" })), "sendMode.continue"),
-        (Some(json!({ "kind": "continue", "usedContinueTokens": 0 })), "sendMode.continue"),
-        (Some(json!({ "kind": "continue", "usedContinueTokens": 9_007_199_254_740_992u64 })), "sendMode.continue"),
     ] {
         let mut request = harness.reserve_request();
         if let Some(intent) = intent { request["intent"] = intent; }
@@ -611,6 +704,288 @@ async fn reservation_declines_missing_unknown_and_continue_intents_before_work()
     assert_eq!(harness.revision(), revision);
     assert_eq!(harness.status(&ticket).await.phase, Phase::Reserved);
     assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
+    let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-continue.json")).unwrap();
+    let seed = fixture();
+    for (windowed, stop, compatible) in [(false, false, false), (true, false, false), (true, true, false), (false, false, true)] {
+        let (suffix, output) = if windowed {
+            let name = seed["character"]["name"].as_str().unwrap();
+            (json!(" continued for {{char}}.  "), json!(format!("Synthetic partial reply: continued for {name}.")))
+        } else { (capture["reply"].clone(), capture["output"].clone()) };
+        let response = if compatible { json!({"choices":[{"message":{"role":"assistant","content":suffix}}]}).to_string() }
+            else { reply(suffix) };
+        let server = serve("200 OK", &response, true).await;
+        let mut messages = capture["messages"].clone();
+        if windowed { messages[1]["disabled"] = json!("allBefore"); }
+        let harness = if compatible {
+            let mut root = seed["root"].clone();
+            root["customTokenizer"] = json!("tik");
+            let mut preset = seed["preset"].clone();
+            preset["aiModel"] = json!("reverse_proxy");
+            preset["proxyRequestModel"] = json!("custom");
+            preset["customProxyRequestModel"] = json!("synthetic-continue");
+            preset["forceReplaceUrl"] = json!(format!("{}/v1/chat/completions", server.origin));
+            let mut conversation = seed["conversation"].clone();
+            conversation["message"] = messages;
+            let mut character = seed["character"].clone();
+            character["chats"] = json!([conversation]);
+            setup_database(root, preset, character)
+        } else { setup(&server.origin, json!({}), Some(messages)) };
+        let before = harness.messages();
+        let original = before.last().unwrap();
+        let mut request = harness.reserve_request();
+        request["intent"] = json!({ "kind": "continue", "usedContinueTokens": 9_007_199_254_740_992u64 });
+        if windowed { request["historyWindow"] = json!({ "multiplier": 2.0 }); }
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
+        assert!(harness.status(&ticket).await.continued_message_id.is_none());
+        harness.execute(&ticket).await;
+        server.requested(1).await;
+        let issued = harness.issued(&ticket).await;
+        assert_eq!(issued.continued_message_id.as_deref(), original["chatId"].as_str());
+        assert_eq!(harness.messages(), before);
+        let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        let prompt = body["messages"].as_array().unwrap();
+        let expected_tail = [
+            json!({ "role": "user", "content": before[before.len() - 2]["data"] }),
+            json!({ "role": "assistant", "content": original["data"] }),
+            json!({ "role": "system", "content": seed["preset"]["globalNote"] }),
+            json!({ "role": "system", "content": seed["conversation"]["note"] }),
+        ];
+        if compatible {
+            assert_eq!(body["model"], "synthetic-continue");
+            assert_eq!(body["stream"], false);
+            let notes = format!("{}\n\n{}\n\n[Continue the last response]",
+                seed["preset"]["globalNote"].as_str().unwrap(), seed["conversation"]["note"].as_str().unwrap());
+            assert!(prompt.ends_with(&[expected_tail[0].clone(), expected_tail[1].clone(), json!({"role":"system","content":notes})]), "{prompt:?}");
+        } else {
+            assert!(prompt.ends_with(&expected_tail), "windowed={windowed}, stop={stop}: {prompt:?}");
+            assert!(!prompt.iter().any(|row| row["content"] == "[Continue the last response]"));
+        }
+        if windowed { assert!(!prompt.iter().any(|row| row["content"] == before[0]["data"])); }
+        let revision = harness.revision();
+        if stop {
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            server.closed_by_client(1).await;
+        } else { server.release(); }
+        let settled = harness.settled(&ticket).await;
+        let rows = harness.messages();
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+        assert_eq!(settled.continued_message_id, issued.continued_message_id);
+        assert_eq!(server.requests(), 1);
+        if stop {
+            assert_eq!(settled.phase, Phase::Cancelled);
+            assert_eq!(settled.checkpoint.0, 0);
+            assert!(proof.receipts.output.is_none());
+            assert_eq!(harness.revision(), revision);
+            assert_eq!(rows, before);
+        } else {
+            assert_eq!(settled.phase, Phase::Completed);
+            assert_eq!(settled.checkpoint.0, 1);
+            assert!(proof.receipts.output.is_some());
+            assert_eq!(proof.output_message_id.as_deref(), Some(settled.message_id.as_str()));
+            assert_eq!(harness.revision(), revision + 1);
+            assert_eq!(rows.len(), before.len());
+            assert_eq!(rows[..rows.len() - 1], before[..before.len() - 1]);
+            let saved = rows.last().unwrap();
+            assert_eq!(saved["data"], output);
+            assert_eq!(saved["chatId"], settled.message_id);
+            assert_eq!(saved["generationInfo"]["generationId"], settled.message_id);
+            assert_eq!(saved["futureMessage"], original["futureMessage"]);
+        }
+        assert_eq!(harness.execute(&ticket).await.phase, settled.phase);
+        assert_eq!(server.requests(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_api_continue_declines_unsupported_targets_and_modes_before_writes() {
+    let seed = fixture();
+    let server = serve("200 OK", "", false).await;
+    for (model, format, role, text, streaming, auto, reason) in [
+        ("reverse_proxy", 0, "user", "question", false, false, "sendMode.continue"),
+        ("reverse_proxy", 0, "char", "", false, false, "sendMode.continue"),
+        ("reverse_proxy", 0, "char", "answer", true, false, "useStreaming"),
+        ("reverse_proxy", 0, "char", "answer", false, true, "autoContinueChat"),
+        ("reverse_proxy", 2, "char", "answer", false, false, "sendMode.continue"),
+        ("gpt4o", 0, "char", "answer", false, false, "sendMode.continue"),
+    ] {
+        let mut root = seed["root"].clone();
+        root["useStreaming"] = json!(streaming);
+        root["autoContinueChat"] = json!(auto);
+        root["customTokenizer"] = json!("tik");
+        let mut preset = seed["preset"].clone();
+        preset["aiModel"] = json!(model);
+        preset["customAPIFormat"] = json!(format);
+        preset["forceReplaceUrl"] = json!(format!("{}/v1/chat/completions", server.origin));
+        let mut conversation = seed["conversation"].clone();
+        conversation["message"] = json!([{"role":role, "data":text, "chatId":"target"}]);
+        let mut character = seed["character"].clone();
+        character["chats"] = json!([conversation]);
+        let harness = setup_database(root, preset, character);
+        let revision = harness.revision();
+        let before = harness.messages();
+        let mut request = harness.reserve_request();
+        request["intent"] = json!({"kind":"continue"});
+        assert_eq!(harness.reserve_request_value(request).await.unwrap(), Reservation::Unsupported { unsupported:reason.into() });
+        assert!(harness.active().await.is_empty());
+        assert_eq!(harness.revision(), revision);
+        assert_eq!(harness.messages(), before);
+    }
+    assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the actual TS manual Continue capture"]
+async fn manual_compatible_continue_matches_the_ts_wire_and_reopened_storage() {
+    let path = std::env::var_os("RISUNEST_COMPATIBLE_CONTINUE_ORACLE").expect("fresh manual Continue capture");
+    let oracle: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(oracle["schema"], 1);
+    let cases = oracle["cases"].as_array().unwrap();
+    for required in ["manual-continue", "manual-continue-ordered", "manual-continue-stop"] {
+        assert!(cases.iter().any(|case| case["id"] == required), "{required}");
+    }
+    for case in cases {
+        let id = case["id"].as_str().unwrap();
+        let result = &case["result"];
+        let db = &result["database"];
+        let stop = result["aborted"] == 1;
+        let server = serve("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":" Additional text."}}]}"#, true).await;
+        let mut root = db["root"].clone();
+        let mut preset = db["preset"].clone();
+        for url in [&mut root["forceReplaceUrl"], &mut preset["forceReplaceUrl"]] {
+            *url = json!(url.as_str().unwrap().replace("{origin}", &server.origin));
+        }
+        let harness = setup_database(root, preset, db["character"].clone());
+        let before = &result["stored"]["before"];
+        assert_eq!(json!(harness.messages()), *before, "{id}");
+        let mut request = harness.reserve_request();
+        request["intent"] = json!({"kind":"continue"});
+        let reserved = harness.reserve_request_value(request).await.unwrap();
+        let Reservation::Ticket { ticket, .. } = reserved else { panic!("{id}: {reserved:?}") };
+        harness.execute(&ticket).await;
+        server.requested(1).await;
+        assert_eq!(server.bodies()[0], result["wire"]["body"].as_str().unwrap().as_bytes(), "{id}");
+        assert_eq!(json!(harness.messages()), *before, "{id}");
+        if stop {
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            server.closed_by_client(1).await;
+        } else { server.release(); }
+        let settled = harness.settled(&ticket).await;
+        assert_eq!(settled.phase, if stop { Phase::Cancelled } else { Phase::Completed }, "{id}");
+        assert_eq!(server.requests(), 1, "{id}");
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
+        assert_eq!(proof.receipts.output.is_some(), !stop, "{id}");
+        let Harness { app, _directory } = harness;
+        drop(app);
+        let store = PersistentStore::open(_directory.path()).unwrap();
+        let mut actual = store.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"].clone();
+        let expected = &result["stored"]["after"];
+        if !stop {
+            let observed = actual.as_array_mut().unwrap().last_mut().unwrap();
+            let saved = expected.as_array().unwrap().last().unwrap();
+            assert_eq!(observed["chatId"], settled.message_id, "{id}");
+            assert_eq!(observed["generationInfo"]["generationId"], observed["chatId"], "{id}");
+            assert_ne!(observed["chatId"], before.as_array().unwrap().last().unwrap()["chatId"], "{id}");
+            assert!(observed["time"].is_u64(), "{id}");
+            observed["chatId"] = saved["chatId"].clone();
+            observed["generationInfo"]["generationId"] = saved["generationInfo"]["generationId"].clone();
+            observed["time"] = saved["time"].clone();
+            let timing = observed["generationInfo"]["stageTiming"].as_object_mut().unwrap();
+            for (stage, duration) in timing {
+                assert!(duration.is_u64(), "{id}: {stage}");
+                *duration = saved["generationInfo"]["stageTiming"][stage.as_str()].clone();
+            }
+        }
+        assert_eq!(actual, *expected, "{id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_committed_follow_up() {
+    let semantic = "Short.";
+    let displayed = "A much longer reply was written by the output trigger.";
+    let count = crate::native_tokenizer::count_generation_text(
+        risunest_tokenizer::tiktoken::Encoding::Cl100kBase, semantic).unwrap();
+    let server = serve("200 OK", &reply(json!(semantic)), true).await;
+    let harness = setup_character(&server.origin, json!({"autoContinueMinTokens":count + 1}), None, json!({
+        "triggerscript":[{"type":"output","conditions":[],"effect":[{
+            "type":"v2ModifyChat","index":"3","indexType":"value","value":displayed,"valueType":"value","indent":0
+        }]}]
+    }));
+    let before = harness.messages();
+    assert_eq!(before.len(), 3);
+    let ticket = harness.reserve().await;
+    harness.execute(&ticket).await;
+    server.requested(1).await;
+    assert!(harness.issued(&ticket).await.follow_up.is_none());
+    assert_eq!(harness.messages(), before);
+    server.release();
+    let settled = harness.settled(&ticket).await;
+    assert_eq!(settled.phase, Phase::Completed);
+    assert_eq!(settled.output, RouteOutput::Committed);
+    assert_eq!(harness.messages().last().unwrap()["data"], displayed);
+    assert_eq!(serde_json::to_value(&settled).unwrap()["followUp"],
+        json!({"kind":"continue","usedContinueTokens":count,"unfinished":false}));
+    assert_eq!(harness.execute(&ticket).await.follow_up, settled.follow_up);
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continue_declines_an_unserved_disabled_base_before_reservation() {
+    let server = serve("200 OK", &reply(json!(" continued.")), false).await;
+    let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-continue.json")).unwrap();
+    let edit_tail = |value: &str| json!({
+        "defaultVariables": format!("continueBase={value}"),
+        "triggerscript":[{"type":"start","conditions":[],"effect":[
+            {"type":"v2ModifyChat","index":"2","indexType":"value","value":"continueBase","valueType":"var","indent":0},
+            {"type":"v2CutChat","start":"0","startType":"value","end":"3","endType":"value","indent":0}
+        ]}]
+    });
+    for cut in [false, true] {
+        let mut messages = capture["messages"].clone();
+        let base = if cut { 2 } else { 3 };
+        messages[base]["disabled"] = json!(true);
+        let character = if cut {
+            // Inject the macro after the pre-Send history parse, at the same time as exposing this row.
+            edit_tail("{{screenwidth}}")
+        } else {
+            messages[base]["data"] = json!("{{screenwidth}}");
+            json!({})
+        };
+        let harness = setup_character(&server.origin, json!({}), Some(messages.clone()), character);
+        let revision = harness.revision();
+        let mut request = harness.reserve_request();
+        request["intent"] = json!({ "kind": "continue" });
+        let refused = harness.reserve_request_value(request).await.unwrap();
+        assert_eq!(refused, Reservation::Unsupported { unsupported: "continue.base".into() });
+        assert!(harness.active().await.is_empty());
+        assert_eq!(harness.revision(), revision);
+        assert_eq!(harness.messages(), *messages.as_array().unwrap());
+    }
+    assert_eq!(server.requests(), 0);
+
+    let mut messages = capture["messages"].clone();
+    messages[2]["disabled"] = json!(true);
+    let harness = setup_character(&server.origin, json!({}), Some(messages), edit_tail("Changed during Start:"));
+    let before = harness.messages();
+    let mut request = harness.reserve_request();
+    request["intent"] = json!({ "kind": "continue" });
+    let reservation = harness.reserve_request_value(request).await.unwrap();
+    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
+    harness.execute(&ticket).await;
+    let settled = harness.settled(&ticket).await;
+    assert_eq!(settled.phase, Phase::Completed);
+    assert_eq!(settled.continued_message_id.as_deref(), before[2]["chatId"].as_str());
+    let rows = harness.messages();
+    assert_eq!(rows.len(), before.len() - 1);
+    assert_eq!(rows[..2], before[..2]);
+    assert_eq!(rows[2]["data"], "Changed during Start: continued.");
+    assert_eq!(rows[2]["chatId"], settled.message_id);
+    assert_eq!(server.requests(), 1);
 }
 
 // Local time reads the zone captured at reservation and carried through the journal. Case mapping uses Rust tables.
@@ -1343,7 +1718,7 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
             max_context: 200.into(), stage3: 0, stage4_started: None };
         store.generation_output_commit(&owner, &reply, &plan, &info)?;
         store.generation_settle_owned(&owner, TerminalDecision::Normal { sequence: 1,
-            output_hash: risunest_sync_wire::hash(reply.text.as_bytes()) })?;
+            output_hash: risunest_sync_wire::hash(reply.text.as_bytes()), follow_up: None })?;
         store.revision()
     }).unwrap();
     let terminal = commands::proof(harness.handle(), ticket, None).await.unwrap();

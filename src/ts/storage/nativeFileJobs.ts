@@ -1,10 +1,12 @@
 import type { AlertConfirmDetail } from '../alert'
 import type { PortraitRenditionDescriptor } from './characterPortraitRendition'
+import type { customscript, loreBook } from './database.svelte'
 import type { ExportExclusions } from './exportExcludedReport'
 import type { OfficialAccountAssetProgress } from './sync/officialAccountAssetOutcome'
 import { nativeRestoreDeadline, NativeRestoreControlTimeout, type NativeRestoreClock } from './nativeRestoreDeadline'
 import { exportIOSFile } from './iosFiles'
 import { MAX_CONTENT_METADATA_BYTES } from './contentImportLimits'
+import { prepareNativePersistenceValue } from './nativePersistenceValue'
 import { invoke } from '@tauri-apps/api/core'
 import { rendererDocument } from './rendererDocument'
 
@@ -17,9 +19,10 @@ import {
 } from './nativeAssetRepository'
 import type { PreparedImmutablePayload } from './payloadCas'
 import type { DataHealthResult } from './dataHealth'
-import type { PersistentDataRuntime } from './persistentDataRuntime'
+import type { PersistentDataRuntime, PersistentDestructiveReplacementFence } from './persistentDataRuntime'
 import { readCurrentRevision } from './persistentDataStore'
-import { registerCommittedWorkingSetContinuation } from './committedWorkingSetContinuation'
+import { hasCommittedWorkingSetContinuation, registerCommittedWorkingSetContinuation } from './committedWorkingSetContinuation'
+import { PersistentMutationFencedError } from './saveCoordinator'
 import {
     copyNativeExportToAndroidSaf,
     discardAndroidSafSource,
@@ -145,12 +148,15 @@ export interface PreparedNativeContent {
         | 'charx-card'
         | 'appended-charx-jpeg'
         | 'risu-module'
+        | 'module-json'
+        | 'lorebook-json'
+        | 'regex-json'
     metadata: Record<string, unknown>
     assets: PreparedContentAssetDescriptor[]
     portraitLogicalId?: string
     module?: PreparedNativeCharacterCardModule
     ownerHead?: PreparedRisumOwnerHead
-    nativeMapping?: PreparedNativeCharacterMapping | PreparedNativeModuleMapping
+    nativeMapping?: PreparedNativeCharacterMapping | PreparedNativeModuleMapping | PreparedNativeLorebookMapping | PreparedNativeRegexMapping
     nativeModuleMapping?: PreparedNativeModuleMapping
 }
 
@@ -171,6 +177,9 @@ export type PreparedNativeModuleMapping =
     | { outcome: 'mapped'; module: Record<string, unknown> }
     | PreparedNativeMappingDecline
 
+type PreparedNativeLorebookMapping = { outcome: 'mapped'; entries: loreBook[] }
+type PreparedNativeRegexMapping = { outcome: 'mapped'; scripts: customscript[] }
+
 const nativeMappingReasons = new Set(['unsupported', 'invalid', 'limit', 'cancelled', 'host', 'failed'])
 
 export interface PreparedNativeRisumContent extends PreparedNativeContent {
@@ -182,7 +191,28 @@ export interface PreparedNativeRisumContent extends PreparedNativeContent {
 }
 
 // What a content import is for: a card imported as a module is converted too.
-export type PreparedContentImportDestination = 'character' | 'module'
+export type PreparedContentImportDestination = 'character' | 'module' | 'moduleJson' | 'lorebookJson' | 'regexJson'
+
+export interface PreparedNativeModuleJsonContent extends PreparedNativeContent {
+    format: 'module-json'
+    metadata: { location: { kind: 'module' | 'module-from-lorebook' } }
+    assets: []
+    nativeMapping: Extract<PreparedNativeModuleMapping, { outcome: 'mapped' }>
+}
+
+export interface PreparedNativeLorebookJsonContent extends PreparedNativeContent {
+    format: 'lorebook-json'
+    metadata: Record<string, never>
+    assets: []
+    nativeMapping: PreparedNativeLorebookMapping
+}
+
+export interface PreparedNativeRegexJsonContent extends PreparedNativeContent {
+    format: 'regex-json'
+    metadata: Record<string, never>
+    assets: []
+    nativeMapping: PreparedNativeRegexMapping
+}
 
 interface NativeOfficialPublicationCommonResult {
     accountId: string
@@ -484,10 +514,13 @@ export interface NativeFileJobStatus {
         | 'restore-block-risu-save'
         | 'export-block-risu-save'
         | 'export-character-charx'
+        | 'export-module-charx'
         | 'export-character-card'
         | 'export-risu-module'
         | 'export-preset'
         | 'export-dataset'
+        | 'export-all-chats'
+        | 'import-all-chats'
         | 'export-gallery-file'
         | 'export-gallery-zip'
         | 'restore-legacy-local-backup'
@@ -687,30 +720,36 @@ export interface NativeFileExportJobOptions extends NativeFileJobOptions {
     omitAccount?: boolean
 }
 
-export interface NativeCharacterCharxExportInput {
+export type NativeCharacterCharxExportInput = {
     portraitRendition?: PortraitRenditionDescriptor
     characterId: string
     destination: NativeCharacterCharxExportDestination
     expectedRevision: number
-    card: Record<string, unknown>
-    module: Record<string, unknown>
     container?: 'appended-charx-jpeg'
-}
+} & (
+    | { card?: never; module?: never }
+    | { card: Record<string, unknown>; module: Record<string, unknown> }
+)
 
 export interface NativeCharacterCardExportInput {
     portraitRendition?: PortraitRenditionDescriptor
     characterId: string
     destination: NativeCharacterCharxExportDestination
     expectedRevision: number
-    format: 'json-card' | 'png-card'
-    metadata: Record<string, unknown>
+    format: 'json-card' | 'png-card' | 'png-card-v2'
+    metadata?: Record<string, unknown>
 }
 
-export interface NativeRisuModuleExportInput {
+export interface NativeRootModuleExportInput {
     moduleIndex: number
     destination: NativeCharacterCharxExportDestination
     expectedRevision: number
 }
+
+export type NativeModuleCharxExportInput = NativeRootModuleExportInput & (
+    | { card?: never; module?: never }
+    | { card: Record<string, unknown>; module: Record<string, unknown> }
+)
 
 export interface NativePresetExportInput {
     compatibilitySourcePath?: string
@@ -722,6 +761,16 @@ export interface NativePresetExportInput {
 }
 
 export interface NativeDatasetExportInput {
+    destination: NativeCharacterCharxExportDestination
+    expectedRevision: number
+}
+
+export type NativeChatExportScope =
+    | { format?: 'json'; conversationId?: string }
+    | { format: 'txt'; conversationId: string; userName: string }
+
+export type NativeAllChatsExportInput = NativeChatExportScope & {
+    characterId: string
     destination: NativeCharacterCharxExportDestination
     expectedRevision: number
 }
@@ -1018,7 +1067,10 @@ function validatePreparedContent(
         content.format !== 'png-card' &&
         content.format !== 'charx-card' &&
         content.format !== 'appended-charx-jpeg' &&
-        content.format !== 'risu-module'
+        content.format !== 'risu-module' &&
+        content.format !== 'module-json' &&
+        content.format !== 'lorebook-json' &&
+        content.format !== 'regex-json'
     ) {
         throw preparedContentError('Prepared content format is unsupported')
     }
@@ -1062,6 +1114,52 @@ function validatePreparedContent(
         expectedContentFields.sort().join('\0')
     ) {
         throw preparedContentError('Prepared content fields are invalid')
+    }
+    if ((content.format === 'module-json') !== (destination === 'moduleJson') ||
+        (content.format === 'lorebook-json') !== (destination === 'lorebookJson') ||
+        (content.format === 'regex-json') !== (destination === 'regexJson')) {
+        throw preparedContentError('Prepared content does not match the import destination')
+    }
+    if (content.format === 'module-json') {
+        const metadata = content.metadata as Record<string, unknown>
+        const location = metadata.location
+        if (
+            Object.keys(metadata).length !== 1 ||
+            typeof location !== 'object' ||
+            location === null ||
+            Array.isArray(location) ||
+            Object.keys(location).length !== 1 ||
+            !('kind' in location) ||
+            (location.kind !== 'module' && location.kind !== 'module-from-lorebook') ||
+            content.assets.length !== 0 ||
+            expectedContentFields.length !== 5
+        ) throw preparedContentError('Prepared module JSON is invalid')
+        const nativeMapping = validatePreparedNativeMapping(content.nativeMapping, 'module', (module) =>
+            typeof module.id === 'string' && !!module.id && !module.lowLevelAccess && !('mcp' in module)
+        )
+        if (nativeMapping.outcome !== 'mapped') throw preparedContentError('Prepared module JSON mapping is invalid')
+        return { casSessionId, format: 'module-json', metadata: { location: { kind: location.kind } }, assets: [], nativeMapping } satisfies PreparedNativeModuleJsonContent
+    }
+    if (content.format === 'lorebook-json' || content.format === 'regex-json') {
+        const field = content.format === 'lorebook-json' ? 'entries' : 'scripts'
+        const mapping = content.nativeMapping
+        const items = mapping && typeof mapping === 'object' ? (mapping as Record<string, unknown>)[field] : undefined
+        if (Object.keys(content.metadata).length !== 0 || content.assets.length !== 0 ||
+            expectedContentFields.length !== 5 || typeof mapping !== 'object' || !mapping ||
+            Object.keys(mapping).length !== 2 || !('outcome' in mapping) || mapping.outcome !== 'mapped' ||
+            !Array.isArray(items)) {
+            throw preparedContentError(content.format === 'lorebook-json' ? 'Prepared lorebook JSON is invalid' : 'Prepared regex JSON is invalid')
+        }
+        if (content.format === 'regex-json') {
+            return {
+                casSessionId, format: 'regex-json', metadata: {}, assets: [],
+                nativeMapping: { outcome: 'mapped', scripts: items },
+            } satisfies PreparedNativeRegexJsonContent
+        }
+        return {
+            casSessionId, format: 'lorebook-json', metadata: {}, assets: [],
+            nativeMapping: { outcome: 'mapped', entries: items },
+        } satisfies PreparedNativeLorebookJsonContent
     }
     const assets = validatePreparedAssetDescriptors(content.format, content.assets)
     if (content.format === 'risu-module') {
@@ -1482,6 +1580,151 @@ async function pollNativeFileJobUntilTerminal(
         if (isTerminalJob(status)) return status
         await options.onNativeStatus?.(status)
         await dependencies.wait(options.pollIntervalMs ?? 100)
+    }
+}
+
+type AllChatsImportRuntime = Pick<NativeBlockRestoreRuntime,
+    'store' | 'capturePersistentMutationToken' | 'acquireDestructiveReplacementFence' |
+    'getStorageAuthorityEpoch' | 'markCommittedWorkingSetRefreshRequired'>
+
+export async function runNativeAllChatsImport(
+    runtime: AllChatsImportRuntime,
+    input: { source: NativeFileJobSource; characterId: string; expectedGeneration: string },
+    options: NativeFileJobOptions & { isCurrent(): boolean },
+    dependencies: NativeFileJobDependencies = productionDependencies,
+): Promise<{ kind: 'imported' } | { kind: 'compatibility'; data: Uint8Array } | null> {
+    const checkCurrent = () => {
+        options.signal?.throwIfAborted()
+        return options.isCurrent()
+    }
+    if (!checkCurrent()) return null
+    const token = await runtime.capturePersistentMutationToken('import-all-chats')
+    if (!checkCurrent()) return null
+    const activation: { fence?: PersistentDestructiveReplacementFence; grantSubmitted: boolean } = { grantSubmitted: false }
+    let jobId: string | undefined
+    let terminal: NativeFileJobStatus | undefined
+    let retainFence = false
+    const forget = async () => {
+        if (jobId) await invokeNative(dependencies, 'native_file_job_forget', { jobId }).catch(() => {})
+    }
+    const drain = async (id: string) => {
+        try {
+            const cancelled = await invokeNative(dependencies, 'native_file_job_cancel', { jobId: id, preventLateStart: true })
+            if (cancelled === 'missing') return undefined
+        } catch (error) {
+            const status = await invokeNative(dependencies, 'native_file_job_status', { jobId: id }) as NativeFileJobStatus
+            if (isTerminalJob(status)) return status
+            throw error
+        }
+        return pollNativeFileJobUntilTerminal(id, { pollIntervalMs: options.pollIntervalMs }, dependencies)
+    }
+    try {
+        jobId = crypto.randomUUID()
+        try {
+            try {
+                await invokeNative(dependencies, 'native_file_job_start', {
+                    request: { kind: 'import-all-chats', jobId, ...input, expectedRevision: token.revision },
+                })
+            } catch (error) {
+                // The command may have started the caller-owned job before its reply was lost.
+                try { await invokeNative(dependencies, 'native_file_job_status', { jobId }) }
+                catch { throw error }
+            }
+            terminal = await pollNativeFileJobUntilTerminal(jobId, {
+                ...options,
+                async onNativeStatus(status) {
+                    if (activation.grantSubmitted || status.state !== 'waitingForInput' || status.phase !== 'awaiting-activation') return
+                    if (!checkCurrent()) throw abortError()
+                    const generation = await runtime.store.readLibraryIdentity?.()
+                    if (generation !== input.expectedGeneration || !checkCurrent()) throw abortError()
+                    // Staging may take a while. Only the commit and projection hold the write
+                    // fence, and acquiring it against the original token detects intervening edits.
+                    const fence = await runtime.acquireDestructiveReplacementFence(token)
+                    activation.fence = fence
+                    if (hasCommittedWorkingSetContinuation(runtime, runtime.getStorageAuthorityEpoch())) {
+                        throw new PersistentMutationFencedError()
+                    }
+                    if (!checkCurrent()) throw abortError()
+                    activation.grantSubmitted = true
+                    const finalized = await invokeNative(dependencies, 'native_file_job_finalize', {
+                        jobId, expectedRevision: fence.revision,
+                    })
+                    if (!['requested', 'alreadyRequested', 'terminal'].includes(finalized as string)) {
+                        throw new NativeFileJobError('all-chats-finalize-failed', 'Native chat import could not start saving')
+                    }
+                },
+            }, dependencies)
+        } catch (error) {
+            // A lost start, finalize or status reply can race with activation. Resolve the same
+            // job without re-ingesting the source or releasing the publication fence.
+            terminal = await drain(jobId)
+            if (!terminal) {
+                jobId = undefined
+                throw error
+            }
+            if (terminal.state !== 'succeeded') throw error
+        }
+        if (terminal.state === 'cancelled') throw abortError()
+        if (terminal.state !== 'succeeded' || !terminal.result) {
+            throw new NativeFileJobError(terminal.error?.code ?? 'all-chats-import-failed',
+                terminal.error?.message ?? 'Native chat import failed')
+        }
+        const { revision, sourceBytes, warningCodes } = terminal.result
+        if (warningCodes.includes('all-chats-compatibility')) {
+            if (activation.grantSubmitted || revision !== token.revision || !Number.isSafeInteger(sourceBytes) || sourceBytes < 0) {
+                throw new NativeFileJobError('invalid-result', 'Native chat import returned an invalid source receipt')
+            }
+            if (!checkCurrent()) return null
+            const data = new Uint8Array(sourceBytes)
+            for (let offset = 0; offset < sourceBytes;) {
+                const length = Math.min(1024 * 1024, sourceBytes - offset)
+                const chunk = await invokeNative(dependencies, 'native_file_job_all_chats_source', { jobId, offset, length })
+                const bytes = Object.prototype.toString.call(chunk) === '[object ArrayBuffer]'
+                    ? new Uint8Array(chunk as ArrayBuffer)
+                    : chunk
+                if (!(bytes instanceof Uint8Array || Array.isArray(bytes)) || bytes.length !== length ||
+                    (Array.isArray(bytes) && bytes.some(value => !Number.isInteger(value) || value < 0 || value > 255))) {
+                    throw new NativeFileJobError('invalid-result', 'Native chat import returned an invalid source chunk')
+                }
+                if (!checkCurrent()) return null
+                data.set(bytes, offset)
+                offset += length
+            }
+            return { kind: 'compatibility', data }
+        }
+        const { fence, grantSubmitted } = activation
+        if (!fence || !grantSubmitted || !Number.isSafeInteger(revision) || revision < fence.revision) {
+            throw new NativeFileJobError('invalid-result', 'Native chat import returned an invalid revision')
+        }
+        if (revision > fence.revision) {
+            const outcome = await fence.refreshCommittedWorkingSet(revision, {
+                changeSet: { root: false, presets: false, pluginStorage: false,
+                    characterIds: [input.characterId], conversations: [], wholeLibrary: false },
+            })
+            if (outcome.projection === 'refresh-required') {
+                throw new NativeFileJobError('all-chats-refresh-required', 'Chats were imported. Refresh the chat list before continuing.')
+            }
+        }
+        return { kind: 'imported' }
+    } catch (error) {
+        const { fence, grantSubmitted } = activation
+        if (jobId && !terminal && grantSubmitted && fence) {
+            const unresolvedJob = jobId
+            const heldFence = fence
+            retainFence = true
+            runtime.markCommittedWorkingSetRefreshRequired(heldFence.revision, error)
+            registerCommittedWorkingSetContinuation(heldFence.revision, runtime, runtime.getStorageAuthorityEpoch(),
+                forget, async () => {
+                    await drain(unresolvedJob)
+                    await heldFence.release({ verifyStoreRevision: true })
+                }, true)
+        }
+        throw error
+    } finally {
+        if (!retainFence) {
+            await forget()
+            await activation.fence?.release({ verifyStoreRevision: activation.grantSubmitted })
+        }
     }
 }
 
@@ -2627,6 +2870,30 @@ async function runNativeManagedExportToDestination(
     }
 }
 
+/** The native job declines an unsupported projection before publishing its destination. */
+export async function runNativeCharacterExportWithFallback<P>(
+    expectedRevision: number,
+    currentRevision: () => number,
+    signal: AbortSignal | undefined,
+    run: (projection?: P) => Promise<NativeFileJobResult>,
+    project: () => Promise<P>,
+): Promise<NativeFileJobResult> {
+    signal?.throwIfAborted()
+    try {
+        return await run()
+    } catch (error) {
+        if (!(error instanceof NativeFileJobError) || error.code !== 'native-character-export-declined') throw error
+    }
+    const assertCurrent = () => {
+        signal?.throwIfAborted()
+        if (currentRevision() !== expectedRevision) throw new Error('Character revision changed before compatibility export')
+    }
+    assertCurrent()
+    const projection = await project()
+    assertCurrent()
+    return run(projection)
+}
+
 export function runNativeCharacterCharxExport(
     input: NativeCharacterCharxExportInput,
     options: NativeFileJobOptions = {},
@@ -2637,6 +2904,7 @@ export function runNativeCharacterCharxExport(
             operation: 'Native character CharX export',
             safLengthMismatchLabel: 'character CharX',
             handoffCleanupCommand: 'native_character_charx_handoff_cleanup',
+            bindAfterPreparation: input.card === undefined && input.module === undefined,
             destination: input.destination,
             prepareRequest: () => ({
                 kind: 'export-character-charx',
@@ -2647,8 +2915,8 @@ export function runNativeCharacterCharxExport(
                 characterId: input.characterId,
                 ...(input.portraitRendition ? { portraitRendition: input.portraitRendition } : {}),
                 ...(input.container ? { container: input.container } : {}),
-                card: input.card,
-                module: input.module,
+                ...(input.card === undefined ? {} : { card: input.card }),
+                ...(input.module === undefined ? {} : { module: input.module }),
             }),
         },
         options,
@@ -2666,6 +2934,7 @@ export function runNativeCharacterCardExport(
             operation: 'Native character card export',
             safLengthMismatchLabel: 'character card',
             handoffCleanupCommand: 'native_character_card_handoff_cleanup',
+            bindAfterPreparation: input.metadata === undefined || input.format === 'png-card-v2',
             destination: input.destination,
             prepareRequest: () => ({
                 kind: 'export-character-card',
@@ -2676,7 +2945,7 @@ export function runNativeCharacterCardExport(
                 characterId: input.characterId,
                 ...(input.portraitRendition ? { portraitRendition: input.portraitRendition } : {}),
                 format: input.format,
-                metadata: input.metadata,
+                ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
             }),
         },
         options,
@@ -2684,8 +2953,29 @@ export function runNativeCharacterCardExport(
     )
 }
 
+export function runNativeModuleCharxExport(
+    input: NativeModuleCharxExportInput,
+    options: NativeFileJobOptions = {},
+    dependencies: NativeBackupExportDependencies = productionBackupExportDependencies,
+): Promise<NativeFileJobResult> {
+    return runNativeManagedExport({
+        operation: 'Native module CharX export',
+        safLengthMismatchLabel: 'module CharX',
+        handoffCleanupCommand: 'native_character_charx_handoff_cleanup',
+        bindAfterPreparation: true,
+        destination: input.destination,
+        prepareRequest: () => ({
+            kind: 'export-module-charx',
+            ...(input.destination.type === 'desktopPath' ? { destination: input.destination.path } : {}),
+            expectedRevision: input.expectedRevision,
+            moduleIndex: input.moduleIndex,
+            ...(input.card === undefined ? {} : { card: input.card, module: input.module }),
+        }),
+    }, options, dependencies)
+}
+
 export function runNativeRisuModuleExport(
-    input: NativeRisuModuleExportInput,
+    input: NativeRootModuleExportInput,
     options: NativeFileJobOptions = {},
     dependencies: NativeBackupExportDependencies = productionBackupExportDependencies,
 ): Promise<NativeFileJobResult> {
@@ -2755,6 +3045,36 @@ export function runNativeDatasetExport(
         options,
         dependencies,
     )
+}
+
+export function runNativeAllChatsExport(
+    input: NativeAllChatsExportInput,
+    options: NativeFileJobOptions = {},
+    dependencies: NativeBackupExportDependencies = productionBackupExportDependencies,
+): Promise<NativeFileJobResult> {
+    const scope = input.conversationId === undefined ? 'all-chats export' : 'chat export'
+    return runNativeManagedExport({
+        operation: `Native ${scope}`,
+        bindAfterPreparation: true,
+        safLengthMismatchLabel: scope,
+        handoffCleanupCommand: 'native_all_chats_export_handoff_cleanup',
+        androidSourceKind: input.format === 'txt' ? 'download' : undefined,
+        relaySafCopyProgress: true,
+        destination: input.destination,
+        prepareRequest: () => ({
+            ...(input.format === 'txt'
+                ? {
+                    kind: 'export-chat-txt', conversationId: input.conversationId,
+                    userName: prepareNativePersistenceValue(input.userName, 'chat export username'),
+                }
+                : input.conversationId !== undefined
+                    ? { kind: 'export-chat', conversationId: input.conversationId }
+                    : { kind: 'export-all-chats' }),
+            ...(input.destination.type === 'desktopPath' ? { destination: input.destination.path } : {}),
+            characterId: input.characterId,
+            expectedRevision: input.expectedRevision,
+        }),
+    }, options, dependencies)
 }
 
 export function runNativeRawRecoveryExport(
@@ -2988,7 +3308,7 @@ export async function prepareNativeContentImport(
             kind: 'prepare-content-import',
             source,
             displayName,
-            ...(destination === 'module' ? { importDestination: destination } : {}),
+            ...(destination !== 'character' ? { importDestination: destination } : {}),
         },
     })) as { jobId: string; warningCodes?: string[] }
     let cancellationRequested = false

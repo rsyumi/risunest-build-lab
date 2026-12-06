@@ -152,9 +152,21 @@ export interface SelectedFileSlices {
     slice(start?: number, end?: number): { arrayBuffer(): Promise<ArrayBuffer> }
 }
 
-/** Keep the picked file's app copy until a native reader given its path settles, then remove it. */
-export function withNativeSelectedPath<T>(options: Omit<FileSelectionOptions, 'multiple'>, consume: (file: NativeSelectedFile) => Promise<T>): Promise<T | null> {
-    return withNativeSelection<T | null>({ ...options, multiple: false }, async ([file]) => file ? consume(file) : null, null)
+/** Keep the picked file's app copy until its reader settles, then remove it. */
+export function withNativeSelectedPath<T>(
+    options: Omit<FileSelectionOptions, 'multiple'>,
+    consume: (file: NativeSelectedFile, readFile: () => Promise<Uint8Array<ArrayBuffer>>) => Promise<T>,
+): Promise<T | null> {
+    return withNativeSelection<T | null>({ ...options, multiple: false }, async ([file]) => {
+        if (!file) return null
+        let active = true
+        try {
+            return await consume(file, async () => {
+                if (!active) throw new Error('The selected file has been released')
+                return await readSelected(file, options.signal)
+            })
+        } finally { active = false }
+    }, null)
 }
 
 /** Keep the source until the consumer settles, allowing early release before navigation. */

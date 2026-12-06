@@ -165,6 +165,7 @@ describe('native file job bootstrap reconciliation', () => {
     it.each([
         'prepare-content-import',
         'import-jpeg-asset',
+        'import-all-chats',
         'restore-official-account-assets',
         'publish-official-account-assets',
     ] as const)('cancels and drains a nonterminal %s job without restore finalization', async (kind) => {
@@ -195,6 +196,27 @@ describe('native file job bootstrap reconciliation', () => {
             'native_file_job_forget',
         ])
         expect(calls).not.toContain('native_file_job_finalize')
+    })
+
+    it('waits for an already-activating all-chats import to finish before bootstrap', async () => {
+        const job = { ...restoreStatus('all-chats', 'running', 'activating-database'), kind: 'import-all-chats' as const }
+        let finish!: (status: NativeFileJobStatus) => void
+        const terminal = new Promise<NativeFileJobStatus>(resolve => { finish = resolve })
+        const invoke = vi.fn(async (command: string) => {
+            if (command === 'native_file_job_list') return [job]
+            if (command === 'native_file_job_cancel') return 'tooLate'
+            if (command === 'native_file_job_status') return terminal
+            if (command === 'native_file_job_forget') return true
+            throw new Error(command)
+        })
+
+        const recovered = reconcileNativeFileJobsBeforeBootstrap({ invoke, wait: async () => {} })
+        await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('native_file_job_status', { jobId: job.jobId }))
+        expect(invoke).not.toHaveBeenCalledWith('native_file_job_forget', { jobId: job.jobId })
+        finish({ ...job, state: 'succeeded', phase: 'complete' })
+
+        await expect(recovered).resolves.toMatchObject({ pendingRestoreAcknowledgements: [], libraryRestoreCommitted: false })
+        expect(invoke).toHaveBeenCalledWith('native_file_job_forget', { jobId: job.jobId })
     })
 
     it('forgets terminal content jobs without adding restore acknowledgement', async () => {
@@ -267,6 +289,7 @@ describe('native file job bootstrap reconciliation', () => {
         ['export-block-risu-save', 'export-1'],
         ['export-compatible-local-backup', 'compatible-export-1'],
         ['export-character-charx', 'charx-export-1'],
+        ['export-module-charx', 'module-charx-export-1'],
         ['kei-backup-upload', 'kei-1'],
     ] as const)('returns without waiting for an active %s job and cleans it up in the background', async (kind, jobId) => {
         let resumePolling!: () => void
@@ -423,12 +446,15 @@ describe('native file job bootstrap reconciliation', () => {
 
     it.each([
         ['export-character-charx', 'risu-charx-123e4567-e89b-42d3-a456-426614174004.jpeg', 'native_character_charx_handoff_cleanup'],
+        ['export-module-charx', 'risu-charx-123e4567-e89b-42d3-a456-426614174004.charx', 'native_character_charx_handoff_cleanup'],
         ['export-character-card', 'risu-character-card-123e4567-e89b-42d3-a456-426614174004.json', 'native_character_card_handoff_cleanup'],
         ['export-character-card', 'risu-character-card-123e4567-e89b-42d3-a456-426614174004.png', 'native_character_card_handoff_cleanup'],
         ['export-preset', 'preset-123e4567-e89b-42d3-a456-426614174004.json', 'native_preset_handoff_cleanup'],
         ['export-preset', 'preset-123e4567-e89b-42d3-a456-426614174004.risup', 'native_preset_handoff_cleanup'],
         ['export-risu-module', 'risu-module-123e4567-e89b-42d3-a456-426614174004.risum', 'native_risu_module_handoff_cleanup'],
         ['export-dataset', 'risu-dataset-123e4567-e89b-42d3-a456-426614174004.json', 'native_dataset_export_handoff_cleanup'],
+        ['export-all-chats', 'risu-all-chats-123e4567-e89b-42d3-a456-426614174004.json', 'native_all_chats_export_handoff_cleanup'],
+        ['export-all-chats', 'risu-all-chats-123e4567-e89b-42d3-a456-426614174004.txt', 'native_all_chats_export_handoff_cleanup'],
         ['export-gallery-file', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin', 'native_download_handoff_cleanup'],
         ['export-gallery-zip', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin', 'native_download_handoff_cleanup'],
     ] as const)('cleans an abandoned Android %s handoff before forgetting its terminal job', async (kind, fileName, cleanupCommand) => {
@@ -464,10 +490,13 @@ describe('native file job bootstrap reconciliation', () => {
 
     it.each([
         ['export-character-charx', 'risu-charx-123e4567-e89b-42d3-a456-426614174004.jpeg'],
+        ['export-module-charx', 'risu-charx-123e4567-e89b-42d3-a456-426614174004.charx'],
         ['export-character-card', 'risu-character-card-123e4567-e89b-42d3-a456-426614174004.json'],
         ['export-character-card', 'risu-character-card-123e4567-e89b-42d3-a456-426614174004.png'],
         ['export-risu-module', 'risu-module-123e4567-e89b-42d3-a456-426614174004.risum'],
         ['export-dataset', 'risu-dataset-123e4567-e89b-42d3-a456-426614174004.json'],
+        ['export-all-chats', 'risu-all-chats-123e4567-e89b-42d3-a456-426614174004.json'],
+        ['export-all-chats', 'risu-all-chats-123e4567-e89b-42d3-a456-426614174004.txt'],
         ['export-gallery-file', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin'],
         ['export-gallery-zip', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin'],
     ] as const)('preserves a %s handoff still owned by persisted Android SAF state', async (kind, fileName) => {

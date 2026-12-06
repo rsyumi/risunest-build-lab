@@ -2329,7 +2329,7 @@ fn put_conversation(
     )
 }
 
-fn conversation_recent_at(conversation: &Value, last_message_time: Option<&Value>) -> i64 {
+pub(super) fn conversation_recent_at(conversation: &Value, last_message_time: Option<&Value>) -> i64 {
     conversation
         .get("lastDate")
         .and_then(Value::as_i64)
@@ -2338,7 +2338,7 @@ fn conversation_recent_at(conversation: &Value, last_message_time: Option<&Value
 }
 
 #[allow(clippy::too_many_arguments)]
-fn put_conversation_record(
+pub(super) fn put_conversation_record(
     transaction: &Transaction<'_>,
     generation: &str,
     character_id: &str,
@@ -2374,7 +2374,7 @@ fn put_conversation_record(
     Ok(())
 }
 
-fn insert_messages(
+pub(super) fn insert_messages(
     transaction: &Transaction<'_>,
     generation: &str,
     character_id: &str,
@@ -2633,6 +2633,20 @@ pub(super) fn apply_conversation_mutation(
             Ok(())
         }
     }
+}
+
+/// A newly stored conversation already has a complete manifest. Capture its units without
+/// rebuilding that manifest from the message bodies.
+pub(super) fn record_new_conversation(
+    tx: &Transaction<'_>, generation: &str, character: &str, id: &str,
+    header: &super::lww::Header, stamp: &risunest_sync_wire::stamp::Stamp,
+) -> StoreResult<()> {
+    let target = WorkingSetCommit { messages_changed: Some(vec![super::lww::MessageLocator {
+        character_id: character.to_owned(), conversation_id: id.to_owned(), start: None,
+    }]), ..Default::default() };
+    let after = super::lww::capture_targets(tx, generation, &target, &[], true, &BTreeSet::new())?;
+    super::lww::record_changes(tx, Default::default(), after, stamp, header.binding_authority, &header.request_id)?;
+    Ok(())
 }
 
 pub(super) fn refresh_character_summary(

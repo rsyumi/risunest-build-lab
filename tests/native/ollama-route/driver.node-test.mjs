@@ -4,12 +4,40 @@ import { readFileSync, mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyJsControl, verifyJsRestart, verifyUnsupportedReservation, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
-    captureOpenAiWire, qualifyResponseOracle, verifyHypaWindowBodyReads, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopMemory, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix } from './driver.mjs'
+import { runInNewContext } from 'node:vm'
+import { verifyColdModuleImport, verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyJsControl, verifyJsRestart, verifyUnsupportedReservation, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
+    captureOpenAiWire, qualifyResponseOracle, verifyHypaWindowBodyReads, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopMemory, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix, runScenario } from './driver.mjs'
 import { installCommandWitness } from './commandWitness.mjs'
 import { installExecutionProfile, assertNoJsProcessing } from '../execution-profile/profile.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { startOpenAiFixture, CHAT_COMPLETIONS_PATH } from '../openaiFixture.mjs'
+
+test('cold module proof requires the same prepared, sealed and committed job without exposing the source path', async () => {
+    const source = JSON.parse(readFileSync(new URL('../../fixtures/ui/synthetic-cold-module.json', import.meta.url)))
+    const module = { ...source, id: '11111111-2222-4333-8444-555555555555', updateLineage: source.id, updateBase: 'assets/local' }
+    const path = 'C:\\synthetic-owned-profile\\synthetic-cold-module.json'
+    const jobId = 'cold-job'
+    const content = { format: 'module-json', casSessionId: jobId, assets: [], metadata: { location: { kind: 'module' } },
+        nativeMapping: { outcome: 'mapped', module }, syntheticRawSource: path }
+    const results = new Map([['opened_files_take', [path]], ['import_intake_classify', [{ kind: 'module' }]],
+        ['native_file_job_start', { jobId }], ['native_file_job_prepared_content', content]])
+    const witness = installCommandWitness({ invoke: async command => results.get(command) })
+    witness.begin({ captureOpenedModule: true })
+    await witness.invoke('opened_files_take')
+    await witness.invoke('import_intake_classify')
+    await witness.invoke('native_file_job_start', { request: { importDestination: 'moduleJson', kind: 'prepare-content-import',
+        displayName: 'synthetic-cold-module.json', source: { type: 'desktopPath', path } } })
+    await witness.invoke('native_file_job_prepared_content', { jobId })
+    await witness.invoke('asset_cas_job_seal_prepared_content', { sessionId: jobId })
+    await witness.invoke('asset_cas_job_release', { sessionId: jobId, outcome: 'committed' })
+    await witness.invoke('native_file_job_forget', { jobId })
+    const { openedModules } = witness.end()
+    verifyColdModuleImport(openedModules, module)
+    assert.throws(() => verifyColdModuleImport(openedModules.filter(event => event.command !== 'asset_cas_job_seal_prepared_content'), module), /same cold-open file/)
+    assert.throws(() => verifyColdModuleImport(openedModules, { ...module, id: source.id }), /regular expression/)
+    assert.ok(!JSON.stringify(openedModules).includes('synthetic-owned-profile'))
+    assert.ok(!JSON.stringify(openedModules).includes(source.description))
+})
 
 test('reopening the same accepted profile selects the chat through the UI without a store inspection', async () => {
     const actions = []
@@ -27,20 +55,27 @@ test('reopening the same accepted profile selects the chat through the UI withou
     assert.deepEqual(actions, ['start', 'sidebar', 'dialog', '[data-char-id="character"]'])
 })
 
-test('OpenAI scenarios seed the owned endpoint and qualify the live request without recording its bearer', async () => {
+test('Custom API scenarios seed owned streaming profiles and OpenAI wire evidence omits its bearer', async () => {
     const fixture = await startOpenAiFixture()
     try {
         const stored = {}
+        let nativeRouteSetting
         const driver = new UiDriver({ evaluate(expression) {
             const capture = expression.match(/^globalThis.__risunestOllamaUi.witness.inspect\("([^"]+)", (.*)\)$/)
             assert.ok(capture, expression)
             const [, command, args] = capture
             stored[command] = JSON.parse(args)
+            if (command === 'pds_set_device_setting' && stored[command].key === 'risuNestNativeOllamaGeneration') {
+                nativeRouteSetting = stored[command].value
+            }
             return command === 'pds_open' ? { revision: 0 } : { stagingId: 'synthetic-stage' }
         } }, {})
         driver.startApp = async () => {}
-        await startScenario(driver, 'OPENAI-STREAM', fixture.origin)
-        assert.equal(stored.pds_replace_put_root.root.useStreaming, true)
+        for (const [name, native] of [['OPENAI-STREAM-JS', false], ['OPENAI-STREAM-STOP', true], ['OPENAI-STREAM', true]]) {
+            await startScenario(driver, name, fixture.origin)
+            assert.equal(stored.pds_replace_put_root.root.useStreaming, true, name)
+            assert.equal(nativeRouteSetting, String(native), name)
+        }
         const preset = stored.pds_replace_put_presets.presets[0]
         assert.equal(preset.aiModel, 'reverse_proxy')
         assert.equal(preset.forceReplaceUrl, 'risu::' + fixture.origin + CHAT_COMPLETIONS_PATH)
@@ -75,6 +110,29 @@ test('OpenAI scenarios seed the owned endpoint and qualify the live request with
         await startScenario(driver, 'OPENAI-HTTP', fixture.origin)
         assert.equal(stored.pds_replace_put_root.root.requestRetrys, 2)
         await assert.rejects(startScenario(driver, 'OPENAI-JS', 'https://example.invalid'), /http:/)
+        for (const [name, native] of [['ANTHROPIC-STREAM-JS', false], ['ANTHROPIC-STREAM', true], ['ANTHROPIC-STREAM-STOP', true]]) {
+            await startScenario(driver, name, fixture.origin)
+            const preset = stored.pds_replace_put_presets.presets[0]
+            const root = stored.pds_replace_put_root.root
+            assert.equal(preset.customAPIFormat, 2, name)
+            assert.equal(preset.forceReplaceUrl, fixture.origin + '/fixture/v1', name)
+            assert.equal(root.useStreaming, true, name)
+            assert.equal(root.streamingThoughtMode, 'recent', name)
+            assert.equal(nativeRouteSetting, String(native), name)
+            assert.deepEqual(root.additionalParams.find(([key]) => key === 'thinking'),
+                ['thinking', 'json::{"type":"enabled","budget_tokens":2048}'], name)
+        }
+        for (const [name, native] of [['CONTINUE-CUSTOM-JS', false], ['CONTINUE-CUSTOM-NATIVE', true], ['CONTINUE-CUSTOM-STOP', true]]) {
+            await startScenario(driver, name, fixture.origin)
+            const preset = stored.pds_replace_put_presets.presets[0]
+            const seededRows = stored.pds_replace_add_characters.characters[0].chats[0].message
+            assert.equal(preset.forceReplaceUrl, 'risu::' + fixture.origin + CHAT_COMPLETIONS_PATH, name)
+            assert.deepEqual(preset.promptTemplate.map(card => card.type), ['postEverything', 'chat'], name)
+            assert.deepEqual([seededRows.at(-1).role, seededRows.at(-1).chatId], ['char', 'continue-original'], name)
+            assert.equal(stored.pds_replace_put_root.root.useStreaming, false, name)
+            assert.equal(stored.pds_replace_put_root.root.autoContinueChat, false, name)
+            assert.equal(nativeRouteSetting, String(native), name)
+        }
     } finally { await fixture.close() }
 })
 
@@ -82,6 +140,74 @@ const ticket = { epoch: 'synthetic-epoch', sequence: '7' }
 const otherTickets = [{ ...ticket, epoch: 'other-epoch' }, { ...ticket, sequence: '8' }]
 const status = { ticket, phase: 'completed', output: 'committed' }
 const proof = { ticket, at: 'completed', receipts: { output: { receiptRevision: 9 } } }
+
+for (const [name, model] of [
+    ['OPENAI-DIRECT-RESERVE', 'gpt-5.5'],
+    ['RESPONSES-DIRECT-RESERVE', 'gpt-5.5-response-api'],
+    ['GEMINI-FLASH-RESERVE', 'gemini-flash-latest'],
+    ['GEMINI-FLASH-LITE-RESERVE', 'gemini-flash-lite-latest'],
+    ['OPENROUTER-RESERVE', 'openrouter'],
+    ['NANOGPT-RESERVE', 'nanogpt'],
+    ['DEEPSEEK-V4-FLASH-RESERVE', 'deepseek-v4-flash'],
+    ['REROLL-DIRECT-RESERVE', 'gpt41-mini'],
+]) test(`public stock runner selects the no-dispatch path for ${name}`, async () => {
+    const calls = []
+    let stagedConversation
+    const witness = installCommandWitness({ invoke(command) {
+        calls.push(command)
+        switch (command) {
+            case 'pds_read_revision': return 1
+            case 'pds_read_library_identity': return 'synthetic-library'
+            case 'pds_lww_binding_state': return { targetAuthority: null }
+            case 'native_generation_host_init': return undefined
+            case 'native_generation_reserve_ollama': return { ticket }
+            case 'native_generation_status': return { phase: 'reserved', dispatch: 'none', output: 'none' }
+            case 'native_generation_cancel': return { phase: 'cancelled', dispatch: 'none', output: 'none' }
+            default: throw new Error('Unexpected IPC: ' + command)
+        }
+    } })
+    const manifest = { entries: [{ id: 'send.entry' }] }
+    const driver = {
+        evaluate: expression => runInNewContext(expression, { __risunestOllamaUi: { witness }, navigator: { userAgent: 'Synthetic' } }),
+        begin: () => witness.begin(),
+        witness: () => witness.snapshot(),
+        messages: () => [{ role: 'user', data: 'Synthetic earlier message.' }],
+        conversation: () => stagedConversation,
+        profile: () => ({ counts: { 'send.entry': { 'must-be-native': 0, 'allowed-webview': 0, 'web-only': 0 } } }),
+        seed(_origin, enabled, _unsupported, _historyLimit, _lore, _triggerscript, _historyRows, _plugin, _historyCharacters, _variables, seed) {
+            assert.equal(enabled, true)
+            assert.equal(seed.preset.aiModel, model)
+            assert.equal(seed.root.useStreaming, name !== 'REROLL-DIRECT-RESERVE')
+            assert.equal(seed.preset.forceReplaceUrl, undefined)
+            if (model.startsWith('gemini-')) assert.equal(seed.root.google.accessToken, 'synthetic-gemini-reserve-key')
+            if (model === 'openrouter') {
+                assert.equal(seed.root.openrouterKey, 'synthetic-openrouter-reserve-key')
+                assert.equal(seed.preset.openrouterRequestModel, 'openrouter/auto')
+            }
+            if (model === 'nanogpt') {
+                assert.equal(seed.root.nanogptKey, 'synthetic-nanogpt-reserve-key')
+                assert.equal(seed.root.nanogptRequestModel, 'openai/gpt-4o-mini')
+                assert.equal(seed.root.nanogptUseSubscriptionEndpoint, false)
+            }
+            if (model === 'deepseek-v4-flash') {
+                assert.equal(seed.root.OaiCompAPIKeys.deepseek, 'synthetic-deepseek-reserve-key')
+                assert.equal(seed.preset.deepseekThinkingType, 'off')
+            }
+            if (name === 'REROLL-DIRECT-RESERVE') {
+                assert.equal(seed.preset.useStreaming, false)
+                assert.equal(seed.conversation.rerollRecovery.phase, 'generating')
+                stagedConversation = { ...seed.conversation, message: seed.initialMessages }
+            }
+        },
+    }
+    await startScenario(driver, name, 'http://127.0.0.1:1')
+    await assert.rejects(witness.invoke('native_generation_execute', { ticket }), /reservation-only-command-refused/)
+    const result = await runScenario({ name, driver, fixture: { requestCount: 0 }, manifest })
+    assert.equal(result.requests, 0)
+    assert.deepEqual(calls, ['pds_read_revision', 'pds_read_library_identity', 'pds_lww_binding_state',
+        'native_generation_host_init', 'native_generation_reserve_ollama', 'native_generation_status', 'native_generation_cancel'])
+})
+
 test('response witnesses require complete, current TypeScript captures with the exact stored output and a variable change', () => {
     const path = 'tests/fixtures/native-generation/ollama-owner-response.json'
     const source = readFileSync(new URL('../../fixtures/native-generation/ollama-owner-response.json', import.meta.url), 'utf8')
@@ -743,9 +869,18 @@ function triggerOracleBoundary() {
     const base = { preserve: 'value' }
     const luaPrompt = JSON.parse(readFileSync(new URL('../../fixtures/rust-core/prompt/ollama-text.expected.json', import.meta.url), 'utf8'))
         .cases.find(row => row.id === 'lua-edit-request-listener').result.messages
+    const authorNote = { role: 'system', content: fixture.conversation.note }
     const rows = {
         'lua-edit-request-listener': sendRow('lua-edit-request-listener', { ...base, $requestLength: '10' }, fixture.conversation.note,
             fixture.messages, luaPrompt),
+        'lua-module-trigger': sendRow('lua-module-trigger',
+            { ...base, $moduleLua: 'character>first:nil>second' }, fixture.conversation.note),
+        'lua-module-edit-request': sendRow('lua-module-edit-request', { ...base, $requestModule: 'selected' },
+            fixture.conversation.note, fixture.messages, [{ ...authorNote, content: authorNote.content + ' [selected module request]' }]),
+        'lua-module-edit-request-deselected': sendRow('lua-module-edit-request-deselected', base,
+            fixture.conversation.note, fixture.messages, [authorNote]),
+        'trigger-decline-module-trigger': sendRow('trigger-decline-module-trigger', { ...base, $moduleRan: 'yes' }, fixture.conversation.note),
+        'trigger-module-deselected': sendRow('trigger-module-deselected', base, fixture.conversation.note),
         'trigger-setvar-string': sendRow('trigger-setvar-string',
             { ...base, $count: '10', $greeting: 'hello Synthetic character', $copied: 'hello Synthetic character' }, fixture.conversation.note),
         'trigger-author-note': sendRow('trigger-author-note', { ...base, $before: 'Old author note.', $after: 'Trigger author note.' }, 'Trigger author note.'),
@@ -760,14 +895,18 @@ function triggerOracleBoundary() {
         effects: fixture.effects.map(entry => entry.id === 'trigger-stop' ? stop : { id: entry.id }) }
     return { oracle, fixture, trigger: name => qualifyTriggerOracle(oracle, loreFixtureSource, name) }
 }
-const triggerNames = ['TRIGGER-VAR', 'TRIGGER-NOTE', 'TRIGGER-DECLINE', 'TRIGGER-STOP', 'LUA-REQUEST']
+const triggerNames = ['TRIGGER-VAR', 'TRIGGER-NOTE', 'TRIGGER-DECLINE', 'TRIGGER-STOP', 'LUA-REQUEST',
+    'LUA-MODULE-START', 'LUA-MODULE-REQUEST', 'LUA-MODULE-DESELECTED', 'TRIGGER-MODULE-START', 'TRIGGER-MODULE-DESELECTED']
 
 test('trigger oracle qualification takes each refusal from its fixture row and rejects stale or incomplete oracle rows', () => {
     const { oracle, fixture, trigger } = triggerOracleBoundary()
     const qualified = Object.fromEntries(triggerNames.map(name => [name, trigger(name)]))
     assert.deepEqual(Object.values(qualified).map(value => [value.caseId, value.decline]), [['trigger-setvar-string', null],
-        ['trigger-author-note', null], ['trigger-decline-command', 'triggers'], ['trigger-stop', null], ['lua-edit-request-listener', null]])
+        ['trigger-author-note', null], ['trigger-decline-command', 'triggers'], ['trigger-stop', null], ['lua-edit-request-listener', null],
+        ['lua-module-trigger', null], ['lua-module-edit-request', null], ['lua-module-edit-request-deselected', null],
+        ['trigger-decline-module-trigger', null], ['trigger-module-deselected', null]])
     assert.deepEqual(qualified['TRIGGER-VAR'].units, ['scriptstate'])
+    assert.deepEqual(qualified['TRIGGER-MODULE-START'].units, ['scriptstate'])
     assert.deepEqual(qualified['TRIGGER-STOP'].units, ['scriptstate'])
     assert.deepEqual(qualified['TRIGGER-NOTE'].units, ['scriptstate', 'note'])
     assert.equal(qualified['TRIGGER-DECLINE'].input, fixture.messages.at(-1).data)
@@ -780,6 +919,11 @@ test('trigger oracle qualification takes each refusal from its fixture row and r
         ['TRIGGER-DECLINE', value => { row(value, 'trigger-decline-command').output.text = 'no|no' }],
         ['TRIGGER-STOP', value => { row(value, 'trigger-stop').requests = 1 }],
         ['LUA-REQUEST', value => { delete row(value, 'lua-edit-request-listener').triggerObservation.requestScriptstate.$requestLength }, /writes its request length before dispatch/],
+        ['LUA-MODULE-START', value => { row(value, 'lua-module-trigger').triggerObservation.storedScriptstate.$moduleLua += '>duplicate' }, /expected stored variables/],
+        ['LUA-MODULE-REQUEST', value => { row(value, 'lua-module-edit-request').body = row(value, 'lua-module-edit-request-deselected').body }, /appends its text once/],
+        ['LUA-MODULE-DESELECTED', value => { row(value, 'lua-module-edit-request-deselected').triggerObservation.requestScriptstate.$requestModule = 'selected' }, /leaves the request variables unchanged/],
+        ['TRIGGER-MODULE-START', value => { row(value, 'trigger-decline-module-trigger').triggerObservation.storedScriptstate.$moduleRan = 'no' }, /expected stored variables/],
+        ['TRIGGER-MODULE-DESELECTED', value => { row(value, 'trigger-module-deselected').triggerObservation.storedScriptstate.$moduleRan = 'yes' }, /leaves the stored variables unchanged/],
         ['TRIGGER-STOP', value => { row(value, 'trigger-stop').triggerObservation.jsonUnsafe = [{ at: 'storedScriptstate.$x', value: 'undefined' }] }]]) {
         const changed = structuredClone(oracle)
         change(changed)
@@ -802,7 +946,7 @@ test('trigger oracle qualification takes each refusal from its fixture row and r
 
 test('trigger stored maps are compared whole per phase, and the stored author note at every phase', () => {
     const { trigger } = triggerOracleBoundary()
-    for (const name of ['TRIGGER-VAR', 'TRIGGER-NOTE']) {
+    for (const name of ['TRIGGER-VAR', 'TRIGGER-NOTE', 'LUA-MODULE-DESELECTED']) {
         const qualified = trigger(name)
         const observation = qualified.expected.triggerObservation
         // Issued compares the map the request was built with, the later phases the stored map.
@@ -986,6 +1130,7 @@ test('trigger startup seeds the oracle row, or the stop trigger over the ordinar
                 if (command === 'pds_open') return { revision: 0 }
                 if (command === 'pds_replace_begin') return { stagingId: 'synthetic' }
                 if (command === 'pds_replace_add_characters') stored.characters = structuredClone(args.characters)
+                if (command === 'pds_replace_put_root') stored.root = structuredClone(args.root)
                 if (command === 'pds_replace_commit') stored.committed = true
                 if (command === 'pds_set_device_setting') stored.settings[args.key] = JSON.parse(args.value)
                 return {}
@@ -1000,7 +1145,14 @@ test('trigger startup seeds the oracle row, or the stop trigger over the ordinar
                     assert.deepEqual(character.chats[0].message.map(message => message.chatId), ['message-a', 'message-b'])
                     assert.deepEqual(character.chats[0].scriptstate, fixture.conversation.scriptstate)
                 } else {
-                    const captured = driver.trigger.expected.database.characters[0]
+                    const database = driver.trigger.expected.database
+                    const captured = database.characters[0]
+                    assert.deepEqual([stored.root.modules, stored.root.enabledModules], [database.modules, database.enabledModules])
+                    assert.deepEqual([character.modules, character.chats[0].modules], [captured.modules, captured.chats[0].modules])
+                    if (name === 'LUA-MODULE-START') {
+                        assert.deepEqual(stored.root.personas, database.personas)
+                        assert.equal(character.chats[0].bindedPersona, captured.chats[0].bindedPersona)
+                    }
                     assert.deepEqual(character.triggerscript, captured.triggerscript)
                     assert.deepEqual(character.chats[0].message, captured.chats[0].message.slice(0, -1))
                     assert.deepEqual([character.chats[0].scriptstate, character.chats[0].note], [captured.chats[0].scriptstate, captured.chats[0].note])

@@ -16,11 +16,12 @@ pub struct StreamMeta {
     pub model_status: Option<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct State {
     content: Vec<u16>,
     thoughts: Vec<u16>,
-    last_thought: Vec<u16>,
+    last_thought: Option<usize>,
+    saw_text: bool,
     meta: StreamMeta,
 }
 
@@ -29,10 +30,14 @@ enum Flow { Continue, Drop }
 
 pub struct StreamSession {
     decoder: Utf8Decoder,
-    units: Vec<u16>,
-    /// The index after the last `\n` that has been applied.
-    committed: usize,
+    line: Vec<u16>,
+    line_bytes: usize,
     state: State,
+    // A valid unterminated line is visible immediately, but the next chunk can still invalidate it.
+    preview: State,
+    visible_content: usize,
+    visible_thoughts: usize,
+    visible_last_thought: Option<usize>,
     /// A complete line failed: every later chunk fails in the same place.
     poisoned: bool,
     stream_thoughts: bool,
@@ -44,28 +49,39 @@ impl StreamSession {
     /// `stream_thoughts` is `db.streamGeminiThoughts`; `save_signatures` is `arg.saveSignatures`, which declines a
     /// signature on a text part.
     pub fn new(stream_thoughts: bool, save_signatures: bool) -> Self {
-        Self { decoder: Utf8Decoder::new(), units: Vec::new(), committed: 0, state: State::default(), poisoned: false, stream_thoughts, save_signatures, last_meta: None }
+        Self { decoder: Utf8Decoder::new(), line: Vec::new(), line_bytes: 0, state: State::default(),
+            preview: State::default(), visible_content: 0, visible_thoughts: 0, visible_last_thought: None,
+            poisoned: false, stream_thoughts, save_signatures, last_meta: None }
     }
 
     /// The `meta_gemini_stream` payload for the interceptors, once the body has ended.
     pub fn finish(self) -> Option<StreamMeta> { self.last_meta }
 
-    fn snapshot(&self, state: &State, budget: &Budget) -> Result<Text, Error> {
-        let mut out: Vec<u16> = Vec::new();
-        let both = [state.thoughts.as_slice(), state.last_thought.as_slice()].concat();
+    /// The last value the TypeScript transform enqueued, even if a later chunk was dropped.
+    pub fn snapshot(&self, budget: &Budget) -> Result<Text, Error> {
+        let mut out = Vec::new();
+        let base = &self.state.thoughts[..self.visible_thoughts];
+        let tail = &self.preview.thoughts;
         if self.stream_thoughts {
-            if !state.thoughts.is_empty() {
-                out.extend(js::utf16("<Thoughts>\n\n")); out.extend(&state.thoughts); out.extend(js::utf16("\n\n</Thoughts>\n\n"));
+            let (base_split, tail_split) = if self.preview.saw_text {
+                (base.len(), self.preview.last_thought.unwrap_or(tail.len()))
+            } else { (self.visible_last_thought.unwrap_or(base.len()), 0) };
+            if base_split + tail_split != 0 {
+                out.extend(js::utf16("<Thoughts>\n\n")); out.extend(&base[..base_split]); out.extend(&tail[..tail_split]);
+                out.extend(js::utf16("\n\n</Thoughts>\n\n"));
             }
-            if !state.last_thought.is_empty() { out.extend(&state.last_thought); out.extend(js::utf16("\n\n")); }
-        } else if !both.is_empty() {
-            out.extend(js::utf16("<Thoughts>\n\n")); out.extend(&both); out.extend(js::utf16("\n\n</Thoughts>\n\n"));
+            if base_split != base.len() || tail_split != tail.len() {
+                out.extend(&base[base_split..]); out.extend(&tail[tail_split..]); out.extend(js::utf16("\n\n"));
+            }
+        } else if !base.is_empty() || !tail.is_empty() {
+            out.extend(js::utf16("<Thoughts>\n\n")); out.extend(base); out.extend(tail); out.extend(js::utf16("\n\n</Thoughts>\n\n"));
         }
-        out.extend(&state.content);
+        out.extend(&self.state.content[..self.visible_content]);
+        out.extend(&self.preview.content);
         Text::from_units(&out, budget)
     }
 
-    fn apply(&self, state: &mut State, line: &[u16], budget: &Budget) -> Result<Flow, BuildError> {
+    fn apply(state: &mut State, line: &[u16], save_signatures: bool, max_units: usize, budget: &Budget) -> Result<Flow, BuildError> {
         if !line.starts_with(&js::utf16("data: ")) { return Ok(Flow::Continue); }
         let trimmed = Text::from_units(&line[6..], budget)?.trim(budget)?;
         if trimmed.equals_ascii(b"[DONE]") { return Ok(Flow::Drop); }
@@ -97,10 +113,13 @@ impl StreamSession {
                 if truthy(text) {
                     let Some(J::Str(shown)) = text else { return Err(BuildError::Unsupported("part-text-not-text")) };
                     let thought = read(Some(part), "thought").map(|value| truthy(value)).unwrap_or(false);
-                    let last = std::mem::take(&mut state.last_thought);
-                    state.thoughts.extend(last);
-                    if thought { state.last_thought = js::units(shown); } else { state.content.extend(js::units(shown)); }
-                    if truthy(read(Some(part), "thoughtSignature").unwrap_or(None)) && self.save_signatures {
+                    if state.content.len() + state.thoughts.len() + shown.len_units() > max_units {
+                        return Err(Error::Limit("stream-output-units").into());
+                    }
+                    state.saw_text = true;
+                    state.last_thought = thought.then_some(state.thoughts.len());
+                    if thought { state.thoughts.extend(shown.units()); } else { state.content.extend(shown.units()); }
+                    if truthy(read(Some(part), "thoughtSignature").unwrap_or(None)) && save_signatures {
                         return Err(BuildError::Unsupported("signature-response"));
                     }
                 }
@@ -117,23 +136,73 @@ impl StreamSession {
     /// One chunk of the body. The decoder keeps incomplete UTF-8 until the next chunk.
     /// A dropped chunk returns no snapshot.
     pub fn feed(&mut self, chunk: &[u8], budget: &Budget) -> Result<Option<Text>, BuildError> {
+        if self.push(chunk, budget.limits().max_json_bytes, budget.limits().max_text_units, budget)? {
+            Ok(Some(self.snapshot(budget)?))
+        } else { Ok(None) }
+    }
+
+    /// Consume one network chunk without copying the cumulative text until the sink is ready.
+    pub fn push(&mut self, chunk: &[u8], max_line_bytes: usize, max_output_units: usize, budget: &Budget) -> Result<bool, BuildError> {
+        if self.poisoned { return Ok(false); }
         let decoded = self.decoder.decode(chunk, false, budget)?;
-        self.units.extend(decoded.units());
-        if self.poisoned { return Ok(None); }
-        while let Some(offset) = self.units[self.committed..].iter().position(|&unit| unit == 10) {
-            let end = self.committed + offset;
-            let line = self.units[self.committed..end].to_vec();
-            let mut state = std::mem::take(&mut self.state);
-            let flow = self.apply(&mut state, &line, budget);
-            self.state = state;
-            self.committed = end + 1;
-            match flow? { Flow::Continue => {} Flow::Drop => { self.poisoned = true; return Ok(None); } }
+        for ch in decoded.as_unicode().expect("the network decoder emits Unicode").chars() {
+            if ch == '\n' {
+                if let Flow::Drop = Self::apply(&mut self.state, &self.line, self.save_signatures, max_output_units, budget)? {
+                    self.poisoned = true;
+                    self.line.clear();
+                    return Ok(false);
+                }
+                self.line.clear();
+                self.line_bytes = 0;
+            } else {
+                self.line_bytes += ch.len_utf8();
+                if self.line_bytes > max_line_bytes { return Err(Error::Limit("stream-line-bytes").into()); }
+                self.line.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+            }
         }
-        let mut state = self.state.clone();
-        let tail = self.units[self.committed..].to_vec();
-        if let Flow::Drop = self.apply(&mut state, &tail, budget)? { return Ok(None); }
-        let snapshot = self.snapshot(&state, budget)?;
-        if state.meta.usage_metadata.is_some() || state.meta.model_status.is_some() { self.last_meta = Some(state.meta.clone()); }
-        Ok(Some(snapshot))
+        let mut preview = State::default();
+        let remaining = max_output_units.checked_sub(self.state.content.len() + self.state.thoughts.len())
+            .ok_or(Error::Limit("stream-output-units"))?;
+        if let Flow::Drop = Self::apply(&mut preview, &self.line, self.save_signatures, remaining, budget)? { return Ok(false); }
+        self.visible_content = self.state.content.len();
+        self.visible_thoughts = self.state.thoughts.len();
+        self.visible_last_thought = self.state.last_thought;
+        let meta = StreamMeta {
+            usage_metadata: preview.meta.usage_metadata.take().or_else(|| self.state.meta.usage_metadata.clone()),
+            model_status: preview.meta.model_status.take().or_else(|| self.state.meta.model_status.clone()),
+        };
+        if meta.usage_metadata.is_some() || meta.model_status.is_some() { self.last_meta = Some(meta); }
+        self.preview = preview;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use risunest_ir::Limits;
+
+    #[test]
+    fn stream_preserves_last_visible_tail_and_bounds_unfinished_lines() {
+        let budget = Budget::new(Limits { max_owned_bytes: 2 * 1024 * 1024, max_json_bytes: 64 * 1024, max_text_units: 4096,
+            max_values: 4096, max_depth: 16, max_work: 1024 * 1024 }, Default::default()).unwrap();
+        let mut session = StreamSession::new(false, false);
+        let event = br#"data: {"candidates":[{"content":{"parts":[{"text":"A"}]}}]}"#;
+        assert!(session.push(event, 128, 16, &budget).unwrap());
+        assert!(!session.push(b"x\n", 128, 16, &budget).unwrap());
+        assert!(!session.push(event, 128, 16, &budget).unwrap());
+        assert_eq!(session.snapshot(&budget).unwrap().as_unicode(), Some("A"));
+
+        let mut session = StreamSession::new(false, false);
+        for _ in 0..16 {
+            session.push(event, 128, 16, &budget).unwrap();
+            session.push(b"\n", 128, 16, &budget).unwrap();
+        }
+        assert!(matches!(session.push(event, 128, 16, &budget), Err(BuildError::Budget(Error::Limit("stream-output-units")))));
+        assert_eq!(session.snapshot(&budget).unwrap().as_unicode(), Some("AAAAAAAAAAAAAAAA"));
+
+        let mut session = StreamSession::new(false, false);
+        session.push(b": ", 4, 16, &budget).unwrap();
+        assert!(matches!(session.push("한".as_bytes(), 4, 16, &budget), Err(BuildError::Budget(Error::Limit("stream-line-bytes")))));
     }
 }

@@ -245,11 +245,14 @@ describe('native mobile file selection', () => {
     })
 
     it('keeps the picked copy while a native reader given its path runs, then removes it', async () => {
-        expect(await withNativeSelectedPath({}, async file => {
+        let lateRead!: () => Promise<Uint8Array>
+        expect(await withNativeSelectedPath({}, async (file, read) => {
             expect(mocks.discard).not.toHaveBeenCalled()
+            lateRead = read
             return file.path
         })).toBe('/owned/selection/source')
         expect(mocks.discard).toHaveBeenCalledWith('/owned/selection/source')
+        await expect(lateRead()).rejects.toThrow('selected file has been released')
         await expect(withNativeSelectedPath({}, async () => { throw new Error('unreadable') })).rejects.toThrow('unreadable')
         expect(mocks.discard).toHaveBeenCalledTimes(2)
         // The page reads none of the file itself.

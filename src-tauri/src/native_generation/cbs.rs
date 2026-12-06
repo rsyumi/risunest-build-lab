@@ -15,12 +15,11 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 
-/// The registrations whose host state the route does not capture: the trigger ID store, the window size and the app
-/// metadata. Each declines by its registry ID.
-const DECLINED: [&str; 4] = ["trigger_id", "screenwidth", "screenheight", "metadata"];
+/// The registrations whose host state the route does not capture: the trigger ID store and the window size.
+const DECLINED: [&str; 3] = ["trigger_id", "screenwidth", "screenheight"];
 
 /// The same inside a start trigger, where `{{trigger_id}}` reads the run's own ID, which a start trigger leaves null.
-const SCOPED_DECLINED: [&str; 3] = ["screenwidth", "screenheight", "metadata"];
+const SCOPED_DECLINED: [&str; 2] = ["screenwidth", "screenheight"];
 
 /// The host-state registrations no Send oracle case covers yet: whole history rows, message times, assets, modules,
 /// lore, the auxiliary model and `declare`. Each declines as `cbs`. `history`, `userhistory` and `charhistory` print
@@ -63,16 +62,21 @@ pub(super) fn admit_output_trigger_sources(input: &PromptInput, host: Option<&Ho
     }
     let snapshot = snapshot(input, budget, host)?;
     for trigger in triggers.array().unwrap_or_default() {
-        for field in [b"conditions".as_slice(), b"effect".as_slice()] {
-            if let Some(value) = trigger.get(field, budget)? { visit(&snapshot, value, budget)?; }
+        if let Some(conditions) = trigger.get(b"conditions", budget)? { visit(&snapshot, conditions, budget)?; }
+        if let Some(effects) = trigger.get(b"effect", budget)?.and_then(Value::array) {
+            for effect in effects {
+                if !risunest_records::root::is_text(effect.get(b"type", budget)?, "triggerlua") {
+                    visit(&snapshot, effect, budget)?;
+                }
+            }
         }
     }
     Ok(())
 }
 
-/// `getModelInfo('ollama-hosted')` of `src/ts/model/modellist.ts` as `JSON.stringify` writes it, which the CBS model
-/// readers see for the only model the route admits.
+/// Ollama entries of `getModelInfo` in the property order used by `JSON.stringify`.
 pub(crate) const OLLAMA_HOSTED: &str = r#"{"id":"ollama-hosted","name":"Local","fullName":"Ollama Local","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Local","internalID":"ollama-hosted"}"#;
+pub(crate) const OLLAMA_CLOUD: &str = r#"{"id":"ollama-cloud","name":"Cloud","fullName":"Ollama Cloud","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Cloud","internalID":"ollama-cloud"}"#;
 
 /// The most local offset changes a capture holds; a zone with more declines what reads it.
 const MAX_TRANSITIONS: usize = 1024;
@@ -90,6 +94,8 @@ pub(crate) struct HostCapture {
     pub(crate) plugins: Option<PluginCapture>,
     #[serde(default, rename = "localMiniLM", skip_serializing_if = "std::ops::Not::not")]
     pub(crate) local_mini_lm: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) finish_local_embedding_on_stop: bool,
     #[serde(default, deserialize_with = "context_limit_error", skip_serializing_if = "Option::is_none")]
     hanurai_context_limit_error: Option<String>,
 }
@@ -142,7 +148,7 @@ impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
         Self { time_zone: Zone { transitions, end }, regex_excluded: false, display_recovery: false, plugins: None,
-            local_mini_lm: false, hanurai_context_limit_error: None }
+            local_mini_lm: false, finish_local_embedding_on_stop: false, hanurai_context_limit_error: None }
     }
 
     #[cfg(test)]
@@ -265,8 +271,12 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
     let model_value = setting("aiModel")?;
     let model = optional(model_value, budget)?;
     let model_info = match model_value {
-        Some(Value::Text(id)) if id.equals_ascii(b"reverse_proxy")
-            || id.as_unicode().is_some_and(risunest_providers::catalog::is_direct_anthropic) => {
+        Some(Value::Text(id)) if id.equals_ascii(b"reverse_proxy") || id.equals_ascii(b"openrouter") || id.equals_ascii(b"nanogpt")
+            || id.as_unicode().is_some_and(|id| risunest_providers::catalog::is_direct_anthropic(id)
+                || risunest_providers::catalog::is_direct_openai_chat(id)
+                || risunest_providers::catalog::is_direct_openai_responses(id)
+                || risunest_providers::catalog::is_direct_deepseek(id)
+                || risunest_providers::catalog::is_direct_gemini(id)) => {
             let source = super::profile::ProviderSource::new(&settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
             use risunest_providers::openai_compatible::BuildError;
             Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {
@@ -276,8 +286,11 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
         }
         Some(Value::Text(id)) if id.equals_ascii(b"ollama-hosted") && !settings.truthy("enableCustomFlags", budget)? =>
             Some(parse_json(OLLAMA_HOSTED, budget)?),
+        Some(Value::Text(id)) if id.equals_ascii(b"ollama-cloud") && !settings.truthy("enableCustomFlags", budget)? =>
+            Some(parse_json(OLLAMA_CLOUD, budget)?),
         _ => None,
     };
+    let model_captured = model_info.is_some();
     let database = Database {
         character: Some(card),
         persona_prompt,
@@ -292,11 +305,11 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
         jailbreak_toggle: settings.truthy("jailbreakToggle", budget)?,
         max_context,
         model_info,
+        model_metadata_only: true,
         local_time: host.and_then(HostCapture::time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() }),
-        // The language and the platform are read only by `{{metadata}}`, which declines.
         ..Database::default()
     };
-    let declined = host_state.iter().chain(&UNPROVEN).copied().collect();
+    let declined = host_state.iter().chain(&UNPROVEN).copied().chain((!model_captured).then_some("metadata")).collect();
     Ok(Snapshot { user, source: Source::Database(Box::new(database)), declined, ..Snapshot::default() })
 }
 
@@ -484,6 +497,7 @@ mod tests {
             }"#),
             history_start: None,
             history_ended_at_all_before: false,
+            continue_instruction: false,
         };
         let mut processor = processor(&input, &budget, &Draws::Fresh, None).unwrap();
         let source = Text::from_str(concat!("{{getglobalvar::rootNull}}|{{getglobalvar::rootEmpty}}|",
@@ -501,7 +515,11 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
 
     use serde_json::json;
 
-    for (id, expected_name) in [("reverse_proxy", "Custom API"), ("claude-sonnet-4-6", "Claude 4.6 Sonnet")] {
+    for (id, expected_name, short_name, format, provider, tokenizer) in [
+        ("reverse_proxy", "Custom API", "Custom API", 0, 4, 0),
+        ("claude-sonnet-4-6", "Claude 4.6 Sonnet", "4.6 Sonnet", 2, 1, 6),
+        ("gemini-flash-lite-latest", "Gemini Flash Lite Latest", "Gemini Flash Lite Latest", 5, 2, 10),
+    ] {
         let card = database(&json!({"root":{"aiModel":"ollama-hosted"},"preset":{"aiModel":id}}));
         let (_directory, mut store, intent) = stored(&card);
         let captured = store.generation_preparation_snapshot(&intent).unwrap();
@@ -514,8 +532,14 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         let Some(Value::Text(name)) = model.get(b"name", &budget).unwrap() else { panic!("model name missing") };
         assert_eq!(name.as_unicode(), Some(expected_name));
         let mut cbs = processor(&input, &budget, &Draws::Fresh, None).unwrap();
-        let source = Text::from_str("Prefill={{prefill_supported}}.", &budget).unwrap();
+        let source = Text::from_str(concat!("Prefill={{prefill_supported}}. ",
+            "{{metadata::modelName}} / {{metadata::modelshortname}} / {{metadata::modelinternalid}} / ",
+            "{{metadata::modelformat}} / {{metadata::modelprovider}} / {{metadata::modeltokenizer}}"), &budget).unwrap();
         let result = cbs.process(&source, &TextContext::default(), &budget).unwrap();
-        assert_eq!(result.text.as_unicode(), Some("Prefill=0."));
+        let expected = format!("Prefill=0. {expected_name} / {short_name} / {id} / {format} / {provider} / {tokenizer}");
+        assert_eq!(result.text.as_unicode(), Some(expected.as_str()));
+        let browser = Text::from_str("{{metadata::browserlanguage}}", &budget).unwrap();
+        assert_eq!(cbs.process(&browser, &TextContext::default(), &budget).unwrap_err(),
+            StageError::Unsupported(Cow::Borrowed("cbs.metadata")));
     }
 }

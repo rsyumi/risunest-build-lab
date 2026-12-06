@@ -37,12 +37,22 @@ impl Phase {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub(crate) enum FollowUp {
+    Continue { used_continue_tokens: u64, #[serde(default)] unfinished: bool },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Status {
     pub ticket: Ticket,
     pub phase: Phase,
     pub message_id: String,
+    #[serde(skip)]
+    pub continued_message_id: Option<String>,
+    #[serde(skip)]
+    pub follow_up: Option<FollowUp>,
     pub checkpoint: DecimalU64,
     pub committed_revision: Option<i64>,
     pub pending_commit: bool,

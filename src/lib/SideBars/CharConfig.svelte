@@ -651,7 +651,7 @@
                 const characterId = DBState.db.characters[$selectedCharID].chaId
                 const scripts = await importRegex()
                 if (scripts.length) await mutatePersistentCharacterDetail(characterId, 'import-character-regex', ({ character }) => {
-                    character.customscript.push(...scripts)
+                    for (const script of scripts) character.customscript.push(script)
                 })
             }}><HardDriveUploadIcon /></button>
         </div>

@@ -1539,6 +1539,24 @@ pub(crate) fn pds_commit(
 }
 
 #[tauri::command(async)]
+pub(crate) async fn pds_duplicate_chat(
+    app: AppHandle, character_id: String, conversation_id: String, expected_revision: i64,
+    expected_library_identity: String, request_id: String,
+) -> StoreResult<super::duplicate_chat::DuplicateChatResult> {
+    let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PersistentStoreState>();
+        let mut store = state.open_admitted_native_job_store(&permit)?;
+        store.waiting_for_admission(|store| store.duplicate_chat(
+            &character_id, &conversation_id, expected_revision, &expected_library_identity, &request_id,
+        ))
+    }).await;
+    logged("pds_duplicate_chat", joined.unwrap_or_else(|_| Err(StoreError::Store {
+        message: "chat duplication worker stopped".to_owned(),
+    })))
+}
+
+#[tauri::command(async)]
 pub(crate) fn pds_archive_preview(
     state: State<'_, PersistentStoreState>,
     character_id: String,

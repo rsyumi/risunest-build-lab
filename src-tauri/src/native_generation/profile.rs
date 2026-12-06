@@ -1,47 +1,65 @@
 use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     anthropic_transport::AnthropicConfig,
-    openai_transport::OpenAiConfig,
-    owner::BufferedProvider,
+    gemini_transport::GeminiConfig,
+    openai_transport::{has_responses_tool_reference, OpenAiConfig},
+    owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
 };
 use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
     anthropic::{project as anthropic, response::supports_literal_json_extraction},
     catalog::{self, Source},
+    google::project as gemini,
     openai_compatible::{project as openai, BuildError},
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
 use risunest_tokenizer::id::{self, ModelTokenizer, TokenizerId, TokenizerSettings};
 use serde_json::Value;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::{sync::{atomic::AtomicBool, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Profile { Ollama, OpenAiCompatible, Anthropic }
+pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
         // A bound preset resets the root's unprotected model and format mirrors before applying its values.
         match preset["aiModel"].as_str() {
             Some("ollama-hosted") => Ok(Self::Ollama),
+            Some("ollama-cloud") => Ok(Self::OllamaCloud),
             Some("reverse_proxy") => match preset["customAPIFormat"].as_f64() {
                 Some(2.0) => Ok(Self::Anthropic),
                 Some(0.0) => Ok(Self::OpenAiCompatible),
                 None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
                 _ => Err(unsupported("model")),
             },
+            Some("openrouter") => {
+                if truth(&preset["useInstructPrompt"]) { return Err(unsupported("openrouter-instruct-prompt")); }
+                if preset["openrouterRequestModel"] == "risu/free" { return Err(unsupported("openrouter-free-model-unresolved")); }
+                Ok(Self::OpenAiCompatible)
+            }
+            Some("nanogpt") => Ok(Self::OpenAiCompatible),
+            Some(id) if catalog::is_direct_openai_chat(id) || catalog::is_direct_openai_responses(id)
+                || catalog::is_direct_deepseek(id) => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
+            Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
             _ => Err(unsupported("model")),
         }
     }
 
+    pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
+
+    pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
+
     pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
-        let requested = || truth(&root["useStreaming"]);
-        if self == Self::Ollama && mode.is_ordinary() {
-            return Ok(reserved.unwrap_or_else(requested));
+        if self == Self::OllamaCloud {
+            let format = &root["ollamaRequestFormat"];
+            if !format.is_null() && format.as_f64() != Some(15.0) { return Err(unsupported("ollamaRequestFormat")); }
+            if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         }
-        if reserved == Some(true) || requested() { return Err(unsupported("useStreaming")); }
-        Ok(false)
+        if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
+        let streaming = reserved.unwrap_or_else(|| truth(&root["useStreaming"]));
+        if mode.is_ordinary() || !streaming { Ok(streaming) } else { Err(unsupported("useStreaming")) }
     }
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
@@ -54,27 +72,49 @@ impl Profile {
             }
             return Ok(());
         }
+        if self == Self::Gemini {
+            if truth(&db["googleClaudeTokenizing"]) { return Err(unsupported("tokenizer")); }
+            if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
+            return Ok(());
+        }
         if self != Self::OpenAiCompatible { return Ok(()); }
-        if truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
-        if truth(&snapshot.preset["seperateParametersEnabled"]) && truth(&db["seperateParametersByModel"]) {
+        let model = db["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
+        if model == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
+        let other_direct_chat = matches!(model, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(model);
+        let direct_chat = catalog::is_direct_openai_chat(model);
+        let direct_responses = catalog::is_direct_openai_responses(model);
+        if (direct_responses || other_direct_chat) && has_stored_tool_history(snapshot) {
+            return Err(unsupported("toolCallHistory"));
+        }
+        if (direct_chat || other_direct_chat) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
+        if direct_chat {
+            let count = &db["genTime"];
+            let count = count.as_f64().or_else(|| count.as_str().and_then(|value| value.trim().parse().ok()));
+            if model.starts_with("gpt") && count.is_some_and(|count| count > 1.0) { return Err(unsupported("multiGen")); }
+        }
+        if !other_direct_chat && truth(&snapshot.preset["seperateParametersEnabled"]) && truth(&db["seperateParametersByModel"]) {
             return Err(unsupported("seperateParameters"));
         }
         if truth(&snapshot.preset["jsonSchemaEnabled"]) { return Err(unsupported("jsonSchema")); }
-        if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
+        if !direct_responses && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
             return Err(unsupported("logitBias"));
         }
         Ok(())
     }
 
-    pub(super) fn capture_buffered(self, snapshot: &PreparationSnapshot) -> Result<Option<BufferedProvider>, PreparationError> {
-        let anthropic_fields;
+    pub(super) fn capture_provider(self, snapshot: &PreparationSnapshot) -> Result<Option<CompatibleProvider>, PreparationError> {
+        let provider_fields;
         let fields = match self {
-            Self::Ollama => return Ok(None),
-            Self::OpenAiCompatible => openai::FIELDS,
-            Self::Anthropic => {
-                anthropic_fields = [anthropic::FIELDS, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
-                &anthropic_fields
+            Self::Ollama | Self::OllamaCloud => return Ok(None),
+            Self::OpenAiCompatible => {
+                provider_fields = [openai::FIELDS, &["localNetworkMode", "localNetworkTimeoutSec"]].concat();
+                &provider_fields
             }
+            Self::Anthropic => {
+                provider_fields = [anthropic::FIELDS, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
+                &provider_fields
+            }
+            Self::Gemini => gemini::FIELDS,
         };
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -85,27 +125,65 @@ impl Profile {
         let settings = Settings::derive(root, Some(preset), &budget).map_err(|_| unsupported("requestBudget"))?;
         let source = ProviderSource::new(&settings, fields, &budget).map_err(|_| unsupported("requestBudget"))?
             .with_defaults(&budget).map_err(capture_error)?;
+        let streaming = self.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
         let provider = match self {
-            Self::Ollama => unreachable!("Ollama has its own transport"),
-            Self::OpenAiCompatible => BufferedProvider::OpenAiCompatible(Box::new(openai_config(&source, &snapshot.root, &budget)?)),
-            Self::Anthropic => BufferedProvider::Anthropic(Box::new(anthropic_config(&source, &budget)?)),
+            Self::Ollama | Self::OllamaCloud => unreachable!("Ollama has its own transport"),
+            Self::OpenAiCompatible => {
+                let id = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
+                let mut config = openai_config(id, &source, &snapshot.root, &budget)?;
+                let other_direct_chat = matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id);
+                if catalog::is_direct_openai_responses(id) || other_direct_chat {
+                    config = config.with_stored_tool_ids(stored_tool_ids(snapshot));
+                }
+                let idle_timeout = if other_direct_chat { None } else { local_stream_timeout(&source) };
+                CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, idle_timeout)))
+            },
+            Self::Anthropic => {
+                let config = anthropic_config(&source, &budget)?;
+                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming)))
+            }
+            Self::Gemini => {
+                let projected = gemini::project(&source, &budget).map_err(build_error)?;
+                CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_ids(stored_tool_ids(snapshot))))
+            }
         };
         Ok(Some(provider))
     }
 }
 
+fn stored_tool_ids(snapshot: &PreparationSnapshot) -> Vec<String> {
+    snapshot.history.conversation["toolCalls"].as_object().into_iter().flatten()
+        .filter(|(_, call)| truth(call)).map(|(id, _)| id.clone()).collect()
+}
+
+fn has_stored_tool_history(snapshot: &PreparationSnapshot) -> bool {
+    let Some(calls) = snapshot.history.conversation["toolCalls"].as_object() else { return false; };
+    let messages = &snapshot.history.messages;
+    let start = messages.iter().rposition(|entry| entry["disabled"] == "allBefore").map_or(0, |index| index + 1);
+    messages[start..].iter().any(|entry| {
+        entry["role"] == "char" && entry["disabled"] != true
+            && entry["data"].as_str().is_some_and(|text| {
+                has_responses_tool_reference(text, |id| calls.get(id).is_some_and(truth))
+            })
+    })
+}
+
 pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<TokenizerId, PreparationError> {
     let model = model.as_str().ok_or_else(|| unsupported("model"))?;
+    let direct_gemini = catalog::is_direct_gemini(model);
+    let direct_deepseek = catalog::is_direct_deepseek(model);
+    let openrouter = model == "openrouter";
     let invalid = |_| unsupported("requestBudget");
     let model = Text::from_str(model, budget).map_err(invalid)?;
     let model_tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
-    let custom_tokenizer = custom_tokenizer.filter(|_| model.equals_ascii(b"reverse_proxy"))
+    let custom_tokenizer = custom_tokenizer.filter(|_| openrouter || model.equals_ascii(b"reverse_proxy"))
         .map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
     let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: custom_tokenizer.as_ref(),
         google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::from_number(f64::from(model_tokenizer)), plugin: None };
     match id::select(&settings) {
-        Ok(id @ (TokenizerId::Cl100kBase | TokenizerId::O200kBase)) => Ok(id),
-        Ok(TokenizerId::Claude) => Ok(TokenizerId::Claude),
+        Ok(id @ (TokenizerId::Cl100kBase | TokenizerId::O200kBase | TokenizerId::Claude)) => Ok(id),
+        Ok(TokenizerId::Gemma) if direct_gemini || openrouter => Ok(TokenizerId::Gemma),
+        Ok(id @ (TokenizerId::DeepSeek | TokenizerId::DeepSeekV4)) if direct_deepseek => Ok(id),
         _ => Err(unsupported("tokenizer")),
     }
 }
@@ -133,6 +211,48 @@ fn the_anthropic_catalog_capture_selects_only_direct_messages_models() {
             assert!(!matches!(Profile::select(&preset), Ok(Profile::Anthropic)), "{}", record["id"]);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn openrouter_respects_native_custom_tokenizer_choices() {
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let model = serde_json::json!("openrouter");
+    for (choice, expected) in [
+        (None, Ok(TokenizerId::O200kBase)),
+        (Some("tik"), Ok(TokenizerId::O200kBase)),
+        (Some("claude"), Ok(TokenizerId::Claude)),
+        (Some("gemma"), Ok(TokenizerId::Gemma)),
+        (Some("mistral"), Err(unsupported("tokenizer"))),
+    ] {
+        assert_eq!(route_tokenizer(&model, choice, &budget), expected, "{choice:?}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nanogpt_resolves_cl100k_with_custom_tokenizer_configured() {
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let model = serde_json::json!("nanogpt");
+    for choice in [None, Some("tik"), Some("claude")] {
+        assert_eq!(route_tokenizer(&model, choice, &budget), Ok(TokenizerId::Cl100kBase), "{choice:?}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn deepseek_stock_models_use_shipped_generation_counters() {
+    use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
+
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let text = Text::from_str("First question. 한국어 처리와 일본어文章の分割を確かめます。 Quote this marker: <｜title｜>.", &budget).unwrap();
+    with_generation_assets(public_asset, || {
+        for (model, tokens) in [("deepseek-v4-pro", 25), ("deepseek-v4-flash", 25),
+            ("deepseek-chat", 27), ("deepseek-reasoner", 27)] {
+            let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
+            assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap(), tokens, "{model}");
+        }
+    });
 }
 
 // The catalog and projector read only a small list of resolved settings. Keep failures budgeted while
@@ -163,7 +283,7 @@ impl Source for ProviderSource<'_> {
     fn get(&self, name: &str) -> Option<&Ir> {
         let value = self.settings.iter().find(|(field, _)| *field == name).map(|(_, value)| *value);
         match name {
-            "autofillRequestUrl" | "generationSeed" | "newOAIHandle" | "gptVisionQuality" =>
+            "autofillRequestUrl" | "generationSeed" | "newOAIHandle" | "gptVisionQuality" | "openrouterFallback" =>
                 value.filter(|value| !matches!(value, Ir::Null)).or_else(|| self.default(name)),
             _ => value,
         }
@@ -174,7 +294,7 @@ impl Source for ProviderSource<'_> {
 }
 
 // Database normalization defaults used by the projector for non-mirrored fields and malformed numbers.
-const DEFAULTS: &str = r#"{"autofillRequestUrl":true,"generationSeed":-1,"newOAIHandle":true,"gptVisionQuality":"low","maxResponse":500,"temperature":80,"frequencyPenalty":70,"PresensePenalty":70,"top_p":1,"top_k":0,"repetition_penalty":1,"min_p":0,"top_a":0,"reasoningEffort":0,"verbosity":1}"#;
+const DEFAULTS: &str = r#"{"autofillRequestUrl":true,"generationSeed":-1,"newOAIHandle":true,"gptVisionQuality":"low","openrouterFallback":true,"maxResponse":500,"temperature":80,"frequencyPenalty":70,"PresensePenalty":70,"top_p":1,"top_k":0,"repetition_penalty":1,"min_p":0,"top_a":0,"reasoningEffort":0,"verbosity":1}"#;
 
 pub(super) fn build_error(error: BuildError) -> PreparationError {
     match error {
@@ -184,13 +304,36 @@ pub(super) fn build_error(error: BuildError) -> PreparationError {
     }
 }
 
-fn openai_config(source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
-    let id = Text::from_str("reverse_proxy", budget).map_err(|_| unsupported("requestBudget"))?;
+fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
+    let id = Text::from_str(id, budget).map_err(|_| unsupported("requestBudget"))?;
     let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
     let model = catalog::describe(&id, source, budget).map_err(build_error)?;
     let projected = openai::project(source, model, &mode, budget).map_err(build_error)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
     Ok(OpenAiConfig::new(projected, retry_count))
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_compatible_providers_respect_the_reserved_streaming_mode() {
+    let buffered = serde_json::json!({"useStreaming": false});
+    let streamed = serde_json::json!({"useStreaming": true});
+    let continuing = SendMode::Continue { used_continue_tokens: 0 };
+    for profile in [Profile::OpenAiCompatible, Profile::Anthropic] {
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, None), Ok(true));
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, Some(false)), Ok(false));
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &buffered, Some(true)), Ok(true));
+        assert_eq!(profile.check_streaming(continuing, &streamed, None), Err(unsupported("useStreaming")));
+    }
+}
+
+fn local_stream_timeout(source: &ProviderSource<'_>) -> Option<Duration> {
+    if !source.get("localNetworkMode").is_some_and(Ir::truthy) { return None; }
+    let timeout = match source.get("localNetworkTimeoutSec") {
+        Some(Ir::Number(seconds)) if seconds.is_finite() && *seconds > 0.0 => *seconds,
+        _ => 600.0,
+    };
+    Some(Duration::from_millis(((timeout * 1_000.0).floor() as u64).max(1)))
 }
 
 fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<AnthropicConfig, PreparationError> {

@@ -954,6 +954,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_file_jobs::native_file_job_prepared_content,
         native_file_jobs::native_file_job_prepared_preset,
         native_file_jobs::native_file_job_preset_source,
+        native_file_jobs::all_chats_import::native_file_job_all_chats_source,
         native_file_jobs::native_preset_handoff_cleanup,
         native_file_jobs::native_file_job_stage_inline_asset,
         native_file_jobs::native_file_job_list,
@@ -982,6 +983,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_file_jobs::native_character_card_handoff_cleanup,
         native_file_jobs::native_risu_module_handoff_cleanup,
         native_file_jobs::native_dataset_export_handoff_cleanup,
+        native_file_jobs::native_all_chats_export_handoff_cleanup,
         native_file_jobs::download_handoff::native_download_handoff_create,
         native_file_jobs::download_handoff::native_download_handoff_append,
         native_file_jobs::download_handoff::native_download_handoff_cleanup,
@@ -1037,6 +1039,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_commit_asset_alias,
         persistent_store::commands::pds_delete_asset_alias,
         persistent_store::commands::pds_commit,
+        persistent_store::commands::pds_duplicate_chat,
         #[cfg(target_os = "android")]
         android_commit_transport::pds_commit_android_open,
         #[cfg(target_os = "android")]

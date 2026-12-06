@@ -1,0 +1,26 @@
+{
+  "reply": "Synthetic replacement response.",
+  "messages": [
+    {"role":"user","data":"Hidden synthetic question zero.","chatId":"reroll-hidden-0","futureMessage":{"preserve":true}},
+    {"role":"char","data":"Hidden synthetic answer one.","chatId":"reroll-hidden-1"},
+    {"role":"user","data":"Hidden synthetic question two.","chatId":"reroll-hidden-2"},
+    {"role":"char","data":"Hidden synthetic answer three.","chatId":"reroll-hidden-3"},
+    {"role":"user","data":"Hidden synthetic question four.","chatId":"reroll-hidden-4"},
+    {"role":"char","data":"Hidden synthetic answer five.","chatId":"reroll-hidden-5"},
+    {"role":"user","data":"Hidden synthetic question six.","chatId":"reroll-hidden-6"},
+    {"role":"char","data":"Synthetic reset marker.","chatId":"reroll-reset","disabled":"allBefore"},
+    {"role":"user","data":"Visible synthetic earlier question.","chatId":"reroll-visible-question"},
+    {"role":"char","data":"Visible synthetic earlier answer.","chatId":"reroll-visible-answer"},
+    {"role":"user","data":"Synthetic question for Reroll.","chatId":"reroll-anchor"},
+    {
+      "role":"char","data":"Synthetic original response.","chatId":"reroll-original","time":1700000000017,
+      "futureMessage":{"preserve":true},
+      "responseVariants":{"groupId":"reroll-original","selectedId":"reroll-original-candidate","candidates":[
+        {"id":"reroll-original-candidate","messages":[
+          {"role":"char","data":"Synthetic original response.","chatId":"reroll-original","time":1700000000017,"futureMessage":{"preserve":true}}
+        ]}
+      ]}
+    },
+    {"role":"user","data":"Synthetic trailing comment.","chatId":"reroll-trailing","isComment":true,"disabled":true}
+  ]
+}

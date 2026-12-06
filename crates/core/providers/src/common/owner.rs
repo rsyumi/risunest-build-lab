@@ -155,9 +155,13 @@ pub fn response_text(bytes: &[u8], budget: &Budget) -> Result<Text, Error> {
 /// A stream whose first response was not an event stream fails with the body text.
 pub fn stream_start_failure(status: u16, body: &[u8], budget: &Budget) -> Result<(Text, ProviderFailure), Error> {
     let shown = response_text(body, budget)?;
-    let (category, stage) = if status != 200 { (FailureCategory::Http, FailureStage::Body) } else { (FailureCategory::Decode, FailureStage::Headers) };
-    let failure = ProviderFailure { category, stage: Some(stage), http_status: Some(status), sdk_message: Some(bound_message(&shown, budget)?), body_failure: None };
+    let failure = stream_start_failure_from_text(status, &shown, budget)?;
     Ok((shown, failure))
+}
+
+pub(crate) fn stream_start_failure_from_text(status: u16, shown: &Text, budget: &Budget) -> Result<ProviderFailure, Error> {
+    let (category, stage) = if status != 200 { (FailureCategory::Http, FailureStage::Body) } else { (FailureCategory::Decode, FailureStage::Headers) };
+    Ok(ProviderFailure { category, stage: Some(stage), http_status: Some(status), sdk_message: Some(bound_message(shown, budget)?), body_failure: None })
 }
 
 // ---------------------------------------------------------------------------------------------------------------

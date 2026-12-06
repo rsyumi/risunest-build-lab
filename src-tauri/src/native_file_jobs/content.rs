@@ -1,4 +1,5 @@
 use super::{
+    card_mapping::{self, ContentDestination, EditorJson},
     charx::{
         inspect_charx_opened_file, CharXContainerKind, CharXInspection, CharXLimits,
         CharXParseError, CharXParseErrorCode, ParsedCharXDescriptor,
@@ -163,6 +164,7 @@ pub(super) fn spool_charx_source(
 pub(super) fn prepare_content(
     mut source: OpenedJobSource,
     display_name: &str,
+    destination: ContentDestination,
     owned_directory: &Path,
     repository_root: &Path,
     job: &JobControl,
@@ -191,6 +193,28 @@ pub(super) fn prepare_content(
     .map_err(|error| NativeJobError::new("store-error", error))?;
 
     report_content_progress(job, JobStage::ReadingArchive, 0, None)?;
+    let prepared_json = match destination {
+        ContentDestination::ModuleJson => Some((PreparedContentFormat::ModuleJson, read_module_json(&mut source, job)?)),
+        ContentDestination::LorebookJson => Some(read_editor_json(&mut source, job, EditorJson::Lorebook)?),
+        ContentDestination::RegexJson => Some(read_editor_json(&mut source, job, EditorJson::Regex)?),
+        _ => None,
+    };
+    if let Some((format, metadata)) = prepared_json {
+        if job.is_cancel_requested() {
+            return Err(content_cancelled());
+        }
+        let cas_session = begin_content_cas_session(repository_root, job)?;
+        let prepared = PreparedContent {
+            format,
+            metadata,
+            assets: Vec::new(),
+            cas_session_id: String::new(),
+            portrait_logical_id: None,
+            module: None,
+            owner_head: None,
+        };
+        return finish_content_preparation(prepared, source.total_bytes, cas_session, job);
+    }
     let classifier_limits = content_classification_limits();
     let kind = classify_content(display_name, &mut source.file, &classifier_limits, &|| {
         job.is_cancel_requested()
@@ -251,20 +275,63 @@ pub(super) fn prepare_content(
         }
         _ => unreachable!("unsupported content kinds returned before opening a CAS session"),
     };
-    let mut prepared = match prepared {
+    let prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => return Err(abort_failed_content_session(cas_session, error)),
     };
+    finish_content_preparation(prepared, source.total_bytes, cas_session, job)
+}
+
+fn read_module_json(source: &mut OpenedJobSource, job: &JobControl) -> Result<Value, NativeJobError> {
+    if source.total_bytes > card_mapping::MAX_MAPPED_CARD_BYTES as u64 {
+        return Err(card_mapping::module_json_compatibility());
+    }
+    card_mapping::prepare_module_json(&read_json_source(source, job)?, job.cancellation_flag())
+}
+
+fn read_editor_json(source: &mut OpenedJobSource, job: &JobControl, editor: EditorJson)
+    -> Result<(PreparedContentFormat, Value), NativeJobError> {
+    if source.total_bytes > JSON_CARD_MAX_METADATA_BYTES as u64 {
+        return Err(editor.limit_error());
+    }
+    let metadata = editor.prepare(&read_json_source(source, job)?, job.cancellation_flag())?;
+    Ok((editor.format(), metadata))
+}
+
+fn read_json_source(source: &mut OpenedJobSource, job: &JobControl) -> Result<Vec<u8>, NativeJobError> {
+    let invalid_source = |error: io::Error| NativeJobError::new("invalid-source", error.to_string());
+    source.file.seek(SeekFrom::Start(0)).map_err(invalid_source)?;
+    let mut bytes = vec![0; source.total_bytes as usize];
+    for chunk in bytes.chunks_mut(COPY_BUFFER_BYTES) {
+        if job.is_cancel_requested() {
+            return Err(content_cancelled());
+        }
+        source.file.read_exact(chunk).map_err(invalid_source)?;
+    }
+    if source.file.read(&mut [0; 1]).map_err(invalid_source)? != 0 {
+        return Err(NativeJobError::new("invalid-source", "source grew after it was opened"));
+    }
+    Ok(bytes)
+}
+
+fn finish_content_preparation(
+    mut prepared: PreparedContent,
+    total_bytes: u64,
+    cas_session: DurableCasJob,
+    job: &JobControl,
+) -> Result<PreparedContent, NativeJobError> {
     let item_count = prepared.assets.len() as u64;
-    report_content_progress(
+    if let Err(error) = report_content_progress(
         job,
         JobStage::PreparingAttachments,
         item_count,
         Some(item_count),
-    )?;
+    ) {
+        return Err(abort_failed_content_session(cas_session, error));
+    }
     if let Err(error) = job.set_progress(JobProgress {
-        completed_bytes: source.total_bytes,
-        total_bytes: Some(source.total_bytes),
+        completed_bytes: total_bytes,
+        total_bytes: Some(total_bytes),
         completed_items: item_count,
         total_items: Some(item_count),
     }) {

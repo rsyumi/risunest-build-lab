@@ -28,6 +28,18 @@ const ORACLE_REQUEST: &str = concat!(r#"{"model":"synthetic-model","messages":["
 
 #[path = "memory_send_owner_tests.rs"]
 mod memory_send;
+#[path = "gemini_send_commands_tests.rs"]
+mod gemini_send;
+#[path = "openrouter_send_commands_tests.rs"]
+mod openrouter_send;
+#[path = "openai_send_oracle_support.rs"]
+mod openai_send_oracle_support;
+#[path = "nanogpt_send_commands_tests.rs"]
+mod nanogpt_send;
+#[path = "deepseek_send_commands_tests.rs"]
+mod deepseek_send;
+#[path = "direct_reroll_commands_tests.rs"]
+mod direct_reroll;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -45,6 +57,7 @@ mod loopback {
         Gated(Arc<Notify>, Box<Reply>),
         Stream(Vec<(Vec<u8>, Option<Arc<Notify>>)>),
         InterruptedStream(Vec<(Vec<u8>, Option<Arc<Notify>>)>),
+        EventStream { content_type: Option<&'static str>, steps: Vec<(Vec<u8>, Option<Arc<Notify>>)>, interrupted: bool },
     }
     #[derive(Default)]
     struct Shared { requests: Mutex<Vec<Request>>, seen: Notify, stream_closed: Notify }
@@ -82,7 +95,11 @@ mod loopback {
         shared.seen.notify_one();
         let Some(mut reply) = reply else { return };
         while let Reply::Gated(release, next) = reply { release.notified().await; reply = *next; }
-        let interrupted = matches!(reply, Reply::InterruptedStream(_));
+        let content_type = match &reply {
+            Reply::EventStream { content_type, .. } => *content_type,
+            _ => Some("application/x-ndjson"),
+        };
+        let interrupted = matches!(reply, Reply::InterruptedStream(_) | Reply::EventStream { interrupted: true, .. });
         match reply {
             Reply::Respond { status, body } => {
                 let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -94,9 +111,11 @@ mod loopback {
                 head.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes()); head.extend_from_slice(&part); head.extend_from_slice(b"\r\n");
                 if stream.write_all(&head).await.is_ok() && stream.flush().await.is_ok() { closed(&mut stream).await; }
             }
-            Reply::Stream(steps) | Reply::InterruptedStream(steps) => {
-                let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-                if stream.write_all(head).await.is_err() { return; }
+            Reply::Stream(steps) | Reply::InterruptedStream(steps) | Reply::EventStream { steps, .. } => {
+                let mut head = "HTTP/1.1 200 OK\r\n".to_owned();
+                if let Some(content_type) = content_type { head.push_str(&format!("Content-Type: {content_type}\r\n")); }
+                head.push_str("Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+                if stream.write_all(head.as_bytes()).await.is_err() { return; }
                 for (bytes, release) in steps {
                     if let Some(release) = release {
                         let mut discarded = [0; 1];
@@ -160,7 +179,7 @@ struct ResponseCase {
     #[serde(default)]
     thinking: Option<Box<RawValue>>,
     route: String,
-    output: Box<RawValue>,
+    output: Option<Box<RawValue>>,
     #[serde(rename = "nativeOutput")]
     native_output: Option<String>,
     #[serde(rename = "continue", default)]
@@ -502,6 +521,67 @@ fn assert_labeled_output_row(harness: &Harness, ticket: &Ticket, execution: &Own
     assert_eq!(harness.evidence(ticket).output, OutputState::Committed(receipt));
 }
 
+#[tokio::test]
+async fn cloud_owner_uses_the_effective_preset_and_adopts_replies_without_journaling_credentials() {
+    const KEY: &str = "synthetic-native-ollama-cloud-owner-key";
+    const MODEL: &str = "synthetic-cloud:latest";
+    for streaming in [false, true] {
+        let replies = if streaming {
+            vec![Reply::Stream(vec![
+                (br#"{"message":{"thinking":"first ","content":"Cloud "}}"#.to_vec(), None),
+                (br#"{"message":{"thinking":"second","content":"answer"},"done":true}"#.to_vec(), None),
+            ])]
+        } else {
+            vec![Reply::Respond { status: "200 OK",
+                body: br#"{"message":{"thinking":"first second","content":"Cloud answer"}}"#.to_vec() }]
+        };
+        let server = serve(replies).await;
+        let fixture = text_fixture();
+        let mut database = fixture["root"].clone();
+        let mut preset = fixture["preset"].clone();
+        let mut character = fixture["character"].clone();
+        let mut conversation = fixture["conversation"].clone();
+        conversation["message"] = fixture["messages"].clone();
+        character["chats"] = json!([conversation]);
+        preset["aiModel"] = json!("ollama-cloud");
+        database["aiModel"] = json!("ollama-hosted");
+        database["ollamaURL"] = json!(server.origin);
+        database["ollamaCloudModel"] = json!(MODEL);
+        database["ollamaCloudModelName"] = json!(if streaming { "" } else { "Synthetic Cloud" });
+        database["ollamaApiKey"] = json!(KEY);
+        database["ollamaRequestFormat"] = json!(15);
+        database["ollamaThinkingMode"] = json!("high");
+        database["useStreaming"] = json!(streaming);
+        database["botPresets"] = json!([preset]);
+        database["characters"] = json!([character]);
+        let mut harness = setup_database(database);
+        let mut ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        assert!(server.requests().is_empty());
+        assert!(!journal(&harness.store).contains(KEY));
+        ready.set_cloud_test_origin(&server.origin);
+        let output = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&output), Phase::Completed);
+        let label = if streaming { "Ollama Cloud synthetic-cloud:latest" } else { "Ollama Cloud Synthetic Cloud" };
+        assert_labeled_output_row(
+            &harness, &ticket, &output, "<Thoughts>\nfirst second\n</Thoughts>\n\nCloud answer", label,
+        );
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!((&*requests[0].method, &*requests[0].path), ("POST", "/api/chat"));
+        assert_eq!(requests[0].header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+        let wire: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let mut expected: Value = serde_json::from_str(ORACLE_REQUEST).unwrap();
+        expected["model"] = json!(MODEL);
+        expected["think"] = json!("high");
+        expected["stream"] = json!(streaming);
+        assert_eq!(wire, expected);
+        assert!(!journal(&harness.store).contains(KEY));
+        assert!(!serde_json::to_string(&harness.messages()).unwrap().contains(KEY));
+        assert!(!format!("{output:?}").contains(KEY));
+    }
+}
+
 fn buffered_oracle(definitions: &[u8], expected: &[u8]) -> (Value, Value) {
     use sha2::{Digest, Sha256};
     let oracle: Value = serde_json::from_slice(expected).unwrap();
@@ -581,6 +661,261 @@ async fn buffered_openai_reserved_send_matches_the_typescript_request_oracle() {
         let authorization = headers.iter().find(|pair| pair[0] == "authorization").and_then(|pair| pair[1].as_str());
         assert_eq!(request.header("authorization"), authorization, "{id}");
         assert_buffered_output(&harness, &execution, &result["output"], id);
+    }
+}
+
+#[tokio::test]
+async fn streamed_openai_reserved_send_uses_one_dispatch_and_closes_the_live_output() {
+    let (_, oracle) = buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.expected.json"),
+    );
+    let record = &oracle["cases"][0]["result"];
+    let expected_wire: Value = serde_json::from_str(record["wire"]["body"].as_str().unwrap()).unwrap();
+    let frame = |text: &str| format!("data: {}\n\n", json!({"choices":[{"index":0,"delta":{"content":text}}]})).into_bytes();
+    for completion in ["complete", "stop", "interrupted-headers", "missing-type", "rejected-type"] {
+        let terminal = Arc::new(Notify::new());
+        let stop = completion == "stop";
+        let interrupted = completion == "interrupted-headers";
+        let missing_type = completion == "missing-type";
+        let rejected_type = completion == "rejected-type";
+        let mut tail = frame(" response.");
+        tail.extend_from_slice(b"data: [DONE]\n\n");
+        let steps = vec![(frame("Synthetic partial"), None), (tail, Some(terminal.clone()))];
+        let sse = Some("text/event-stream");
+        let replies = if interrupted || missing_type {
+            vec![
+                Reply::EventStream { content_type: if missing_type { None } else { sse }, steps: Vec::new(), interrupted },
+                Reply::EventStream { content_type: sse, steps: vec![(frame("Unexpected retry"), None)], interrupted: false },
+            ]
+        } else if rejected_type {
+            vec![
+                Reply::EventStream { content_type: Some("text/plain"), steps: vec![(b"Rejected stream".to_vec(), None)], interrupted: false },
+                Reply::EventStream { content_type: sse, steps, interrupted: false },
+            ]
+        } else {
+            vec![Reply::EventStream { content_type: sse, steps, interrupted: false }]
+        };
+        let server = serve(replies).await;
+        let mut database = buffered_oracle_database(record, record, &server.origin);
+        database["useStreaming"] = json!(true);
+        database["requestRetrys"] = json!(2);
+        let mut harness = setup_database(database);
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        if !interrupted && !missing_type {
+            let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+            assert_eq!(&*live_text(&live).await, "Synthetic partial", "{completion}");
+            if stop {
+                service::cancel_generation(&mut harness.store, &ticket).unwrap();
+            } else {
+                terminal.notify_one();
+            }
+        }
+        let execution = finish(task).await;
+        let requests = server.requests();
+        let attempts = if rejected_type { 2 } else { 1 };
+        assert_eq!(requests.len(), attempts, "{completion}: {execution:?}");
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["stream"], true, "{completion}");
+        assert_eq!(body["model"], expected_wire["model"], "{completion}");
+        assert!(requests.iter().all(|request| request.body == requests[0].body), "{completion}");
+        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts as usize, attempts, "{completion}");
+        if interrupted || missing_type {
+            assert_eq!(phase(&execution), Phase::Failed, "{completion}");
+            assert_eq!(harness.messages().len(), harness.message_count, "{completion}");
+        } else {
+            assert_eq!(phase(&execution), if stop { Phase::Cancelled } else { Phase::Completed }, "{completion}");
+            let expected = if stop { "Synthetic partial" } else { "Synthetic partial response." };
+            let messages = harness.messages();
+            assert_eq!(messages.len(), harness.message_count + 1, "{completion}");
+            let row = messages.last().unwrap();
+            let status = harness.store.generation_status(&ticket).unwrap();
+            assert_eq!(row["chatId"], status.message_id, "{completion}");
+            assert_eq!(row["role"], "char", "{completion}");
+            assert_eq!(row["data"], expected, "{completion}");
+            assert_eq!(row["generationInfo"]["model"], record["output"]["generationInfo"]["model"], "{completion}");
+            let receipt = execution.output.unwrap_or_else(|| panic!("{completion}: missing output receipt"));
+            assert_eq!(receipt.output_hash, risunest_sync_wire::hash(expected.as_bytes()), "{completion}");
+            assert_eq!(harness.evidence(&ticket).output, OutputState::Committed(receipt), "{completion}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn direct_openai_reservation_uses_the_stock_preset_and_persists_its_reply() {
+    const AUTH: &str = "Bearer synthetic-direct-openai-owner-key";
+    let (_, oracle) = buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.expected.json"),
+    );
+    let record = &oracle["cases"][0]["result"];
+    let frame = |text: &str| format!("data: {}\n\n", json!({"choices":[{"index":0,"delta":{"content":text}}]})).into_bytes();
+    for (model, wire_model, streaming, stop, completion_tokens) in [
+        ("gpt-5.5", "gpt-5.5", true, false, true),
+        ("gpt-5-mini", "gpt-5-mini", true, true, true),
+        ("gpt41-mini", "gpt-4.1-mini", false, false, false),
+    ] {
+        let terminal = Arc::new(Notify::new());
+        let reply = if streaming {
+            let mut tail = frame(" reply.");
+            tail.extend_from_slice(b"data: [DONE]\n\n");
+            Reply::EventStream { content_type: Some("text/event-stream"), interrupted: false,
+                steps: vec![(frame("Synthetic"), None), (tail, Some(terminal.clone()))] }
+        } else {
+            Reply::Respond { status: "200 OK", body: super::openai_transport::tests::completion() }
+        };
+        let server = serve(vec![reply]).await;
+        let mut database = buffered_oracle_database(record, record, &server.origin);
+        database["aiModel"] = json!("reverse_proxy");
+        database["openAIKey"] = json!(AUTH.strip_prefix("Bearer ").unwrap());
+        database["useStreaming"] = json!(streaming);
+        database["genTime"] = json!(1);
+        database["reverseProxyOobaMode"] = json!(true);
+        database["botPresets"][0]["aiModel"] = json!(model);
+        database["botPresets"][0]["forceReplaceUrl"] = json!("https://synthetic-proxy.invalid/unused");
+        database["botPresets"][0]["customProxyRequestModel"] = json!("synthetic-proxy-unused");
+        database["botPresets"][0]["proxyKey"] = json!("synthetic-unused-proxy-key");
+        let mut harness = setup_database(database);
+        let mut ready = harness.ready().await;
+        let target = format!("{}/v1/chat/completions", server.origin);
+        ready.set_openai_direct_test_url(target);
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        if streaming {
+            let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+            assert_eq!(&*live_text(&live).await, "Synthetic", "{model}");
+            if stop { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
+            else { terminal.notify_one(); }
+        }
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), if stop { Phase::Cancelled } else { Phase::Completed }, "{model}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{model}");
+        let request = &requests[0];
+        assert_eq!(request.path, "/v1/chat/completions", "{model}");
+        assert_eq!(request.header("authorization"), Some(AUTH), "{model}");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["model"], wire_model, "{model}");
+        assert_eq!(body["stream"], streaming, "{model}");
+        assert_eq!(body["n"].as_u64().unwrap_or(1), 1, "{model}");
+        let (present, absent, instruction_role) = if completion_tokens {
+            ("max_completion_tokens", "max_tokens", "developer")
+        } else { ("max_tokens", "max_completion_tokens", "system") };
+        assert!(body[present].as_u64().is_some_and(|limit| limit > 0), "{model}");
+        assert!(body.get(absent).is_none(), "{model}");
+        assert!(body["messages"].as_array().unwrap().iter().any(|message| message["role"] == instruction_role), "{model}");
+        let rows = harness.messages();
+        assert_eq!(rows.len(), harness.message_count + 1, "{model}");
+        let row = rows.last().unwrap();
+        assert_eq!(row["generationInfo"]["model"], model, "{model}");
+        assert_eq!(row["data"], if stop { "Synthetic" } else { "Synthetic reply." }, "{model}");
+        assert_eq!(row["chatId"], harness.store.generation_status(&ticket).unwrap().message_id, "{model}");
+        let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
+        assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, phase(&execution), "{model}");
+        let persisted = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
+        assert_eq!(persisted.value["message"], json!(rows), "{model}");
+        assert_eq!(server.requests().len(), 1, "{model}: reopening never sends again");
+    }
+}
+
+#[tokio::test]
+async fn direct_stock_responses_uses_reserved_buffered_and_streaming_owner_paths() {
+    const KEY: &str = "synthetic-stock-responses-owner-key";
+    let (_, oracle) = buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/send.expected.json"),
+    );
+    let record = &oracle["cases"][0]["result"];
+    const REASON: &str = "Synthetic reasoning summary.";
+    const COMPLETE: &str = "Synthetic Responses output.";
+    const PARTIAL: &str = "Synthetic partial 한글 🦊.";
+    let with_thoughts = |text| format!("<Thoughts>\n\n{REASON}\n\n</Thoughts>\n{text}");
+    let frame = |value| format!("data: {value}\n\n").into_bytes();
+    for (model, wire_model, effort, streaming, stop) in [
+        ("gpt41-mini-response-api", "gpt-4.1-mini", None, false, false),
+        ("gpt-5.5-response-api", "gpt-5.5", Some("xhigh"), false, false),
+        ("gpt-5-mini-response-api", "gpt-5-mini", Some("high"), true, false),
+        ("gpt-5.5-response-api", "gpt-5.5", Some("xhigh"), true, true),
+    ] {
+        let terminal = Arc::new(Notify::new());
+        let mut output = vec![json!({"type":"message","role":"assistant","status":"completed","content":[
+            {"type":"output_text","text":COMPLETE,"annotations":[]}
+        ]})];
+        if effort.is_some() {
+            output.insert(0, json!({"type":"reasoning","summary":[{"type":"summary_text","text":REASON}]}));
+        }
+        let response = json!({"status":"completed","output":output});
+        let reply = if streaming {
+            Reply::EventStream { content_type: Some("text/event-stream"), interrupted: false, steps: vec![
+                (frame(json!({"type":"response.reasoning_summary_text.delta","delta":REASON})), None),
+                (frame(json!({"type":"response.output_text.delta","delta":PARTIAL})), None),
+                (frame(json!({"type":"response.completed","response":response})), Some(terminal.clone())),
+            ] }
+        } else {
+            Reply::Respond { status: "200 OK", body: serde_json::to_vec(&response).unwrap() }
+        };
+        let server = serve(vec![reply]).await;
+        let mut database = buffered_oracle_database(record, record, &server.origin);
+        database["aiModel"] = json!("reverse_proxy");
+        database["openAIKey"] = json!(KEY);
+        database["useStreaming"] = json!(streaming);
+        // Chat Completions reads these settings; the stock Responses request does not.
+        database["cipherChat"] = json!(true);
+        database["genTime"] = json!(2);
+        database["applyAdditionalParamsToAll"] = json!(true);
+        database["additionalParams"] = json!([["store","true"],["n","2"]]);
+        database["botPresets"][0]["aiModel"] = json!(model);
+        database["botPresets"][0]["reasonEffort"] = json!(3);
+        database["botPresets"][0]["verbosity"] = json!(0);
+        database["botPresets"][0]["forceReplaceUrl"] = json!("https://synthetic-proxy.invalid/ignored");
+        database["botPresets"][0]["proxyKey"] = json!("synthetic-unused-proxy-key");
+        let mut harness = setup_database(database);
+        let mut ready = harness.ready().await;
+        ready.set_openai_direct_test_url(format!("{}/v1/responses", server.origin));
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        if streaming {
+            let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+            let expected = with_thoughts(PARTIAL);
+            wait_for_live_text(&live, |text| text == expected.as_str()).await;
+            if stop { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
+            else { terminal.notify_one(); }
+        }
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), if stop { Phase::Cancelled } else { Phase::Completed }, "{model}, stop={stop}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/v1/responses");
+        assert_eq!(requests[0].header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["model"], wire_model);
+        assert_eq!(body["stream"], streaming);
+        assert_eq!(body["store"], false);
+        if let Some(effort) = effort {
+            assert_eq!(body["reasoning"], json!({"effort":effort,"summary":"auto"}), "{model}");
+            assert_eq!(body["text"], json!({"verbosity":"low"}), "{model}");
+        } else {
+            assert!(body.get("reasoning").is_none() && body.get("text").is_none(), "{model}");
+        }
+        assert!(body["input"].as_array().is_some_and(|items| !items.is_empty()));
+        assert!(body.get("n").is_none() && body.get("messages").is_none());
+        let rows = harness.messages();
+        assert_eq!(rows.len(), harness.message_count + 1);
+        let row = rows.last().unwrap();
+        assert_eq!(row["generationInfo"]["model"], model);
+        let expected = if effort.is_some() { with_thoughts(if stop { PARTIAL } else { COMPLETE }) } else { COMPLETE.to_owned() };
+        assert_eq!(row["data"], expected, "{model}, stop={stop}");
+        let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
+        assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap().phase, phase(&execution));
+        let stored = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
+        assert_eq!(stored.value["message"], json!(rows));
+        assert_eq!(reopened.read_root(None).unwrap().value["cipherChat"], true);
+        assert_eq!(server.requests().len(), 1);
     }
 }
 
@@ -713,7 +1048,7 @@ async fn succ_buffered_literals_store_the_trimmed_row_under_its_exact_receipt() 
         };
         assert_eq!(phase(&execution), Phase::Completed, "{}", case.id);
         // Policy T: isolated units are stored as U+FFFD, paired units keep their scalar.
-        let expected = case.native_output.clone().unwrap_or_else(|| serde_json::from_str(case.output.get()).unwrap());
+        let expected = case.native_output.clone().unwrap_or_else(|| serde_json::from_str(case.output.as_ref().unwrap().get()).unwrap());
         assert_output_row(&harness, &ticket, &execution, &expected);
         let evidence = harness.evidence(&ticket);
         assert_eq!((evidence.dispatch, evidence.cancel_decision, evidence.failure), (DispatchState::Issued, None, None), "{}", case.id);
@@ -1696,7 +2031,6 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
         let mut harness = setup_database(database);
         let refusal = match id {
             "adaptive-opus" | "budget-thinking" => Some("thinking"),
-            "model-metadata" => Some("cbs.metadata"),
             "cache-card" | "cache-card-one-hour" | "automatic-cache" | "automatic-cache-one-hour" => Some("promptCache"),
             _ => None,
         };
@@ -1738,6 +2072,67 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
         if let Some(last_memory) = result["stored"].get("lastMemory") {
             assert_eq!(harness.conversation()["lastMemory"], *last_memory, "{id}");
         }
+    }
+}
+
+#[tokio::test]
+async fn streamed_anthropic_reserved_send_persists_thinking_and_its_exact_output_receipt() {
+    use super::anthropic_transport::tests::{KEY, PROXY_KEY};
+
+    let (_, oracle) = buffered_oracle(ANTHROPIC_CASES, ANTHROPIC_CAPTURE);
+    let records = oracle["cases"].as_array().unwrap();
+    let frame = |delta: Value| format!("data: {}\n\n", json!({"type":"content_block_delta","delta":delta})).into_bytes();
+    let preview = "<Thoughts>\nA thought.</Thoughts>\n\nVisible";
+    for (id, phase_expected, retry) in [
+        ("adaptive-opus", Phase::Completed, false),
+        ("budget-thinking", Phase::Cancelled, false),
+        ("reverse-proxy-autofill", Phase::Failed, false),
+        ("reverse-proxy-no-autofill", Phase::Completed, true),
+    ] {
+        let result = &records.iter().find(|row| row["id"] == id).unwrap()["result"];
+        let release = Arc::new(Notify::new());
+        let mut first = frame(json!({"type":"thinking_delta","thinking":"A thought."}));
+        first.extend(frame(json!({"type":"text_delta","text":"Visible"})));
+        // The failed case drops an already accepted response after the user has seen the preview.
+        let tail = if phase_expected == Phase::Failed { b": ping\n\n".to_vec() } else { frame(json!({"type":"text_delta","text":" reply."})) };
+        let mut replies = Vec::new();
+        if retry { replies.push(Reply::Respond { status: "500 Internal Server Error", body: b"Temporarily unavailable".to_vec() }); }
+        replies.push(Reply::EventStream { content_type: None, steps: vec![(first, None), (tail, Some(release.clone()))],
+            interrupted: phase_expected == Phase::Failed });
+        let server = serve(replies).await;
+        let mut database = buffered_oracle_database(&records[0]["result"], result, &server.origin);
+        let proxy = database["botPresets"][0]["aiModel"] == "reverse_proxy";
+        database["useStreaming"] = json!(true);
+        database["requestRetrys"] = json!(1);
+        database["claudeAPIKey"] = json!(KEY);
+        if proxy { database["botPresets"][0]["proxyKey"] = json!(PROXY_KEY); }
+        let mut harness = setup_database(database);
+        let ticket = harness.reserve();
+        harness.commit(WorkingSetCommit { root_mutations: Some(vec![
+            RootMutation::Set { key: "useStreaming".into(), value: json!(false) },
+        ]), ..Default::default() });
+        let mut ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+        if !proxy { ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin)); }
+        let task = harness.execute(ready);
+        server.seen().await;
+        let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).expect("stream reserved");
+        assert_eq!(&*wait_for_live_text(&live, |text| text == preview).await, preview, "{id}");
+        if phase_expected == Phase::Cancelled { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
+        else { release.notify_one(); }
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), phase_expected, "{id}: {execution:?}");
+        let text = if phase_expected == Phase::Completed { format!("{preview} reply.") } else { preview.into() };
+        let model = result["stored"]["outputs"][0]["generationInfo"]["model"].as_str().unwrap();
+        assert_labeled_output_row(&harness, &ticket, &execution, &text, model);
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1 + usize::from(retry), "{id}");
+        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts as usize, requests.len());
+        let mut expected = result["requests"]["tape"][0].clone();
+        let body = expected["body"].as_str().unwrap().replace("\"stream\":false", "\"stream\":true");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["stream"], true);
+        expected["body"] = json!(body);
+        for request in &requests { anthropic_wire(request, &expected, if proxy { PROXY_KEY } else { KEY }, id); }
     }
 }
 
@@ -1934,7 +2329,7 @@ async fn anthropic_owner_uses_the_captured_retry_counts_and_waits() {
         let ticket = ready.ticket().clone();
         let budget = wire::budget(&Cancellation::new());
         let cfg = config(format!("{}/v1/messages", server.origin), input["root"].clone(), &budget);
-        ready.set_buffered_config(owner::BufferedProvider::Anthropic(Box::new(cfg)), messages(&budget));
+        ready.set_buffered_config(owner::CompatibleProvider::Anthropic(Box::new(cfg)), messages(&budget));
         let original = harness.messages();
         tokio::time::pause();
         let output = harness.execute(ready).await.unwrap();
@@ -1984,7 +2379,7 @@ async fn anthropic_owner_commits_the_model_label_and_keeps_empty_content_an_ordi
         let ticket = ready.ticket().clone();
         let budget = wire::budget(&Cancellation::new());
         let cfg = config(format!("{}/v1/messages", server.origin), json!({"requestRetrys": 1, "antiServerOverloads": true}), &budget);
-        ready.set_buffered_config(owner::BufferedProvider::Anthropic(Box::new(cfg)), messages(&budget));
+        ready.set_buffered_config(owner::CompatibleProvider::Anthropic(Box::new(cfg)), messages(&budget));
         let original = harness.messages();
         let output = finish(harness.execute(ready)).await;
         assert_eq!(server.requests().len(), 2);
@@ -2013,7 +2408,7 @@ async fn anthropic_owner_stop_drops_the_held_exchange_without_a_reply_or_retry()
     let ticket = ready.ticket().clone();
     let budget = wire::budget(&Cancellation::new());
     let cfg = config(format!("{}/v1/messages", server.origin), json!({}), &budget);
-    ready.set_buffered_config(owner::BufferedProvider::Anthropic(Box::new(cfg)), messages(&budget));
+    ready.set_buffered_config(owner::CompatibleProvider::Anthropic(Box::new(cfg)), messages(&budget));
     let original = harness.messages();
     let task = harness.execute(ready);
     server.seen().await;
@@ -2154,7 +2549,8 @@ async fn perr_failures_keep_only_the_policy_a_fallback_row() {
         match case.filter(|case| case.route == "fallback-error") {
             // Ordinary append writes the coerced fallback, then the original failure stands.
             Some(case) => {
-                assert_output_row(&harness, &ticket, &execution, &serde_json::from_str::<String>(case.output.get()).unwrap());
+                let output: String = serde_json::from_str(case.output.as_ref().unwrap().get()).unwrap();
+                assert_output_row(&harness, &ticket, &execution, &output);
                 let row = harness.messages().pop().unwrap();
                 assert_eq!(row["generationInfo"]["stageTiming"]["stage3"], 0);
                 assert_eq!(row["generationInfo"]["stageTiming"]["stage4"], 0);
@@ -2345,6 +2741,83 @@ async fn lost_output_reply_after_the_library_commit_resolves_once_without_retry(
         assert_eq!(conversation["message"], json!(harness.messages()));
         assert_eq!(server.requests().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn buffered_windowed_reroll_tracks_the_exact_reply_with_a_lost_output_ack() {
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-reroll.json")).unwrap();
+    let rows = fixture["messages"].as_array().unwrap();
+    let start = rows.iter().position(|row| row["chatId"] == "reroll-original").unwrap();
+    let reset = rows.iter().position(|row| row["disabled"] == "allBefore").unwrap();
+    assert!(reset > 0 && start > 8);
+    let history = &rows[..start];
+    let original = &rows[start..];
+    let recovery = json!({"attemptId": "synthetic-lost-reroll", "phase": "generating",
+        "startIndex": start, "anchorId": history.last().unwrap()["chatId"],
+        "original": original, "responseCount": 1, "outputs": {}});
+    let release = Arc::new(Notify::new());
+    let server = serve(vec![gated(&release, reply(&fixture["reply"].to_string(), None))]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "messages": history, "conversation": {"rerollRecovery": recovery},
+        "character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[
+            {"type":"triggerlua","code":r#"function onOutput(id)
+                local index = getChatLength(id) - 1
+                local reply = getChatData(id, index)
+                setChatVar(id, "rerollOutputIndex", tostring(index))
+                setChatVar(id, "rerollOutputText", reply)
+                setChat(id, index - 1, "Earlier row changed by onOutput.")
+                setChat(id, -1, "Lua changed " .. reply)
+            end"#}
+        ]}]}
+    }));
+    harness.intent.history_window = Some(super::inputs::HistoryWindowRequest { multiplier: 2.0 });
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    harness.output_faults(vec![None, Some(Fault::LoseReply), Some(Fault::Unavailable)]);
+    let task = harness.execute(ready);
+    server.seen().await;
+    assert_eq!(harness.messages(), history);
+    assert_eq!(harness.conversation()["rerollRecovery"], recovery);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("POST", "/api/chat"));
+    let request: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(request["stream"], false);
+    let sent_turns: Vec<_> = request["messages"].as_array().unwrap().iter()
+        .filter(|row| row["role"] != "system").cloned().collect();
+    let visible_turns: Vec<_> = history[reset + 1..].iter().map(|row| json!({
+        "role": if row["role"] == "char" { "assistant" } else { "user" }, "content": row["data"],
+    })).collect();
+    assert_eq!(sent_turns, visible_turns);
+
+    let revision = harness.store.revision().unwrap();
+    release.notify_one();
+    assert!(finish(task).await.result.is_err());
+    let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
+    let status = service::resolve_owner(&mut reopened, &ticket).unwrap();
+    assert_eq!((status.phase.clone(), status.pending_commit), (Phase::Completed, false));
+    assert_eq!(service::resolve_owner(&mut reopened, &ticket).unwrap(), status);
+    let OutputState::Committed(receipt) = service::owner_status(&reopened, &ticket).unwrap().output else { panic!("output receipt") };
+    assert_eq!(status.committed_revision, Some(receipt.receipt_revision));
+    assert_eq!(reopened.revision().unwrap(), revision + 1);
+    let conversation = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    let (output, earlier) = conversation["message"].as_array().unwrap().split_last().unwrap();
+    let mut expected_history = history.to_vec();
+    expected_history.last_mut().unwrap()["data"] = json!("Earlier row changed by onOutput.");
+    assert_eq!(earlier, expected_history);
+    assert_eq!(output["role"], "char");
+    assert_eq!(output["data"], format!("Lua changed {}", fixture["reply"].as_str().unwrap()));
+    assert_eq!(output["chatId"], status.message_id);
+    assert_eq!(output["generationInfo"]["generationId"], status.message_id);
+    assert_eq!(conversation["scriptstate"]["$rerollOutputIndex"], start.to_string());
+    assert_eq!(conversation["scriptstate"]["$rerollOutputText"], fixture["reply"]);
+    let mut tracked = recovery;
+    tracked["firstOutput"] = json!({"id": status.message_id, "offset": 0});
+    tracked["outputs"][status.message_id.as_str()] = output.clone();
+    assert_eq!(conversation["rerollRecovery"], tracked);
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -3019,7 +3492,8 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         if case.get("responseContent").is_some() {
             assert_eq!(messages.last().unwrap()["data"], case["expectedOutput"], "{id}");
         }
-        if id == "lua-edit-request-listener" {
+        if id == "lua-edit-request-listener" || id.starts_with("lua-module-")
+            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected") {
             let requests = server.requests();
             assert_eq!(requests.len(), 1);
             assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
@@ -3027,7 +3501,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 30);
+    assert_eq!(compared, 35);
 }
 
 #[tokio::test]
@@ -3230,11 +3704,17 @@ fn output_harness(origin: &str, case: &Value) -> Harness {
 #[tokio::test]
 async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let cases: Vec<Value> = raw_response_cases().into_iter().chain(raw_output_trigger_cases()).filter_map(|raw| {
+    let mut cases: Vec<Value> = raw_response_cases().into_iter().chain(raw_output_trigger_cases()).filter_map(|raw| {
         let definition: ResponseCase = serde_json::from_str(raw.get()).unwrap();
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
-    }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none() && case.get("midflightVariables").is_none()).collect();
-    assert_eq!(cases.len(), 14);
+    }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
+        && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
+    assert_eq!(cases.len(), 17);
+    let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
+    module_only["id"] = json!("output-lua-module-trigger-only");
+    module_only["character"]["triggerscript"] = json!([]);
+    module_only["output"] = json!("Parsed module reply. [module-post]");
+    cases.push(module_only);
     for case in &cases {
         let server = serve(vec![reply(&case["content"].to_string(), None)]).await;
         let mut harness = output_harness(&server.origin, case);
@@ -3242,7 +3722,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         if case["id"] == "output-lua-listener-error-prefix" {
             let observed = Arc::clone(&notices);
             harness.host = harness.host.clone().with_listener_notices(Arc::new(|_| {}),
-                Arc::new(move |notice| observed.lock().unwrap().push(notice)));
+                Arc::new(move |notice| observed.lock().unwrap().push(notice)), Arc::new(|_| {}));
         }
         let mut ready = harness.ready().await;
         // The response phase starts after the distinct prompt draw. A reset to the preparation tape produces A X.
@@ -3274,26 +3754,51 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
             }));
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
         }
+        if case["id"] == "output-lua-module-trigger-only" {
+            assert_eq!(harness.conversation()["scriptstate"], json!({
+                "$mood":"bright", "preserve":"value", "$moduleParsed":"yes",
+                "$modulePostPrivilege":"nil", "$modulePostSaw":"Parsed module reply."
+            }));
+            let mut earlier = case["messages"].as_array().unwrap().clone();
+            earlier[1]["data"] = json!("Earlier row rewritten by the selected module.");
+            assert_eq!(&harness.messages()[..earlier.len()], &earlier[..]);
+        }
         assert_eq!(server.requests().len(), 1, "{}", case["id"]);
     }
 }
 
-// The response revalidation refuses the triggers prompt admission refuses, including one led by triggercode, which TS runs
-// in every mode. The distinct post-parser Lua onOutput handler is still refused by name.
+// Response revalidation keeps the same structural edit and triggercode boundaries as prompt admission.
 #[test]
-fn response_admission_refuses_triggercode_and_output_lua() {
+fn response_admission_refuses_triggercode_and_structural_output_lua() {
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     for (first, code, refusal) in [("triggercode", "synthetic", Some("triggers")),
         ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end", None),
-        ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", Some("lua-output"))] {
+        ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", None),
+        ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", Some("lua-output"))] {
         let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":first,"code":code}]}]}}));
         let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
-        let refused = super::prepare::admit_response(&snapshot).map(|_| ());
+        let refused = super::prepare::admit_response(&snapshot, &snapshot.preset).map(|_| ());
         match refusal {
             Some(refusal) => assert!(matches!(refused, Err(risunest_ir::stage::StageError::Unsupported(ref name)) if name == refusal), "{code}: {refused:?}"),
             None => assert!(refused.is_ok(), "{code}: {refused:?}"),
         }
     }
+}
+
+#[test]
+fn response_admission_uses_the_issued_provider_for_automatic_continue() {
+    let mut harness = setup("http://127.0.0.1:9", json!({"autoContinueChat":true}), None);
+    let mut snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+    let ollama = snapshot.preset.clone();
+    let openai = json!({"aiModel":"reverse_proxy","customAPIFormat":0});
+    assert!(super::prepare::admit_response(&snapshot, &ollama).is_ok());
+    let check = |result: Result<_, risunest_ir::stage::StageError>| {
+        assert!(matches!(result, Err(risunest_ir::stage::StageError::Unsupported(name)) if name == "autoContinueChat"));
+    };
+    check(super::prepare::admit_response(&snapshot, &openai));
+    snapshot.preset = openai;
+    check(super::prepare::admit_response(&snapshot, &ollama));
 }
 
 #[tokio::test]
@@ -3387,7 +3892,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 23);
+    assert_eq!(scoped.len(), 28);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -3399,7 +3904,9 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         if !scoped.contains(&id.as_str()) { continue; }
         let expected: Value = serde_json::from_str(raw.get()).unwrap();
         let case = definitions.iter().find(|case| case.id == id).unwrap();
-        let supplemental = case.id.starts_with("output-trigger-") || case.id.starts_with("output-lua-listener-");
+        let post_parser_lua = case.id.starts_with("output-lua-trigger-") || case.id == "output-lua-module-trigger-selected";
+        let supplemental = case.id.starts_with("output-trigger-") || case.id.starts_with("output-lua-listener-")
+            || case.id.starts_with("output-lua-module-") || post_parser_lua;
         let observed = &expected["observations"];
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(case.content.get(), None))]).await;
@@ -3407,6 +3914,12 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         database["ollamaURL"] = json!(server.origin);
         let mut harness = setup_database(database);
         harness.intent.host = Some(output_host(case.id == "output-excluded"));
+        let trigger_notices = Arc::new(Mutex::new(Vec::new()));
+        if post_parser_lua {
+            let notices = Arc::clone(&trigger_notices);
+            harness.host = harness.host.clone().with_listener_notices(Arc::new(|_| {}), Arc::new(|_| {}),
+                Arc::new(move |notice| notices.lock().unwrap().push(notice)));
+        }
         if case.history_window {
             harness.intent.history_window = Some(super::inputs::HistoryWindowRequest { multiplier: 1.0 });
         }
@@ -3455,6 +3968,16 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
             assert_output_row(&harness, &ticket, &execution, reply["data"].as_str().unwrap());
             assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
             assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
+            if post_parser_lua {
+                use crate::native_script::lua_thread::RequestListenerNotice;
+                let notices = trigger_notices.lock().unwrap();
+                let expected: &[RequestListenerNotice] = match observed["postParserLua"]["notice"]["kind"].as_str() {
+                    Some("error") => &[RequestListenerNotice::Error],
+                    None => &[],
+                    other => panic!("unexpected oracle notice {other:?}"),
+                };
+                assert_eq!(notices.as_slice(), expected, "{}", case.id);
+            }
             if case.id == "output-trigger-parsed-reply" {
                 let after = harness.conversation();
                 assert_eq!(after["note"], before["note"]);
@@ -3478,7 +4001,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 23);
+    assert_eq!(compared, 28);
 }
 
 #[test]
@@ -3490,7 +4013,7 @@ fn buffered_response_updates_the_shared_cbs_history_once() {
     let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
     let budget = super::ollama_decode::tests::budget(&super::ollama_decode::Cancellation::new());
     let input = |source| Text::from_str(source, &budget).unwrap();
-    let evaluation = super::prepare::admit_response(&snapshot).unwrap();
+    let evaluation = super::prepare::admit_response(&snapshot, &snapshot.preset).unwrap();
     let (mut text, scripts) = super::prepare::output_scripts(&snapshot, &evaluation, &budget, &super::cbs::Draws::Fresh)
         .unwrap().for_response();
     let mut stage = ResponseStage::new(ResponseInput {
@@ -3567,7 +4090,7 @@ async fn editoutput_reads_response_time_variables_and_rechecks_new_unsafe_values
 #[tokio::test]
 async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     for (path, value, refusal) in [
-        (&["root", "autoContinueMinTokens"][..], json!(10), Some("autoContinueMinTokens")),
+        (&["root", "autoContinueMinTokens"][..], json!(100), None),
         (&["root", "igpPrompt"][..], json!("Synthetic auxiliary prompt"), Some("igpPrompt")),
         (&["character", "character", "viewScreen"][..], json!("emotion"), Some("viewScreen")),
         (&["character", "character", "viewScreen"][..], json!("imggen"), Some("viewScreen")),
@@ -3603,6 +4126,12 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         } else {
             assert_eq!(phase(&execution), Phase::Completed, "{path:?}");
             assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
+            let follow_up = if path == ["root", "autoContinueMinTokens"] {
+                let count = crate::native_tokenizer::count_generation_text(
+                    risunest_tokenizer::tiktoken::Encoding::Cl100kBase, "{reply} (escaped)").unwrap();
+                Some(super::operation::FollowUp::Continue { used_continue_tokens: u64::from(count), unfinished: false })
+            } else { None };
+            assert_eq!(evidence.status.follow_up, follow_up);
         }
         assert_eq!(server.requests().len(), 1, "{path:?}");
     }

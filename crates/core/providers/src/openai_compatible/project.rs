@@ -11,12 +11,14 @@
 use super::owner::{resolve_target, CustomModelRef, TargetSource};
 use super::params;
 use super::request::RequestInputs;
+use super::responses_request::{self, ResponsesInputs, ResponsesSettings};
 use super::settings::{OpenRouterProvider, Settings};
 use super::BuildError;
 use crate::catalog::{self, Provider, Source};
 use crate::common::js;
+use crate::common::{built::BuiltRequest, settings::SamplingSettings, tools::DecodedToolCall};
 use crate::stored::{self, named, Reader};
-use risunest_ir::provider::{LlmFlag, ModelDescriptor};
+use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor, ProviderCall};
 use risunest_ir::{Budget, Error, Text, Value};
 
 /// The database fields [`project`] and [`catalog::describe`] read, by their TS names.
@@ -26,7 +28,7 @@ pub const FIELDS: &[&str] = &[
     "openrouterRequestModel", "generationSeed", "jsonSchemaEnabled", "strictJsonSchema", "extractJson", "OAIPrediction",
     "openrouterFallback", "openrouterMiddleOut", "openrouterProvider", "useInstructPrompt", "deepseekThinkingType",
     "deepseekReasoningEffort", "autofillRequestUrl", "openAIFlexProcessing", "openAIKey", "openrouterKey", "nanogptKey",
-    "nanogptRequestModel", "nanogptUseSubscriptionEndpoint", "nanogptProvider", "OaiCompAPIKeys", "genTime",
+    "nanogptRequestModel", "nanogptRequestModelName", "nanogptUseSubscriptionEndpoint", "nanogptProvider", "OaiCompAPIKeys", "genTime",
     "additionalParams", "applyAdditionalParamsToAll", "systemContentReplacement", "systemRoleReplacement", "maxResponse",
     "temperature", "top_k", "repetition_penalty", "min_p", "top_a", "top_p", "frequencyPenalty", "PresensePenalty",
     "thinkingTokens", "reasoningEffort", "verbosity", "seperateParametersEnabled", "seperateParametersByModel",
@@ -55,6 +57,7 @@ pub struct Projected {
     /// `getGenerationModelString(aiModel)`, the model name a generation records.
     pub label: Text,
     pub settings: Settings,
+    responses_sampling: Option<SamplingSettings>,
     extract_json: Option<Text>,
 }
 
@@ -104,6 +107,27 @@ impl Projected {
             settings: &self.settings,
         }
     }
+
+    /// Builds the official stock Responses request from the captured owner settings.
+    pub fn build_stock_responses_request(&self, call: &ProviderCall,
+        decode_tool_call: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+        let sampling = self.responses_sampling.as_ref().ok_or(BuildError::Unsupported("model"))?;
+        let settings = ResponsesSettings {
+            openai_key: self.settings.openai_key.copy(budget)?,
+            proxy_key: Text::from_str("", budget)?,
+            gpt_vision_quality: self.settings.gpt_vision_quality.copy(budget)?,
+            new_oai_handle: self.settings.new_oai_handle,
+            json_schema_enabled: self.settings.json_schema_enabled,
+            strict_json_schema: self.settings.strict_json_schema,
+            autofill_request_url: false,
+            oai_comp_api_keys: Vec::new(),
+            model_tools_search: false,
+            additional_params: Vec::new(),
+        };
+        let inputs = ResponsesInputs { ai_model: &self.ai_model, key: None, custom_url: None, key_identifier: None,
+            max_tokens: self.max_tokens, sampling, settings: &settings };
+        responses_request::build_request(call, &inputs, decode_tool_call, budget)
+    }
 }
 
 impl std::fmt::Debug for Projected {
@@ -148,8 +172,11 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         descriptor.format = catalog::format_of(reader.number("customAPIFormat", f64::NAN)?).ok_or(BuildError::Unsupported("format"))?;
     }
 
-    let additional = reader.pair_list("additionalParams")?;
-    let additional_params = params::additional_parameters(&ai_model, &additional, reader.flag("applyAdditionalParamsToAll"), None, budget)?;
+    let stock_responses = entry.provider == Provider::OpenAI && descriptor.format == LlmFormat::OpenAIResponseAPI;
+    let additional_params = if stock_responses { Vec::new() } else {
+        let additional = reader.pair_list("additionalParams")?;
+        params::additional_parameters(&ai_model, &additional, reader.flag("applyAdditionalParamsToAll"), None, budget)?
+    };
     let openrouter_provider = match reader.get("openrouterProvider") {
         Some(value) if value.object().is_some() => Some(OpenRouterProvider {
             order: reader.text_list(named(Some(value), "order"))?,
@@ -193,13 +220,26 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         system_role_replacement: reader.role("systemRoleReplacement")?,
     };
 
-    let sampling = params::apply_parameters(&descriptor.parameters, &reader.sampling_settings()?, mode, &descriptor.id, budget)?;
+    let sampling_settings = reader.sampling_settings()?;
+    let (sampling, responses_sampling) = if stock_responses {
+        (Vec::new(), Some(sampling_settings))
+    } else {
+        (params::apply_parameters(&descriptor.parameters, &sampling_settings, mode, &descriptor.id, budget)?, None)
+    };
     let main_model = reader.text("aiModel")?;
     let main_flags = if main_model.equals(&ai_model) { None } else { Some(catalog::describe(&main_model, source, budget)?.flags) };
     let main_model_has_image_input = main_flags.as_deref().unwrap_or(&descriptor.flags).contains(&LlmFlag::HasImageInput);
     let label = if reverse_proxy {
         let name = if reverse_proxy_ooba_mode { Text::from_str("ooba", budget)? } else { custom_proxy_request_model };
         js::concat(&Text::from_str("custom-", budget)?, &name, budget)?
+    } else if ai_model.equals_ascii(b"openrouter") {
+        js::concat(&Text::from_str("openrouter-", budget)?, &settings.openrouter_request_model, budget)?
+    } else if ai_model.equals_ascii(b"nanogpt") {
+        let name = reader.optional_text("nanogptRequestModelName")?.filter(|text| text.len_units() != 0);
+        let model_label = name.as_ref().unwrap_or(&settings.nanogpt_request_model);
+        let mut label = js::concat(&Text::from_str("NanoGPT ", budget)?, model_label, budget)?;
+        if settings.nanogpt_use_subscription_endpoint { label.append(&Text::from_str(" [SUB]", budget)?)?; }
+        label
     } else { ai_model.copy(budget)? };
 
     Ok(Projected {
@@ -212,6 +252,7 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         main_model_has_image_input,
         sampling,
         label,
+        responses_sampling,
         extract_json: reader.optional_text("extractJson")?,
         settings,
         ai_model,

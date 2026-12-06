@@ -31,6 +31,7 @@
     "openrouterKey",
     "nanogptKey",
     "nanogptRequestModel",
+    "nanogptRequestModelName",
     "nanogptUseSubscriptionEndpoint",
     "nanogptProvider",
     "OaiCompAPIKeys",
@@ -97,6 +98,7 @@
     "openrouterKey": "sk-synthetic-openrouter",
     "nanogptKey": "sk-synthetic-nanogpt",
     "nanogptRequestModel": "",
+    "nanogptRequestModelName": "Synthetic Catalog Label",
     "nanogptUseSubscriptionEndpoint": false,
     "nanogptProvider": "",
     "OaiCompAPIKeys": {
@@ -618,6 +620,18 @@
       "id": "nanogptRequestModel-null",
       "set": {
         "nanogptRequestModel": null
+      }
+    },
+    {
+      "id": "nanogptRequestModelName-absent",
+      "omit": [
+        "nanogptRequestModelName"
+      ]
+    },
+    {
+      "id": "nanogptRequestModelName-null",
+      "set": {
+        "nanogptRequestModelName": null
       }
     },
     {

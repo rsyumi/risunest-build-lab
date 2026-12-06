@@ -418,8 +418,8 @@
             if (selectedChat && !submittedInput.startsWith('/') && submittedFiles.length === 0 && !hasCbsSyntax(submittedInput) &&
                 (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing))) {
                 const target = persistentRuntime.captureSelectedConversationTarget()
-                const nativeRoute = target && submittedInput !== '' && !continueResponse &&
-                    await getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, selectedChat) === 'native'
+                const nativeRoute = target && submittedInput !== '' && (!continueResponse || useInputWindow) &&
+                    await getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continueResponse, historyLimit: true }, selectedChat) === 'native'
                 if (generation.signal.aborted || (target && !isSelectedConversationTarget(target))) return
                 // Code triggers and Lua handlers can run for input regardless of their declared trigger type.
                 const nativeAppend = nativeRoute && ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()]
@@ -512,7 +512,21 @@
         for (const file of submittedFiles) {
             input += `{{inlayed::${file}}}`
         }
-        const window = await openSelectedHistoryWindow({ register: true, signal: generation.signal })
+        const selectedChat = character.chats[character.chatPage]
+        const nativeBlankContinue = continueResponse && input === '' && selectedChat &&
+            await getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: true, historyLimit: true }, selectedChat) === 'native'
+        if (generation.signal.aborted || !isSelectedConversationTarget(target)) return
+        if (nativeBlankContinue && !DBState.db.useSayNothing) {
+            chatScreenState.clearSubmittedComposer(submittedComposer)
+            updateInputSizeAll()
+            return await sendChatMainRaw(continueResponse, generation)
+        }
+        // The default blank input needs only the last role. Generation selects its own prompt history.
+        const window = await openSelectedHistoryWindow({
+            register: true,
+            signal: generation.signal,
+            tailStart: nativeBlankContinue ? count => Math.max(0, count - 1) : undefined,
+        })
         if (!window) {
             if (!generation.signal.aborted) reportUnopenedHistoryWindow(target)
             return
@@ -582,10 +596,19 @@
 
         if(input.startsWith('/')){
             const refusals = pluginStartupGate.refusalCount
-            const commandProcessed = await processMultiCommand(input, undefined, { signal: generation.signal, reservation: generation })
+            const commandTarget = persistentRuntime.captureSelectedConversationTarget()
+            const commandAuthority = persistentRuntime.getStorageAuthorityEpoch()
+            const commandProcessed = await processMultiCommand(input, undefined, {
+                signal: generation.signal, reservation: generation,
+            }, undefined, 'composer')
             if (generation.signal.aborted || refusals !== pluginStartupGate.refusalCount) return
-            context.requireCurrent()
             if(commandProcessed !== false){
+                if (commandTarget) {
+                    if (!isSelectedConversationTarget(commandTarget) ||
+                        persistentRuntime.getStorageAuthorityEpoch() !== commandAuthority) return
+                } else {
+                    context.requireCurrent()
+                }
                 chatScreenState.clearSubmittedComposer(submittedComposer)
                 return
             }

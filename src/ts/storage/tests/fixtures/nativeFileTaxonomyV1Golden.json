@@ -49,6 +49,11 @@
         "suffixes": [".json"]
       },
       {
+        "kind": "all-chats-export",
+        "prefix": "risu-all-chats-",
+        "suffixes": [".json", ".txt"]
+      },
+      {
         "kind": "download",
         "prefix": "risu-download-",
         "suffixes": [".bin"]

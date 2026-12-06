@@ -1,0 +1,243 @@
+use super::{
+    inputs::{unsupported, PreparationError},
+    ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
+    provider_http::{self as http, DiagnosticSecrets, OpenResponse},
+};
+use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, HttpRequestSpec, ProviderCall, ResponseKind}, Budget, Charge, Text, Value};
+use risunest_providers::{
+    common::{attempts::AttemptRule, reformat::reformat},
+    google::{
+        project::Projected,
+        request::build_request,
+        response::{read_buffered_text, read_stream_start_text, Buffered, ReplyContext},
+        stream::StreamSession,
+        BuildError,
+    },
+};
+
+pub(super) struct GeminiConfig {
+    projected: Projected,
+    streaming: bool,
+    tool_ids: Vec<String>,
+    // RESOURCE_EXHAUSTED retries the identical request after the owner obtains a new dispatch claim.
+    retry_request: Option<(reqwest::Request, Charge)>,
+    #[cfg(test)]
+    origin: Option<String>,
+}
+
+impl GeminiConfig {
+    pub(super) fn new(projected: Projected, streaming: bool) -> Self {
+        Self { projected, streaming, tool_ids: Vec::new(), retry_request: None, #[cfg(test)] origin: None }
+    }
+
+    pub(super) fn with_tool_ids(mut self, mut ids: Vec<String>) -> Self {
+        ids.sort_unstable();
+        self.tool_ids = ids;
+        self
+    }
+
+    pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
+    pub(super) fn is_streaming(&self) -> bool { self.streaming }
+    pub(super) fn has_retry_request(&self) -> bool { self.retry_request.is_some() }
+    pub(super) fn model_label(&self) -> String { self.projected.descriptor.id.as_unicode().expect("stock Gemini model ID").to_owned() }
+
+    #[cfg(test)]
+    pub(super) fn set_test_origin(&mut self, origin: &str) {
+        let url = reqwest::Url::parse(origin).unwrap();
+        assert_eq!(url.scheme(), "http");
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        self.origin = Some(url.origin().ascii_serialization());
+    }
+
+    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
+        if messages.iter().any(|message| message.multimodals.as_ref().is_some_and(|items| !items.is_empty())) {
+            return Err(BuildError::Unsupported("multimodal-asset-reference"));
+        }
+        let projected = &self.projected;
+        let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
+        let call = ProviderCall {
+            model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
+            schema: None, stream: self.streaming, mode: Text::from_str("model", budget)?,
+        };
+        let mut remembered = false;
+        let spec = build_request(&call, &projected.inputs(), &mut |marker| {
+            remembered |= super::openai_transport::references_stored_tool(marker, &self.tool_ids);
+            Ok(None)
+        }, budget)?.spec;
+        if remembered { return Err(BuildError::Unsupported("toolCallHistory")); }
+        if (spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
+        #[cfg(test)]
+        let spec = if let Some(origin) = &self.origin {
+            let path = spec.url.strip_prefix("https://generativelanguage.googleapis.com/").expect("stock Google AI Studio origin");
+            HttpRequestSpec { url: format!("{origin}/{path}"), ..spec }
+        } else { spec };
+        Ok(spec)
+    }
+}
+
+pub(super) fn dry_check(mut messages: Vec<PromptMessage>, config: &GeminiConfig) -> Result<(), PreparationError> {
+    use super::profile::build_error;
+    let limits = super::owner::OwnerLimits::production();
+    let budget = Budget::new(limits.compat, std::sync::Arc::default()).map_err(|error| build_error(error.into()))?;
+    super::prepare::unescape_messages(&mut messages, &budget).map_err(|error| build_error(error.into()))?;
+    let spec = config.build(messages, &budget).map_err(build_error)?;
+    http::prepare_request(spec, limits.transport, &budget).map(|_| ()).map_err(|error| match error {
+        Failure::Limit(_) => unsupported("requestBudget"),
+        _ => unsupported("requestBuild"),
+    })
+}
+
+fn provider_error(error: BuildError, stage: Stage, status: Option<u16>, secrets: &DiagnosticSecrets, budget: &Budget) -> Failure {
+    match error {
+        BuildError::Budget(error) => transport::at(stage, error),
+        BuildError::Unsupported(detail) => http::diagnostic("unsupported", stage, Some(detail), status, None),
+        BuildError::Thrown(text) | BuildError::Fail(text) => match secrets.shown(&text, budget) {
+            Ok(message) => http::diagnostic("decode", stage, None, status, Some(message)),
+            Err(error) => error,
+        },
+    }
+}
+
+async fn publish(session: &StreamSession, terminal: bool, secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>,
+    limits: TransportLimits, budget: &Budget) -> Result<(), Failure> {
+    let shown = session.snapshot(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
+    delivery.publish_snapshot(Value::Text(secrets.output(shown, budget)?), limits, false, terminal).await
+}
+
+async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &DiagnosticSecrets, limits: TransportLimits,
+    context: &TransportContext, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
+    let status = opened.status;
+    let budget = &context.budget;
+    let mut body = opened.into_body(limits, context)?;
+    let mut session = StreamSession::new(stream_thoughts, false);
+    let mut pending = false;
+    loop {
+        let pull = body.pull(&context.cancel);
+        tokio::pin!(pull);
+        let part = if let Some(ready_at) = delivery.stream_ready_at().filter(|_| pending) {
+            tokio::select! { biased;
+                _ = tokio::time::sleep_until(ready_at) => {
+                    publish(&session, false, secrets, delivery, limits, budget).await?;
+                    pending = false;
+                    pull.await
+                }
+                part = &mut pull => part,
+            }
+        } else { pull.await };
+        let part = match part {
+            Ok(Some(part)) => part,
+            Ok(None) => return publish(&session, true, secrets, delivery, limits, budget).await,
+            Err(error) => {
+                if pending && !context.cancel.is_cancelled() { publish(&session, false, secrets, delivery, limits, budget).await?; }
+                return Err(http::read_failure(error.into(), status));
+            }
+        };
+        match session.push(part.bytes(), limits.max_line_bytes, limits.max_output_value_units, budget) {
+            Ok(true) if delivery.stream_ready_at().is_some() => pending = true,
+            Ok(true) => publish(&session, false, secrets, delivery, limits, budget).await?,
+            Ok(false) => {}
+            Err(error) => {
+                if pending && !context.cancel.is_cancelled() { publish(&session, false, secrets, delivery, limits, budget).await?; }
+                return Err(provider_error(error, Stage::StreamJson, Some(status), secrets, budget));
+            }
+        }
+    }
+}
+
+async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits, context: &TransportContext,
+    delivery: &mut Delivery<'_>, overloaded: &mut bool, allow_retry: &mut bool) -> Result<(), Failure> {
+    let budget = &context.budget;
+    let key = config.projected.settings.access_token.as_unicode();
+    let secrets = DiagnosticSecrets::for_credential(key, budget)?;
+    let (wire, charge) = match config.retry_request.take() {
+        Some(prepared) => prepared,
+        None => {
+            let spec = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?;
+            http::prepare_request(spec, limits, budget)?
+        }
+    };
+    let retry_wire = config.projected.settings.anti_server_overloads.then(|| wire.try_clone().expect("reusable Gemini JSON body"));
+    let opened = http::exchange_prepared(wire, limits, context, "native-generation-gemini", Some(http::DEFAULT_STREAM_IDLE)).await?;
+    let status = opened.status;
+    let output_secrets = DiagnosticSecrets::for_output_credential(key.unwrap_or(""), budget)?;
+    if config.streaming && status == 200 {
+        drop(retry_wire);
+        drop(charge);
+        return stream(opened, config.projected.settings.stream_gemini_thoughts, &output_secrets, limits, context, delivery).await;
+    }
+    let reply = ReplyContext { vertex: false, aborted: context.cancel.is_cancelled(),
+        anti_server_overloads: config.projected.settings.anti_server_overloads, save_signatures: false };
+    let body = http::read_body_text(opened, limits, context).await?;
+    let (stage, result) = if config.streaming { (Stage::Body, read_stream_start_text(status, body, &reply, budget)) }
+        else { (Stage::BufferedJson, read_buffered_text(status, body, &reply, budget)) };
+    match result.map_err(|error| provider_error(error, stage, Some(status), &secrets, budget))? {
+        Buffered::Success { text, .. } => delivery.publish_buffered(Value::Text(output_secrets.output(text, budget)?), limits).await,
+        Buffered::Fail { text, server_error, failure } => {
+            let message = secrets.shown(&text, budget)?;
+            *allow_retry = true;
+            *overloaded = server_error;
+            let category = if failure.category == FailureCategory::Http { "http" } else { "decode" };
+            Err(http::diagnostic(category, stage, None, Some(status), Some(message)))
+        }
+        Buffered::Retry => {
+            config.retry_request = Some((retry_wire.expect("anti-overload repeat"), charge));
+            *allow_retry = true;
+            *overloaded = true;
+            Err(http::diagnostic("http", stage, Some("resource-exhausted"), Some(status), None))
+        }
+    }
+}
+
+pub(super) async fn generate(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits,
+    context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool, bool) {
+    let mut delivery = Delivery::new(context, sink);
+    let mut overloaded = false;
+    let mut allow_retry = false;
+    let result = execute(messages, config, limits, context, &mut delivery, &mut overloaded, &mut allow_retry).await;
+    (delivery.settle(result), overloaded, allow_retry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_generation::{
+        anthropic_transport::tests::{messages, Sink, TestSource},
+        ollama_decode::Cancellation, ollama_transport::Settlement,
+        ollama_transport_tests::generation::loopback::{respond, serve, End}, owner::OwnerLimits,
+    };
+
+    #[tokio::test]
+    async fn gemini_reads_status_200_without_mime_and_redacts_echoed_query_keys() {
+        const KEY: &str = "synthetic-gemini-query-key";
+        let limits = OwnerLimits::production();
+        for (streaming, status) in [(true, "200 OK"), (false, "403 Forbidden"), (true, "403 Forbidden")] {
+            let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+            let fields = serde_json::json!({"aiModel": "gemini-flash-latest", "google": {"accessToken": KEY}});
+            let source = TestSource(risunest_ir::json::parse_json(&fields.to_string(), &context.budget).unwrap());
+            let projected = risunest_providers::google::project::project(&source, &context.budget).unwrap();
+            let mut config = GeminiConfig::new(projected, streaming);
+            let body = if status == "200 OK" {
+                let part = serde_json::json!({"candidates":[{"content":{"parts":[{"text":"Synthetic reply"}]}}]});
+                format!("data: {part}\n\n")
+            } else { format!("Request rejected for ?key={KEY}") };
+            let server = serve(|_, _| vec![respond(status, &[], vec![body.into_bytes()], End::Finish)]).await;
+            config.set_test_origin(&server.origin);
+            let (outcome, _, allow_retry) = generate(messages(&context.budget), &mut config, limits.transport, &context, &mut Sink::default()).await;
+            match outcome.settlement {
+                Settlement::Normal if status == "200 OK" => {
+                    let snapshot = outcome.last_accepted.unwrap();
+                    let Value::Text(text) = &snapshot.value else { panic!("expected visible Gemini text"); };
+                    assert_eq!(text.as_unicode(), Some("Synthetic reply"));
+                }
+                Settlement::Failed(Failure::Provider { status: Some(403), message: Some(message), .. }) if status != "200 OK" => {
+                    assert!(allow_retry);
+                    let expected = if streaming { "Request rejected for ?key=[redacted]" }
+                        else { "\"Request rejected for ?key=[redacted]\" (status: 403)" };
+                    assert_eq!(String::from_utf16_lossy(&message), expected);
+                }
+                other => panic!("unexpected settlement {other:?}"),
+            }
+            assert!(server.requests()[0].path.contains(&format!("?key={KEY}")));
+        }
+    }
+}

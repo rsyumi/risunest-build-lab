@@ -1,4 +1,4 @@
-//! The card's start and buffered output triggers through the native runner over the send's records.
+//! Start and buffered output triggers through the native runner over the send's records.
 
 use super::cbs::{HostCapture, ScopedText};
 use super::rng::{RunEntropy, SharedRng};
@@ -41,21 +41,26 @@ pub(super) fn input(input: &PromptInput, modules: &SelectedModules, budget: &Bud
     Ok(triggers)
 }
 
-pub(super) fn has_card_output(value: &serde_json::Value) -> bool {
-    super::inputs::array(value).iter().any(|trigger| {
-        trigger["type"] == "output" && super::inputs::array(&trigger["effect"]).first()
-            .is_some_and(|first| first["type"] != "triggerlua")
-    })
+pub(super) fn has_card_output(character: &serde_json::Value) -> bool {
+    super::lua_admission::has_output_trigger(character)
+        || super::inputs::array(&character["triggerscript"]).iter().any(|trigger| {
+            trigger["type"] == "output" && super::inputs::array(&trigger["effect"]).first()
+                .is_some_and(|first| first["type"] != "triggerlua")
+        })
 }
 
-fn output_character(character: &Value, budget: &Budget) -> Result<Value, StageError> {
+fn output_character(character: &Value, lua: bool, budget: &Budget) -> Result<Value, StageError> {
     let mut card = copy(character, budget)?;
     let mut output = OwnedVec::new(budget)?;
     if let Some(triggers) = character.get(b"triggerscript", budget)?.and_then(Value::array) {
         for trigger in triggers {
-            if !risunest_records::root::is_text(trigger.get(b"type", budget)?, "output") { continue; }
             let Some(first) = trigger.get(b"effect", budget)?.and_then(Value::array).and_then(|effects| effects.first()) else { continue };
-            if !risunest_records::root::is_text(first.get(b"type", budget)?, "triggerlua") {
+            let selected = if risunest_records::root::is_text(first.get(b"type", budget)?, "triggerlua") {
+                lua
+            } else {
+                risunest_records::root::is_text(trigger.get(b"type", budget)?, "output")
+            };
+            if selected {
                 output.push(copy(trigger, budget)?)?;
             }
         }
@@ -70,33 +75,45 @@ fn output() -> TriggerRequest {
 
 pub(super) struct BufferedOutput {
     input: PromptInput,
+    modules: Option<SelectedModules>,
     host: Option<HostCapture>,
     runtime: RunEntropy,
+    lua: bool,
 }
 
 impl BufferedOutput {
-    pub(super) fn capture(input: &PromptInput, host: Option<&HostCapture>, runtime: RunEntropy, budget: &Budget) -> Result<Self, StageError> {
+    pub(super) fn capture(input: &PromptInput, modules: Option<SelectedModules>, host: Option<&HostCapture>, runtime: RunEntropy,
+        lua: bool, budget: &Budget) -> Result<Self, StageError> {
         Ok(Self { input: PromptInput {
             root: copy(&input.root, budget)?,
             preset: input.preset.as_ref().map(|preset| copy(preset, budget)).transpose()?,
-            character: output_character(&input.character, budget)?,
+            character: output_character(&input.character, lua, budget)?,
             conversation: Value::Undefined,
             history_start: input.history_start,
             history_ended_at_all_before: input.history_ended_at_all_before,
-        }, host: host.cloned(), runtime })
+            continue_instruction: input.continue_instruction,
+        }, modules, host: host.cloned(), runtime, lua })
     }
 
-    pub(super) fn admit_card(input: &PromptInput, host: Option<&HostCapture>, budget: &Budget) -> Result<(), StageError> {
-        let character = output_character(&input.character, budget)?;
-        let trigger = output_input(input, &character, &input.conversation, budget)?;
-        runner::admit_buffered_output(&trigger, &output(), &mut JsPatternEngine::default(), budget).map_err(route_error)?;
-        super::cbs::admit_output_trigger_sources(input, host, &trigger.lists[0].triggers, budget).map_err(route_error)
+    pub(super) fn admit_selected(input: &PromptInput, modules: Option<&SelectedModules>, host: Option<&HostCapture>, lua: bool,
+        budget: &Budget) -> Result<(), StageError> {
+        let character = output_character(&input.character, lua, budget)?;
+        let trigger = output_input(input, &character, &input.conversation, modules, budget)?;
+        runner::admit_buffered_output(&trigger, &output(), &mut JsPatternEngine::default(), lua, budget).map_err(route_error)?;
+        for list in &trigger.lists {
+            super::cbs::admit_output_trigger_sources(input, host, &list.triggers, budget).map_err(route_error)?;
+        }
+        Ok(())
     }
 }
 
-fn output_input(input: &PromptInput, card: &Value, conversation: &Value, budget: &Budget) -> Result<TriggerInput, StageError> {
+fn output_input(input: &PromptInput, card: &Value, conversation: &Value, modules: Option<&SelectedModules>, budget: &Budget)
+    -> Result<TriggerInput, StageError> {
     let root = trigger_root(input, budget)?;
-    let mut triggers = TriggerInput::from_card_records(&root, card, conversation, budget)?;
+    let mut triggers = match modules {
+        Some(modules) => TriggerInput::from_records_with_modules(&root, card, conversation, modules, budget)?,
+        None => TriggerInput::from_card_records(&root, card, conversation, budget)?,
+    };
     triggers.history_start = input.history_start.unwrap_or_default();
     triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, conversation, budget)?;
     Ok(triggers)
@@ -104,18 +121,19 @@ fn output_input(input: &PromptInput, card: &Value, conversation: &Value, budget:
 
 impl OutputTriggers for BufferedOutput {
     fn admit(&mut self, _: &Value, conversation: &Value, module_triggers: &[Value], budget: &Budget) -> Result<(), StageError> {
-        if !module_triggers.is_empty() { return Err(StageError::Unsupported(Cow::Borrowed("modules"))); }
-        let trigger = output_input(&self.input, &self.input.character, conversation, budget)?;
-        runner::admit_buffered_output(&trigger, &output(), &mut JsPatternEngine::default(), budget).map_err(route_error)
+        if self.modules.is_none() && !module_triggers.is_empty() { return Err(StageError::Unsupported(Cow::Borrowed("modules"))); }
+        let trigger = output_input(&self.input, &self.input.character, conversation, self.modules.as_ref(), budget)?;
+        runner::admit_buffered_output(&trigger, &output(), &mut JsPatternEngine::default(), self.lua, budget).map_err(route_error)
     }
 
     fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError> {
         self.input.conversation = copy(conversation, budget)?;
-        let trigger = output_input(&self.input, &self.input.character, conversation, budget)?;
+        let trigger = output_input(&self.input, &self.input.character, conversation, self.modules.as_ref(), budget)?;
         let text = super::cbs::scoped_processor(&self.input, budget, self.runtime.rng.clone(),
             self.runtime.clock.clone(), self.host.as_ref())?;
         let run = TriggerRun::new(trigger, text, NoOutputTokens, JsPatternEngine::default(), self.runtime.rng.clone(), RandomIds(OsEntropy))
             .for_buffered_output(self.input.history_start.is_none());
+        let run = if self.lua { run.with_lua() } else { run };
         Ok(Box::new(run))
     }
 }

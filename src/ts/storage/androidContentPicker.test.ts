@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
     invoke: vi.fn(), discard: vi.fn(), character: vi.fn(), module: vi.fn(), pick: vi.fn(),
     controller: new AbortController(), events: [] as string[],
     beginBatch: vi.fn(), beginBatchItem: vi.fn(), recordBatchItem: vi.fn(),
-    location: vi.fn(), nativeCharacter: vi.fn(), nativeModule: vi.fn(),
+    location: vi.fn(), nativeCharacter: vi.fn(), nativeModule: vi.fn(), nativeModuleJson: vi.fn(),
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('./androidSafBridge', async original => ({
@@ -38,6 +38,7 @@ vi.mock('../characterCards', () => ({
 }))
 vi.mock('../process/modules', () => ({
     importModuleData: mocks.module, importPreparedNativeModuleContent: mocks.nativeModule,
+    importNativeModuleJsonSource: mocks.nativeModuleJson,
 }))
 vi.mock('./database.svelte', () => ({ getDatabase: () => ({ characters: [{ chaId: 'imported-character' }] }) }))
 import { NativeFileJobError } from './nativeFileJobs'
@@ -62,6 +63,16 @@ beforeEach(() => {
 })
 
 describe('Android bounded JSON compatibility replay', () => {
+    it.each(['native-id', null])('ends a native JSON selection with %s without copying raw bytes', async result => {
+        mocks.nativeModuleJson.mockResolvedValue(result)
+        await expect(importReplayedAndroidContentSpool(source, 'auto')).resolves.toBe(result)
+        await expect(importAndroidContentFromPicker('module')).resolves.toBe(result)
+        expect(mocks.nativeModuleJson.mock.calls.map(([source, name]) => [source, name])).toEqual([
+            [{ type: 'androidSpool', token: source.token }, source.displayName],
+            [{ type: 'androidSpool', token: source.token }, source.displayName],
+        ])
+        expect(mocks.invoke).not.toHaveBeenCalled()
+    })
     it.each([
         ['CCv2', { spec: 'chara_card_v2', data: {} }, 'character'],
         ['CCv3', { spec: 'chara_card_v3', data: {} }, 'character'],

@@ -1,15 +1,36 @@
 use super::{cbs::Draws, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, preparation_effects::{self, PreparedVariablePlan}, prepare};
 use risunest_ir::{chat::MessageRole, clock::Fixed, Budget, Error as CompatError, Limits, Text, Value};
-use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, MessageEdit, ScriptMode, StageError, Step, TextProcessor};
+use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, MessageEdit, ScriptMode, StageError, Step, TextProcessor, TriggerMode};
 use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
 use crate::persistent_store::generation::FailureDescriptor;
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
+use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
+use super::{inputs::SendMode, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
 
-// Text admitted for storage. A failure means ordinary append wrote this fallback and then rethrew.
+// Text admitted for storage. A failure means output application wrote this fallback and then rethrew.
 pub(super) struct StorageText {
     pub text: String,
     pub effects: PreparedVariablePlan,
     pub failure: Option<FailureDescriptor>,
+    pub follow_up: Option<FollowUp>,
+}
+
+fn follow_up(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Result<Option<FollowUp>, Refusal> {
+    let (minimum, unfinished) = prepare::auto_continue_settings(&snapshot.root);
+    if minimum <= 0.0 && !unfinished { return Ok(None); }
+    budget.work(text.len_units()).map_err(|error| compat(error, "auto-continue"))?;
+    let counter = GenerationCounter::Tiktoken(risunest_tokenizer::tiktoken::Encoding::Cl100kBase);
+    let tokens = counter.evaluate(text, budget, true, false).map_err(|error| match error {
+        GenerationCountError::Stage(error) => stage_error(error),
+        GenerationCountError::Tokenizer(code) => Refusal::Failed(descriptor("tokenizer", Some(&code), Some("auto-continue"))),
+    })?;
+    let carried = match snapshot.mode { SendMode::Continue { used_continue_tokens } => used_continue_tokens, SendMode::Ordinary => 0 };
+    let Some((used_continue_tokens, unfinished)) = response::auto_continue_tokens(text, tokens, carried, minimum, unfinished)
+        else { return Ok(None); };
+    if used_continue_tokens > MAX_CONTINUE_TOKENS {
+        return Err(Refusal::Failed(descriptor("limit", Some("continue-tokens"), Some("auto-continue"))));
+    }
+    Ok(Some(FollowUp::Continue { used_continue_tokens, unfinished }))
 }
 
 pub(super) enum Refusal {
@@ -36,19 +57,21 @@ fn compat(error: CompatError, stage: &str) -> Refusal {
 pub(super) struct Response {
     snapshot: PreparationSnapshot,
     message_id: String,
-    output_notice: Option<RequestListenerNoticeSink>,
+    output_listener_notice: Option<RequestListenerNoticeSink>,
+    output_trigger_notice: Option<RequestListenerNoticeSink>,
     #[cfg(test)]
     entropy: Option<super::cbs::Entropy>,
 }
 
 impl Response {
     pub(super) fn new(snapshot: PreparationSnapshot, message_id: String) -> Self {
-        Self { snapshot, message_id, output_notice: None,
+        Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
             #[cfg(test)] entropy: None }
     }
 
-    pub(super) fn set_output_notice(&mut self, notice: Option<RequestListenerNoticeSink>) {
-        self.output_notice = notice;
+    pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
+        self.output_listener_notice = listener;
+        self.output_trigger_notice = trigger;
     }
 
     fn refresh_host(&self, current: &mut PreparationSnapshot) -> Result<(), Refusal> {
@@ -83,12 +106,12 @@ impl Response {
     pub(super) fn apply(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
-        let fallback = |failure| raw_fallback(value, failure, budget, cancel, max_bytes);
+        let fallback = |failure| raw_fallback(&snapshot, value, failure, budget, cancel, max_bytes);
         let Value::Text(reply) = value else {
             // processOutput trims first, so non-text fails there after TS saves its coerced, trimmed text.
             return fallback(descriptor("type", Some("trim"), Some("output")));
         };
-        let evaluation = match prepare::admit_response(&snapshot) {
+        let evaluation = match prepare::admit_response(&snapshot, &self.snapshot.preset) {
             Ok(evaluation) => evaluation,
             Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
             Err(error) => return Err(stage_error(error)),
@@ -103,7 +126,7 @@ impl Response {
         budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let failure = descriptor("plugin", Some("result"), Some("replacer-after"));
-        raw_fallback(&Value::Text(text), failure, budget, cancel, max_bytes)
+        raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes)
     }
 
     fn draws(&self) -> Draws<'_> {
@@ -116,7 +139,7 @@ impl Response {
         -> Result<StreamPreview, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
-        let evaluation = prepare::admit_response(&snapshot).map_err(stage_error)?;
+        let evaluation = prepare::admit_response(&snapshot, &self.snapshot.preset).map_err(stage_error)?;
         let (mut text, scripts) = prepare::output_scripts(&snapshot, &evaluation, &budget, &self.draws())
             .map_err(stage_error)?.for_stream_preview();
         let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(output_text("", &budget)?),
@@ -129,26 +152,35 @@ impl Response {
         budget: &Budget, max_bytes: usize) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let Value::Text(reply) = value else { return Err(missing_output()); };
-        let evaluation = prepare::admit_response(&snapshot).map_err(stage_error)?;
+        let evaluation = prepare::admit_response(&snapshot, &self.snapshot.preset).map_err(stage_error)?;
         self.run(&snapshot, evaluation, message_time, reply, Some(previous), budget, max_bytes)
     }
 
     fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: &Text, previous: Option<&str>,
         budget: &Budget, max_bytes: usize) -> Result<StorageText, Refusal> {
         let draws = self.draws();
-        let has_output_trigger = previous.is_none() && super::triggers::has_card_output(&snapshot.history.character["triggerscript"]);
+        let has_module_lua = previous.is_none() && !evaluation.module_lua.as_slice().is_empty();
+        let has_output_trigger = previous.is_none() && (has_module_lua || super::triggers::has_card_output(&snapshot.history.character));
+        let module_triggers = if has_module_lua {
+            super::modules::copy_triggers(&evaluation.modules, budget).map_err(stage_error)?
+        } else {
+            Vec::new()
+        };
         let (route_scripts, triggers) = if has_output_trigger {
             let mut runtime = super::rng::RunEntropy::new(&draws, false);
             if matches!(draws, Draws::Fresh) { runtime.clock = std::sync::Arc::new(risunest_ir::clock::System); }
             let scripts = prepare::output_scripts_with_runtime(snapshot, &evaluation, budget, &runtime).map_err(stage_error)?;
-            let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, snapshot.host.as_ref(), runtime, budget)
+            let lua = has_module_lua || super::lua_admission::has_output_trigger(&snapshot.history.character);
+            let modules = has_module_lua.then_some(evaluation.modules);
+            let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, modules, snapshot.host.as_ref(), runtime, lua, budget)
                 .map_err(stage_error)?;
             (scripts, Some(Box::new(trigger) as Box<dyn OutputTriggers + Send>))
         } else {
             (prepare::output_scripts(snapshot, &evaluation, budget, &draws).map_err(stage_error)?, None)
         };
+        let module_lua = evaluation.module_lua;
         let (text, mut scripts) = route_scripts.for_response();
-        if previous.is_none() && super::lua_admission::has_output_listener(&snapshot.history.character) {
+        if previous.is_none() && (has_module_lua || super::lua_admission::has_output_listener(&snapshot.history.character)) {
             scripts.enable_lua_output();
         }
         let mut character = evaluation.input.character;
@@ -158,7 +190,7 @@ impl Response {
                 .map_err(|error| compat(error, "output"))?;
         }
         let mut conversation = evaluation.input.conversation;
-        // Only the ordinary output commit is admitted. Reroll tracking waits for native reroll placement.
+        // The store tracks a reroll with the final saved row, including the output metadata added at commit.
         conversation.define(output_text("rerollRecovery", budget)?, Value::Undefined, budget)
             .map_err(|error| compat(error, "output"))?;
         let cumulative = reply.copy(budget).map_err(|error| compat(error, "output"))?;
@@ -170,9 +202,9 @@ impl Response {
             character,
             conversation,
             history_start: snapshot.history.offset(),
-            module_triggers: Vec::new(),
+            module_triggers,
             reply,
-            continue_generation: false,
+            continue_generation: snapshot.mode.is_continue(),
             generation_id: output_text(&self.message_id, budget)?,
             saying: output_text(snapshot.history.character["chaId"].as_str().unwrap_or_default(), budget)?,
             generation_info: Value::Undefined,
@@ -187,31 +219,57 @@ impl Response {
         });
         let mut step = stage.start(budget);
         let mut records = super::lua_admission::LuaRecords::default();
+        let mut output_records = super::lua_admission::LuaRecords::default();
         while let Ok(Step::NeedsHost(request)) = step {
             step = match request {
                 request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } if previous.is_none() => {
-                    let (reply, _) = super::lua_admission::answer(request, snapshot, &mut records, budget, self.output_notice.clone())
+                    let (reply, _) = super::lua_admission::answer(request, snapshot, &mut records, module_lua.as_slice(), budget,
+                        self.output_listener_notice.clone())
                         .map_err(stage_error)?;
                     stage.resume_buffered_edit(reply, budget)
+                }
+                mut request @ HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } if previous.is_none() => {
+                    drop(std::mem::take(&mut records));
+                    let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
+                    let response = output_records.prepare_output(snapshot, stage.conversation(), view, budget).and_then(|_| {
+                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone())
+                    });
+                    match response {
+                        Ok((reply, _)) => stage.resume(reply, budget),
+                        Err(error) => Err(error),
+                    }
                 }
                 // RepeatBackSource is handled by the stage itself.
                 request => stage.resume(HostReply::Unsupported(prepare::host_refusal(&request).into()), budget),
             };
         }
-        let appended_at = snapshot.history.messages.len();
-        let (output, effects, failure) = match step {
-            Ok(Step::Done(ResponseOutcome::Applied(applied))) => (applied.output, applied.effects, None),
+        let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
+        let (output, effects, failure, follow_up) = match step {
+            Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
+                if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
+                    return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
+                }
+                let (follow_up, failure) = match if previous.is_none() {
+                    // TS counts its semantic result, even if a later parser or output trigger edited the stored row.
+                    follow_up(snapshot, &applied.result, budget)
+                } else { Ok(None) } {
+                    Ok(follow_up) => (follow_up, None),
+                    Err(Refusal::Failed(failure)) => (None, Some(failure)),
+                    Err(Refusal::Cancelled) => return Err(Refusal::Cancelled),
+                };
+                (applied.output, applied.effects, failure, follow_up)
+            }
             Ok(Step::Done(ResponseOutcome::Stale { .. })) => return Err(missing_output()),
             Err(error) if previous.is_some() => return Err(stage_error(error)),
             Err(error) => match stage_error(error) {
                 Refusal::Cancelled => return Err(Refusal::Cancelled),
-                Refusal::Failed(failure) => (appended_at, stage.take_effects(), Some(failure)),
+                Refusal::Failed(failure) => (output_at, stage.take_effects(), Some(failure), None),
             },
             Ok(Step::NeedsHost(_)) => unreachable!("response host step was answered"),
         };
         let row = stage.conversation().get(b"message", budget).map_err(|error| compat(error, "output"))?
             .and_then(Value::array).and_then(|rows| rows.get(output));
-        let Some(row) = row.filter(|_| output == appended_at) else {
+        let Some(row) = row.filter(|_| output == output_at) else {
             return Err(failure.map_or_else(missing_output, Refusal::Failed));
         };
         let get = |field: &[u8]| row.get(field, budget).map_err(|error| compat(error, "output"));
@@ -222,7 +280,7 @@ impl Response {
         let text = bounded_text(data, budget, max_bytes, "output")?;
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text, effects, failure })
+        Ok(StorageText { text, effects, failure, follow_up })
     }
 }
 
@@ -246,7 +304,7 @@ impl StreamPreview {
     }
 }
 
-fn raw_fallback(value: &Value, failure: FailureDescriptor, stage_budget: &Budget, cancel: &Cancellation,
+fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureDescriptor, stage_budget: &Budget, cancel: &Cancellation,
     max_bytes: usize) -> Result<StorageText, Refusal> {
     // An exhausted processing budget must not prevent storing the bounded, unprocessed reply.
     let budget = Budget::new(*stage_budget.limits(), cancel.flag()).map_err(|error| compat(error, "fallback"))?;
@@ -258,9 +316,22 @@ fn raw_fallback(value: &Value, failure: FailureDescriptor, stage_budget: &Budget
             &coerced
         }
     };
+    let combined;
+    let input = if snapshot.mode.is_continue() {
+        let row = snapshot.history.messages.last().ok_or_else(missing_output)?;
+        let base = prepare::stored_scalar(&row["data"], &budget).and_then(|value| value.stored_text(&budget))
+            .map_err(|error| compat(error, "fallback"))?;
+        let mut text = match base {
+            Some(base) => base,
+            None => Text::from_str("", &budget).map_err(|error| compat(error, "fallback"))?,
+        };
+        text.append(input).map_err(|error| compat(error, "fallback"))?;
+        combined = text;
+        &combined
+    } else { input };
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
-    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure) })
+    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None })
 }
 
 fn missing_output() -> Refusal {

@@ -1,9 +1,9 @@
 use super::{lww::UnitMutation, ConversationMutation, ConversationWindowQuery, PersistentStore, StoreError, StoreResult, WorkingSetCommit};
-use crate::native_generation::operation::{runtime_session_id, ActiveGeneration, Checkpoint, Owner, Phase, Start, Status, StoredHistory, StoredWindow, Target, Ticket};
+use crate::native_generation::operation::{runtime_session_id, ActiveGeneration, Checkpoint, FollowUp, Owner, Phase, Start, Status, StoredHistory, StoredWindow, Target, Ticket};
 use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, OriginalIdState, OriginalRowWitness,
     NormalizationWitness, NormalizationReceipt, NormalizationEvidence, NormalizationResolution,
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
-use crate::native_generation::inputs::{OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
+use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::PreparedVariablePlan;
 use crate::native_generation::{cbs::{Entropy, HostCapture}, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_sync_wire::unit::UnitKey;
@@ -185,6 +185,7 @@ pub(crate) struct SendEffectKeys {
     supa_memory_data: UnitKey,
     hypa_v2_data: UnitKey,
     hypa_v3_data: UnitKey,
+    reroll_recovery: UnitKey,
     messages: UnitKey,
 }
 
@@ -208,6 +209,7 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
         supa_memory_data: key(&["conversation", &target.character_id, &target.conversation_id, "supaMemoryData"])?,
         hypa_v2_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV2Data"])?,
         hypa_v3_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV3Data"])?,
+        reroll_recovery: key(&["conversation", &target.character_id, &target.conversation_id, "rerollRecovery"])?,
         messages: key(&["messages", &target.character_id, &target.conversation_id])?,
     })
 }
@@ -412,6 +414,11 @@ struct Preparation {
     #[serde(default, skip_serializing_if = "SendMode::is_ordinary")]
     mode: SendMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    continued_message_id: Option<String>,
+    // The wrapper removes the old reply before admission. Pin the attempt that owns the replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reroll_attempt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<StoredWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hypa_v3_window: Option<HypaV3WindowRecord>,
@@ -472,7 +479,7 @@ pub(crate) struct FailureDescriptor {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum TerminalDecision {
-    Normal { sequence: u64, output_hash: String },
+    Normal { sequence: u64, output_hash: String, #[serde(default, skip_serializing_if = "Option::is_none")] follow_up: Option<FollowUp> },
     Cancelled { reason: CancelReason },
     Failed { failure: FailureDescriptor },
 }
@@ -691,7 +698,8 @@ fn descriptor_token(value: &str) -> bool {
 
 fn valid_decision(decision: &TerminalDecision) -> bool {
     match decision {
-        TerminalDecision::Normal { sequence, output_hash } => *sequence > 0 && digest(output_hash),
+        TerminalDecision::Normal { sequence, output_hash, follow_up } => *sequence > 0 && digest(output_hash)
+            && follow_up.is_none_or(|FollowUp::Continue { used_continue_tokens, .. }| used_continue_tokens <= send_mode::MAX_CONTINUE_TOKENS),
         TerminalDecision::Cancelled { .. } => true,
         TerminalDecision::Failed { failure } => descriptor_token(&failure.category)
             && failure.detail.as_deref().is_none_or(descriptor_token) && failure.stage.as_deref().is_none_or(descriptor_token)
@@ -805,6 +813,14 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
             }
         }
         if let Some(preparation) = &record.preparation {
+            if preparation.reroll_attempt.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512
+                || preparation.streaming || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
+                return Err(invalid("protection-preparation"));
+            }
+            if preparation.continued_message_id.as_ref().is_some_and(|id| !preparation.mode.is_continue() || preparation.streaming
+                || id.is_empty() || id.len() > 512) {
+                return Err(invalid("protection-preparation"));
+            }
             if let Normalization::Pending { assignments: Some(assignments) } = &preparation.normalization {
                 let start = window.map_or(0, |window| window.start);
                 let recorded_rows = usize::try_from(record.initial_count).map_err(|_| invalid("protection-attempt"))? - start;
@@ -880,7 +896,9 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 || execution.dispatch_id.as_deref().is_some_and(|id| !canonical_uuid(id))
                 || (execution.dispatch_id.is_none() && execution.dispatch_attempts != 0)
                 || execution.terminal.as_ref().is_some_and(|decision| !valid_decision(decision)
-                    || (matches!(decision, TerminalDecision::Normal { .. }) && execution.dispatch_id.is_none())) {
+                    || (matches!(decision, TerminalDecision::Normal { .. }) && execution.dispatch_id.is_none())
+                    || (matches!(decision, TerminalDecision::Normal { follow_up: Some(_), .. })
+                        && !record.preparation.as_ref().is_some_and(|preparation| !preparation.streaming))) {
                 return Err(invalid("protection-execution"));
             }
             if let Some(receipt) = &execution.output_receipt {
@@ -975,7 +993,13 @@ fn prune_stream_partials(db: &Connection, journal: &Journal) -> StoreResult<()> 
 }
 
 fn status(ticket: &Ticket, record: &Record) -> Status {
+    let follow_up = match record.execution.as_ref().and_then(|execution| execution.terminal.as_ref()) {
+        Some(TerminalDecision::Normal { follow_up, .. }) if record.phase == Phase::Completed => *follow_up,
+        _ => None,
+    };
     Status { ticket: ticket.clone(), phase: record.phase.clone(), message_id: record.message_id.clone(),
+        continued_message_id: record.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.clone()),
+        follow_up,
         checkpoint: record.checkpoint.into(), committed_revision: record.committed_revision, pending_commit: record.attempt.is_some(),
         preparation_ready: record.preparation.as_ref().is_some_and(|value| value.ready),
         preparation_error: record.preparation.as_ref().and_then(|value| value.error.clone()),
@@ -984,9 +1008,27 @@ fn status(ticket: &Ticket, record: &Record) -> Status {
         message_time: record.message_time }
 }
 
-// The output row follows the history the send stored before dispatch, its message edits included.
-fn output_index(record: &Record) -> i64 {
+fn history_count_before_output(record: &Record) -> i64 {
     record.preparation.as_ref().and_then(|preparation| preparation.edited_count).unwrap_or(record.initial_count)
+}
+
+fn continues(record: &Record) -> bool {
+    record.preparation.as_ref().is_some_and(|preparation| preparation.mode.is_continue())
+}
+
+// A continuation claims the last row of the history the send prepared, including any start edits.
+fn output_index(record: &Record) -> i64 { history_count_before_output(record) - i64::from(continues(record)) }
+
+fn same_generation_target(left: &Target, right: &Target) -> bool {
+    left.character_id == right.character_id && left.conversation_id == right.conversation_id
+        && left.library_identity == right.library_identity && left.binding_authority == right.binding_authority
+}
+
+fn reroll_matches(record: &Record, conversation: &Value) -> bool {
+    record.preparation.as_ref().is_none_or(|preparation| match preparation.reroll_attempt.as_deref() {
+        Some(attempt) => send_mode::generating_reroll(conversation) == Some(attempt),
+        None => conversation["rerollRecovery"].is_null(),
+    })
 }
 
 fn require_owner(record: &Record, owner: &Owner) -> StoreResult<()> {
@@ -1297,6 +1339,7 @@ impl PersistentStore {
         if !normalization_receipt_matches(new_db, &receipt)? { return Ok(unavailable(U::ReceiptIntegrity)); }
         *evidence = NormalizationEvidence::Verified(receipt.clone());
         let count = record.initial_count;
+        let replaced = (record.checkpoint > 0 && continues(record)).then(|| output_index(record));
         let Some(current_count) = projection_count(new_db, &record.target)? else { return Ok(unavailable(U::HistoryChanged)) };
         if count < 0 || projection_count(old_db, &record.target)? != Some(count) { return Ok(unavailable(U::HistoryChanged)); }
         let current_fence = capture_fence(new_db, &record.target, current_count)?;
@@ -1314,12 +1357,13 @@ impl PersistentStore {
         } else {
             let Some(revision) = record.committed_revision else { return Ok(unavailable(U::ReceiptIntegrity)) };
             if current.revision < revision { return Ok(unavailable(U::StaleLease)); }
-            if current_count != count.checked_add(1).ok_or_else(|| invalid("history-limit"))? || message_fence.version == receipt.request_id
+            if current_count != count.checked_add(i64::from(replaced.is_none())).ok_or_else(|| invalid("history-limit"))? || message_fence.version == receipt.request_id
                 || !canonical_uuid(&message_fence.version) || revision <= receipt.receipt_revision { return Ok(unavailable(U::MessageFenceChanged)); }
             let output_receipt: Option<(String, i64)> = new_db.query_row("SELECT digest,revision FROM lww_requests WHERE request_id=?1",
                 [&message_fence.version], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
             if !output_receipt.is_some_and(|(hash, actual)| digest(&hash) && actual == revision) { return Ok(unavailable(U::ReceiptIntegrity)); }
-            let output = match self.generation_projection_rows(&record.target, current, count as usize, 1, 1, MAX_OUTPUT_BYTES + 4096)? {
+            let slot = usize::try_from(output_index(record)).map_err(|_| invalid("history-limit"))?;
+            let output = match self.generation_projection_rows(&record.target, current, slot, 1, 1, MAX_OUTPUT_BYTES + 4096)? {
                 Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
             };
             if output[0]["chatId"].as_str() != Some(record.message_id.as_str())
@@ -1338,25 +1382,32 @@ impl PersistentStore {
         ids.insert(record.message_id.clone());
         let mut assignments = Vec::new();
         for (index, (old, new)) in old.iter().zip(&new).enumerate() {
+            let absolute = start + index;
+            let replaced = replaced == Some(absolute as i64);
             let mut expected = old.clone();
             if needs_history_id(old) {
-                let Some(id) = new["chatId"].as_str() else { return Ok(unavailable(U::HistoryChanged)) };
+                let id = if replaced {
+                    record.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref())
+                } else { new["chatId"].as_str() };
+                let Some(id) = id else { return Ok(unavailable(U::HistoryChanged)) };
                 if !canonical_uuid(id) || !ids.insert(id.to_owned()) { return Ok(unavailable(U::HistoryChanged)); }
                 let Some(object) = expected.as_object_mut() else { return Ok(unavailable(U::HistoryChanged)) };
                 object.insert("chatId".into(), json!(id));
-                assignments.push(IdAssignment { index: start + index, original_hash: row_hash(old)?, id: id.into() });
+                assignments.push(IdAssignment { index: absolute, original_hash: row_hash(old)?, id: id.into() });
             }
-            if expected != *new { return Ok(unavailable(U::HistoryChanged)); }
+            if !replaced && expected != *new { return Ok(unavailable(U::HistoryChanged)); }
         }
         if assignments.is_empty() { return Ok(unavailable(U::ReceiptIntegrity)); }
         let commit = normalization_commit(&record.target, start, &old, &assignments, receipt.receipt_revision.checked_sub(1).ok_or_else(|| invalid("receipt-integrity"))?, &receipt.request_id)?;
         if super::lww::commit_intent_digest(&commit)? != receipt.intent_digest { return Ok(unavailable(U::ReceiptIntegrity)); }
-        let rows = witness.rows.iter().filter_map(|row| assignments.binary_search_by_key(&row.original_index, |entry| entry.index).ok().map(|index| {
-            NormalizedResidentRow { original_index: row.original_index, current_index: row.original_index,
-                original_row_hash: row.row_hash.clone(), original_id_state: row.id_state.clone(), assigned_id: assignments[index].id.clone() }
-        })).collect();
+        let rows = witness.rows.iter().filter(|row| replaced != Some(row.original_index as i64))
+            .filter_map(|row| assignments.binary_search_by_key(&row.original_index, |entry| entry.index).ok().map(|index| {
+                NormalizedResidentRow { original_index: row.original_index, current_index: row.original_index,
+                    original_row_hash: row.row_hash.clone(), original_id_state: row.id_state.clone(), assigned_id: assignments[index].id.clone() }
+            })).collect();
         Ok(NormalizationMapping::Mapped(NormalizationProjection { baseline_revision: original.revision, receipt_revision: receipt.receipt_revision,
-            projected_revision: current.revision, original_count: count as usize, current_count: current_count as usize, prefix_count: count as usize, rows }))
+            projected_revision: current.revision, original_count: count as usize, current_count: current_count as usize,
+            prefix_count: usize::try_from(replaced.unwrap_or(count)).map_err(|_| invalid("history-limit"))?, rows }))
     }
 
     fn generation_record(&self, ticket: &Ticket) -> StoreResult<Record> {
@@ -1406,14 +1457,42 @@ impl PersistentStore {
     }
 
     fn generation_read_history(&mut self, target: &Target, history: HistoryRead<'_>, max_messages: i64, max_bytes: usize) -> StoreResult<(StoredHistory, Fence)> {
+        self.generation_history_on_lease(target, |store, lease| store.generation_snapshot_at_lease(target, history, max_messages, max_bytes, lease))
+    }
+
+    fn generation_history_on_lease<T>(&mut self, target: &Target, read: impl FnOnce(&Self, &str) -> StoreResult<T>) -> StoreResult<T> {
         if self.lww_binding_authority()? != target.binding_authority || self.library_identity()? != target.library_identity {
             return Err(invalid("stale-target"));
         }
         let revision = self.revision()?;
         let lease = self.acquire_revision(revision)?.lease;
-        let result = self.generation_snapshot_at_lease(target, history, max_messages, max_bytes, &lease);
+        let result = read(self, &lease);
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
+    }
+
+    fn generation_output_row(&self, target: &Target, index: i64, lease: &str) -> StoreResult<Value> {
+        if index < 0 { return Err(invalid("continue-empty-conversation")); }
+        let page = self.read_conversation_window(&ConversationWindowQuery {
+            character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
+            start_index: Some(index), limit: Some(1), anchor_message_id: None,
+            anchor_occurrence: None, before: None, after: None, skip_parser_work: None,
+        }, Some(lease))?.ok_or_else(|| invalid("missing-output"))?;
+        page.value.messages.into_iter().next().filter(Value::is_object).ok_or_else(|| invalid("missing-output"))
+    }
+
+    fn generation_output_view(&mut self, record: &Record, read_row: bool) -> StoreResult<(StoredHistory, Fence, Option<Value>)> {
+        if !read_row {
+            return self.generation_snapshot(&record.target, false).map(|(history, fence)| (history, fence, None));
+        }
+        self.generation_history_on_lease(&record.target, |store, lease| {
+            let (history, fence) = store.generation_snapshot_at_lease(&record.target, HistoryRead::Metadata,
+                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, lease)?;
+            let row = if fence == record.fence && reroll_matches(record, &history.conversation) {
+                Some(store.generation_output_row(&record.target, output_index(record), lease)?)
+            } else { None };
+            Ok((history, fence, row))
+        })
     }
 
     fn generation_snapshot_at_lease(&self, target: &Target, history: HistoryRead<'_>, max_messages: i64, max_bytes: usize, lease: &str) -> StoreResult<(StoredHistory, Fence)> {
@@ -1638,14 +1717,21 @@ impl PersistentStore {
         if snapshot.revision != target.expected_revision {
             return Err(StoreError::RevisionConflict { expected: target.expected_revision, actual: snapshot.revision });
         }
-        self.generation_reserve_record(target, fence, None)
+        self.generation_reserve_record(target, fence, None, None)
     }
 
-    fn generation_reserve_record(&mut self, target: Target, fence: Fence, preparation: Option<Preparation>) -> StoreResult<Ticket> {
+    fn generation_reserve_record(&mut self, target: Target, fence: Fence, preparation: Option<Preparation>, parent_ticket: Option<&Ticket>) -> StoreResult<Ticket> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| invalid("invalid-clock"))?.as_millis();
         let now = u64::try_from(now).map_err(|_| invalid("invalid-clock"))?;
         let tx = self.device_store_mut()?.transaction()?;
         let mut journal = read_journal(&tx)?.unwrap_or_else(Journal::new);
+        if let Some(parent_ticket) = parent_ticket {
+            let parent = journal.record(parent_ticket)?;
+            if journal.records.values().any(|record| same_generation_target(&record.target, &target)
+                && record.preparation.as_ref().and_then(|value| value.continued_message_id.as_deref()) == Some(parent.message_id.as_str())) {
+                return Err(invalid("auto-continue-parent"));
+            }
+        }
         journal.high_water = journal.high_water.checked_add(1).ok_or_else(|| invalid("ticket-overflow"))?;
         let ticket = Ticket { epoch: journal.epoch.clone(), sequence: journal.high_water.into() };
         journal.records.insert(journal.high_water, Record {
@@ -1660,16 +1746,39 @@ impl PersistentStore {
         Ok(ticket)
     }
 
-    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent) -> Result<(Ticket, bool, bool), GenerationError> {
-        self.generation_reserve_ollama_limited(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
+    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
+        self.generation_reserve_ollama_limited(intent, parent_ticket, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
     }
 
-    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, max_messages: i64, max_bytes: usize) -> Result<(Ticket, bool, bool), GenerationError> {
+    fn generation_follow_up_parent(&self, ticket: &Ticket, intent: &OllamaIntent,
+        snapshot: &PreparationSnapshot, fence: &Fence) -> StoreResult<String> {
+        let refused = || invalid("auto-continue-parent");
+        let parent = self.generation_record(ticket)?;
+        let SendMode::Continue { used_continue_tokens } = intent.mode else { return Err(refused()); };
+        let Some(TerminalDecision::Normal { sequence, output_hash, follow_up: Some(FollowUp::Continue { used_continue_tokens: used, .. }) }) =
+            parent.execution.as_ref().and_then(|execution| execution.terminal.as_ref()) else { return Err(refused()); };
+        let Some(row) = snapshot.history.messages.last() else { return Err(refused()); };
+        let slot = fence.count - 1;
+        let reroll = &snapshot.history.conversation["rerollRecovery"];
+        if parent.phase != Phase::Completed || *used != used_continue_tokens || !same_generation_target(&intent.target, &parent.target)
+            || parent.fence != *fence || output_index(&parent) != slot || row["chatId"].as_str() != Some(parent.message_id.as_str())
+            || row["data"].as_str().map(|text| risunest_sync_wire::hash(text.as_bytes())).as_ref() != Some(output_hash)
+            || !reroll_matches(&parent, &snapshot.history.conversation)
+            || !reroll.is_null() && !send_mode::tracked_reroll_predecessor(reroll, row, slot)
+            || !matches!(self.generation_output_receipt(&parent, *sequence, output_hash)?, ReceiptCheck::Verified(_)) {
+            return Err(refused());
+        }
+        Ok(parent.message_id)
+    }
+
+    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_messages: i64, max_bytes: usize)
+        -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
         let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_messages, max_bytes).map_err(|error| match error {
             GenerationError::Store(error) => history_read_decline(error),
             error => error,
         })?;
-        send_mode::admit(&snapshot, intent.mode)?;
+        let continued_message_id = parent_ticket.map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?;
+        let reroll_attempt = send_mode::admit(&snapshot, intent.mode, continued_message_id.is_some())?.map(str::to_owned);
         if snapshot.history.window.is_some() {
             normalized_history_fits(&snapshot.history.messages, MAX_WINDOW_BYTES).map_err(|error| {
                 if error == invalid("history-limit") { PreparationError::Unsupported("historyWindowLimit".into()).into() } else { GenerationError::Store(error) }
@@ -1679,15 +1788,17 @@ impl PersistentStore {
         }
         let admission = admit_ollama(&snapshot)?;
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
-            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, window: snapshot.history.window, hypa_v3_window, streaming: admission.streaming,
+            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, window: snapshot.history.window,
+            hypa_v3_window, streaming: admission.streaming,
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
             ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: Some(admission.entropy),
             host: intent.host.clone().map(|mut host| {
-                host.local_mini_lm = admission.local_embedding;
+                host.local_mini_lm = admission.local_embedding.is_some();
+                host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
                 host
             }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, admitted_stop: admission.stops, stopped: false,
-        }))?;
+        }), parent_ticket)?;
         Ok((ticket, admission.streaming, admission.local_embedding))
     }
 
@@ -1992,6 +2103,7 @@ impl PersistentStore {
             }
             let (mut snapshot, fence) = self.generation_preparation_with_fence(&intent, &lease, HistoryRead::recorded(record),
                 MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)?;
+            if !reroll_matches(record, &snapshot.history.conversation) { return Err(invalid("stale-target")); }
             if let Some(window) = hypa_v3_window.filter(|_| fence == record.fence) {
                 let settings = crate::native_generation::service::hypa_v3_window_settings(&snapshot)
                     .map_err(|_| invalid("stale-target"))?.ok_or_else(|| invalid("stale-target"))?;
@@ -2079,7 +2191,8 @@ impl PersistentStore {
                 Err(StoreError::Validation { .. }) => return Ok(self.generation_stale_record(&owner.ticket, &previous)?),
                 Err(error) => return Err(error.into()),
             };
-            if fence != previous.fence || expected_selection.is_some_and(|expected| selected.as_deref() != expected) {
+            if fence != previous.fence || !reroll_matches(&previous, &history.conversation)
+                || expected_selection.is_some_and(|expected| selected.as_deref() != expected) {
                 return Ok(self.generation_stale_record(&owner.ticket, &previous)?);
             }
             let mutations = match plan(&history, &root)? {
@@ -2753,21 +2866,40 @@ impl PersistentStore {
         let mut retries = 0;
         let keys = send_effect_unit_keys(&previous.target)?;
         loop {
-            let (snapshot, fence) = match self.generation_snapshot(&previous.target, false) {
+            let index = output_index(&previous);
+            let continuing = continues(&previous);
+            let replacing = continuing || previous.checkpoint > 0;
+            let (mut snapshot, fence, existing) = match self.generation_output_view(&previous, replacing) {
                 Ok(snapshot) => snapshot,
                 Err(StoreError::Validation { .. }) => return self.checkpoint_stale(owner, &previous, closing),
                 Err(error) => return Err(error),
             };
-            if fence != previous.fence { return self.checkpoint_stale(owner, &previous, closing); }
+            if fence != previous.fence || !reroll_matches(&previous, &snapshot.conversation) {
+                return self.checkpoint_stale(owner, &previous, closing);
+            }
             if previous.output_hash.as_deref() == Some(output_hash.as_str()) {
                 let mut next = previous.clone();
                 next.checkpoint = checkpoint.sequence;
                 self.generation_replace_record(&owner.ticket, &previous, &next)?;
                 return Ok(status(&owner.ticket, &next));
             }
-            let message = if previous.checkpoint == 0 {
-                let mut message = json!({ "role": "char", "data": checkpoint.text, "chatId": previous.message_id,
-                    "saying": previous.target.character_id, "time": previous.message_time });
+            let replacing_reroll = continuing && previous.checkpoint == 0
+                && previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
+            let predecessor = if replacing_reroll {
+                let Some(row) = existing.as_ref().filter(|row| send_mode::tracked_reroll_predecessor(&snapshot.conversation["rerollRecovery"], row, index))
+                else { return self.checkpoint_stale(owner, &previous, closing); };
+                row["chatId"].as_str().map(str::to_owned)
+            } else { None };
+            let mut message = if let Some(row) = existing {
+                let expected = if previous.checkpoint > 0 { Some(previous.message_id.as_str()) }
+                    else { previous.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref()) };
+                if expected.is_some_and(|id| row["chatId"].as_str() != Some(id)) { return Err(invalid("stale-output")); }
+                row
+            } else { json!({}) };
+            if previous.checkpoint == 0 {
+                let Value::Object(fields) = json!({ "role": "char", "data": checkpoint.text, "chatId": previous.message_id,
+                    "saying": previous.target.character_id, "time": previous.message_time }) else { unreachable!() };
+                message.as_object_mut().expect("output row is an object").extend(fields);
                 if let Some(info) = info {
                     let stage1 = previous.preparation.as_ref().and_then(|value| Some(value.ready_at?.saturating_sub(value.normalized_at?))).unwrap_or(0);
                     message["generationInfo"] = json!({ "model": info.model, "generationId": previous.message_id,
@@ -2775,32 +2907,22 @@ impl PersistentStore {
                         "stageTiming": { "stage1": stage1, "stage2": 0, "stage3": info.stage3, "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) } });
                     message["promptInfo"] = json!({});
                 }
-                message
             } else {
-                let page = self.read_conversation_window(&ConversationWindowQuery {
-                    character_id: previous.target.character_id.clone(), conversation_id: previous.target.conversation_id.clone(),
-                    start_index: Some(output_index(&previous)), limit: Some(1), anchor_message_id: None,
-                    anchor_occurrence: None, before: None, after: None, skip_parser_work: None,
-                }, None)?.ok_or_else(|| invalid("missing-output"))?;
-                if page.revision != snapshot.revision { return Err(StoreError::RevisionConflict { expected: snapshot.revision, actual: page.revision }); }
-                let mut message = page.value.messages.into_iter().next().ok_or_else(|| invalid("missing-output"))?;
-                if message.get("chatId").and_then(Value::as_str) != Some(previous.message_id.as_str()) { return Err(invalid("stale-output")); }
-                message.as_object_mut().ok_or_else(|| invalid("invalid-output"))?.insert("data".into(), Value::String(checkpoint.text.clone()));
-                message
-            };
-            let index = output_index(&previous);
+                message["data"] = Value::String(checkpoint.text.clone());
+            }
+            let before_count = history_count_before_output(&previous);
             let mut start = index;
-            let mut delete_count = i64::from(previous.checkpoint > 0);
+            let mut delete_count = i64::from(replacing);
             let mut rows = Vec::new();
             let mut units = None;
             if let Some(effects) = effects {
-                match variable_mutation(&snapshot, effects, &keys, &previous.target, index)? {
+                match variable_mutation(&snapshot, effects, &keys, &previous.target, before_count)? {
                     EffectPlan::Settled => {}
                     EffectPlan::Stale => return self.generation_stale(&owner.ticket, &previous),
                     EffectPlan::Mutations(mutations) => units = Some(mutations),
                     EffectPlan::Edits { units: mutations, messages: ConversationMutation::ReplaceRange {
                         start: first, delete_count: replaced, messages, ..
-                    }, count } if previous.checkpoint == 0 && count == index && first + replaced == index => {
+                    }, count } if previous.checkpoint == 0 && count == before_count && first + replaced == before_count => {
                         if previous.preparation.as_ref().and_then(|value| value.window)
                             .is_some_and(|window| usize::try_from(first).map_or(true, |first| first < window.start)) {
                             return Err(invalid("window-edits"));
@@ -2808,10 +2930,28 @@ impl PersistentStore {
                         start = first;
                         delete_count = replaced;
                         rows = messages;
+                        if continuing {
+                            // The final response replaces the old tail, already included in the planned suffix.
+                            rows.pop().ok_or_else(|| invalid("output-edits"))?;
+                        }
                         units = (!mutations.is_empty()).then_some(mutations);
                     }
                     EffectPlan::Edits { .. } => return Err(invalid("output-edits")),
                 }
+            }
+            if previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some()) {
+                let absolute_index = usize::try_from(index).map_err(|_| invalid("reroll-recovery"))?;
+                // Recovery compares the row with its saved copy. The LWW unit stores nested keys in canonical order.
+                let canonical = risunest_sync_wire::payload_value::encode(&message).map_err(super::lww::error)?;
+                message = serde_json::from_slice(&canonical)?;
+                let recovery = &mut snapshot.conversation["rerollRecovery"];
+                let tracked = if let Some(predecessor) = predecessor.as_deref() {
+                    send_mode::replace_tracked_reroll(recovery, predecessor, &message, absolute_index)
+                } else { send_mode::track_reroll(recovery, &message, absolute_index) };
+                tracked.ok_or_else(|| invalid("reroll-recovery"))?;
+                units.get_or_insert_with(Vec::new).push(UnitMutation::Set {
+                    key: keys.reroll_recovery.clone(), value: std::mem::take(recovery),
+                });
             }
             rows.push(message);
             let request_id = uuid::Uuid::new_v4().to_string();
@@ -2831,8 +2971,11 @@ impl PersistentStore {
             self.generation_replace_record(&owner.ticket, &previous, &issued)?;
             #[cfg(test)]
             BEFORE_CHECKPOINT_COMMIT.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
-            let result = self.commit_holding(&commit, |store| store.generation_barrier(owner, &attempt));
-            let resolved = self.generation_resolve_attempt(&owner.ticket, &issued)?;
+            let (result, resolution) = self.waiting_for_admission(|store| {
+                let result = store.commit_holding(&commit, |store| store.generation_barrier(owner, &attempt));
+                (result, store.generation_resolve_attempt(&owner.ticket, &issued))
+            });
+            let resolved = resolution?;
             if resolved.checkpoint == checkpoint.sequence { return Ok(status(&owner.ticket, &resolved)); }
             // A commit that landed after the snapshot decides by the fence: a changed target ends Stale,
             // and an unchanged one takes a new frozen request at the current revision.
@@ -2927,6 +3070,10 @@ impl PersistentStore {
         let mut evidence = EffectsEvidence { affected_unit_keys: Vec::new(), receipts: Vec::new() };
         let Some(preparation) = &record.preparation else { return Ok(Some(evidence)); };
         let keys = send_effect_unit_keys(&record.target)?;
+        // The candidate and this field settle together. Adoption must refresh the same recovery the wrapper owns.
+        if record.checkpoint != 0 && preparation.reroll_attempt.is_some() {
+            evidence.affected_unit_keys.push(keys.reroll_recovery.as_str().to_owned());
+        }
         for effect in [SendEffect::Interaction, SendEffect::Variables, SendEffect::Memory] {
             let receipt = match preparation.effects.get(effect) {
                 EffectState::Settled { receipt } => receipt,
@@ -3055,13 +3202,24 @@ impl PersistentStore {
             return Err(invalid("preparation-pending"));
         }
         if [SendEffect::Interaction, SendEffect::Variables, SendEffect::Memory].into_iter().any(|effect| !effect_settled(&previous, effect)) { return Err(invalid("effects-pending")); }
-        match self.generation_snapshot(&previous.target, false) {
-            Ok((_, fence)) if fence == previous.fence => {},
+        let continued_message_id = match self.generation_output_view(&previous, continues(&previous)) {
+            Ok((current, fence, row)) if fence == previous.fence && reroll_matches(&previous, &current.conversation) => {
+                let pinned = previous.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref());
+                let actual = row.as_ref().and_then(|row| row["chatId"].as_str()).filter(|id| !id.is_empty() && id.len() <= 512);
+                let index = output_index(&previous);
+                if pinned.is_some_and(|id| actual != Some(id) || retry_of.is_none() && index != previous.initial_count - 1)
+                    || (continues(&previous) && !current.conversation["rerollRecovery"].is_null()
+                        && !row.as_ref().is_some_and(|row| send_mode::tracked_reroll_predecessor(&current.conversation["rerollRecovery"], row, index))) {
+                    return Ok(DispatchClaim::Refused(self.generation_stale(&owner.ticket, &previous)?));
+                }
+                actual.map(str::to_owned)
+            }
             Ok(_) | Err(StoreError::Validation { .. }) => return Ok(DispatchClaim::Refused(self.generation_stale(&owner.ticket, &previous)?)),
             Err(error) => return Err(error),
-        }
+        };
         let dispatch_id = uuid::Uuid::new_v4().to_string();
         let mut next = previous.clone();
+        if let Some(preparation) = next.preparation.as_mut() { preparation.continued_message_id = continued_message_id; }
         if let Some(execution) = next.execution.as_mut() {
             // A journal written before attempt counts were recorded already issued its first dispatch.
             execution.dispatch_attempts = if retry_of.is_some() {
@@ -3165,7 +3323,7 @@ impl PersistentStore {
                 (TerminalDecision::Normal { .. }, Some(reason)) => TerminalDecision::Cancelled { reason },
                 (decision, _) => decision,
             };
-            if let TerminalDecision::Normal { sequence, output_hash } = &decision {
+            if let TerminalDecision::Normal { sequence, output_hash, .. } = &decision {
                 if execution.dispatch_id.is_none() { return Err(invalid("dispatch-required")); }
                 // With no offer left to resolve, an unproven normal decision could never settle, so it is refused unwritten.
                 if previous.attempt.is_none() && (previous.checkpoint != *sequence || previous.output_hash.as_deref() != Some(output_hash.as_str())
@@ -3209,7 +3367,7 @@ impl PersistentStore {
         let foreign = matches!(settlement, Settlement::Recovery { foreign: true });
         let phase = match &execution.terminal {
             Some(TerminalDecision::Normal { .. }) if execution.cancel.is_some() => Phase::Cancelled,
-            Some(TerminalDecision::Normal { sequence, output_hash }) => {
+            Some(TerminalDecision::Normal { sequence, output_hash, .. }) => {
                 // A receipt is never reconciled against another library or binding.
                 if self.lww_binding_authority()? != previous.target.binding_authority || self.library_identity()? != previous.target.library_identity {
                     Phase::Stale

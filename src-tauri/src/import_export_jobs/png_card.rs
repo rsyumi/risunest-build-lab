@@ -372,6 +372,9 @@ pub(crate) fn parse_png_card<R: Read, F: Fn() -> bool>(
     let selected_card = std::str::from_utf8(selected_card)
         .map_err(|_| PngCardError::Invalid("PNG card metadata is not UTF-8".to_string()))?;
     validate_card_metadata(selected_card, limits.max_card_metadata_bytes)?;
+    validate_large_vits_assets(
+        selected_card, ccv3.is_none(), &embedded_assets, limits.max_embedded_asset_bytes,
+    )?;
 
     let chara = chara.map(bytes_to_lossy_string);
     let ccv3 = ccv3.map(bytes_to_lossy_string);
@@ -496,11 +499,6 @@ fn parse_text_chunk<R: Read, F: Fn() -> bool>(
             "PNG embedded asset count exceeds the limit".to_string(),
         ));
     }
-    if value_length > maximum_base64_bytes(limits.max_embedded_asset_bytes)? {
-        return Err(PngCardError::LimitExceeded(
-            "PNG embedded asset exceeds the encoded size limit".to_string(),
-        ));
-    }
     let keyword = recognized_asset_keyword
         .expect("embedded asset keyword was classified as UTF-8")
         .to_string();
@@ -509,6 +507,20 @@ fn parse_text_chunk<R: Read, F: Fn() -> bool>(
         .or_else(|| keyword.strip_prefix("chara-ext-asset_"))
         .unwrap_or_default()
         .to_string();
+    // Legacy CCv2 writes numbered voice chunks before its card text. Stage candidate
+    // slots within the aggregate budget and check the selected card before promotion.
+    let could_be_vits = ccv3.is_none()
+        && asset_reference.parse::<u64>().is_ok_and(|slot| slot.to_string() == asset_reference);
+    let per_asset_limit = if could_be_vits {
+        limits.max_embedded_asset_total_bytes
+    } else {
+        limits.max_embedded_asset_bytes
+    };
+    if value_length > maximum_base64_bytes(per_asset_limit)? {
+        return Err(PngCardError::LimitExceeded(
+            "PNG embedded asset exceeds the encoded size limit".to_string(),
+        ));
+    }
     let mut staged = OwnedStagedPayload::create(
         staging_directory,
         "asset",
@@ -528,7 +540,7 @@ fn parse_text_chunk<R: Read, F: Fn() -> bool>(
         copy_decoded_asset(
             &mut decoder,
             &mut staged,
-            limits.max_embedded_asset_bytes,
+            per_asset_limit,
             limits.max_embedded_asset_total_bytes,
             embedded_asset_total_bytes,
             is_cancelled,
@@ -554,6 +566,67 @@ fn parse_text_chunk<R: Read, F: Fn() -> bool>(
     asset_by_reference.insert(asset_reference, embedded_assets.len());
     embedded_assets.push(staged);
     Ok(true)
+}
+
+fn validate_large_vits_assets(
+    selected_card: &str,
+    selected_chara: bool,
+    assets: &[OwnedStagedPayload],
+    ordinary_limit: u64,
+) -> Result<(), PngCardError> {
+    let mut large = assets.iter().filter(|asset| asset.descriptor.byte_size > ordinary_limit).peekable();
+    if large.peek().is_none() {
+        return Ok(());
+    }
+
+    #[derive(Deserialize)]
+    struct Card {
+        spec: String,
+        data: CardData,
+    }
+    #[derive(Deserialize)]
+    struct CardData {
+        extensions: CardExtensions,
+    }
+    #[derive(Deserialize)]
+    struct CardExtensions {
+        risuai: RisuaiAssets,
+    }
+    #[derive(Deserialize)]
+    struct RisuaiAssets {
+        vits: HashMap<String, String>,
+        emotions: Option<Vec<Vec<serde_json::Value>>>,
+        #[serde(rename = "additionalAssets")]
+        additional_assets: Option<Vec<Vec<serde_json::Value>>>,
+    }
+
+    let refused = || PngCardError::LimitExceeded(
+        "PNG embedded asset exceeds the decoded size limit".to_string(),
+    );
+    if !selected_chara || selected_card.starts_with("rcc||") {
+        return Err(refused());
+    }
+    let decoder = DecoderReader::new(selected_card.as_bytes(), &STANDARD);
+    let card: Card = serde_json::from_reader(decoder).map_err(|_| refused())?;
+    if card.spec != "chara_card_v2" {
+        return Err(refused());
+    }
+    let risuai = card.data.extensions.risuai;
+    let voice_slots = risuai.vits.values().filter_map(|key| key.strip_prefix("__asset:"))
+        .collect::<std::collections::HashSet<_>>();
+    let ordinary_slots = risuai.emotions.iter().chain(&risuai.additional_assets)
+        .flat_map(|tuples| tuples.iter())
+        .filter_map(|tuple| tuple.get(1)?.as_str()?.strip_prefix("__asset:"))
+        .collect::<std::collections::HashSet<_>>();
+    for asset in large {
+        let Some(slot) = asset.descriptor.asset_reference.as_deref() else {
+            return Err(refused());
+        };
+        if !voice_slots.contains(slot) || ordinary_slots.contains(slot) {
+            return Err(refused());
+        }
+    }
+    Ok(())
 }
 
 fn validate_card_metadata(value: &str, decoded_limit: u64) -> Result<(), PngCardError> {
@@ -1382,6 +1455,47 @@ mod tests {
             assert_failure_cleans_staging(too_many_assets, limits),
             PngCardError::LimitExceeded(_)
         ));
+    }
+
+    #[test]
+    fn ccv2_png_only_raises_the_item_limit_for_selected_vits_references() {
+        let limits = PngCardLimits {
+            max_embedded_asset_bytes: 3,
+            ..PngCardLimits::default()
+        };
+        let payload = [1, 2, 3, 4];
+        let card = serde_json::json!({
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
+            "data": {"extensions": {"risuai": {"vits": {"model.onnx": "__asset:1"}}}}
+        });
+        let image = |card: &serde_json::Value, newer: bool| {
+            let mut chunks = vec![
+                ihdr(),
+                chunk(b"IDAT", &[1, 2, 3, 4]),
+                text_chunk("chara-ext-asset_:1", &STANDARD.encode(payload)),
+                text_chunk("chara", &STANDARD.encode(card.to_string())),
+            ];
+            if newer {
+                chunks.push(text_chunk("ccv3", &STANDARD.encode(r#"{"spec":"chara_card_v3","data":{}}"#)));
+            }
+            chunks.push(chunk(b"IEND", &[]));
+            png_with(chunks)
+        };
+        let staging = tempfile::tempdir().unwrap();
+        let accepted = parse_png_card(&mut Cursor::new(image(&card, false)), staging.path(), limits, || false).unwrap();
+        assert_eq!(accepted.embedded_assets.len(), 1);
+        let asset = &accepted.embedded_assets[0];
+        assert_eq!(asset.asset_reference.as_deref(), Some("1"));
+        assert_eq!(std::fs::read(staging.path().join(&asset.staged_id)).unwrap(), payload);
+
+        let mut unused = card.clone();
+        unused["data"]["extensions"]["risuai"]["vits"]["model.onnx"] = serde_json::json!("__asset:2");
+        let mut shared = card.clone();
+        shared["data"]["extensions"]["risuai"]["emotions"] = serde_json::json!([["voice", "__asset:1"]]);
+        for input in [image(&unused, false), image(&shared, false), image(&card, true)] {
+            assert!(matches!(assert_failure_cleans_staging(input, limits), PngCardError::LimitExceeded(_)));
+        }
     }
 
     #[test]

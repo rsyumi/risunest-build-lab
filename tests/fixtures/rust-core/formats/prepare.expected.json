@@ -7,7 +7,7 @@
     "src/ts/storage/databasePreparation.ts": "a49c3a32007ceecde84e26c00fc19acb4c1d32511d657d23907443293c35057c",
     "src/ts/translator/presets.ts": "50d6fe9b4126305078a33536125c0dd0fea41d5038a1db487fb82aeb24971268",
     "src/ts/storage/saveCoordinatorHelpers.ts": "cc7678b2f01aaeced11b0cb05e7472b3656d8ed3a9e782b3eab2ccaf412d4880",
-    "src/ts/characters.ts": "2cd1be98bad36d0c73fb2559b566c74436844c2eb72dc5cc6f2994678ff1faeb"
+    "src/ts/characters.ts": "01d8ced5c3c4c7ffc226f5b78fb4cd8eb217ea44735ac2428f666a9f6d818ee9"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

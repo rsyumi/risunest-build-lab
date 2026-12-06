@@ -1,6 +1,4 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { beforeAll, expect, it, vi } from 'vitest'
 import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
 import { getDatabase } from '../../src/ts/storage/database.svelte'
@@ -10,6 +8,7 @@ import { loadLoreBookV3PromptFromCompatibilitySnapshot } from '../../src/ts/proc
 import { getPersonaPrompt, parseKeyValue } from '../../src/ts/util'
 import { risuChatParser } from '../../src/ts/parser/parser.svelte'
 import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
+import { readMirroredLuaTriggerCases } from './lua-trigger.cases.mjs'
 import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
 
 // The start triggers of the Lua rows of the Ollama Send oracle (`benchmarks/generation-send/ollama-oracle.test.ts`), run
@@ -41,7 +40,7 @@ const settle = {
     tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/scriptings.ts', 'src/ts/process/luaCodeWrapper.ts', 'src/ts/process/luaRuntime.ts',
         'src/ts/process/luaLocalOutputExecutor.ts', 'src/ts/process/luaAsyncifyModule.ts', 'src/ts/process/luaAsyncifyRuntime.ts',
         'public/lua/json.lua', 'src/ts/process/scriptConversationAccess.ts', 'src/ts/storage/activeConversationSession.ts',
-        'src/ts/parser/parser.svelte.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/util.ts'],
+        'src/ts/parser/parser.svelte.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/util.ts', 'src/ts/process/moduleSelection.ts'],
 }
 
 type Tagged = ['undefined'] | ['null'] | ['bool', boolean] | ['number', string] | ['string', string] | ['array', Tagged[]] | ['object', [string, Tagged][]]
@@ -53,9 +52,6 @@ type TriggerCase = OracleCase & {
     triggers: Trigger[]; lowLevelAccess: boolean; modules: Trigger[]; rows: Row[]; scriptstate: Record<string, unknown>; note: string
     request?: { role: string; content: string }[]
 }
-type SendRow = { id: string; character?: { triggerscript?: Trigger[]; lowLevelAccess?: boolean }
-    root?: { modules?: { id: string; trigger?: Trigger[]; lowLevelAccess?: boolean }[]; enabledModules?: string[] } }
-
 const byUnits = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -126,20 +122,12 @@ beforeAll(async () => {
 
 it('runs the start triggers of the Lua Send rows through the TS Lua host', async () => {
     const set = readOracleCases<TriggerCase>('lua', 'trigger')
-    const send = JSON.parse(readFileSync(resolve('tests/fixtures/native-generation/ollama-text.json'), 'utf8')) as { cases: SendRow[]; effects: SendRow[] }
+    expect(set.cases, 'mirrored Lua Send cases').toEqual(JSON.parse(JSON.stringify(readMirroredLuaTriggerCases())))
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     const results: unknown[] = []
     try {
         for (const entry of set.cases) {
-            // A case runs the triggers of the Send row it is named after (`lua-trigger.cases.mjs` copies them).
-            const row = [...send.cases, ...send.effects].find(candidate => candidate.id === entry.id)
-            expect(row, entry.id).toBeDefined()
-            expect(entry.triggers, entry.id).toEqual(row!.character?.triggerscript ?? [])
-            expect(entry.lowLevelAccess, entry.id).toBe(row!.character?.lowLevelAccess ?? false)
-            const selected = (row!.root?.modules ?? []).filter(module => (row!.root?.enabledModules ?? []).includes(module.id))
-            expect(entry.modules, entry.id).toEqual(selected.flatMap(module => (module.trigger ?? []).map(trigger =>
-                JSON.parse(JSON.stringify({ ...trigger, lowLevelAccess: module.lowLevelAccess })))))
             expect([...entry.triggers, ...entry.modules].some(trigger => trigger.effect?.some(effect => effect.type === 'triggerlua')), entry.id).toBe(true)
 
             const chat = { id: `lua-trigger-chat-${entry.id}`, message: structuredClone(entry.rows), scriptstate: structuredClone(entry.scriptstate),

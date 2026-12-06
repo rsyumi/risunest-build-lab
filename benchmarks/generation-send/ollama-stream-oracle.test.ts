@@ -14,14 +14,16 @@ vi.mock('svelte/internal/client', async original => {
     } }
 })
 
-import { getDatabase } from '../../src/ts/storage/database.svelte'
+import { getDatabase, type Chat } from '../../src/ts/storage/database.svelte'
+import { generateResponseCandidate, moveResponseCandidate } from '../../src/ts/durableReroll'
+import { precomputedResponseVariants, recoverRerollMessages } from '../../src/ts/responseVariants'
 import type { ActiveConversationMutationEvent, ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { generationCancellation, reserveGeneration } from '../../src/ts/process/generationState'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { allowTestLoopbackOrigin } from '../../tests/support/testNetwork'
 import { startOllamaFixture } from '../../tests/native/ollamaFixture.mjs'
-import { databaseFor, installCase, outputObservation, storedConversation, type Base } from './openaiOracleSupport'
+import { databaseFor, installCase, outputObservation, storedConversation, writeFreshCapture, type Base } from './openaiOracleSupport'
 
 type Fixture = Awaited<ReturnType<typeof startOllamaFixture>>
 type Step = Parameters<Fixture['setStream']>[0][number]
@@ -257,6 +259,113 @@ for (const entry of scenarios) {
         cases.push(await observe(entry))
     }, 30_000)
 }
+
+it('persists a buffered reroll that auto-continues through two replacements', async () => {
+    const fixture = await startOllamaFixture({ corsOrigin: globalThis.location.origin })
+    const revoke = allowTestLoopbackOrigin(fixture.origin)
+    const controller = new AbortController()
+    let pending: Promise<boolean> | undefined
+    let releaseReservation: (() => void) | undefined
+    let releaseConversation: (() => void) | undefined
+    const alternative = 'Earlier alternative.'
+    const original = precomputedResponseVariants(
+        { role: 'char', chatId: 'original-reply', data: 'Original reply.', saying: 'character' },
+        ['Original reply.', alternative],
+    )
+    const expected = ['New reply', 'New reply goes on', 'New reply goes on and ends.']
+    const replies = ['New reply', ' goes on', ' and ends.']
+    try {
+        const runtime = await installCase(databaseFor(base, {
+            root: { ollamaURL: fixture.origin, autoContinueChat: true, autoContinueMinTokens: 0, useStreaming: false },
+            preset: { useStreaming: false },
+            messages: [...base.messages, original],
+        }), 'reroll-auto-continue', activateRoots)
+        expect(getDatabase().autoContinueChat).toBe(true)
+        expect(getDatabase().useStreaming).toBe(false)
+        const acquireConversation = async () => {
+            const lease = await runtime.acquireCompleteConversation('reroll-auto-continue')
+            releaseConversation = () => lease.release()
+        }
+        await acquireConversation()
+        const currentChat = () => getDatabase().characters[0].chats[0]
+        const session = () => runtime.getActiveConversationSession()
+        const createId = () => crypto.randomUUID()
+        const flush = () => runtime.flushPendingDataLocally('reroll-auto-continue')
+        const rows = (chat: Chat) => chat.message.slice(base.messages.length).map(row => row.data)
+        const inspect = async () => {
+            const chat = (await storedConversation()) as Chat
+            const last = chat.message.at(-1)!
+            return {
+                rows: rows(chat),
+                latestId: last.chatId,
+                recoveryAnchor: chat.rerollRecovery?.firstOutput?.id ?? null,
+                phase: chat.rerollRecovery?.phase ?? null,
+                recoveredRows: rows({ ...chat, message: recoverRerollMessages(chat) }),
+                variantTexts: last.responseVariants?.candidates.map(candidate => candidate.messages.map(row => row.data)) ?? [],
+                selectedText: last.responseVariants?.candidates.find(candidate => candidate.id === last.responseVariants?.selectedId)
+                    ?.messages.at(-1)?.data ?? null,
+            }
+        }
+        const rounds: Awaited<ReturnType<typeof inspect>>[] = []
+        const reservation = reserveGeneration(() => controller.abort())
+        if (!reservation) throw new Error('Could not reserve reroll')
+        releaseReservation = () => reservation.release()
+        fixture.hold()
+        pending = generateResponseCandidate({
+            chat: currentChat(), currentChat, session, isCurrent: () => currentChat().id === 'conversation',
+            createId, flush, aborted: () => controller.signal.aborted,
+            generate: async () => {
+                const completed = await sendChat({ historyLimit: false, signal: controller.signal }, reservation)
+                rounds.push(await inspect())
+                return completed
+            },
+        })
+        for (const [round, reply] of replies.entries()) {
+            await Promise.race([
+                fixture.waitForRequests(round + 1),
+                pending.then(completed => { throw new Error('Reroll settled before the next request: ' + completed) }),
+            ])
+            if (round > 0) rounds.push(await inspect())
+            fixture.setReply({ content: reply })
+            fixture.release()
+            if (round < replies.length - 1) fixture.hold()
+        }
+        const completed = await pending
+        const final = await inspect()
+        writeFreshCapture('RISUNEST_REROLL_AUTO_CONTINUE', { rounds, final, completed,
+            requests: fixture.requests.map(request => ({ method: request.method, path: request.url, json: request.json })),
+        })
+        expect(fixture.requests.map(request => ({ method: request.method, stream: request.json.stream }))).toEqual(
+            replies.map(() => ({ method: 'POST', stream: false })),
+        )
+        expect(rounds.map(round => round.rows)).toEqual(expected.map(text => [text]))
+        expect(rounds.map(round => round.phase)).toEqual(replies.map(() => 'generating'))
+        expect(rounds.map(round => round.recoveredRows)).toEqual(replies.map(() => [original.data]))
+        expect(completed).toBe(true)
+        expect(final).toMatchObject({ rows: [expected[2]], phase: null,
+            variantTexts: [[original.data], [alternative], [expected[2]]], selectedText: expected[2] })
+        releaseConversation?.()
+        expect(await runtime.refreshActiveWorkingSetFromStore(runtime.revision)).toMatchObject({ kind: 'committed', projection: 'applied' })
+        await acquireConversation()
+        expect(rows(currentChat())).toEqual([expected[2]])
+        for (const [direction, text] of [[-1, alternative], [-1, original.data], [1, alternative], [1, expected[2]]] as const) {
+            expect(moveResponseCandidate(currentChat(), session(), direction, createId)).toBe(true)
+            await flush()
+            expect(await inspect()).toMatchObject({ rows: [text], selectedText: text })
+        }
+        expect(fixture.requestCount).toBe(3)
+    } finally {
+        controller.abort()
+        try {
+            await fixture.close()
+            await pending
+        } finally {
+            releaseConversation?.()
+            releaseReservation?.()
+            revoke()
+        }
+    }
+}, 30_000)
 
 afterAll(() => {
     for (const dispose of startup.disposers.splice(0)) dispose()

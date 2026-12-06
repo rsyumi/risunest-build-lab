@@ -95,6 +95,8 @@ pub struct Database {
     pub module_lorebooks: Vec<Value>,
     /// `getModelInfo(db.aiModel)`, the model record as an object; None declines the registrations that read it.
     pub model_info: Option<Value>,
+    /// Only the model fields of `{{metadata}}` were captured. Other metadata keys decline.
+    pub model_metadata_only: bool,
     /// `db.language`; None is undefined.
     pub language: Option<Units>,
     pub platform: Platform,

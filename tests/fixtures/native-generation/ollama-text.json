@@ -2481,7 +2481,6 @@
     },
     {
       "id": "trigger-decline-module-trigger",
-      "decline": "modules",
       "observeTriggers": true,
       "root": {
         "modules": [
@@ -2871,14 +2870,45 @@
     },
     {
       "id": "lua-module-trigger",
-      "decline": "modules",
       "observeTriggers": true,
+      "character": {
+        "lowLevelAccess": true,
+        "modules": ["lua-module"],
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [{"type": "triggerlua", "code": "function onStart(id) setChatVar(id, \"moduleLua\", \"character\") end\n"}]
+          }
+        ]
+      },
+      "conversation": {"modules": ["lua-module-second", "lua-module"], "bindedPersona": "persona-a"},
       "root": {
+        "personas": [
+          {
+            "id": "persona-a",
+            "name": "Synthetic user",
+            "personaPrompt": "Synthetic persona.",
+            "note": "",
+            "icon": "",
+            "embeddedModule": {
+              "id": "lua-module",
+              "name": "Duplicate start Lua module",
+              "description": "",
+              "trigger": [
+                {"comment": "", "type": "start", "conditions": [],
+                  "effect": [{"type": "triggerlua", "code": "function onStart(id) setChatVar(id, \"moduleLua\", getChatVar(id, \"moduleLua\") .. \">duplicate\") end\n"}]}
+              ]
+            }
+          }
+        ],
         "modules": [
           {
             "id": "lua-module",
             "name": "Lua module",
             "description": "",
+            "lowLevelAccess": false,
             "trigger": [
               {
                 "comment": "",
@@ -2887,19 +2917,99 @@
                 "effect": [
                   {
                     "type": "triggerlua",
-                    "code": "function onStart(id)\n  setChatVar(id, \"moduleLua\", \"yes\")\nend\n"
+                    "code": "onStart = async(function(id)\n  local lore = loadLoreBooksMain(id, 0):await()\n  setChatVar(id, \"moduleLua\", getChatVar(id, \"moduleLua\") .. \">first:\" .. tostring(lore))\nend)\n"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "lua-module-deselected",
+            "name": "Deselected start Lua module",
+            "description": "",
+            "trigger": [
+              {"comment": "", "type": "start", "conditions": [],
+                "effect": [{"type": "triggerlua", "code": "function onStart(id) setChatVar(id, \"moduleLua\", getChatVar(id, \"moduleLua\") .. \">deselected\") end\n"}]}
+            ]
+          },
+          {
+            "id": "lua-module-second",
+            "name": "Second start Lua module",
+            "description": "",
+            "lowLevelAccess": true,
+            "trigger": [
+              {"comment": "", "type": "start", "conditions": [],
+                "effect": [{"type": "triggerlua", "code": "function onStart(id) setChatVar(id, \"moduleLua\", getChatVar(id, \"moduleLua\") .. \">second\") end\n"}]}
+            ]
+          }
+        ],
+        "enabledModules": ["lua-module-second", "lua-module", "lua-module"]
+      },
+      "responseContent": "{{getvar::moduleLua}}",
+      "expectedOutput": "character>first:nil>second"
+    },
+    {
+      "id": "lua-module-edit-request",
+      "observeTriggers": true,
+      "root": {
+        "modules": [
+          {"id": "lua-module-listener", "name": "Lua request module", "description": "", "lowLevelAccess": true,
+            "trigger": [{"comment": "", "type": "start", "conditions": [], "effect": [
+              {"type": "triggerlua", "code": "listenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  value[#value].content = value[#value].content .. \" [selected module request]\"\n  return value\nend)\n"}
+            ]}]}
+        ],
+        "enabledModules": ["lua-module-listener"]
+      },
+      "responseContent": "{{getvar::requestModule}}",
+      "expectedOutput": "selected"
+    },
+    {
+      "id": "lua-module-edit-request-deselected",
+      "observeTriggers": true,
+      "root": {
+        "modules": [
+          {"id": "lua-module-listener", "name": "Lua request module", "description": "", "lowLevelAccess": true,
+            "trigger": [{"comment": "", "type": "start", "conditions": [], "effect": [
+              {"type": "triggerlua", "code": "listenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  value[#value].content = value[#value].content .. \" [selected module request]\"\n  return value\nend)\n"}
+            ]}]}
+        ],
+        "enabledModules": []
+      },
+      "responseContent": "Synthetic response.",
+      "expectedOutput": "Synthetic response."
+    },
+    {
+      "id": "trigger-module-deselected",
+      "observeTriggers": true,
+      "root": {
+        "modules": [
+          {
+            "id": "trigger-module",
+            "name": "Trigger module",
+            "description": "",
+            "trigger": [
+              {
+                "comment": "",
+                "type": "start",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "v2SetVar",
+                    "operator": "=",
+                    "var": "moduleRan",
+                    "valueType": "value",
+                    "value": "yes",
+                    "indent": 0
                   }
                 ]
               }
             ]
           }
         ],
-        "enabledModules": [
-          "lua-module"
-        ]
+        "enabledModules": []
       },
-      "responseContent": "{{getvar::moduleLua}}",
-      "expectedOutput": "yes"
+      "responseContent": "{{getvar::moduleRan}}",
+      "expectedOutput": "null"
     }
   ],
   "effectMessages": [

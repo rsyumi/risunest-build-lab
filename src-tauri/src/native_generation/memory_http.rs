@@ -457,8 +457,13 @@ impl ReplyEnvelope {
 pub(super) const PLUGIN_USER_AGENT: &str = "tauri-plugin-http/2.8.0";
 
 pub(super) fn plugin_client() -> Result<reqwest::Client, reqwest::Error> {
-    crate::platform_tls::client_builder().no_gzip().no_brotli().no_deflate().no_zstd()
-        .redirect(reqwest::redirect::Policy::limited(10)).retry(reqwest::retry::never()).build()
+    plugin_client_with_idle_timeout(None)
+}
+
+pub(super) fn plugin_client_with_idle_timeout(idle: Option<std::time::Duration>) -> Result<reqwest::Client, reqwest::Error> {
+    let client = crate::platform_tls::client_builder().no_gzip().no_brotli().no_deflate().no_zstd()
+        .redirect(reqwest::redirect::Policy::limited(10)).retry(reqwest::retry::never());
+    match idle { Some(idle) => client.read_timeout(idle), None => client }.build()
 }
 
 #[cfg(test)]

@@ -189,6 +189,7 @@ async_commands![
     persistent_store::commands::gallery::pds_gallery_scan_cancel,
     persistent_store::commands::gallery::pds_gallery_locations,
     persistent_store::commands::gallery::pds_gallery_usage_count,
+    persistent_store::commands::pds_duplicate_chat,
     persistent_store::commands::pds_archive_character,
     persistent_store::commands::pds_restore_character,
     persistent_store::commands::pds_hydrate_archive_reconcile,

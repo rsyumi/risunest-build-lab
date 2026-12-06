@@ -20,6 +20,8 @@ vi.mock('../../src/ts/alert', async (original) => {
     return { ...actual, alertError: (message: string | Error) => { alerts.errors.push(String(message)) } } satisfies typeof actual
 })
 vi.mock('../../src/ts/process/luaRuntime', async (original) => (await import('./happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
+const inference = vi.hoisted(() => ({ pipeline: vi.fn(), env: {} }))
+vi.mock('@huggingface/transformers', () => inference)
 
 import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, type Chat, type Database } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
@@ -34,6 +36,8 @@ import { reserveGeneration } from '../../src/ts/process/generationState'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { tokenize } from '../../src/ts/tokenizer'
 import { safeStructuredClone } from '../../src/ts/safeStructuredClone'
+import { hypaCacheKeys, hypaEmbeddingIdentity } from '../../src/ts/process/memory/hypaCacheKey'
+import { getHypaEmbeddingCache } from '../../src/ts/storage/hypaEmbeddingCache'
 import localforage from 'localforage'
 import { luaAssetResponse } from './happyDomLuaRuntime'
 
@@ -100,8 +104,8 @@ async function reload(label: string) {
     await runtime.flushPendingDataLocally(label)
     await immediate()
 }
-async function activate(entry: Entry) {
-    await vectorStore.clear()
+async function activate(entry: Entry, retainEmbeddings = false) {
+    if (!retainEmbeddings) await vectorStore.clear()
     const store = getPersistentDataStore()
     const database = normalizeDatabaseDefaults(databaseFor(entry))
     characterFormatUpdate(database.characters[0])
@@ -118,6 +122,110 @@ async function activate(entry: Entry) {
     await immediate()
     await reload(`memory-send-${entry.id}-reload`)
     return runtime
+}
+
+interface LocalV2Reference {
+    id: string
+    trace: { phase: Step['phase']; body: string }[]
+    afterReloadStored: ReturnType<typeof memory>
+}
+
+async function checkLocalV2(
+    reference: LocalV2Reference,
+    serve: (handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) => void,
+) {
+    const remote = set.cases.find(entry => entry.id === reference.id)!
+    const root = { ...remote.root }
+    delete root.hypaModel
+    const hosted = reference.trace.filter(step => step.phase !== 'embedding')
+    const inputs = reference.trace.filter(step => step.phase === 'embedding').map(step => {
+        const { input } = JSON.parse(step.body) as { input: string | string[] }
+        return Array.isArray(input) ? input : [input]
+    })
+    const vectors = remote.steps.filter(step => step.phase === 'embedding').map(step => step.vectors!)
+    const [documentKey] = await hypaCacheKeys(inputs[0].map(content => ({
+        producer: 'hypa-v1-text', content, identity: hypaEmbeddingIdentity('MiniLM'),
+    })))
+    const store = getPersistentDataStore()
+    const queryError = 'Synthetic MiniLM query failure.'
+    let extract: (texts: string[]) => Promise<{ data: Float32Array }>
+    inference.pipeline.mockImplementation(async (task: string, model: string, options: unknown) => {
+        expect(task).toBe('feature-extraction')
+        expect(model).toBe('Xenova/all-MiniLM-L6-v2')
+        expect(options).toMatchObject({ device: 'wasm' })
+        return (texts: string[], opts: unknown) => {
+            expect(opts).toEqual({ pooling: 'mean', normalize: true })
+            return extract(texts)
+        }
+    })
+    vi.stubGlobal('caches', { open: async () => ({}) })
+
+    for (const scenario of ['success', 'stop', 'warm', 'query failure', 'stopped query failure'] as const) {
+        const id = `hypav2-local-${scenario}`
+        const controller = new AbortController()
+        const stopped = scenario === 'stop' || scenario === 'stopped query failure'
+        const failed = scenario === 'query failure' || scenario === 'stopped query failure'
+        const completed = !stopped && !failed
+        const firstCall = scenario === 'warm' ? 1 : 0
+        const expectedCalls = inputs.slice(firstCall, failed ? 2 : inputs.length)
+        const called: string[][] = []
+        const requests: string[] = []
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1767225600000)
+        const random = vi.spyOn(Math, 'random').mockImplementation(seededRandom(base.randomSeed))
+        try {
+            const runtime = await activate({ ...remote, root, id }, scenario === 'warm')
+            alerts.errors.length = 0
+            expect(getDatabase().hypaModel).toBe('MiniLM')
+            const before = (await store.readConversation('character', 'conversation'))!.value
+            serve(async (input, init) => {
+                const step = hosted[requests.length]
+                if (!step || String(input) !== hostedEndpoint || init?.method !== 'POST' || typeof init.body !== 'string') {
+                    throw new Error(`${id}: unexpected provider request`)
+                }
+                expect(init.body, step.phase).toBe(step.body)
+                requests.push(step.phase)
+                return Response.json({ model: 'synthetic-memory-model', done: true,
+                    message: { role: 'assistant', content: remote.steps.find(value => value.phase === step.phase)!.content } })
+            })
+            extract = async texts => {
+                const index = firstCall + called.length
+                called.push(texts)
+                expect(texts, id).toEqual(inputs[index])
+                if (index === 1) {
+                    expect(await vectorStore.keys(), `${id} document cache before first query`).toEqual([documentKey])
+                    if (stopped) controller.abort()
+                    if (failed) throw new Error(queryError)
+                }
+                return { data: Float32Array.from(vectors[index].flat()) }
+            }
+            resetScriptCache()
+            const reservation = reserveGeneration()
+            expect(reservation, id).not.toBeNull()
+            const sending = sendChat({ historyLimit: false, signal: controller.signal }, reservation!)
+                .finally(() => reservation!.release())
+            if (failed && !stopped) await expect(sending, id).rejects.toMatchObject({ name: 'Error', message: queryError })
+            else await expect(sending, id).resolves.toBe(completed)
+            expect(requests, id).toEqual(completed ? ['summary', 'main'] : ['summary'])
+            expect(called, id).toEqual(expectedCalls)
+            expect(await vectorStore.keys(), id).toEqual([documentKey])
+            expect(alerts.errors, id).toEqual([])
+            await runtime.flushPendingDataLocally(`${id}-persist`)
+            await reload(`${id}-reopen`)
+            const saved = (await store.readConversation('character', 'conversation'))!.value
+            expect(memory(saved), id).toEqual(failed ? memory(before) : reference.afterReloadStored)
+            expect(saved.message.slice(0, before.message.length), id).toEqual(before.message)
+            expect(saved.message, id).toHaveLength(before.message.length + Number(completed))
+            if (completed) expect(saved.message.at(-1)?.data, id).toBe('Synthetic final response.')
+            expect(await vectorStore.keys(), id).toEqual([documentKey])
+            const cached = (await getHypaEmbeddingCache().read([documentKey])).get(documentKey)
+            expect(cached?.dimensions, id).toBe(vectors[0][0].length)
+            expect(Array.from(cached?.vector ?? []), id).toEqual(vectors[0][0])
+        } finally {
+            controller.abort()
+            clock.mockRestore()
+            random.mockRestore()
+        }
+    }
 }
 
 afterEach(() => {
@@ -354,4 +462,8 @@ it('captures memory Send requests and persisted memory through real closed bound
         'src/ts/storage/persistentDataRuntime.svelte.ts', 'src/ts/model/modellist.ts',
         'benchmarks/generation-send/ollama-memory-send.oracle.test.ts',
     ] })).toMatch(/written|matched/)
+    const hypaV2Reference = (results as LocalV2Reference[]).find(entry => entry.id === 'hypav2-remote-embedding')!
+    await checkLocalV2(hypaV2Reference, handler => { fetchHandler = handler })
+    fetchHandler = undefined
+    expect(outside).toEqual([])
 }, 120000)

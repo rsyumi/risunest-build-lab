@@ -1,19 +1,44 @@
 use super::{
-    memory_http::{plugin_client, PLUGIN_USER_AGENT},
+    memory_http::{plugin_client_with_idle_timeout, PLUGIN_USER_AGENT},
     ollama_decode::{DecodeError, Pipeline},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
 };
 use reqwest::{header::{self, HeaderMap, HeaderName, HeaderValue}, Method, Url};
 use risunest_ir::{json, Budget, Charge, Error, Text, TextBuilder, Value};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
+use std::time::Duration;
 
 pub(super) const HTTP_ERROR_PREFIX: &str = "httpError";
 const MAX_DIAGNOSTIC_UNITS: usize = 4096;
 const MAX_BODY_SAMPLE_UNITS: usize = 200;
+pub(super) const DEFAULT_STREAM_IDLE: Duration = Duration::from_secs(600);
 
 pub(super) struct OpenResponse {
-    status: u16,
-    body: Pipeline,
+    pub(super) status: u16,
+    response: reqwest::Response,
+}
+
+impl OpenResponse {
+    pub(super) fn content_type(&self, budget: &Budget) -> Result<Option<Text>, Failure> {
+        let mut values = self.response.headers().get_all(header::CONTENT_TYPE).into_iter();
+        let Some(first) = values.next() else { return Ok(None); };
+        let at = |error| transport::at(Stage::Headers, error);
+        let mut text = TextBuilder::new(budget).map_err(at)?;
+        for &byte in first.as_bytes() { text.unit(u16::from(byte)).map_err(at)?; }
+        for value in values {
+            text.unit(u16::from(b',')).map_err(at)?;
+            text.unit(u16::from(b' ')).map_err(at)?;
+            for &byte in value.as_bytes() { text.unit(u16::from(byte)).map_err(at)?; }
+        }
+        text.finish().map(Some).map_err(at)
+    }
+
+    pub(super) fn into_body(self, limits: TransportLimits, context: &TransportContext) -> Result<Pipeline, Failure> {
+        let budget = &context.budget;
+        let gzip = self.response.headers().get(header::CONTENT_ENCODING).is_some_and(|value| value.as_bytes() == b"gzip");
+        let source = transport::http_source(self.response, limits.decode.max_encoded_bytes, budget)?;
+        Ok(Pipeline::native_plugin(source, gzip, limits.decode, budget.clone())?)
+    }
 }
 
 pub(super) enum BufferedResponse {
@@ -67,7 +92,9 @@ fn headers_for(values: Vec<(String, String)>, maximum: usize, budget: &Budget) -
 pub(super) fn prepare_request(request: HttpRequestSpec, limits: TransportLimits, budget: &Budget) -> Result<(reqwest::Request, Charge), Failure> {
     limits.validate()?;
     budget.check().map_err(|error| transport::at(Stage::Request, error))?;
-    if request.response != ResponseKind::Buffered { return Err(Failure::Type { stage: Stage::Request, operation: "response-kind" }); }
+    if !matches!(request.response, ResponseKind::Buffered | ResponseKind::Sse) {
+        return Err(Failure::Type { stage: Stage::Request, operation: "response-kind" });
+    }
     if request.url.len() > limits.max_url_bytes { return Err(Failure::Limit("url-bytes")); }
     let url = Url::parse(&request.url).map_err(|_| Failure::InvalidHost)?;
     if !matches!(url.scheme(), "http" | "https") || url.host().is_none() { return Err(Failure::InvalidHost); }
@@ -86,41 +113,80 @@ pub(super) fn prepare_request(request: HttpRequestSpec, limits: TransportLimits,
 }
 
 pub(super) async fn exchange(request: HttpRequestSpec, limits: TransportLimits, context: &TransportContext, source: &str) -> Result<OpenResponse, Failure> {
-    let budget = &context.budget;
+    exchange_with_idle(request, limits, context, source, None).await
+}
+
+pub(super) async fn exchange_streamed(request: HttpRequestSpec, limits: TransportLimits, context: &TransportContext, source: &str,
+    local_idle: Option<Duration>) -> Result<OpenResponse, Failure> {
+    exchange_with_idle(request, limits, context, source, Some(local_idle.unwrap_or(DEFAULT_STREAM_IDLE))).await
+}
+
+fn local_stream_url(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.ends_with(".local") || (!host.is_empty()
+            && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))),
+        Some(url::Host::Ipv4(address)) => matches!(address.octets(), [127, 0, 0, 1] | [0, 0, 0, 0] | [10, ..]
+            | [172, 16..=31, ..] | [192, 168, ..] | [169, 254, ..]),
+        Some(url::Host::Ipv6(address)) => address.is_loopback() || matches!(address.segments()[0], 0xfc00..=0xfdff | 0xfe80..=0xfebf),
+        None => false,
+    }
+}
+
+async fn exchange_with_idle(request: HttpRequestSpec, limits: TransportLimits, context: &TransportContext, source: &str,
+    stream_idle: Option<Duration>) -> Result<OpenResponse, Failure> {
+    let (wire, _body_charge) = prepare_request(request, limits, &context.budget)?;
+    exchange_prepared(wire, limits, context, source, stream_idle).await
+}
+
+pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportLimits, context: &TransportContext, source: &str,
+    stream_idle: Option<Duration>) -> Result<OpenResponse, Failure> {
     let cancel = &context.cancel;
-    let (wire, body_charge) = prepare_request(request, limits, budget)?;
-    let client = plugin_client().map_err(|_| network_failure(Stage::Request))?;
+    let idle = stream_idle.map(|local| if local_stream_url(wire.url()) { local } else { DEFAULT_STREAM_IDLE });
+    let client = plugin_client_with_idle_timeout(idle).map_err(|_| network_failure(Stage::Request))?;
+    let execute = async {
+        let response = risunest_network_log::reqwest::execute(&client, wire, source);
+        if let Some(idle) = idle {
+            tokio::time::timeout(idle, response).await.map_err(|_| header_timeout())?
+                .map_err(|error| if error.is_timeout() { header_timeout() } else { network_failure(Stage::Headers) })
+        } else { response.await.map_err(|_| network_failure(Stage::Headers)) }
+    };
     let response = tokio::select! { biased;
         _ = cancel.cancelled() => return Err(Failure::Cancelled),
-        result = risunest_network_log::reqwest::execute(&client, wire, source) => result.map_err(|_| network_failure(Stage::Headers))?,
+        result = execute => result?,
     };
-    drop(body_charge);
     let status = response.status().as_u16();
     if !(200..=599).contains(&status) { return Err(network_failure(Stage::Headers)); }
-    let gzip = response.headers().get(header::CONTENT_ENCODING).is_some_and(|value| value.as_bytes() == b"gzip");
     let mut bytes = 0usize;
     for (name, value) in response.headers() {
         bytes = bytes.checked_add(name.as_str().len()).and_then(|n| n.checked_add(value.as_bytes().len()))
             .filter(|n| *n <= limits.decode.max_header_bytes).ok_or(Failure::Limit("response-header-bytes"))?;
     }
-    let body = Pipeline::native_plugin(transport::http_source(response, limits.decode.max_encoded_bytes, budget)?,
-        gzip, limits.decode, budget.clone())?;
-    Ok(OpenResponse { status, body })
+    Ok(OpenResponse { status, response })
 }
 
 pub(super) async fn read_buffered(opened: OpenResponse, limits: TransportLimits, context: &TransportContext) -> Result<BufferedResponse, Failure> {
     let status = opened.status;
-    let body = transport::read_text(opened.body, limits.max_buffered_bytes, &context.cancel, &context.budget).await
-        .map_err(|failure| match failure {
-            Failure::Decode(DecodeError::Reader(_)) => network_failure(Stage::Body),
-            Failure::Decode(DecodeError::Codec { .. } | DecodeError::NoProgress(_)) =>
-                diagnostic("decode", Stage::Body, Some("content-encoding"), Some(status), Some(quoted("HTTP response body could not be decoded"))),
-            other => other,
-        })?;
+    let body = read_body_text(opened, limits, context).await?;
     match json::parse_json(body.as_unicode().expect("the network UTF-8 decoder produces Unicode"), &context.budget) {
         Ok(data) => Ok(BufferedResponse::Json { status, data }),
         Err(Error::Syntax { .. }) => Ok(BufferedResponse::NotJson { status, body }),
         Err(error) => Err(transport::at(Stage::BufferedJson, error)),
+    }
+}
+
+pub(super) async fn read_body_text(opened: OpenResponse, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
+    let status = opened.status;
+    let body = opened.into_body(limits, context)?;
+    transport::read_text(body, limits.max_buffered_bytes, &context.cancel, &context.budget).await
+        .map_err(|failure| read_failure(failure, status))
+}
+
+pub(super) fn read_failure(failure: Failure, status: u16) -> Failure {
+    match failure {
+        Failure::Decode(DecodeError::Reader(_)) => network_failure(Stage::Body),
+        Failure::Decode(DecodeError::Codec { .. } | DecodeError::NoProgress(_)) =>
+            diagnostic("decode", Stage::Body, Some("content-encoding"), Some(status), Some(quoted("HTTP response body could not be decoded"))),
+        other => other,
     }
 }
 
@@ -145,6 +211,10 @@ fn quoted(value: &str) -> Vec<u16> {
 
 fn network_failure(stage: Stage) -> Failure {
     diagnostic("network", stage, None, None, Some(quoted("HTTP request failed")))
+}
+
+fn header_timeout() -> Failure {
+    diagnostic("network", Stage::Headers, Some("idle-timeout"), None, Some(quoted("HTTP request timed out")))
 }
 
 pub(super) struct DiagnosticSecrets {

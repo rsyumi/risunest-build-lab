@@ -349,18 +349,30 @@ fn streams_match_the_typescript_snapshots() {
         }
         assert_eq!(wire_requests.len(), if entry.has("declines") && entry.has("toolReplies") { 2 } else { 1 }, "{id}: the number of requests");
         let mut session = StreamSession::new(prepared.extract_json.as_ref().map(|text| text.copy(&b).unwrap()));
+        let mut live = StreamSession::new(prepared.extract_json.as_ref().map(|text| text.copy(&b).unwrap()));
         let mut snapshots: Vec<String> = Vec::new();
         let mut stopped = None;
         for chunk in first.need("chunks").list() {
-            match session.feed(&chunk_bytes(chunk), &b) {
-                Ok(found) => snapshots.extend(found.iter().map(s)),
+            let chunk = chunk_bytes(chunk);
+            match session.feed(&chunk, &b) {
+                Ok(found) => {
+                    let latest = live.feed_latest(&chunk, &b).unwrap();
+                    assert_eq!(latest.as_ref().map(s), found.last().map(s), "{id}: live snapshot of this chunk");
+                    snapshots.extend(found.iter().map(s));
+                }
                 Err(error) => { stopped = Some(error); break; }
             }
         }
         let mut decline = None;
         if stopped.is_none() {
             match session.finish(&b) {
-                Ok(end) => { snapshots.extend(end.snapshots.iter().map(s)); decline = end.decline.map(BuildError::Unsupported); }
+                Ok(end) => {
+                    let latest = live.finish_latest(&b).unwrap();
+                    assert_eq!(latest.snapshots.last().map(s), end.snapshots.last().map(s), "{id}: live final snapshot");
+                    assert_eq!(latest.decline, end.decline, "{id}: live final disposition");
+                    snapshots.extend(end.snapshots.iter().map(s));
+                    decline = end.decline.map(BuildError::Unsupported);
+                }
                 Err(error) => stopped = Some(error),
             }
         }

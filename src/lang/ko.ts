@@ -2122,6 +2122,7 @@ export const languageKorean = {
         scriptTimeout: 'Lua 스크립트 실행 시간이 초과되어 중단되었습니다.',
         luaRequestError: 'Lua editRequest 리스너 실행 중 오류가 발생했습니다.',
         luaOutputError: 'Lua editOutput 리스너 실행 중 오류가 발생했습니다.',
+        luaOutputTriggerError: 'Lua onOutput 트리거 실행 중 오류가 발생했습니다.',
         displayRecovery: {
             notice: '디스플레이 수정을 끄고 채팅을 열었습니다.',
             turnBackOn: '다시 켜기',

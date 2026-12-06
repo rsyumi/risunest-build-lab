@@ -17,6 +17,7 @@ pub struct StreamSession {
     newlines: Vec<usize>,
     /// Index into the lines, which starts at zero and is stepped back once per chunk.
     next_line: isize,
+    pending_line_bytes: usize,
     thinking: bool,
 }
 
@@ -61,7 +62,8 @@ impl Default for StreamSession {
 
 impl StreamSession {
     pub fn new() -> Self {
-        Self { decoder: Utf8Decoder::new(), text: Vec::new(), previous_len: 0, parser_data: Vec::new(), newlines: Vec::new(), next_line: 0, thinking: false }
+        Self { decoder: Utf8Decoder::new(), text: Vec::new(), previous_len: 0, parser_data: Vec::new(), newlines: Vec::new(),
+            next_line: 0, pending_line_bytes: 0, thinking: false }
     }
 
     fn open_thoughts(&mut self) {
@@ -115,14 +117,37 @@ impl StreamSession {
         &self.parser_data[start..self.newlines[index]]
     }
 
-    fn snapshot(&self, budget: &Budget) -> Result<Text, Error> { Text::from_units(&self.text, budget) }
+    pub fn snapshot(&self, budget: &Budget) -> Result<Text, Error> { Text::from_units(&self.text, budget) }
 
     /// One chunk of the body. The decoder keeps incomplete UTF-8 until the next chunk.
     pub fn feed(&mut self, chunk: &[u8], budget: &Budget) -> Result<Text, BuildError> {
+        self.push(chunk, budget.limits().max_json_bytes, budget.limits().max_text_units, budget)?;
+        Ok(self.snapshot(budget)?)
+    }
+
+    /// Advance one chunk without copying the cumulative output before the caller is ready to publish it.
+    pub fn push(&mut self, chunk: &[u8], max_line_bytes: usize, max_output_units: usize, budget: &Budget) -> Result<(), BuildError> {
+        let previous_len = self.text.len();
+        let previous_thinking = self.thinking;
+        let result = self.push_chunk(chunk, max_line_bytes, max_output_units, budget);
+        if result.is_err() {
+            self.text.truncate(previous_len);
+            self.thinking = previous_thinking;
+        }
+        result
+    }
+
+    fn push_chunk(&mut self, chunk: &[u8], max_line_bytes: usize, max_output_units: usize, budget: &Budget) -> Result<(), BuildError> {
         let decoded = self.decoder.decode(chunk, false, budget)?;
-        for unit in decoded.units() {
-            if unit == 10 { self.newlines.push(self.parser_data.len()); }
-            self.parser_data.push(unit);
+        for ch in decoded.as_unicode().expect("network decoder emits Unicode").chars() {
+            if ch == '\n' {
+                self.newlines.push(self.parser_data.len());
+                self.pending_line_bytes = 0;
+            } else {
+                self.pending_line_bytes = self.pending_line_bytes.checked_add(ch.len_utf8()).filter(|&value| value <= max_line_bytes)
+                    .ok_or(Error::Limit("stream-line-bytes"))?;
+            }
+            self.parser_data.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
         }
         let complete = self.newlines.len() as isize;
         while self.next_line < complete {
@@ -138,7 +163,17 @@ impl StreamSession {
         }
         self.next_line -= 1;
         self.text.truncate(self.previous_len);
-        Ok(self.snapshot(budget)?)
+        if self.text.len() > max_output_units { return Err(Error::Limit("output-value-units").into()); }
+        if self.next_line > 0 {
+            // Future chunks replay only the last complete line. Keep it and the unfinished tail.
+            let keep = self.next_line as usize;
+            let start = self.newlines[keep - 1] + 1;
+            self.parser_data.drain(..start);
+            self.newlines.drain(..keep);
+            for end in &mut self.newlines { *end -= start; }
+            self.next_line = 0;
+        }
+        Ok(())
     }
 
     /// The end of the body: an open `<Thoughts>` block is closed and the text is enqueued once more.
@@ -147,5 +182,36 @@ impl StreamSession {
         self.text.extend(js::utf16("</Thoughts>\n\n"));
         self.thinking = false;
         Ok(Some(self.snapshot(budget)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use risunest_ir::Limits;
+    use std::sync::Arc;
+
+    #[test]
+    fn stream_bounds_partial_lines_without_retaining_complete_history() {
+        let budget = Budget::new(Limits { max_owned_bytes: 2 * 1024 * 1024, max_json_bytes: 1024, max_text_units: 1024,
+            max_values: 1024, max_depth: 16, max_work: 1024 * 1024 }, Arc::default()).unwrap();
+        let mut stream = StreamSession::new();
+        let delta = br#"data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Synthetic thought"}}
+
+"#;
+        stream.push(delta, 128, 128, &budget).unwrap();
+        for _ in 0..100 { stream.push(b": ping\n\n", 128, 128, &budget).unwrap(); }
+        assert_eq!(stream.snapshot(&budget).unwrap().as_unicode(), Some("<Thoughts>\nSynthetic thought"));
+        assert_eq!(stream.parser_data, [10]);
+        let reply = br#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Too much output"}}
+
+"#;
+        assert!(matches!(stream.push(reply, 128, 32, &budget), Err(BuildError::Budget(Error::Limit("output-value-units")))));
+        assert_eq!(stream.snapshot(&budget).unwrap().as_unicode(), Some("<Thoughts>\nSynthetic thought"));
+        assert_eq!(stream.finish(&budget).unwrap().unwrap().as_unicode(), Some("<Thoughts>\nSynthetic thought</Thoughts>\n\n"));
+
+        let mut stream = StreamSession::new();
+        stream.push(&[b'x'; 127], 128, 128, &budget).unwrap();
+        assert!(matches!(stream.push("한\n".as_bytes(), 128, 128, &budget), Err(BuildError::Budget(Error::Limit("stream-line-bytes")))));
     }
 }

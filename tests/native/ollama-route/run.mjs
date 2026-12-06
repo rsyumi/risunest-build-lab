@@ -11,10 +11,11 @@ import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { startOpenAiFixture } from '../openaiFixture.mjs'
 import { startAnthropicFixture } from '../anthropicFixture.mjs'
 import { UiDriver, runScenario, startScenario, scenarios, uncovered,
-    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isClaudeCounterScenario, isAnthropicScenario,
-    isEmbeddingMemoryScenario, memoryControlFor, miniLmUnavailableScenario } from './driver.mjs'
+    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isOpenAiStreamScenario, isClaudeCounterScenario, isAnthropicScenario, isAnthropicStreamScenario, isCompatibleContinueScenario,
+    isEmbeddingMemoryScenario, memoryControlFor, miniLmUnavailableScenario, poScenario, chatExportScenarios,
+    singleChatExportScenario, singleChatTxtScenario, chatImportScenarios, singleChatImportScenario } from './driver.mjs'
 import { measureHistorySend, startRendererHeapObservation } from './historyMeasurement.mjs'
-import { launchSpecification, ownedCommandLinePattern, ownedProcessScript, readOwnedStreamCheckpoint } from './launch.mjs'
+import { coldModuleScenario, launchSpecification, ownedCommandLinePattern, ownedProcessScript, readOwnedStreamCheckpoint, stageColdModuleLaunch } from './launch.mjs'
 import { nativeEntryScenarios, nativeGateCases, createNativeControlState, cleanupNativeControls } from './nativeControls.mjs'
 
 const exec = promisify(execFile)
@@ -78,7 +79,12 @@ if (selected.includes('PLUGIN-NATIVE')) {
 }
 const memoryPairs = selected.filter(name => memoryControlFor(name)).map(name => [name, memoryControlFor(name)])
 for (const [native, oracle] of [['OPENAI-NATIVE', 'OPENAI-JS'], ['OPENAI-CLAUDE', 'OPENAI-CLAUDE-JS'],
-    ['ANTHROPIC-NATIVE', 'ANTHROPIC-JS'], ...memoryPairs]) {
+    ['OPENAI-STREAM', 'OPENAI-STREAM-JS'], ['OPENAI-STREAM-STOP', 'OPENAI-STREAM-JS'],
+    ['ANTHROPIC-STREAM', 'ANTHROPIC-STREAM-JS'], ['ANTHROPIC-STREAM-STOP', 'ANTHROPIC-STREAM-JS'],
+    ['ANTHROPIC-NATIVE', 'ANTHROPIC-JS'], ['REROLL-NATIVE', 'REROLL-JS'], ['CONTINUE-NATIVE', 'CONTINUE-JS'],
+    ['CONTINUE-WINDOW-NATIVE', 'CONTINUE-WINDOW-JS'], ['CONTINUE-CUSTOM-NATIVE', 'CONTINUE-CUSTOM-JS'],
+    ['CONTINUE-CUSTOM-STOP', 'CONTINUE-CUSTOM-JS'], ['AUTO-CONTINUE-NATIVE', 'AUTO-CONTINUE-JS'],
+    ['AUTO-CONTINUE-STOP', 'AUTO-CONTINUE-JS'], ...memoryPairs]) {
     if (selected.includes(native)) {
         assert.ok(selected.includes(oracle) && selected.indexOf(oracle) < selected.indexOf(native),
             `Run ${oracle} before ${native} to capture the real TypeScript wire and reply`)
@@ -88,10 +94,13 @@ if (selected.includes('NATIVE-HISTORY')) {
     assert.ok(selected.includes('JS-HISTORY') && selected.indexOf('JS-HISTORY') < selected.indexOf('NATIVE-HISTORY'),
         'Run JS-HISTORY before NATIVE-HISTORY to capture the real TypeScript request')
 }
+const filePicker = [poScenario, ...chatExportScenarios, ...chatImportScenarios].some(name => selected.includes(name))
+    ? realpathSync(required('file-picker')) : null
+if (filePicker) assert.equal(launchMode, 'binary', 'Native file dialogs use the stock agent executable')
 const runId = randomUUID().replaceAll('-', '')
 const output = resolve(root, '.tmp/test-results/ollama-route', runId)
 mkdirSync(join(output, 'binary'), { recursive: true })
-const executable = join(output, 'binary', `RisuNest-${sha256(inputBinary).slice(0, 16)}.exe`)
+const executable = join(output, 'binary', filePicker ? 'RisuNest.exe' : `RisuNest-${sha256(inputBinary).slice(0, 16)}.exe`)
 copyFileSync(inputBinary, executable)
 const results = []
 const run = { schema: 'risunest.ollama-ui-report/v1', runId, binaryHash: sha256(executable),
@@ -217,6 +226,8 @@ for (const name of selected) {
     const port = await freePort()
     const caseOutput = join(output, name)
     mkdirSync(caseOutput)
+    if (name === coldModuleScenario) assert.equal(launchMode, 'binary', 'Only the stock app accepts the cold module argv file')
+    const coldModuleArgs = name === coldModuleScenario ? stageColdModuleLaunch(caseOutput) : null
     let child
     let exited = true
     let launchError = null
@@ -244,7 +255,8 @@ for (const name of selected) {
         launchError = null
         verified = false
         const specification = launchSpecification(launchMode, profile, process.env)
-        child = spawn(executable, specification.args, {
+        const args = coldModuleArgs ? [...specification.args, ...coldModuleArgs()] : specification.args
+        child = spawn(executable, args, {
             cwd: dirname(executable), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...specification.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
         })
@@ -309,7 +321,8 @@ for (const name of selected) {
         return (await attach(previousToken)).driver
     }
     function checkpoint(ticket) {
-        assert.ok(name === 'STREAM-KILL' && verified && !exited, 'Only the attached synthetic process can supply checkpoint evidence')
+        assert.ok(['STREAM-KILL', 'OPENAI-STREAM-STOP', 'ANTHROPIC-STREAM-STOP'].includes(name) && verified && page?.isOpen() && !exited,
+            'Only the attached synthetic process can supply checkpoint evidence')
         const agentProfiles = realpathSync(dirname(dirname(nativeData)))
         assert.equal(normalize(realpathSync(nativeData)), normalize(join(agentProfiles, profile, 'data')),
             'Checkpoint lives under the exact owned agent profile')
@@ -328,7 +341,7 @@ for (const name of selected) {
         activeDriver = attached.driver
         let requestAt = null
         fixture = isAnthropicScenario(name) ? await startAnthropicFixture({ corsOrigin: attached.origin })
-            : isOpenAiScenario(name) ? await startOpenAiFixture({ corsOrigin: attached.origin })
+            : isOpenAiScenario(name) || isCompatibleContinueScenario(name) ? await startOpenAiFixture({ corsOrigin: attached.origin })
             : await startOllamaFixture({ corsOrigin: attached.origin, embeddings: isEmbeddingMemoryScenario(name),
                 onChatRequest: measuring ? at => { requestAt ??= at } : undefined })
         if (measuring) {
@@ -360,11 +373,58 @@ for (const name of selected) {
             recordStartup({ event: 'startup-only-stopped-before-send' })
             console.log('Real UI startup diagnostic: ready, no control accepted')
         } else {
+            const pickOwnedFile = async path => {
+                assert.ok(filePicker && verified && child && !exited, 'File dialog belongs to the verified agent process')
+                assert.equal(dirname(path), caseOutput, 'File picker only selects a case-owned path')
+                await ownedProcess(child, profile, 'identity', creationIdentity)
+                await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', filePicker,
+                    '-Exe', executable, '-ProcessId', String(child.pid), '-Created', creationIdentity,
+                    '-Path', path, '-TimeoutSec', '15'], { windowsHide: true, timeout: 25_000 })
+            }
+            const exportFilename = name === singleChatTxtScenario ? 'single-chat.txt'
+                : name === singleChatExportScenario ? 'single-chat.json' : 'all-chats.json'
+            const exported = join(caseOutput, exportFilename)
+            const exportFile = chatExportScenarios.includes(name) ? {
+                async save() {
+                    assert.equal(existsSync(exported), false, 'Chat export output path is fresh')
+                    await pickOwnedFile(exported)
+                },
+                read: () => readFileSync(exported),
+            } : undefined
+            const importFilename = name === singleChatImportScenario ? 'synthetic-single-chat.json' : 'synthetic-all-chats.json'
+            const importFile = chatImportScenarios.includes(name) ? {
+                filename: importFilename,
+                async select(bytes) {
+                    const input = join(caseOutput, importFilename)
+                    writeFileSync(input, bytes, { flag: 'wx' })
+                    await pickOwnedFile(input)
+                },
+            } : undefined
+            const translated = join(caseOutput, 'translated.po')
+            const poFile = name === poScenario ? {
+                async select(source) {
+                    const input = join(caseOutput, 'synthetic.po')
+                    assert.equal(existsSync(translated), false, 'PO output path is fresh')
+                    writeFileSync(input, source, { flag: 'wx' })
+                    await pickOwnedFile(input)
+                    await pickOwnedFile(translated)
+                },
+                read: () => existsSync(translated) ? readFileSync(translated, 'utf8') : null,
+            } : undefined
             const pluginOracle = results.find(result => result.name === 'PLUGIN-JS')?.observation
-            const openAiOracle = results.find(result => result.name === (isClaudeCounterScenario(name) ? 'OPENAI-CLAUDE-JS' : 'OPENAI-JS'))?.observation
-            const anthropicOracle = results.find(result => result.name === 'ANTHROPIC-JS')?.observation
+            const openAiControl = isOpenAiStreamScenario(name) ? 'OPENAI-STREAM-JS'
+                : isClaudeCounterScenario(name) ? 'OPENAI-CLAUDE-JS' : 'OPENAI-JS'
+            const openAiOracle = results.find(result => result.name === openAiControl)?.observation
+            const anthropicControl = isAnthropicStreamScenario(name) ? 'ANTHROPIC-STREAM-JS' : 'ANTHROPIC-JS'
+            const anthropicOracle = results.find(result => result.name === anthropicControl)?.observation
             const memoryOracle = results.find(result => result.name === memoryControlFor(name))?.observation
             const historyOracle = name === 'NATIVE-HISTORY' ? results.find(result => result.name === 'JS-HISTORY') : undefined
+            const rerollOracle = name === 'REROLL-NATIVE' ? results.find(result => result.name === 'REROLL-JS') : undefined
+            const continueControl = name === 'CONTINUE-CUSTOM-STOP' ? 'CONTINUE-CUSTOM-JS'
+                : name.startsWith('CONTINUE-') && name.endsWith('-NATIVE') ? name.replace(/-NATIVE$/, '-JS') : undefined
+            const continueOracle = results.find(result => result.name === continueControl)
+            const autoContinueOracle = name.startsWith('AUTO-CONTINUE-') && name !== 'AUTO-CONTINUE-JS'
+                ? results.find(result => result.name === 'AUTO-CONTINUE-JS') : undefined
             const observeHeap = ['SUCC', 'PLUG-REPL'].every(scenario => selected.includes(scenario))
                 && ['SUCC', 'PLUG-REPL'].includes(name)
             const heap = observeHeap ? {
@@ -375,7 +435,8 @@ for (const name of selected) {
                 },
             } : undefined
             const observation = await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
-                nativeControl, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle, memoryOracle, checkpoint })
+                nativeControl, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle, memoryOracle, rerollOracle,
+                continueOracle, autoContinueOracle, checkpoint, poFile, exportFile, importFile })
             if (modelAssets) {
                 assert.ok(modelAssets.blocked > 0, 'The real MiniLM loader attempted a model asset blocked by CDP')
                 assert.equal(modelAssets.responses, 0, 'No MiniLM asset was fetched')

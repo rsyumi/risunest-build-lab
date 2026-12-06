@@ -5,9 +5,9 @@
   "tsSourceSha256": {
     "src/ts/process/modules.ts": "051cf9c1240709d03d5d47779be0fc11f745bca335a361cb38cd41a8682171b3",
     "src/ts/interchangeability.ts": "244f393f0a3af37c2ecb7fac10fae4de86d38a20b3fdec226e421bacaa555405",
-    "src/ts/process/lorebook.svelte.ts": "d19feb8e978fba89a9fef3882c314369b67824de1511fa1ea476c8321e2881e9",
+    "src/ts/process/lorebook.svelte.ts": "800b341eb1828c82a7dde119fbb4ddb69bb4d8ffe7141478622d2a8e18440b00",
     "src/ts/storage/nativeModuleContentActivation.ts": "16c16b5854f152d9ab455c4d1bd60ac48079baca8413b4c9a348d9ef1c97baac",
-    "src/ts/characters.ts": "a805cf9045ac5a62f9d07c48695f2ea09e1ef5f0798db0e406bf2926007bed46",
+    "src/ts/characters.ts": "01d8ced5c3c4c7ffc226f5b78fb4cd8eb217ea44735ac2428f666a9f6d818ee9",
     "src/ts/characterCards.ts": "d523caca9fa1fba3da453b9ab58f83d71ceb921ba89ebeb1abdb50d67bb05bd4",
     "src/ts/process/moduleImportLocation.ts": "40ead22820871d73feb96dacca0448dd574dcdebc991c24d6afaab6ac8e5918c",
     "src/ts/contentUpdate/merge.ts": "11c5545f61bfa7f75ce5a26fb27eb7ea97ffac3aed419a3a321c41fd20121b4d",

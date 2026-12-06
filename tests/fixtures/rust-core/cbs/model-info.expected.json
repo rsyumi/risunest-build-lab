@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/cbs-host.oracle.test.ts",
-  "fixtureSha256": "ee8715ec86eb39fcfaee6d034ba6ebd4126788780f1d02590248498e3f568058",
+  "fixtureSha256": "00bc8570de239419c6bc40f542f7661e0d6652f75853d7d3d332c4a5fc8ab482",
   "tsSourceSha256": {
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b"
   },
@@ -13,6 +13,12 @@
       "id": "ollama-hosted",
       "result": {
         "json": "{\"id\":\"ollama-hosted\",\"name\":\"Local\",\"fullName\":\"Ollama Local\",\"provider\":16,\"format\":15,\"flags\":[6,8],\"parameters\":[\"temperature\",\"top_p\",\"frequency_penalty\",\"presence_penalty\"],\"tokenizer\":0,\"recommended\":true,\"shortName\":\"Local\",\"internalID\":\"ollama-hosted\"}"
+      }
+    },
+    {
+      "id": "ollama-cloud",
+      "result": {
+        "json": "{\"id\":\"ollama-cloud\",\"name\":\"Cloud\",\"fullName\":\"Ollama Cloud\",\"provider\":16,\"format\":15,\"flags\":[6,8],\"parameters\":[\"temperature\",\"top_p\",\"frequency_penalty\",\"presence_penalty\"],\"tokenizer\":0,\"recommended\":true,\"shortName\":\"Cloud\",\"internalID\":\"ollama-cloud\"}"
       }
     }
   ]

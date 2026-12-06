@@ -5,7 +5,7 @@
   "tsSourceSha256": {
     "src/ts/parser/parser.svelte.ts": "c82e7761818c77a8c1301123d8c2aae979845240c2e1e4d26155dd81a67de6fe",
     "src/ts/parser/assetLookup.ts": "2848d50670545c9fa52848f7fac030ab9410dc066110bbe39800680d2aa8a614",
-    "src/ts/process/scripts.ts": "e14bf3fb461af5ec88fa0783d756b6c9e3d6c8627cb7f2c66c4c1ac1b761cb55",
+    "src/ts/process/scripts.ts": "a9db2f39a06f2a9c3f5edf3a0a16bbc917e77ba990f805520f98850b74495be7",
     "src/ts/process/files/inlayRenderSource.ts": "e2c773a335f777e77eceaf9f1ae88caed7ad67f79ad4d2f751ed549ee6b91e56",
     "src/ts/parser/cbsSyntax.ts": "5604d0a0006b4687920ed2b738d81691640841e51dd2b3988eab672ccf4227c9"
   },

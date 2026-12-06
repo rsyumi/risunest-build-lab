@@ -36,8 +36,9 @@
 mod conversation;
 mod text;
 
-pub use conversation::{apply_conversation_effect, apply_effect};
-pub use text::{inlay_emotion, risu_escape, trim_until_punctuation};
+pub use conversation::{apply_conversation_effect, apply_effect, tracked_reroll_placement, RerollPlacement};
+use conversation::tracked_reroll;
+pub use text::{auto_continue_tokens, inlay_emotion, risu_escape, trim_until_punctuation};
 
 use crate::machine::{invalid, unsupported};
 use conversation::{message_id, messages, Commit};
@@ -712,7 +713,8 @@ impl ResponseStage {
     }
 
     fn track_reroll(&mut self, message: &Value, index: usize, budget: &Budget) -> Result<(), StageError> {
-        if let Some(recovery) = conversation::tracked_reroll(&self.conversation, message, index, budget)? {
+        let Some(recovery) = self.conversation.get(b"rerollRecovery", budget)? else { return Ok(()); };
+        if let Some(recovery) = tracked_reroll(recovery, message, self.history_start + index, budget)? {
             let effect = Effect::ChatField { field: Text::from_str("rerollRecovery", budget)?, value: recovery };
             self.record(ResponseEffect::Conversation(effect), budget)?;
         }

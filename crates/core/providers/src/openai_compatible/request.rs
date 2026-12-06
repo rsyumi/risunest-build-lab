@@ -459,6 +459,26 @@ pub fn build_request(
     finish(utf8(&url)?, body, &headers, call.stream, budget)
 }
 
+/// The direct native owner consumes one ordinary text choice. Additional parameters can change the final body.
+pub fn check_ordinary_direct_reply(request: &BuiltRequest) -> Result<(), BuildError> {
+    let member = |name| js::get(&request.body, name).filter(|value| !matches!(value, J::Undefined | J::Null));
+    if member("n").is_some_and(|value| !matches!(value, J::Num(number) if *number == 1.0)) {
+        return Err(BuildError::Unsupported("multiGen"));
+    }
+    if ["tools", "functions"].into_iter().any(|name| member(name).is_some_and(|value| !matches!(value, J::Arr(items) if items.is_empty())))
+        || ["tool_choice", "function_call"].into_iter().any(|name| member(name)
+            .is_some_and(|value| !matches!(value, J::Str(text) if text.equals_ascii(b"none")))) {
+        return Err(BuildError::Unsupported("tools"));
+    }
+    if member("response_format").is_some_and(|value| !matches!(js::get(value, "type"), Some(J::Str(text)) if text.equals_ascii(b"text"))) {
+        return Err(BuildError::Unsupported("jsonSchema"));
+    }
+    if member("logit_bias").is_some_and(|value| !matches!(value, J::Obj(entries) if entries.is_empty())) {
+        return Err(BuildError::Unsupported("logitBias"));
+    }
+    Ok(())
+}
+
 /// One `{ role: 'tool' }` message a tool round appends. `tool_call_id` is the id the model sent, whatever its JSON type;
 /// a model that sent none leaves the key out.
 #[derive(Debug)]

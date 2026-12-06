@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/lua-trigger.oracle.test.ts",
-  "fixtureSha256": "db09816f9fcd9a49bdcebc348b651dddbca39ddae8d5f7263839e396c0ecc1e9",
+  "fixtureSha256": "94096b50e691bb747c1b6e8d0fe983dda82cd0ed2ed11601477107a8137bb81f",
   "tsSourceSha256": {
-    "src/ts/process/triggers.ts": "3ce41931171a4d95bf423135ec659c397ddb91a47c2757942260a7f9bb6cfb32",
+    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/scriptings.ts": "043319001a1552e0fc3a497fa6fac4d87cab76eabb42f96285dc680c0661e966",
     "src/ts/process/luaCodeWrapper.ts": "22c8f2a12159181924c5c6cf0417ea30a94e75fa01648bb29595e6aeaf1db567",
     "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
@@ -15,7 +15,8 @@
     "src/ts/storage/activeConversationSession.ts": "30e2171f7472a5255470cca464b134979677a9f32a3024d7c6ebdd0aa750ffc6",
     "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2",
     "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872"
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/process/moduleSelection.ts": "08320960ce3c5ebc2c1d16da37d97c69553223030319dd2cccd51f27d162f622"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -1547,7 +1548,7 @@
               "$moduleLua",
               [
                 "string",
-                "yes"
+                "character>first:nil>second"
               ]
             ],
             [

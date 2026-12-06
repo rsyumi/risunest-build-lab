@@ -1,3 +1,7 @@
+use super::character_json_export::{
+    expected_card_assets, lower_metadata, project_metadata, project_metadata_with_refusal,
+    ProjectionRefusal,
+};
 use super::charx::CharXLimits;
 use super::available_payload::{available_payload_size, open_available_payload};
 use super::error::{
@@ -10,7 +14,9 @@ use super::{
 use crate::asset_repository::{owner_manifest_codec::OwnerManifestEntry, PayloadCas};
 use crate::persistent_store::export::{self, destination};
 use crate::persistent_store::{PreparedRisuSaveExport, RevisionReadLease, StoreResult};
-use serde_json::{json, Map, Value};
+use risunest_formats::{card_export::project_charx, ids::RandomIds, module_export};
+use risunest_ir::{clock::System, rng::OsEntropy, Text, Value as IrValue};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
@@ -30,6 +36,17 @@ enum EmbeddedAssetSource {
     Alias(String),
     ManifestOccurrence { key: String, hash: String },
     FallbackPortrait,
+}
+
+enum CharxSource<'a> {
+    Character {
+        id: &'a str,
+        metadata: Option<(Value, Value)>,
+    },
+    RootModule {
+        index: u64,
+        metadata: Option<(Value, Value)>,
+    },
 }
 
 #[cfg(test)]
@@ -57,6 +74,7 @@ pub(crate) fn export_character_charx(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn export_character_charx_container(
     prepared: PreparedRisuSaveExport,
     character_id: &str,
@@ -69,11 +87,101 @@ pub(crate) fn export_character_charx_container(
     job: &JobControl,
     rendition: Option<&super::portrait_rendition::PortraitRendition>,
 ) -> Result<JobResultSummary, NativeJobError> {
-    export_character_charx_container_with_release(
-        prepared,
-        character_id,
-        card,
+    export_character_charx_with_projection(
+        prepared, character_id, Some((card, module)), container, owned_directory,
+        handoff_directory, destination_path, job, rendition,
+    )
+}
+
+pub(super) fn supplied_metadata(card: Option<Value>, module: Option<Value>) -> Result<Option<(Value, Value)>, NativeJobError> {
+    match (card, module) {
+        (None, None) => Ok(None),
+        (Some(card), Some(module)) if !card.is_null() && !module.is_null() => Ok(Some((card, module))),
+        (card, _) if card.as_ref().is_none_or(Value::is_null) => Err(invalid_input("character CharX export requires card metadata")),
+        _ => Err(invalid_input("character CharX export requires module metadata")),
+    }
+}
+
+fn derive_charx_metadata(character: &Value, job: &JobControl) -> Result<(Value, Value), NativeJobError> {
+    project_metadata(character, job, |character, remaining, budget| {
+        let projected = project_charx(character, &mut RandomIds(OsEntropy), &System, budget)?;
+        let card = lower_metadata(&projected.card, remaining, budget)?;
+        let module = lower_metadata(&projected.module, remaining, budget)?;
+        Ok((card, module))
+    })
+}
+
+fn derive_module_charx_metadata(
+    module: &Value,
+    job: &JobControl,
+) -> Result<(Value, Value), NativeJobError> {
+    let (card, mut overlay) = project_metadata_with_refusal(
         module,
+        job,
+        |refusal| match refusal {
+            ProjectionRefusal::Limit => NativeJobError::new(
+                "native-module-charx-projection-limit",
+                "Module CharX projection requires compatibility metadata",
+            ),
+            ProjectionRefusal::Unsupported => invalid_input("Module CharX projection is unsupported"),
+        },
+        |module, remaining, budget| {
+            let mut ids = RandomIds(OsEntropy);
+            // The blank character's chat toggles are transient and never enter the card.
+            let mut character = module_export::convert_module_to_character(
+                module, &IrValue::Undefined, &mut ids, budget,
+            )?;
+            if module_export::needs_none_image(&character, budget)? {
+                module_export::set_none_image(&mut character, &Text::from_str("", budget)?, budget)?;
+            }
+            let projected = project_charx(&character, &mut ids, &System, budget)?;
+            Ok((
+                lower_metadata(&projected.card, remaining, budget)?,
+                lower_metadata(&projected.module, remaining, budget)?,
+            ))
+        },
+    )?;
+    overlay["assets"] = json!([]);
+    Ok((card, overlay))
+}
+
+pub(super) fn export_module_charx(
+    prepared: PreparedRisuSaveExport,
+    module_index: u64,
+    metadata: Option<(Value, Value)>,
+    owned_directory: &Path,
+    handoff_directory: &Path,
+    destination_path: Option<&Path>,
+    job: &JobControl,
+) -> Result<JobResultSummary, NativeJobError> {
+    export_charx_with_release(
+        prepared,
+        CharxSource::RootModule { index: module_index, metadata },
+        CharacterCharxContainer::PlainCharx,
+        owned_directory,
+        handoff_directory,
+        destination_path,
+        job,
+        CharXLimits::default(),
+        PreparedRisuSaveExport::release_reader,
+        None,
+    )
+}
+
+pub(super) fn export_character_charx_with_projection(
+    prepared: PreparedRisuSaveExport,
+    character_id: &str,
+    metadata: Option<(Value, Value)>,
+    container: CharacterCharxContainer,
+    owned_directory: &Path,
+    handoff_directory: &Path,
+    destination_path: Option<&Path>,
+    job: &JobControl,
+    rendition: Option<&super::portrait_rendition::PortraitRendition>,
+) -> Result<JobResultSummary, NativeJobError> {
+    export_charx_with_release(
+        prepared,
+        CharxSource::Character { id: character_id, metadata },
         container,
         owned_directory,
         handoff_directory,
@@ -86,11 +194,9 @@ pub(crate) fn export_character_charx_container(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn export_character_charx_container_with_release<F>(
+fn export_charx_with_release<F>(
     mut prepared: PreparedRisuSaveExport,
-    character_id: &str,
-    card: Value,
-    module: Value,
+    source: CharxSource<'_>,
     container: CharacterCharxContainer,
     owned_directory: &Path,
     handoff_directory: &Path,
@@ -104,11 +210,9 @@ where
     F: FnOnce(&mut PreparedRisuSaveExport) -> StoreResult<()>,
 {
     let mut release_reader = Some(release_reader);
-    let outcome = export_character_charx_container_with_reader(
+    let outcome = export_charx_with_reader(
         &mut prepared,
-        character_id,
-        card,
-        module,
+        source,
         container,
         owned_directory,
         handoff_directory,
@@ -117,7 +221,13 @@ where
         limits,
         &mut release_reader,
         rendition,
-    );
+    )
+    .map_err(|error| {
+        if error.code == "job-error" && job.is_cancel_requested() {
+            return cancelled("CharX export cancelled");
+        }
+        error
+    });
     match release_reader.take() {
         Some(release_reader) => super::error::finish_with_release(
             outcome,
@@ -129,11 +239,9 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn export_character_charx_container_with_reader<F>(
+fn export_charx_with_reader<F>(
     prepared: &mut PreparedRisuSaveExport,
-    character_id: &str,
-    mut card: Value,
-    module: Value,
+    source: CharxSource<'_>,
     container: CharacterCharxContainer,
     owned_directory: &Path,
     handoff_directory: &Path,
@@ -153,17 +261,42 @@ where
     }
     job.start(JobPhase::WritingExport).map_err(job_error)?;
     let reader = prepared.reader().map_err(store_error)?;
-    let projected = export::projected_character(
-        &reader.connection,
-        &prepared.snapshots_dir,
-        &reader.target,
-        character_id,
-    )
-    .map_err(store_error)?;
-    let character = projected.value;
-    let additional_asset_entries = projected.additional_asset_entries;
-    validate_character_identity(&character, character_id, &card)?;
-    validate_module_overlay(&character, &card, &module)?;
+    let (character, additional_asset_entries, mut card, module) = match source {
+        CharxSource::Character { id, metadata } => {
+            let projected = export::projected_character(&reader.connection, &prepared.snapshots_dir, &reader.target, id)
+                .map_err(store_error)?;
+            let character = projected.value;
+            let (card, module) = match metadata {
+                Some(metadata) => metadata,
+                None => derive_charx_metadata(&character, job)?,
+            };
+            validate_character_identity(&character, id, &card)?;
+            validate_module_overlay(&character, &card, &module)?;
+            (character, projected.additional_asset_entries, card, module)
+        }
+        CharxSource::RootModule { index, metadata } => {
+            let projected = export::projected_root_module(
+                &reader.connection, &prepared.snapshots_dir, &reader.target, index,
+            )
+            .map_err(store_error)?;
+            let mut value = projected.value;
+            let (card, module) = match metadata {
+                Some(metadata) => metadata,
+                None => derive_module_charx_metadata(&value, job)?,
+            };
+            let assets = match value["assets"].take() {
+                Value::Null => json!([]),
+                assets => assets,
+            };
+            let asset_fields = json!({
+                "image": value["icon"].take(),
+                "additionalAssets": assets,
+                "emotionImages": [],
+            });
+            validate_root_module_metadata(&value, &asset_fields, &card, &module)?;
+            (asset_fields, projected.asset_entries, card, module)
+        }
+    };
     let assets = card_assets_mut(&mut card)?;
     let asset_count = assets.len();
     let embedded_asset_count = assets.iter().try_fold(0_usize, |count, asset| {
@@ -622,6 +755,14 @@ fn validate_character_identity(
     if object.get("chaId").and_then(Value::as_str) != Some(character_id) {
         return Err(invalid_input("pinned character identity changed"));
     }
+    validate_card_identity(object.get("name"), object, card)
+}
+
+fn validate_card_identity(
+    name: Option<&Value>,
+    asset_fields: &serde_json::Map<String, Value>,
+    card: &Value,
+) -> Result<(), NativeJobError> {
     if card.get("spec").and_then(Value::as_str) != Some("chara_card_v3")
         || card.get("spec_version").and_then(Value::as_str) != Some("3.0")
     {
@@ -633,12 +774,12 @@ fn validate_character_identity(
         .get("data")
         .and_then(Value::as_object)
         .ok_or_else(|| invalid_input("CCv3 card data must be an object"))?;
-    if card_data.get("name") != object.get("name") {
+    if card_data.get("name") != name {
         return Err(invalid_input(
             "CCv3 metadata does not match the pinned character",
         ));
     }
-    let expected_assets = expected_card_assets(object)?;
+    let expected_assets = expected_card_assets(asset_fields)?;
     if card_data.get("assets") != Some(&Value::Array(expected_assets)) {
         return Err(invalid_input(
             "CCv3 assets do not match the pinned character projection",
@@ -647,56 +788,53 @@ fn validate_character_identity(
     Ok(())
 }
 
-fn expected_card_assets(character: &Map<String, Value>) -> Result<Vec<Value>, NativeJobError> {
-    let mut assets = character
-        .get("ccAssets")
-        .map(|value| {
-            value
-                .as_array()
-                .cloned()
-                .ok_or_else(|| invalid_input("pinned character ccAssets must be an array"))
-        })
-        .transpose()?
-        .unwrap_or_default();
-    if let Some(additional) = character.get("additionalAssets") {
-        for tuple in additional
-            .as_array()
-            .ok_or_else(|| invalid_input("pinned character additionalAssets must be an array"))?
-        {
-            let tuple = tuple.as_array().ok_or_else(|| {
-                invalid_input("pinned character additional asset must be a tuple")
-            })?;
-            assets.push(json!({
-                "type": "x-risu-asset",
-                "uri": tuple.get(1).and_then(Value::as_str).unwrap_or_default(),
-                "name": tuple.first().and_then(Value::as_str).unwrap_or_default(),
-                "ext": tuple.get(2).and_then(Value::as_str).filter(|value| !value.is_empty()).unwrap_or("png"),
-            }));
+fn validate_root_module_metadata(
+    root_module: &Value,
+    asset_fields: &Value,
+    card: &Value,
+    module: &Value,
+) -> Result<(), NativeJobError> {
+    let name = root_module.get("name").filter(|value| value.is_string())
+        .ok_or_else(|| invalid_input("pinned module name must be a string"))?;
+    validate_card_identity(
+        Some(name),
+        asset_fields.as_object().expect("root module asset fields are an object"),
+        card,
+    )?;
+    let has_icon = asset_fields
+        .get("image")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.is_empty());
+    if card.pointer("/data/extensions/moduleNoneImage") != (!has_icon).then_some(&Value::Bool(true)) {
+        return Err(invalid_input("CCv3 portrait marker does not match the pinned module"));
+    }
+    validate_card_overlay_fields(card)?;
+    if !module.get("assets").and_then(Value::as_array).is_some_and(Vec::is_empty)
+        || !module.get("lorebook").is_some_and(Value::is_array)
+    {
+        return Err(invalid_input("CCv3 module overlay has an invalid shape"));
+    }
+    let empty = Value::Array(Vec::new());
+    for field in ["trigger", "regex"] {
+        let expected = root_module.get(field).filter(|value| !value.is_null()).unwrap_or(&empty);
+        if !expected.is_array() || module.get(field) != Some(expected) {
+            return Err(invalid_input("CCv3 module overlay does not match the pinned module"));
         }
     }
-    if let Some(emotions) = character.get("emotionImages") {
-        for tuple in emotions
-            .as_array()
-            .ok_or_else(|| invalid_input("pinned character emotionImages must be an array"))?
-        {
-            let tuple = tuple
-                .as_array()
-                .ok_or_else(|| invalid_input("pinned character emotion image must be a tuple"))?;
-            assets.push(json!({
-                "type": "emotion",
-                "uri": tuple.get(1).and_then(Value::as_str).unwrap_or_default(),
-                "name": tuple.first().and_then(Value::as_str).unwrap_or_default(),
-                "ext": "png",
-            }));
-        }
-        assets.push(json!({
-            "type": "icon",
-            "uri": "ccdefault:",
-            "name": "main",
-            "ext": "png",
-        }));
+    Ok(())
+}
+
+fn validate_card_overlay_fields(card: &Value) -> Result<(), NativeJobError> {
+    let card_risuai = card
+        .pointer("/data/extensions/risuai")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid_input("CCv3 risuai extensions must be an object"))?;
+    if card_risuai.contains_key("triggerscript") || card_risuai.contains_key("customScripts") {
+        return Err(invalid_input(
+            "CCv3 module overlay fields must not remain in card metadata",
+        ));
     }
-    Ok(assets)
+    Ok(())
 }
 
 fn validate_module_overlay(
@@ -707,15 +845,7 @@ fn validate_module_overlay(
     let character = character
         .as_object()
         .ok_or_else(|| invalid_input("pinned character must be an object"))?;
-    let card_risuai = card
-        .pointer("/data/extensions/risuai")
-        .and_then(Value::as_object)
-        .ok_or_else(|| invalid_input("CCv3 risuai extensions must be an object"))?;
-    if card_risuai.contains_key("triggerscript") || card_risuai.contains_key("customScripts") {
-        return Err(invalid_input(
-            "CCv3 module overlay fields must not remain in card metadata",
-        ));
-    }
+    validate_card_overlay_fields(card)?;
     let module = module
         .as_object()
         .ok_or_else(|| invalid_input("character module overlay must be an object"))?;
@@ -1139,7 +1269,7 @@ mod tests {
             "emotionImages": [["happy", emotion.key.clone()]],
             "triggerscript": [{"comment": "trigger"}],
             "customscript": [{"comment": "regex"}],
-            "globalLore": [{"comment": "lore"}],
+            "globalLore": [{"key": "key", "comment": "lore"}],
             "chats": []
         });
         let staging = store.replace_begin().unwrap();
@@ -1199,7 +1329,7 @@ mod tests {
             "id": "module-id",
             "trigger": [{"comment": "trigger"}],
             "regex": [{"comment": "regex"}],
-            "lorebook": [{"comment": "lore"}]
+            "lorebook": [{"key": "key", "comment": "lore"}]
         });
         Fixture {
             directory,
@@ -1223,74 +1353,268 @@ mod tests {
 
     #[test]
     fn native_charx_export_streams_the_exact_leased_asset_graph_in_order() {
-        let mut fixture = fixture();
-        let prepared = fixture
-            .store
-            .prepare_risu_save_export(fixture.revision)
-            .unwrap();
-        let owned = fixture.directory.path().join("owned");
-        let chosen = fixture.directory.path().join("chosen");
-        fs::create_dir(&owned).unwrap();
-        fs::create_dir(&chosen).unwrap();
-        let destination = chosen.join("current.charx");
-        let job = JobRegistry::default()
-            .create(JobKind::ExportCharacterCharx)
+        for supplied in [false, true] {
+            let mut fixture = fixture();
+            let prepared = fixture
+                .store
+                .prepare_risu_save_export(fixture.revision)
+                .unwrap();
+            let owned = fixture.directory.path().join("owned");
+            let chosen = fixture.directory.path().join("chosen");
+            fs::create_dir(&owned).unwrap();
+            fs::create_dir(&chosen).unwrap();
+            let destination = chosen.join("current.charx");
+            let job = JobRegistry::default()
+                .create(JobKind::ExportCharacterCharx)
+                .unwrap();
+
+            let result = export_character_charx_with_projection(
+                prepared,
+                "current-character",
+                supplied.then_some((fixture.card, fixture.module)),
+                CharacterCharxContainer::PlainCharx,
+                &owned,
+                &fixture.directory.path().join("handoffs"),
+                Some(&destination),
+                &job,
+                None,
+            )
             .unwrap();
 
-        let result = export_character_charx(
-            prepared,
-            "current-character",
-            fixture.card,
-            fixture.module,
+            assert_eq!(result.revision, fixture.revision);
+            assert_eq!(result.character_count, 1);
+            let parsed_root = fixture.directory.path().join("parsed");
+            fs::create_dir(&parsed_root).unwrap();
+            let inspection = inspect_charx_file(
+                &destination,
+                "current.charx",
+                &parsed_root,
+                CharXLimits::default(),
+                || false,
+            )
+            .unwrap();
+            let CharXInspection::Card(parsed) = inspection else {
+                panic!("exported file must be a CharX card")
+            };
+            let assets = parsed
+                .payloads
+                .iter()
+                .filter(|payload| payload.original_name.starts_with("assets/"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                assets
+                    .iter()
+                    .map(|payload| payload.sha256.clone())
+                    .collect::<Vec<_>>(),
+                fixture.payload_hashes
+            );
+            assert_eq!(
+                assets
+                    .iter()
+                    .map(|payload| payload.extension.clone().unwrap())
+                    .collect::<Vec<_>>(),
+                ["DAT", "BIN", "bIn", "png", "png"]
+            );
+            assert_eq!(
+                parsed
+                    .asset_references
+                    .iter()
+                    .map(|reference| reference.order)
+                    .collect::<Vec<_>>(),
+                [0, 1, 2, 3, 4]
+            );
+        }
+    }
+
+    #[test]
+    fn module_charx_reimports_the_selected_module_and_distinct_asset_occurrences() {
+        use super::super::card_mapping::{map_content, ContentDestination, Mapped, NativeMapping};
+        use super::super::{content, create_owned_directory, open_job_source, JobSource};
+
+        let directory = TempDir::new().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let cas = PayloadCas::new(directory.path()).unwrap();
+        let shared = alias("assets/occurrence.bin", b"first module attachment", "bin", &cas);
+        let portrait = alias("assets/module.jpg", &synthetic_jpeg(), "jpg", &cas);
+        let portrait_hash = portrait.object_hash.clone().unwrap();
+        let second = cas.prepare_bytes(b"second module attachment").unwrap();
+        let first_hash = shared.object_hash.clone().unwrap();
+        let tuples = json!([["one", shared.key, "bin"], ["two", shared.key, "bin"]]);
+        let manifest_entries = ["one", "two"].into_iter().zip([&first_hash, &second.content_hash])
+            .map(|(name, hash)| OwnerManifestEntry {
+                tuple: [name.to_owned(), shared.key.clone(), "bin".to_owned()],
+                payload_hash: Some(hex::decode(hash).unwrap().try_into().unwrap()),
+            })
+            .collect::<Vec<_>>();
+        let manifest = cas.prepare_bytes(&owner_manifest_codec::encode_owner_manifest(&manifest_entries).unwrap()).unwrap();
+        let regex = json!([{"type": "editoutput", "comment": "Module regex", "in": "a", "out": "b"}]);
+        let root = json!({"modules": [
+            {"id": "first-module", "name": "Other module"},
+            {
+                "id": "selected-module", "name": "Selected module", "description": "Synthetic description",
+                "lorebook": [{"content": "@@indicator character_desc\n\nSynthetic card description"}],
+                "regex": regex, "assets": tuples, "namespace": "synthetic", "icon": portrait.key,
+            },
+        ]});
+        let staging = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&staging, &root).unwrap();
+        store.replace_put_presets(&staging, &[]).unwrap();
+        store.replace_put_asset_aliases(&staging, &[shared, portrait]).unwrap();
+        store.replace_put_asset_owner_heads(&staging, &[AssetOwnerHead::present(
+            AssetOwnerLocator::RootModuleAssets { module_id: "selected-module".to_owned() },
+            manifest.content_hash,
+            2,
+        )]).unwrap();
+        let revision = store.replace_commit(&staging, Some(0)).unwrap().revision;
+        let destination = directory.path().join("selected.module.charx");
+        let owned = directory.path().join("outbound");
+        fs::create_dir(&owned).unwrap();
+        let registry = JobRegistry::default();
+        let job = registry.create(JobKind::ExportModuleCharx).unwrap();
+        let result = export_module_charx(
+            store.prepare_risu_save_export(revision).unwrap(),
+            1,
+            None,
             &owned,
-            &fixture.directory.path().join("handoffs"),
+            &directory.path().join("handoffs"),
             Some(&destination),
             &job,
-        )
-        .unwrap();
+        ).unwrap();
+        assert_eq!(result.revision, revision);
+        assert_eq!(store.revision().unwrap(), revision);
+        assert_eq!(store.list_asset_aliases(None).unwrap().value.len(), 2);
 
-        assert_eq!(result.revision, fixture.revision);
-        assert_eq!(result.character_count, 1);
-        let parsed_root = fixture.directory.path().join("parsed");
-        fs::create_dir(&parsed_root).unwrap();
-        let inspection = inspect_charx_file(
-            &destination,
-            "current.charx",
-            &parsed_root,
-            CharXLimits::default(),
-            || false,
-        )
-        .unwrap();
-        let CharXInspection::Card(parsed) = inspection else {
-            panic!("exported file must be a CharX card")
+        let source = open_job_source(
+            directory.path(),
+            &JobSource::DesktopPath { path: destination.to_string_lossy().into_owned() },
+        ).unwrap();
+        let job = registry.create(JobKind::PrepareContentImport).unwrap();
+        let jobs_root = directory.path().join("native-file-jobs").join("jobs");
+        fs::create_dir_all(&jobs_root).unwrap();
+        let inbound = create_owned_directory(&jobs_root, &job.id()).unwrap();
+        let receipt = content::prepare_content(
+            source, "selected.module.charx", ContentDestination::Module, &inbound, directory.path(), &job,
+        ).unwrap();
+        let (character, module) = map_content(&receipt, ContentDestination::Module, &mut RandomIds(OsEntropy));
+        let NativeMapping::Mapped(Mapped::Character(character)) = character else {
+            panic!("CharX character reimport declined: {character:?}");
         };
-        let assets = parsed
-            .payloads
-            .iter()
-            .filter(|payload| payload.original_name.starts_with("assets/"))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            assets
-                .iter()
-                .map(|payload| payload.sha256.clone())
-                .collect::<Vec<_>>(),
-            fixture.payload_hashes
-        );
-        assert_eq!(
-            assets
-                .iter()
-                .map(|payload| payload.extension.clone().unwrap())
-                .collect::<Vec<_>>(),
-            ["DAT", "BIN", "bIn", "png", "png"]
-        );
-        assert_eq!(
-            parsed
-                .asset_references
-                .iter()
-                .map(|reference| reference.order)
-                .collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4]
-        );
+        let Some(NativeMapping::Mapped(Mapped::Module(module))) = module else {
+            panic!("CharX module reimport declined: {module:?}");
+        };
+        let character: Value = serde_json::from_str(character.get()).unwrap();
+        let module: Value = serde_json::from_str(module.get()).unwrap();
+        assert!(character["extentions"].get("moduleNoneImage").is_none());
+        assert_eq!(character["desc"], "Synthetic card description");
+        assert_eq!(module["name"], "Selected module");
+        assert_eq!(module["description"], "Synthetic description");
+        assert_eq!(module["namespace"], "synthetic");
+        assert_eq!(module["regex"], regex);
+        let first = &module["assets"][0];
+        let second_asset = &module["assets"][1];
+        assert_eq!(first[0], "one");
+        assert_eq!(second_asset[0], "two");
+        assert_ne!(first[1], second_asset[1]);
+        for (logical_id, hash) in [
+            (&first[1], first_hash),
+            (&second_asset[1], second.content_hash),
+            (&module["icon"], portrait_hash),
+        ] {
+            let asset = receipt.assets.iter().find(|asset| Some(asset.logical_id.as_str()) == logical_id.as_str()).unwrap();
+            assert_eq!(asset.object_hash, hash);
+        }
+    }
+
+    #[test]
+    fn module_charx_retries_only_bounded_metadata_for_the_pinned_revision() {
+        let directory = TempDir::new().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let description = "x".repeat(super::super::card_mapping::MAX_MAPPED_CARD_BYTES + 1);
+        let root = json!({"modules": [{
+            "id": "large-module", "name": "Large module", "description": description,
+        }]});
+        let staging = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&staging, &root).unwrap();
+        store.replace_put_presets(&staging, &[]).unwrap();
+        let revision = store.replace_commit(&staging, Some(0)).unwrap().revision;
+        let owned = directory.path().join("outbound");
+        let handoffs = directory.path().join("handoffs");
+        let destination = directory.path().join("large.module.charx");
+        fs::create_dir(&owned).unwrap();
+        fs::write(&destination, b"existing archive").unwrap();
+        let create_job = || JobRegistry::default().create(JobKind::ExportModuleCharx).unwrap();
+
+        let error = export_module_charx(
+            store.prepare_risu_save_export(revision).unwrap(),
+            0, None, &owned, &handoffs, Some(&destination), &create_job(),
+        ).unwrap_err();
+        assert_eq!(error.code, "native-module-charx-projection-limit");
+        assert_eq!(fs::read(&destination).unwrap(), b"existing archive");
+        assert!(fs::read_dir(&owned).unwrap().next().is_none());
+        assert!(!handoffs.exists());
+        let overlay = json!({"name": "Large module Module", "description": "Module for Large module",
+            "id": "synthetic-sidecar", "trigger": [], "regex": [], "lorebook": [], "assets": []});
+        let small_card = json!({"spec": "chara_card_v3", "spec_version": "3.0", "data": {
+            "name": "Large module", "extensions": {"risuai": {}, "moduleNoneImage": true},
+            "assets": [{"type": "icon", "uri": "ccdefault:", "name": "main", "ext": "png"}],
+        }});
+        let mut wrong_card = small_card.clone();
+        wrong_card["data"]["assets"][0]["uri"] = json!("assets/unrelated.bin");
+        let error = export_module_charx(
+            store.prepare_risu_save_export(revision).unwrap(),
+            0, Some((wrong_card, overlay.clone())), &owned, &handoffs, Some(&destination), &create_job(),
+        ).unwrap_err();
+        assert_eq!(error.code, "invalid-input");
+        assert_eq!(fs::read(&destination).unwrap(), b"existing archive");
+
+        let cancelled_job = create_job();
+        let cancelled_owned = directory.path().join("cancelled");
+        fs::create_dir(&cancelled_owned).unwrap();
+        let error = export_charx_with_release(
+            store.prepare_risu_save_export(revision).unwrap(),
+            CharxSource::RootModule { index: 0, metadata: Some((small_card.clone(), overlay.clone())) },
+            CharacterCharxContainer::PlainCharx,
+            &cancelled_owned,
+            &handoffs,
+            Some(&destination),
+            &cancelled_job,
+            CharXLimits::default(),
+            |prepared| {
+                cancelled_job.request_cancel().unwrap();
+                prepared.release_reader()
+            },
+            None,
+        ).unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        assert_eq!(fs::read(&destination).unwrap(), b"existing archive");
+
+        let mut card = small_card;
+        card["data"]["creator_notes"] = root["modules"][0]["description"].clone();
+        let result = export_module_charx(
+            store.prepare_risu_save_export(revision).unwrap(),
+            0, Some((card, overlay)), &owned, &handoffs, Some(&destination), &create_job(),
+        ).unwrap();
+        assert_eq!(result.revision, revision);
+        {
+            let mut zip = ZipArchive::new(File::open(&destination).unwrap()).unwrap();
+            let card: Value = serde_json::from_reader(zip.by_name("card.json").unwrap()).unwrap();
+            assert!(card["data"]["creator_notes"] == root["modules"][0]["description"]);
+            assert_eq!(card["data"]["extensions"]["moduleNoneImage"], true);
+            let mut icon = Vec::new();
+            zip.by_name("assets/icon/asset_0.png").unwrap().read_to_end(&mut icon).unwrap();
+            assert_eq!(icon, FALLBACK_PORTRAIT);
+        }
+        assert_eq!(store.revision().unwrap(), revision);
+        assert!(store.list_asset_aliases(None).unwrap().value.is_empty());
+
+        let next = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&next, &json!({"modules": []})).unwrap();
+        store.replace_put_presets(&next, &[]).unwrap();
+        let current = store.replace_commit(&next, Some(revision)).unwrap().revision;
+        assert!(matches!(
+            store.prepare_risu_save_export(revision).err().unwrap(),
+            StoreError::RevisionConflict { expected, actual } if expected == revision && actual == current
+        ));
     }
 
     #[test]
@@ -1309,11 +1633,10 @@ mod tests {
             .create(JobKind::ExportCharacterCharx)
             .unwrap();
 
-        let result = export_character_charx_container(
+        let result = export_character_charx_with_projection(
             prepared,
             "current-character",
-            fixture.card,
-            fixture.module,
+            None,
             CharacterCharxContainer::AppendedCharxJpeg,
             &owned,
             &fixture.directory.path().join("handoffs"),
@@ -1446,11 +1769,9 @@ mod tests {
                     .unwrap();
                 let release_calls = Cell::new(0);
 
-                let error = export_character_charx_container_with_release(
+                let error = export_charx_with_release(
                     prepared,
-                    "current-character",
-                    fixture.card,
-                    fixture.module,
+                    CharxSource::Character { id: "current-character", metadata: Some((fixture.card, fixture.module)) },
                     container,
                     &owned,
                     &handoffs,
@@ -1748,11 +2069,9 @@ mod tests {
                 .create(JobKind::ExportCharacterCharx)
                 .unwrap();
 
-            let error = export_character_charx_container_with_release(
+            let error = export_charx_with_release(
                 prepared,
-                "current-character",
-                fixture.card,
-                fixture.module,
+                CharxSource::Character { id: "current-character", metadata: Some((fixture.card, fixture.module)) },
                 CharacterCharxContainer::PlainCharx,
                 &owned,
                 &fixture.directory.path().join("handoffs"),
@@ -1802,6 +2121,19 @@ mod tests {
             json!({"triggerscript": null, "customscript": null, "globalLore": null}),
         ] {
             validate_module_overlay(&character, &card, &empty).unwrap();
+        }
+        let job = JobRegistry::default().create(JobKind::ExportCharacterCharx).unwrap();
+        for character in [
+            json!({"name": "Card", "globalLore": []}),
+            json!({"name": "Card", "triggerscript": null, "customscript": null, "globalLore": []}),
+        ] {
+            let (card, module) = derive_charx_metadata(&character, &job).unwrap();
+            validate_module_overlay(&character, &card, &module).unwrap();
+            assert_eq!(module["trigger"], empty["trigger"]);
+            assert_eq!(module["regex"], empty["regex"]);
+            assert_eq!(module["lorebook"], empty["lorebook"]);
+            assert!(card.pointer("/data/extensions/risuai/triggerscript").is_none());
+            assert!(card.pointer("/data/extensions/risuai/customScripts").is_none());
         }
         // The importer refuses a module list that is not an array, so the file is not written.
         validate_module_overlay(

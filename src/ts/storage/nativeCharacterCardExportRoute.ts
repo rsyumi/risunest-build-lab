@@ -6,6 +6,7 @@ import type { CharacterDetail, DataRevision } from './persistentDataStore'
 import { getPersistentDataStore } from './persistentDataStoreFactory'
 import { readPinnedCharacterDetail } from './persistentRecordIterator'
 import {
+    runNativeCharacterExportWithFallback,
     runNativeCharacterCardExport,
     type NativeCharacterCardExportInput,
     type NativeFileJobOptions,
@@ -20,7 +21,7 @@ import {
 interface NativeCharacterCardPickerInput {
     characterId: string
     suggestedName: string
-    format: 'json-card' | 'png-card'
+    format: NativeCharacterCardExportInput['format']
     projectCharacter(character: CharacterDetail): Record<string, unknown>
 }
 
@@ -89,20 +90,23 @@ export async function exportNativeCharacterCardFromPicker(
         chooseDestination: () =>
             dependencies.chooseDestination(input.suggestedName, input.format),
     }, options, dependencies, 'dialog', async (flow, options) => {
-        const character = await dependencies.readCharacter(input.characterId, flow.expectedRevision)
-        const metadata = input.projectCharacter(character)
-        const rendition = input.format === 'png-card'
-            ? await dependencies.preparePortrait?.(character, flow.expectedRevision, 'png-card', options.signal) : undefined
+        const readCharacter = () => dependencies.readCharacter(input.characterId, flow.expectedRevision)
+        const portraitCharacter = input.format !== 'json-card' && dependencies.preparePortrait ? await readCharacter() : undefined
+        const rendition = portraitCharacter
+            ? await dependencies.preparePortrait?.(portraitCharacter, flow.expectedRevision, 'png-card', options.signal) : undefined
         try {
-            options.signal?.throwIfAborted()
-            return await dependencies.runExport({
-                characterId: input.characterId,
-                destination: flow.destination,
-                expectedRevision: flow.expectedRevision,
-                ...(rendition ? { portraitRendition: rendition.descriptor } : {}),
-                format: input.format,
-                metadata,
-            }, options)
+            return await runNativeCharacterExportWithFallback<Record<string, unknown>>(
+                flow.expectedRevision, () => dependencies.runtime().revision, options.signal,
+                metadata => dependencies.runExport({
+                    characterId: input.characterId,
+                    destination: flow.destination,
+                    expectedRevision: flow.expectedRevision,
+                    ...(rendition ? { portraitRendition: rendition.descriptor } : {}),
+                    format: input.format,
+                    ...(metadata === undefined ? {} : { metadata }),
+                }, options),
+                async () => input.projectCharacter(portraitCharacter ?? await readCharacter()),
+            )
         } finally { await rendition?.release() }
     })
 }

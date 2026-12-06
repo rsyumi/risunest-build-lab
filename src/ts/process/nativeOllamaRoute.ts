@@ -27,12 +27,16 @@ function initializeHost(): Promise<void> {
 
 const terminal = (status: NativeGenerationStatus) =>
     status.phase !== 'reserved' && status.phase !== 'running' && !status.pendingCommit
+const emptyContinueCode = 'continue-empty-conversation'
+const emptyContinueMessage = 'Cannot continue an empty conversation'
+
 function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
 function failureMessage(status: NativeGenerationStatus): string {
     if (status.failure) {
+        if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
         const message = nativeGenerationFailureMessage(status.failure)
         if (message !== null) return message
         if (status.failure.category === 'plugin') {
@@ -55,6 +59,7 @@ export interface NativeOllamaRouteOptions {
     effectivePresetId: string
     intent: NativeSendIntent
     historyWindow?: NativeGenerationReserveRequest['historyWindow']
+    continuedMessageId?: string
     authorityEpoch: number
     signal?: AbortSignal
     /** Rechecked only before dispatch; navigation never revokes an executing owner. */
@@ -65,7 +70,7 @@ export interface NativeOllamaRouteOptions {
     onPrepared?(ticket: NativeGenerationTicket, status: NativeGenerationStatus): {
         releaseNavigation(): void
         releaseMessageEdit(): void
-    }
+    } | undefined
 }
 
 /**
@@ -74,7 +79,8 @@ export interface NativeOllamaRouteOptions {
  * trigger stopped.
  */
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
-    | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean }
+    | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean;
+        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket } }
     | { completed: false; stopped?: boolean }
     | { refused: string }
 > {
@@ -91,7 +97,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveBeforeRequest = false
     let serveAfterRequest = false
     let chatOutputSampled = false
-    const reportedLuaNotices = new Set<'request' | 'output'>()
+    const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
     let embeddingHost: ReturnType<typeof startNativeEmbeddingHost> | undefined
     const cancel = (reason: 'user' | 'authority') => {
@@ -115,14 +121,17 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const assertAuthority = () => runtime.assertPersistentMutationAllowed(options.authorityEpoch)
     const receiveStatus = (current: NativeGenerationStatus) => {
         if (signal?.aborted || runtime.getStorageAuthorityEpoch() !== options.authorityEpoch) return current
-        const notices = [['request', current.luaRequestNotice], ['output', current.luaOutputNotice]] as const
-        for (const [phase, notice] of notices) {
+        const notices = [
+            ['editRequest', current.luaRequestNotice, language.risuNest.luaRequestError],
+            ['editOutput', current.luaOutputNotice, language.risuNest.luaOutputError],
+            ['onOutput', current.luaOutputTriggerNotice, language.risuNest.luaOutputTriggerError],
+        ] as const
+        for (const [phase, notice, message] of notices) {
             if (!notice || reportedLuaNotices.has(phase)) continue
             reportedLuaNotices.add(phase)
             try {
                 if (notice.kind === 'timeout') noticeScriptTimeout(false)
-                else alertStore.set({ type: 'error', msg: phase === 'request'
-                    ? language.risuNest.luaRequestError : language.risuNest.luaOutputError })
+                else alertStore.set({ type: 'error', msg: message })
             } catch (error) { console.error(error) }
         }
         return current
@@ -152,6 +161,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             assertAuthority()
             if (signal?.aborted) return
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            if (options.continuedMessageId !== undefined) {
+                const tail = await store.readConversationWindow({
+                    ...target, anchorMessageId: options.continuedMessageId, anchorOccurrence: 'last', before: 0, after: 0, limit: 1,
+                })
+                if (tail?.revision !== token.revision || tail.value.hasMoreAfter
+                    || tail.value.messages[0]?.chatId !== options.continuedMessageId) return
+            }
             if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
             const libraryIdentity = await store.readLibraryIdentity()
             const binding = await store.lwwBindingState()
@@ -201,6 +217,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 const executing = nativeGenerationExecute(ticket)
                 if (startEmbedding) {
                     const ownedTicket = ticket
+                    // Native still receives Stop. Hanurai keeps serving preparation until memory finishes.
+                    const preparationSignal = reservation.finishLocalEmbeddingOnStop ? undefined : signal
                     const preparationHost = startEmbedding(ownedTicket, {
                         assertCurrent() {
                             assertAuthority()
@@ -211,7 +229,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                                 throw new PersistentMutationFencedError()
                             }
                         },
-                    }, signal)
+                    }, preparationSignal)
                     embeddingHost = preparationHost
                     window.addEventListener('pagehide', loseEmbedding, { once: true })
                     void preparationHost.finished.catch(() => {
@@ -257,7 +275,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (status.output !== 'committed') throw new Error('Native generation completed without an attached output')
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)
-        return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled }
+        return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled,
+            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }) }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {
@@ -273,9 +292,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     output: 'unavailable', committedRevision: status?.committedRevision })
             }
         }
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'validation'
-            && 'message' in error && error.message === 'native-generation:invalid:continue-empty-conversation') {
-            throw new RangeError('Cannot continue an empty conversation')
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'validation' && 'message' in error) {
+            if (!ticket && options.intent.kind === 'continue' && options.intent.parentTicket
+                && error.message === 'native-generation:auto-continue-parent') return { completed: false }
+            if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
         }
         throw error
     } finally {

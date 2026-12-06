@@ -395,7 +395,7 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
             .any(|body| body.conditions.iter().any(|condition| matches!(condition,
                 Condition::Compare { left: Left::Var(_), .. } | Condition::Exists { .. })));
         if mode != "output" || dynamic_condition || reaches(|op| !matches!(op,
-            Op::Noop | Op::SetVar { .. } | Op::If { .. } | Op::Else { .. } |
+            Op::Noop | Op::SetVar { .. } | Op::Lua { .. } | Op::If { .. } | Op::Else { .. } |
             Op::EndIndent { .. } | Op::StopTrigger | Op::ModifyChat { .. } | Op::LastMessage { .. } |
             Op::MessageAt { .. } | Op::MessageCount { .. } | Op::LastByRole { .. } | Op::FirstMessage { .. } |
             Op::GetNote { .. } | Op::Concat { .. } | Op::LegacyExtract { .. })) {
@@ -404,7 +404,7 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     }
     if reaches(|op| matches!(op, Op::Lua { .. })) {
         if !dependencies.lua { return Err(unsupported("trigger-effect-triggerlua")); }
-        if !dependencies.stop_sending { return Err(unsupported("trigger-stop-sending")); }
+        if !dependencies.stop_sending && !buffered_output { return Err(unsupported("trigger-stop-sending")); }
     }
     if let Some(name) = dependencies.tokenizer {
         if reaches(counts) { return Err(StageError::Unsupported(Cow::Borrowed(name))); }
@@ -434,9 +434,10 @@ pub fn admit(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
 }
 
 /// Screens the output program before the buffered Send owner issues any request.
-pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, budget: &Budget)
+pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool, budget: &Budget)
     -> Result<(), StageError> {
-    let Some(admitted) = admission(input, request, Dependencies::default(), true, budget)? else { return Ok(()) };
+    let dependencies = Dependencies { lua, stop_sending: false, send_ai_prompt: false, ..Dependencies::default() };
+    let Some(admitted) = admission(input, request, dependencies, true, budget)? else { return Ok(()) };
     for body in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()) {
         for effect in &body.effects {
             if let Op::LegacyExtract { regex, flags, .. } = &effect.op {
@@ -510,11 +511,12 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         self.settle(result)
     }
 
-    /// Before a host request, the variable and author note writes; message edits stay until `Done` because a run
-    /// that fails later still drops them. After a terminal failure, the remaining variable and note writes.
+    /// Before a host request, variable and note writes leave the prompt run. A buffered output run holds its draft
+    /// across Lua calls. After failure retain only the variable and note writes allowed by the history policy.
     fn take_effects(&mut self) -> Vec<Effect> {
         match self.phase {
-            Phase::Host => kept(&mut self.effects),
+            Phase::Host if !self.buffered_output => kept(&mut self.effects),
+            Phase::Host => Vec::new(),
             Phase::Failed => {
                 let kept = if self.keep_failed_variables { kept(&mut self.effects) } else { Vec::new() };
                 self.effects.clear();
@@ -877,8 +879,8 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
     /// is the event, or for a manual run the `manualName` (`mode === 'manual' ? arg.manualName : mode`, which
     /// `runScripted` reads as `manual` when nullish), and every manual run, a called one included, has the user-started
     /// deadline (`userStarted: mode === 'manual'`). The view lists the locals the trigger's `getVar` reads first and the
-    /// message edits this run still holds; its variable and note writes leave through `take_effects` before the
-    /// request goes out, and the owner lists them ahead of these.
+    /// effects this run still holds. The prompt owner's `take_effects` receives variable and note writes before the
+    /// request goes out. The buffered output owner leaves those writes in the draft along with the message edits.
     fn lua_request(&mut self, frame: &Frame, low_level: bool, index: usize, code: &Text) -> Result<HostRequest, StageError> {
         let budget = self.budget;
         let (trigger, target) = self.site.ok_or_else(|| invalid("trigger-stack"))?;
@@ -907,7 +909,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         let deadline = if mode == TriggerMode::Manual { LuaDeadline::UserStarted } else { LuaDeadline::Listener };
         let mut effects = Vec::new();
         for effect in self.effects.iter() {
-            if matches!(effect, Effect::Message(_)) { effects.push(effect.copy(budget)?); }
+            if self.buffered_output || matches!(effect, Effect::Message(_)) { effects.push(effect.copy(budget)?); }
         }
         let mut locals = Vec::new();
         for (key, value) in frame.locals.visible(frame.indent, budget)? {
@@ -941,7 +943,17 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                     let value = self.vars.fresh(value);
                     self.set_var(frame, &name, value)?;
                 }
-                Effect::Message(edit) => {
+                Effect::Message(mut edit) => {
+                    if self.buffered_output {
+                        let MessageEdit::SetData { index, data: Value::Text(_) } = &mut edit else {
+                            return Err(unsupported("trigger-buffered-output"));
+                        };
+                        // Resolve from the chat with the reply appended. The receipt edits earlier
+                        // rows against the pre-append history and saves the reply's final row separately.
+                        let start = self.chat.history_start;
+                        let Some(local) = window_at_index(*index, start, self.chat.messages.len()) else { continue };
+                        *index = (start + local) as f64;
+                    }
                     self.edit_chat(&edit)?;
                     self.emit(Effect::Message(edit))?;
                 }

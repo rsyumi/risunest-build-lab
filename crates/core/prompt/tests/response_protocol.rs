@@ -63,7 +63,8 @@ fn windowed_response_uses_absolute_script_and_edit_indices_with_a_physical_outpu
     let fixture = entry(CHARACTER, ONE, PLAIN, 0, &budget);
     let mut inputs = inputs(&fixture, &budget);
     inputs.input.history_start = 1007;
-    inputs.input.conversation = parse(r#"{"message":[{"role":"user","data":"Question for {{char}}.","chatId":"message-a"}]}"#, &budget);
+    inputs.input.conversation = parse(r#"{"message":[{"role":"user","data":"Question for {{char}}.","chatId":"message-a"}],
+        "rerollRecovery":{"phase":"generating","startIndex":1007,"outputs":{}}}"#, &budget);
     let make_processor = || Processor::new(Snapshot {
         source: Source::Database(Box::new(Database {
             character: Some(Character { name: units(&inputs.name), chat: Chat {
@@ -92,6 +93,9 @@ fn windowed_response_uses_absolute_script_and_edit_indices_with_a_physical_outpu
         ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index: 1007.0, .. })))));
     let rows = values(field(stage.conversation(), "message", &budget).unwrap());
     assert_eq!(field(&rows[0], "data", &budget).unwrap().to_text(&budget).unwrap().as_unicode(), Some("Question for Synthetic character."));
+    let recovery = field(stage.conversation(), "rerollRecovery", &budget).unwrap();
+    assert_eq!(json(field(recovery, "startIndex", &budget).unwrap(), &budget), "1007");
+    assert_eq!(json(field(recovery, "firstOutput", &budget).unwrap(), &budget), r#"{"id":"generation","offset":1}"#);
 }
 
 fn stream_processor(input: &ResponseInput, budget: &Budget) -> Processor<Tape> {

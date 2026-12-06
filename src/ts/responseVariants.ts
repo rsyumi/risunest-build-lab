@@ -78,9 +78,16 @@ export interface RerollRecovery {
     followingIds?: string[]
 }
 
-export function trackRerollOutput(chat: Chat, message: Message, index?: number): void {
-    const recovery = chat.rerollRecovery
-    if (recovery?.phase === 'generating' && message.chatId) {
+export function trackRerollOutput(chat: Chat, message: Message, index?: number, replacedId?: string): (() => void) | undefined {
+    const previous = chat.rerollRecovery
+    if (previous?.phase === 'generating' && message.chatId) {
+        let recovery = previous
+        const first = previous.firstOutput
+        if (replacedId && first?.id === replacedId && replacedId !== message.chatId) {
+            const outputs = { ...previous.outputs }
+            delete outputs[replacedId]
+            recovery = { ...previous, firstOutput: { ...first, id: message.chatId }, outputs }
+        }
         if (!recovery.firstOutput && Object.keys(recovery.outputs).length === 0) {
             const position = index ?? toAbsoluteIndex(chat, chat.message.length)
             recovery.firstOutput = { id: message.chatId, offset: Math.max(0, position - recovery.startIndex) }
@@ -89,6 +96,10 @@ export function trackRerollOutput(chat: Chat, message: Message, index?: number):
             recovery.startIndex = Math.max(0, index - recovery.firstOutput.offset)
         }
         recovery.outputs[message.chatId] = safeStructuredClone(message)
+        if (recovery !== previous) {
+            chat.rerollRecovery = recovery
+            return () => { chat.rerollRecovery = previous }
+        }
     }
 }
 

@@ -160,9 +160,21 @@ pub(super) fn with_variants(message: &Value, values: &[Text], budget: &Budget) -
     Ok(result)
 }
 
+pub struct RerollPlacement {
+    pub start_index: f64,
+    pub first_output_offset: Option<f64>,
+}
+
+/// Finds the new absolute start when the committed row is the first owned output.
+pub fn tracked_reroll_placement(index: usize, start_index: f64, new_first: bool, first_offset: Option<f64>) -> Option<RerollPlacement> {
+    let index = index as f64;
+    let first_output_offset = new_first.then(|| (index - start_index).max(0.0));
+    let offset = first_output_offset.or(first_offset)?;
+    Some(RerollPlacement { start_index: (index - offset).max(0.0), first_output_offset })
+}
+
 /// Tracks each owned output and keeps the start of recovery anchored to the first output's current position.
-pub(super) fn tracked_reroll(conversation: &Value, message: &Value, index: usize, budget: &Budget) -> Result<Option<Value>, StageError> {
-    let Some(recovery) = property(conversation, "rerollRecovery", budget)? else { return Ok(None) };
+pub(super) fn tracked_reroll(recovery: &Value, message: &Value, index: usize, budget: &Budget) -> Result<Option<Value>, StageError> {
     if nullish(Some(recovery)) { return Ok(None); }
     let generating = matches!(property(recovery, "phase", budget)?, Some(Value::Text(phase)) if phase.equals_ascii(b"generating"));
     let Some(id) = property(message, "chatId", budget)?.filter(|id| id.truthy()) else { return Ok(None) };
@@ -171,19 +183,12 @@ pub(super) fn tracked_reroll(conversation: &Value, message: &Value, index: usize
     let outputs = property(recovery, "outputs", budget)?.and_then(Value::object);
     let first = property(recovery, "firstOutput", budget)?;
     let mut updated = copy(recovery, budget)?;
-    let index = index as f64;
-    let offset = if !first.is_some_and(Value::truthy) && outputs.unwrap_or_default().is_empty() {
-        let start = match property(recovery, "startIndex", budget)? {
-            Some(Value::Number(start)) => *start,
-            _ => index,
-        };
-        let offset = (index - start).max(0.0);
-        let mut first = object(budget)?;
-        define(&mut first, "id", copy(id, budget)?, budget)?;
-        define(&mut first, "offset", Value::Number(offset), budget)?;
-        define(&mut updated, "firstOutput", first, budget)?;
-        Some(offset)
-    } else if let Some(first) = first {
+    let start = match property(recovery, "startIndex", budget)? {
+        Some(Value::Number(start)) => *start,
+        _ => index as f64,
+    };
+    let new_first = !first.is_some_and(Value::truthy) && outputs.unwrap_or_default().is_empty();
+    let first_offset = if let Some(first) = first.filter(|_| !new_first) {
         match (property(first, "id", budget)?, property(first, "offset", budget)?) {
             (Some(first_id), Some(Value::Number(offset))) if strict_equals(first_id, id) => Some(*offset),
             _ => None,
@@ -191,8 +196,14 @@ pub(super) fn tracked_reroll(conversation: &Value, message: &Value, index: usize
     } else {
         None
     };
-    if let Some(offset) = offset {
-        define(&mut updated, "startIndex", Value::Number((index - offset).max(0.0)), budget)?;
+    if let Some(placement) = tracked_reroll_placement(index, start, new_first, first_offset) {
+        if let Some(offset) = placement.first_output_offset {
+            let mut first = object(budget)?;
+            define(&mut first, "id", copy(id, budget)?, budget)?;
+            define(&mut first, "offset", Value::Number(offset), budget)?;
+            define(&mut updated, "firstOutput", first, budget)?;
+        }
+        define(&mut updated, "startIndex", Value::Number(placement.start_index), budget)?;
     }
     if outputs.is_none() {
         define(&mut updated, "outputs", object(budget)?, budget)?;
