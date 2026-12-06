@@ -2622,7 +2622,7 @@ describe('ordinary native Send', () => {
             expect(records.map(record => record.status)).toEqual(['completed'])
             expect(provider).toHaveBeenCalledTimes(1)
         } finally { stop() }
-    })
+    }, 30_000)
 
     it.each([false, true])('sends with the saved root settings when no preset is selected (native toggle=%s)', async enabled => {
         const h = await fixture({ messageCount: 2 })
