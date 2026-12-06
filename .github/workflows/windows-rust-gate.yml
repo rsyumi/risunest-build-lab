@@ -28,9 +28,7 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
   RUST_TEST_THREADS: '1'
-  GATE_KNOWN_FAILURES: |
-    core:cbs::fixtures::oracle_families
-    core:cbs::fixtures::processor_replays_the_oracle_fixtures
+  GATE_KNOWN_FAILURES: ''
   VITEST_SKIP_PATTERN: '^(?!release notes keeps the title, sections and items of every )'
 jobs:
   core:
