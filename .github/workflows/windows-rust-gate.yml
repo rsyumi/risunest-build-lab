@@ -322,6 +322,10 @@ jobs:
         with: { name: gate-results-frontend-checks, path: gate/, if-no-files-found: ignore, retention-days: 7 }
   frontend-vitest:
     if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',frontend-vitest,')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: windows-2022
     timeout-minutes: 90
     defaults:
@@ -348,10 +352,10 @@ jobs:
       - name: Fetch the Cargo registry sources that the IPC fixture test compares
         run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       - name: Vitest outside the harness project
-        run: python ../control/scripts/rust-gate.py exec --job frontend-vitest --label vitest --kind vitest --report "$GITHUB_WORKSPACE/gate/vitest.json" -- pnpm exec vitest run --project=!harness -t "$VITEST_SKIP_PATTERN" --reporter=default --reporter=json "--outputFile.json=$GITHUB_WORKSPACE/gate/vitest.json"
+        run: python ../control/scripts/rust-gate.py exec --job frontend-vitest-${{ matrix.shard }} --label 'vitest ${{ matrix.shard }}/2' --kind vitest --report "$GITHUB_WORKSPACE/gate/vitest-${{ matrix.shard }}.json" -- pnpm exec vitest run --project=!harness --shard=${{ matrix.shard }}/2 --maxWorkers=2 -t "$VITEST_SKIP_PATTERN" --reporter=default --reporter=json "--outputFile.json=$GITHUB_WORKSPACE/gate/vitest-${{ matrix.shard }}.json"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: gate-results-frontend-vitest, path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
+        with: { name: 'gate-results-frontend-vitest-${{ matrix.shard }}', path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
   harness:
     if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',harness,')
     runs-on: windows-2022

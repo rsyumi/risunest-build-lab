@@ -2,8 +2,13 @@ import argparse, json, os, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 
 SHA = re.compile(r'^[0-9a-f]{40}$')
-LIBTEST = re.compile(r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out', re.M)
+LIBTEST = re.compile(r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out')
+LIBTEST_RUNNING = re.compile(r'^running \d+ tests?\s*$')
+LIBTEST_NAME = re.compile(r'^test (\S+) \.\.\. ')
 LIBTEST_FAILED = re.compile(r'^test (\S+) \.\.\. FAILED\s*$', re.M)
+LIBTEST_FAILURES = re.compile(r'^failures:\r?\n((?:    \S+\r?\n)+)', re.M)
+DEFAULT_TEST_SECONDS = 0.12
+CARGO_BINARY = re.compile(r'^\s+(?:Running|Doc-tests) ')
 WARNINGS = re.compile(r'^warning: .* generated (\d+) warnings?', re.M)
 COMPILE_ERROR = re.compile(r'^error(?:\[E\d+\])?: ', re.M)
 SVELTE = re.compile(r'svelte-check found (\d+) errors? and (\d+) warnings?')
@@ -55,13 +60,29 @@ def stream(command, log, cwd=None, env=None, direct=False):
 
 def parse_libtest(text):
     counts = dict(passed=0, failed=0, ignored=0, filtered=0, suites=0)
-    for match in LIBTEST.finditer(text):
-        counts['suites'] += 1
-        counts['passed'] += int(match[2])
-        counts['failed'] += int(match[3])
-        counts['ignored'] += int(match[4])
-        counts['filtered'] += int(match[6])
-    return counts, LIBTEST_FAILED.findall(text)
+    children, open_suites = [], []
+    for line in text.splitlines():
+        if CARGO_BINARY.match(line):
+            open_suites = []
+        elif LIBTEST_RUNNING.match(line):
+            open_suites.append(None)
+        elif (name := LIBTEST_NAME.match(line)) and len(open_suites) > 1 and open_suites[-1] is None:
+            open_suites[-1] = name[1]
+        elif match := LIBTEST.match(line):
+            nested = len(open_suites) > 1
+            name = open_suites.pop() if open_suites else None
+            if nested:
+                children.append(dict(name=name, ok=match[1] == 'ok' and match[3] == '0'))
+                continue
+            counts['suites'] += 1
+            counts['passed'] += int(match[2])
+            counts['failed'] += int(match[3])
+            counts['ignored'] += int(match[4])
+            counts['filtered'] += int(match[6])
+    failures = list(dict.fromkeys(LIBTEST_FAILED.findall(text) + [name.strip() for block in LIBTEST_FAILURES.findall(text) for name in block.splitlines()]))
+    if children:
+        counts['child_runs'] = len(children)
+    return counts, failures, children
 
 
 def parse_vitest(report):
@@ -77,10 +98,10 @@ def parse_vitest(report):
 
 
 def classify(kind, code, text, report=None, expect=None):
-    counts, failures, ok = {}, [], code == 0
+    counts, failures, ok, children = {}, [], code == 0, []
     if kind == 'cargo':
-        counts, failures = parse_libtest(text)
-        ok = ok and counts['suites'] > 0 and counts['failed'] == 0 and counts['passed'] > 0 and not COMPILE_ERROR.search(text)
+        counts, failures, children = parse_libtest(text)
+        ok = ok and counts['suites'] > 0 and counts['failed'] == 0 and counts['passed'] > 0 and all(child['ok'] for child in children) and not COMPILE_ERROR.search(text)
     elif kind == 'check':
         counts = dict(warnings=sum(int(value) for value in WARNINGS.findall(text)), errors=len(COMPILE_ERROR.findall(text)))
         ok = ok and counts['errors'] == 0
@@ -115,7 +136,7 @@ def classify(kind, code, text, report=None, expect=None):
         total = counts.get('passed', 0) + counts.get('failed', 0) + counts.get('ignored', 0)
         counts['expected'] = expect
         ok = ok and total == expect
-    return counts, failures[:40], ok
+    return counts, failures[:40], ok, children
 
 
 def command_verify(args):
@@ -137,8 +158,8 @@ def command_exec(args):
         key, value = item.split('=', 1)
         env[key] = value
     code, seconds, text = stream(command, log, env=env, direct=args.direct)
-    counts, failures, ok = classify(args.kind, code, text, args.report, args.expect)
-    append(args.job, dict(job=args.job, label=args.label, kind=args.kind, exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures))
+    counts, failures, ok, children = classify(args.kind, code, text, args.report, args.expect)
+    append(args.job, dict(job=args.job, label=args.label, kind=args.kind, exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures, child_runs=children))
     return 0 if ok else 1
 
 
@@ -162,7 +183,13 @@ def list_tests(executable, cwd, ignored=False):
     return sorted(names)
 
 
-def partition(names, shards):
+def partition(names, shards, seconds=None, ignored=()):
+    seconds = seconds or {}
+    skipped = set(ignored)
+
+    def cost(name):
+        return 0.0 if name in skipped else seconds.get(name, DEFAULT_TEST_SECONDS)
+
     groups = {}
     for name in names:
         groups.setdefault(name.rsplit('::', 1)[0] + '::' if '::' in name else name, []).append(name)
@@ -182,13 +209,16 @@ def partition(names, shards):
     clusters = {}
     for key in groups:
         clusters.setdefault(find(key), []).append(key)
-    bins = [dict(filters=[], count=0) for _ in range(shards)]
-    for keys in sorted(clusters.values(), key=lambda keys: (-sum(len(groups[key]) for key in keys), keys[0])):
-        target = min(bins, key=lambda item: item['count'])
+    weight = {key: sum(cost(name) for name in members) for key, members in groups.items()}
+    bins = [dict(filters=[], count=0, seconds=0.0) for _ in range(shards)]
+    for keys in sorted(clusters.values(), key=lambda keys: (-sum(weight[key] for key in keys), keys[0])):
+        target = min(bins, key=lambda item: (item['seconds'], item['count']))
         target['filters'] += sorted(keys)
         target['count'] += sum(len(groups[key]) for key in keys)
+        target['seconds'] += sum(weight[key] for key in keys)
     for item in bins:
         item['filters'].sort()
+        item['seconds'] = round(item['seconds'])
     for name in names:
         matched = [index for index, item in enumerate(bins) if any(key in name for key in item['filters'])]
         assert len(matched) == 1, f'{name} matches shards {matched}'
@@ -214,14 +244,15 @@ def command_build(args):
     reader.join()
     seconds = round(time.monotonic() - start)
     text = log.read_text(encoding='utf-8', errors='replace')
-    counts, _, ok = classify('check', code, text)
+    counts, _, ok, _ = classify('check', code, text)
     append(args.job, dict(job=args.job, label='app test build', kind='check', exit=code, ok=ok, seconds=seconds, counts=counts, failures=[]))
     if not ok:
         return 1
     executable = find_test_executable(lines)
     names = list_tests(executable, os.getcwd())
     ignored = list_tests(executable, os.getcwd(), ignored=True)
-    bins = partition(names, args.shards)
+    times = Path(__file__).with_name('rust-gate-times.json')
+    bins = partition(names, args.shards, json.loads(times.read_text(encoding='utf-8')) if times.exists() else {}, ignored)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy2(executable, out / executable.name)
@@ -230,7 +261,7 @@ def command_build(args):
     (out / 'plan.json').write_text(json.dumps(plan, indent=1) + '\n', encoding='utf-8')
     (out / 'tests.txt').write_text('\n'.join(names) + '\n', encoding='utf-8')
     (out / 'ignored.txt').write_text('\n'.join(ignored) + '\n', encoding='utf-8')
-    append(args.job, dict(job=args.job, label='app test inventory', kind='inventory', exit=0, ok=True, seconds=0, counts=dict(listed=len(names), ignored=len(ignored), shards=len(bins), largest=max(item['count'] for item in bins)), failures=[]))
+    append(args.job, dict(job=args.job, label='app test inventory', kind='inventory', exit=0, ok=True, seconds=0, counts=dict(listed=len(names), ignored=len(ignored), shards=len(bins), largest=max(item['count'] for item in bins), estimated_seconds=max(item['seconds'] for item in bins)), failures=[]))
     return 0
 
 
@@ -261,9 +292,10 @@ def command_shard(args):
     label = f"app library shard {args.index}/{len(plan['shards'])}"
     log = logs_dir() / f'{args.job}-shard.log'
     code, seconds, text = stream([str(executable), '--test-threads=1', *shard['filters']], log, env=test_environment(), direct=True)
-    counts, failures, ok = classify('cargo', code, text, expect=shard['count'])
-    counts.update(listed=plan['listed'], listed_ignored=plan['ignored'], shards=len(plan['shards']))
-    append(args.job, dict(job=args.job, label=label, kind='app-shard', exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures))
+    counts, failures, ok, children = classify('cargo', code, text, expect=shard['count'])
+    ok = ok and counts['suites'] == 1
+    counts.update(listed=plan['listed'], listed_ignored=plan['ignored'], shards=len(plan['shards']), estimated_seconds=shard.get('seconds', 0))
+    append(args.job, dict(job=args.job, label=label, kind='app-shard', exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures, child_runs=children))
     return 0 if ok else 1
 
 
@@ -273,9 +305,9 @@ def command_comparators(args):
     for name in args.tests:
         log = logs_dir() / f'{args.job}-{slug(name.rsplit("::", 1)[-1])}.log'
         code, seconds, text = stream([str(executable), '--ignored', '--exact', name, '--test-threads=1'], log, env=test_environment(), direct=True)
-        counts, failures, ok = classify('cargo', code, text, expect=1)
+        counts, failures, ok, children = classify('cargo', code, text, expect=1)
         ok = ok and counts['passed'] == 1 and counts['ignored'] == 0
-        append(args.job, dict(job=args.job, label=name.rsplit('::', 1)[-1], kind='comparator', exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures))
+        append(args.job, dict(job=args.job, label=name.rsplit('::', 1)[-1], kind='comparator', exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures, child_runs=children))
         status |= 0 if ok else 1
     return status
 
@@ -292,9 +324,15 @@ def command_summary(args):
         listed, listed_ignored, planned = shards[0]['counts']['listed'], shards[0]['counts']['listed_ignored'], shards[0]['counts']['shards']
         complete = len(shards) == planned and totals['passed'] + totals['failed'] + totals['ignored'] == listed
         ok = all(record['ok'] for record in shards) and complete and totals['ignored'] == listed_ignored
-        lines.append(f"app library: {'pass' if ok else 'FAIL'} - {totals['passed']} passed, {totals['failed']} failed, {totals['ignored']} ignored, listed {listed} ({listed_ignored} ignored), {len(shards)} of {planned} shards, longest {max(record['seconds'] for record in shards)} s")
+        children = [child for record in shards for child in record.get('child_runs', [])]
+        lines.append(f"app library: {'pass' if ok else 'FAIL'} - {totals['passed']} passed, {totals['failed']} failed, {totals['ignored']} ignored, listed {listed} ({listed_ignored} ignored), {len(shards)} of {planned} shards, longest {max(record['seconds'] for record in shards)} s, shortest {min(record['seconds'] for record in shards)} s")
         for record in sorted(shards, key=lambda record: record['label']):
-            lines.append(f"  {record['label']}: {'pass' if record['ok'] else 'FAIL'} {record['counts']['passed']} passed, {record['counts']['failed']} failed, {record['counts']['ignored']} ignored of {record['counts']['expected']} ({record['seconds']} s)")
+            lines.append(f"  {record['label']}: {'pass' if record['ok'] else 'FAIL'} {record['counts']['passed']} passed, {record['counts']['failed']} failed, {record['counts']['ignored']} ignored of {record['counts']['expected']} ({record['seconds']} s, estimated {record['counts'].get('estimated_seconds', '?')} s)")
+        if children:
+            names = sorted({child['name'] or '?' for child in children})
+            failed = [child['name'] or '?' for child in children if not child['ok']]
+            lines.append(f"  child runs: {len(children)} runs of {len(names)} tests that re-run part of themselves in a child copy of the test executable (crash, restart and process-boundary checks); each test is counted once, by its parent result above{'; child failures: ' + ', '.join(failed) if failed else ''}")
+            lines.append(f"    {', '.join(names)}")
     known = {tuple(entry.split(':', 1)) for entry in (os.environ.get('GATE_KNOWN_FAILURES') or '').split() if ':' in entry}
     seen, unexplained = set(), []
     for job, result in needs.items():
