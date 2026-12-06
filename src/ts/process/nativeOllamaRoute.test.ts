@@ -947,6 +947,10 @@ describe('ordinary native Send', () => {
             visibility.mockReturnValue(value)
             document.dispatchEvent(new Event('visibilitychange'))
         }
+        // The Android shell reports a page only the always-keep-running option keeps visible.
+        const { PAGE_HIDDEN_EVENT } = await import('../pageVisibility')
+        const shellHidden = (hidden: boolean) =>
+            window.dispatchEvent(new CustomEvent(PAGE_HIDDEN_EVENT, { detail: { hidden } }))
         const reads: {
             have: string | undefined
             resolve: (update: NativeGenerationStreamUpdate) => void
@@ -1015,13 +1019,20 @@ describe('ordinary native Send', () => {
             const reset = await read(3, '1')
             reset.resolve({ sequence: '3', keep: 0, append: '', closed: false })
             await display('3', '')
-            const delta = await read(4, '3')
+            const offScreen = await read(4, '3')
+            shellHidden(true)
+            offScreen.resolve({ sequence: '4', keep: 0, append: ' stale', closed: false })
+            await h.current.svelte.tick()
+            expect(reads).toHaveLength(5)
+            expect(preview()).toMatchObject({ sequence: '3', text: '' })
+            shellHidden(false)
+            const delta = await read(5, '3')
             delta.resolve({ sequence: '4', keep: 0, append: 'A😀', closed: false })
             await display('4', 'A😀')
-            const suffix = await read(5, '4')
+            const suffix = await read(6, '4')
             suffix.resolve({ sequence: '5', keep: 3, append: ' final', closed: false })
             await display('5', 'A😀 final')
-            const closing = await read(6, '5')
+            const closing = await read(7, '5')
             closing.resolve({ sequence: '0', keep: 0, append: '', closed: true })
 
             h.options.onProof = async () => {
@@ -1032,7 +1043,7 @@ describe('ordinary native Send', () => {
             await vi.waitFor(() => expect(terminalProof).toBe(true))
             expect(await h.visibleReply()).toBeUndefined()
             expect(preview()).toMatchObject({ sequence: '5', text: 'A😀 final', deferDisplay: true })
-            expect(reads).toHaveLength(7)
+            expect(reads).toHaveLength(8)
             releaseProof()
             await expect(sending).resolves.toBe(true)
             expect(await h.visibleReply()).toBe('A😀 final')
@@ -1040,6 +1051,7 @@ describe('ordinary native Send', () => {
             expect(isConversationStreaming(conversationId)).toBe(false)
             expect(h.cancelReasons).toEqual([])
         } finally {
+            shellHidden(false)
             if (reads.length > 0) reads.at(-1)!.resolve({ sequence: '0', keep: 0, append: '', closed: true })
             unwatchReturned?.()
             unwatchOther?.()

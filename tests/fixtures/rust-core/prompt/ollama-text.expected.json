@@ -23,7 +23,7 @@
     "src/ts/process/nativeHostCapture.ts": "b904b52b3a64cb08ad58f83f2e1906b430ef1c4ee54a45c5ca101e1509d256f9",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/lorebook.svelte.ts": "800b341eb1828c82a7dde119fbb4ddb69bb4d8ffe7141478622d2a8e18440b00",
-    "src/ts/storage/deviceSettings.ts": "340582ad4f3556abd3911407db214b122ef9d594e4b875e9f6021dde48a73e30",
+    "src/ts/storage/deviceSettings.ts": "9498fd78719a69562089753d3b933dcd8c6a471384fd50dd4c59cacf5de99005",
     "src/ts/storage/recoveryMode.svelte.ts": "44119e48854ad12f3987c0810e163d299a6f3f76a3b00efed95cc1d752838e76",
     "src/ts/process/historyWindowGeneration.ts": "e65dfe7fb4bc57ecc47463bd6faa6da0752285af83576128598db4dd4aea913e",
     "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d",

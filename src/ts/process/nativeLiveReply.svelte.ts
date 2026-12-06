@@ -8,6 +8,7 @@ import {
 } from '../storage/nativeGenerationPort'
 import type { NativeGenerationGuardTicket } from '../storage/nativeGenerationGuard'
 import { registerNativeStreamingConversation } from '../storage/streamingConversationRegistry'
+import { isPageHidden, subscribePageVisibility } from '../pageVisibility'
 import { STREAMING_DISPLAY_INTERVAL_MS } from './streamingDisplayScheduler'
 
 export interface NativeLiveReply extends NativeGenerationLiveReplyStatus {
@@ -32,9 +33,10 @@ const readers = new Map<string, ReplyReader>()
 const watchedTargets = new Map<string, { mounts: number }>()
 let visibilityGeneration = 0
 let readInFlight = false
+let stopVisibility: (() => void) | undefined
 
 const targetKey = (characterId: string, conversationId: string) => JSON.stringify([characterId, conversationId])
-const visible = () => typeof document !== 'undefined' && document.visibilityState === 'visible'
+const visible = () => typeof document !== 'undefined' && !isPageHidden()
 
 export function getNativeLiveReply(characterId?: string, conversationId?: string): NativeLiveReply | undefined {
     if (characterId && conversationId) return replies.get(targetKey(characterId, conversationId))
@@ -50,7 +52,7 @@ function visibilityChanged(): void {
 export function watchNativeLiveReplyTarget(characterId?: string, conversationId?: string): () => void {
     if (!characterId || !conversationId || typeof document === 'undefined') return () => {}
     const key = targetKey(characterId, conversationId)
-    if (watchedTargets.size === 0) document.addEventListener('visibilitychange', visibilityChanged)
+    if (watchedTargets.size === 0) stopVisibility = subscribePageVisibility(visibilityChanged)
     const scope = watchedTargets.get(key) ?? { mounts: 0 }
     scope.mounts++
     watchedTargets.set(key, scope)
@@ -64,7 +66,10 @@ export function watchNativeLiveReplyTarget(characterId?: string, conversationId?
             const reader = readers.get(key)
             if (reader) finishDisplay(reader)
         }
-        if (watchedTargets.size === 0) document.removeEventListener('visibilitychange', visibilityChanged)
+        if (watchedTargets.size === 0) {
+            stopVisibility?.()
+            stopVisibility = undefined
+        }
     }
 }
 
