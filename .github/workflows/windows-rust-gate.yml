@@ -1,0 +1,518 @@
+name: Windows Rust gate
+run-name: Rust gate ${{ inputs.expected_source_commit }} ${{ inputs.jobs }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full Sync snapshot commit SHA
+        type: string
+        required: true
+      expected_source_commit:
+        description: Full original RisuNest commit SHA
+        type: string
+        required: true
+      jobs:
+        description: all, or a comma-separated list of core, native-harness, app-check, app, comparators, frontend-checks, frontend-vitest, harness, node, boundary, linux
+        type: string
+        default: all
+permissions:
+  contents: read
+concurrency:
+  group: windows-rust-gate-${{ inputs.source_sha }}-${{ inputs.jobs }}
+  cancel-in-progress: true
+env:
+  SNAPSHOT_SHA: ${{ inputs.source_sha }}
+  EXPECTED_SOURCE_COMMIT: ${{ inputs.expected_source_commit }}
+  RUST_TOOLCHAIN: '1.97.1'
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  RUST_TEST_THREADS: '1'
+  VITEST_SKIP_PATTERN: '^(?!release notes keeps the title, sections and items of every )'
+jobs:
+  core:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',core,')
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { prefix-key: rust-gate-v1, key: windows-core, workspaces: source/src-tauri -> target, cache-bin: false, cache-on-failure: true }
+      - name: Use runner temporary storage for tests
+        shell: pwsh
+        run: |
+          $nativeTestTemp = Join-Path $env:RUNNER_TEMP 'native-tests'
+          New-Item -ItemType Directory -Force -Path $nativeTestTemp | Out-Null
+          "TEMP=$nativeTestTemp" >> $env:GITHUB_ENV
+          "TMP=$nativeTestTemp" >> $env:GITHUB_ENV
+      - name: Core crates
+        run: python ../control/scripts/rust-gate.py exec --job core --label core --kind cargo -- cargo test --manifest-path crates/core/Cargo.toml --workspace --locked
+      - name: Hugging Face tokenizer
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job core --label 'tokenizer huggingface' --kind cargo -- cargo test --manifest-path crates/core/Cargo.toml --package risunest-tokenizer --features huggingface --locked
+      - name: CBS crate
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job core --label cbs --kind cargo -- cargo test --manifest-path crates/cbs-experimental/Cargo.toml --locked
+      - name: Locked app and harness manifests
+        if: ${{ !cancelled() }}
+        run: |
+          python ../control/scripts/rust-gate.py exec --job core --label 'app locks' --kind plain -- bash -c 'for m in src-tauri tests/native/native benchmarks/ios/native benchmarks/macos/native; do cargo metadata --manifest-path "$m/Cargo.toml" --format-version 1 --locked > /dev/null || { echo "stale lock in $m"; exit 1; }; done'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-core, path: gate/, if-no-files-found: ignore, retention-days: 7 }
+  native-harness:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',native-harness,')
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { prefix-key: rust-gate-v1, key: windows-native-harness, workspaces: source/src-tauri -> target, cache-bin: false, cache-on-failure: true }
+      - name: Use runner temporary storage for tests
+        shell: pwsh
+        run: |
+          $nativeTestTemp = Join-Path $env:RUNNER_TEMP 'native-tests'
+          New-Item -ItemType Directory -Force -Path $nativeTestTemp | Out-Null
+          "TEMP=$nativeTestTemp" >> $env:GITHUB_ENV
+          "TMP=$nativeTestTemp" >> $env:GITHUB_ENV
+      - name: CBS native harness
+        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'cbs harness' --kind cargo -- cargo test --manifest-path benchmarks/rust-cbs/native/Cargo.toml --locked
+      - name: Lua crate
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'lua crate' --kind cargo -- cargo test --manifest-path crates/native-lua-experimental/Cargo.toml --locked
+      - name: Containment protocol
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'containment protocol' --kind node -- node --test benchmarks/native-lua-containment/protocol.node-test.mjs
+      - name: Containment build
+        id: containment_build
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'containment build' --kind check -- cargo build --locked --release --manifest-path benchmarks/native-lua-containment/Cargo.toml
+      - name: Containment probes
+        if: ${{ !cancelled() && steps.containment_build.outcome == 'success' }}
+        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'containment probes' --kind probes -- node benchmarks/native-lua-containment/run.mjs "$CARGO_TARGET_DIR/release/risunest-native-lua-containment.exe"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-native-harness, path: gate/, if-no-files-found: ignore, retention-days: 7 }
+  app-check:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',app-check,')
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: source/src-tauri
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../../control/scripts/rust-gate.py verify --source .. --control ../../control
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { prefix-key: rust-gate-v1, key: windows-app-check, workspaces: source/src-tauri -> target, cache-bin: false, cache-on-failure: true }
+      - name: Check the app library and its tests
+        run: python ../../control/scripts/rust-gate.py exec --job app-check --label 'cargo check --lib --tests' --kind check -- cargo check --lib --tests --locked --message-format short
+      - name: Check the app library without dev-dependencies
+        if: ${{ !cancelled() }}
+        run: python ../../control/scripts/rust-gate.py exec --job app-check --label 'cargo check --lib' --kind check -- cargo check --lib --locked --message-format short
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-app-check, path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
+  app-build:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',app,') || contains(format(',{0},', inputs.jobs), ',comparators,')
+    runs-on: windows-2022
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+        working-directory: source/src-tauri
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../../control/scripts/rust-gate.py verify --source .. --control ../../control
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { prefix-key: rust-gate-v1, key: windows-app-test, workspaces: source/src-tauri -> target, cache-bin: false, cache-on-failure: true }
+      - name: Build and partition the app library tests
+        run: python ../../control/scripts/rust-gate.py build --job app-build --out "$RUNNER_TEMP/app-binary" --shards 4 -- cargo test --lib --locked --no-run --message-format=json-render-diagnostics --config profile.test.package.risunest.codegen-units=256
+      - uses: actions/upload-artifact@v4
+        with: { name: app-test-binary, path: '${{ runner.temp }}/app-binary/', retention-days: 3 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-app-build, path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
+  app-test:
+    needs: app-build
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',app,')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: source/src-tauri
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../../control/scripts/rust-gate.py verify --source .. --control ../../control
+      - uses: actions/download-artifact@v4
+        with: { name: app-test-binary, path: '${{ runner.temp }}/app-binary' }
+      - name: App library shard ${{ matrix.shard }}
+        run: python ../../control/scripts/rust-gate.py shard --job app-test-${{ matrix.shard }} --binary "$RUNNER_TEMP/app-binary" --index ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'gate-results-app-test-${{ matrix.shard }}', path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
+  comparators:
+    needs: app-build
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',comparators,')
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+      RUST_CORE_ORACLE_WRITE: '0'
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - uses: pnpm/action-setup@v5
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with: { name: app-test-binary, path: '${{ runner.temp }}/app-binary' }
+      - name: Capture the TypeScript Ollama oracles
+        run: |
+          oracles="$RUNNER_TEMP/ollama-oracles"
+          mkdir -p "$oracles"
+          echo "RISUNEST_OLLAMA_PREPARATION_ORACLE=$oracles/preparation.json" >> "$GITHUB_ENV"
+          echo "RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE=$oracles/owner-response.json" >> "$GITHUB_ENV"
+          export RISUNEST_OLLAMA_PREPARATION_ORACLE="$oracles/preparation.json" RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE="$oracles/owner-response.json"
+          status=0
+          for producer in ollama-oracle ollama-owner-response-oracle; do
+            python ../control/scripts/rust-gate.py exec --job comparators --label "$producer capture" --kind vitest --expect 1 --report "$oracles/$producer.json" -- pnpm exec vitest run --project harness "benchmarks/generation-send/$producer.test.ts" --reporter=default --reporter=json "--outputFile.json=$oracles/$producer.json" || status=1
+          done
+          test -s "$RISUNEST_OLLAMA_PREPARATION_ORACLE" && test -s "$RISUNEST_OLLAMA_OWNER_RESPONSE_ORACLE" && exit $status
+      - name: Exact Ollama comparators
+        working-directory: source/src-tauri
+        run: >-
+          python ../../control/scripts/rust-gate.py comparators --job comparators --binary "$RUNNER_TEMP/app-binary"
+          persistent_store::generation::preparation_tests::matches_real_typescript_ollama_oracle
+          native_generation::owner_tests::send_effects_and_output_metadata_match_the_typescript_oracle
+          native_generation::owner_tests::editoutput_owner_matches_fresh_typescript_response_oracle
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-comparators, path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
+  frontend-checks:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',frontend-checks,')
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - uses: pnpm/action-setup@v5
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
+      - name: pnpm check
+        run: python ../control/scripts/rust-gate.py exec --job frontend-checks --label 'pnpm check' --kind svelte -- pnpm check
+      - name: pnpm check:tests
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job frontend-checks --label 'pnpm check:tests' --kind svelte -- pnpm check:tests
+      - name: pnpm check:benchmark-harnesses
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job frontend-checks --label 'pnpm check:benchmark-harnesses' --kind svelte -- pnpm check:benchmark-harnesses
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-frontend-checks, path: gate/, if-no-files-found: ignore, retention-days: 7 }
+  frontend-vitest:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',frontend-vitest,')
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - uses: pnpm/action-setup@v5
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
+      - name: Vitest outside the harness project
+        run: python ../control/scripts/rust-gate.py exec --job frontend-vitest --label vitest --kind vitest --report "$GITHUB_WORKSPACE/gate/vitest.json" -- pnpm exec vitest run --project=!harness -t "$VITEST_SKIP_PATTERN" --reporter=default --reporter=json "--outputFile.json=$GITHUB_WORKSPACE/gate/vitest.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-frontend-vitest, path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
+  harness:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',harness,')
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      RUST_CORE_ORACLE_WRITE: '0'
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - uses: pnpm/action-setup@v5
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
+      - name: Vitest harness project
+        run: python ../control/scripts/rust-gate.py exec --job harness --label 'vitest harness' --kind vitest --report "$GITHUB_WORKSPACE/gate/harness.json" -- pnpm exec vitest run --project harness --reporter=default --reporter=json "--outputFile.json=$GITHUB_WORKSPACE/gate/harness.json"
+      - name: Harness Node tests
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job harness --label 'harness node' --kind node -- node scripts/runNodeTests.mjs --harness
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-harness, path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
+  node:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',node,')
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - name: Read the pinned reference revisions
+        id: pins
+        run: node --input-type=module -e "const { references } = await import('./scripts/compatibleExportContract.mjs'); for (const [name, reference] of Object.entries(references)) console.log(name + '=' + reference.revision)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with: { repository: kwaroran/Risuai, ref: '${{ steps.pins.outputs.risuai }}', path: source/.tmp/test-references/risuai, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { repository: PocketRisu/PocketRisu, ref: '${{ steps.pins.outputs.pocket }}', path: source/.tmp/test-references/pocket, persist-credentials: false }
+      - uses: pnpm/action-setup@v5
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
+      - name: Prepare isolated reference libraries
+        run: |
+          node scripts/compatibleExportDependencies.mjs --prepare
+          pnpm --dir .tmp/test-reference-dependencies/risuai install --no-frozen-lockfile
+          pnpm --dir .tmp/test-reference-dependencies/pocket install --no-frozen-lockfile
+      - name: pnpm test:node
+        run: python ../control/scripts/rust-gate.py exec --job node --label 'pnpm test:node' --kind node -- pnpm test:node
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-node, path: gate/, if-no-files-found: ignore, retention-days: 7 }
+  boundary:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',boundary,')
+    runs-on: windows-2022
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { prefix-key: rust-gate-v1, key: windows-boundary, workspaces: source/src-tauri -> target, cache-bin: false, cache-on-failure: true }
+      - name: Use runner temporary storage for tests
+        shell: pwsh
+        run: |
+          $nativeTestTemp = Join-Path $env:RUNNER_TEMP 'native-tests'
+          New-Item -ItemType Directory -Force -Path $nativeTestTemp | Out-Null
+          "TEMP=$nativeTestTemp" >> $env:GITHUB_ENV
+          "TMP=$nativeTestTemp" >> $env:GITHUB_ENV
+      - uses: pnpm/action-setup@v5
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
+      - name: Persistence boundary
+        run: python ../control/scripts/rust-gate.py exec --job boundary --label 'persistence boundary' --kind boundary -- pnpm desktop:test-boundary:agent
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-boundary, path: gate/, if-no-files-found: ignore, retention-days: 7 }
+  linux:
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',linux,')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - name: Install native dependencies
+        timeout-minutes: 20
+        run: bash scripts/install-apt-packages.sh pkg-config libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev gnome-keyring dbus-x11
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { prefix-key: rust-gate-v1, key: linux, workspaces: source/src-tauri -> target, cache-bin: false, cache-on-failure: true }
+      - name: Core crates
+        run: python ../control/scripts/rust-gate.py exec --job linux --label 'linux core' --kind cargo -- cargo test --manifest-path crates/core/Cargo.toml --workspace --locked
+      - name: Hugging Face tokenizer
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job linux --label 'linux tokenizer huggingface' --kind cargo -- cargo test --manifest-path crates/core/Cargo.toml --package risunest-tokenizer --features huggingface --locked
+      - name: App library
+        if: ${{ !cancelled() }}
+        run: python ../control/scripts/rust-gate.py exec --job linux --label 'linux app library' --kind cargo -- dbus-run-session -- bash scripts/linux-native-tests.sh --lib
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-linux, path: gate/, if-no-files-found: ignore, retention-days: 7 }
+  summary:
+    if: always()
+    needs: [core, native-harness, app-check, app-build, app-test, comparators, frontend-checks, frontend-vitest, harness, node, boundary, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { pattern: gate-results-*, path: gate/downloaded }
+      - name: Summarize
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          mkdir -p gate/results
+          find gate/downloaded -name '*.jsonl' -path '*/results/*' -exec cp {} gate/results/ \;
+          python3 control/scripts/rust-gate.py summary --dir gate/results --out gate/summary
+      - uses: actions/upload-artifact@v4
+        with: { name: gate-summary, path: gate/summary/, retention-days: 30 }
