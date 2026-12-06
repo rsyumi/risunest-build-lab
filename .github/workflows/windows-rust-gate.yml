@@ -397,6 +397,9 @@ jobs:
       - uses: actions/setup-node@v6
         with: { node-version: 24, package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - uses: pnpm/action-setup@v5
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
       - name: Read the pinned reference revisions
         id: pins
         run: node --input-type=module -e "const { references } = await import('./scripts/compatibleExportContract.mjs'); for (const [name, reference] of Object.entries(references)) console.log(name + '=' + reference.revision)" | tee -a "$GITHUB_OUTPUT"
@@ -404,9 +407,6 @@ jobs:
         with: { repository: kwaroran/Risuai, ref: '${{ steps.pins.outputs.risuai }}', path: source/.tmp/test-references/risuai, persist-credentials: false }
       - uses: actions/checkout@v6
         with: { repository: PocketRisu/PocketRisu, ref: '${{ steps.pins.outputs.pocket }}', path: source/.tmp/test-references/pocket, persist-credentials: false }
-      - uses: pnpm/action-setup@v5
-        with: { package_json_file: source/package.json }
-      - run: pnpm install --frozen-lockfile
       - name: Prepare isolated reference libraries
         run: |
           node scripts/compatibleExportDependencies.mjs --prepare

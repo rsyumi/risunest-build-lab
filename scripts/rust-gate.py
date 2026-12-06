@@ -42,8 +42,6 @@ def stream(command, log, cwd=None, env=None, direct=False):
     if not direct:
         command = [shutil.which('bash') or 'bash', '-c', 'exec "$@"', 'gate', *command]
     environment = dict(os.environ if env is None else env)
-    environment.setdefault('MSYS_NO_PATHCONV', '1')
-    environment.setdefault('MSYS2_ARG_CONV_EXCL', '*')
     start = time.monotonic()
     with open(log, 'wb') as out:
         process = subprocess.Popen(command, cwd=cwd, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
