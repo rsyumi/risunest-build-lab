@@ -31,7 +31,6 @@ env:
   GATE_KNOWN_FAILURES: |
     core:cbs::fixtures::oracle_families
     core:cbs::fixtures::processor_replays_the_oracle_fixtures
-    frontend-vitest:ordinary native Send sends on the TypeScript route when native history exceeds the reservation limit
   VITEST_SKIP_PATTERN: '^(?!release notes keeps the title, sections and items of every )'
 jobs:
   core:
