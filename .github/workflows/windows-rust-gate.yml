@@ -508,6 +508,24 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: gate-results-linux, path: gate/, if-no-files-found: ignore, retention-days: 7 }
+  diag-pow:
+    if: contains(format(',{0},', inputs.jobs), ',diag-pow,')
+    strategy:
+      matrix:
+        image: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.image }}
+    steps:
+      - uses: actions/setup-node@v6
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
+      - shell: pwsh
+        run: |
+          node -e "const h = Number(process.argv[1]), e = Number(process.argv[2]); console.log(process.version, 'v8', process.versions.v8); console.log('Math.pow(0.5,1075) =', Math.pow(0.5,1075)); console.log('0.5**1075 =', 0.5**1075); console.log('Math.pow(2,-1075) =', Math.pow(2,-1075)); console.log('runtime Math.pow(h,e) =', Math.pow(h, e), 'h**e =', h ** e)" 0.5 1075
+          "ucrtbase " + (Get-Item $env:SystemRoot\System32\ucrtbase.dll).VersionInfo.FileVersion
+          "os " + [Environment]::OSVersion.VersionString
+          Set-Content -Path pow.rs -Value 'fn main() { let b: f64 = std::hint::black_box(0.5); let e: f64 = std::hint::black_box(1075.0); let t: f64 = std::hint::black_box(2.0); println!("rust powf(0.5,1075) = {:e} powf(2,-1075) = {:e}", b.powf(e), t.powf(-e)); }'
+          rustc --version
+          rustc -O pow.rs -o pow.exe
+          ./pow.exe
   summary:
     if: always()
     needs: [core, native-harness, app-check, app-build, app-test, comparators, frontend-checks, frontend-vitest, harness, node, boundary, linux]
