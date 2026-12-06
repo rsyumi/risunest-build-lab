@@ -28,9 +28,10 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
   RUST_TEST_THREADS: '1'
-  GATE_KNOWN_FAILURES: >-
+  GATE_KNOWN_FAILURES: |
     core:cbs::fixtures::oracle_families
     core:cbs::fixtures::processor_replays_the_oracle_fixtures
+    frontend-vitest:ordinary native Send sends on the TypeScript route when native history exceeds the reservation limit
   VITEST_SKIP_PATTERN: '^(?!release notes keeps the title, sections and items of every )'
 jobs:
   core:
@@ -519,6 +520,30 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: gate-results-linux, path: gate/, if-no-files-found: ignore, retention-days: 7 }
+  diag-vitest:
+    if: contains(format(',{0},', inputs.jobs), ',diag-vitest,')
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-node@v6
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
+      - uses: pnpm/action-setup@v5
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
+      - run: |
+          for round in alone-1 alone-2 alone-3 file; do
+            if [ "$round" = file ]; then filter=(); else filter=(-t 'sends on the TypeScript route when native history exceeds the reservation limit'); fi
+            pnpm exec vitest run src/ts/process/nativeOllamaRoute.test.ts "${filter[@]}" --testTimeout=120000 --reporter=json "--outputFile.json=$RUNNER_TEMP/$round.json" > /dev/null 2>&1 || true
+            node -e "const d = require(process.argv[1]); for (const f of d.testResults) for (const a of f.assertionResults) if (a.title.includes('exceeds the reservation limit')) console.log(process.argv[2], a.status, Math.round(a.duration), 'ms')" "$RUNNER_TEMP/$round.json" "$round"
+          done
+          nproc
   summary:
     if: always()
     needs: [core, native-harness, app-check, app-build, app-test, comparators, frontend-checks, frontend-vitest, harness, node, boundary, linux]

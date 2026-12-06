@@ -333,7 +333,7 @@ def command_summary(args):
             failed = [child['name'] or '?' for child in children if not child['ok']]
             lines.append(f"  child runs: {len(children)} runs of {len(names)} tests that re-run part of themselves in a child copy of the test executable (crash, restart and process-boundary checks); each test is counted once, by its parent result above{'; child failures: ' + ', '.join(failed) if failed else ''}")
             lines.append(f"    {', '.join(names)}")
-    known = {tuple(entry.split(':', 1)) for entry in (os.environ.get('GATE_KNOWN_FAILURES') or '').split() if ':' in entry}
+    known = {tuple(part.strip() for part in entry.split(':', 1)) for entry in (os.environ.get('GATE_KNOWN_FAILURES') or '').splitlines() if ':' in entry}
     seen, unexplained = set(), []
     for job, result in needs.items():
         state = result.get('result')
@@ -356,6 +356,8 @@ def command_summary(args):
         if state not in ('success', 'skipped') and not any(not record['ok'] for record in own):
             unexplained.append(f'{job} {state}')
     for job, failure in sorted(known - seen):
+        if needs.get(job, {}).get('result') in (None, 'skipped', 'cancelled'):
+            continue
         lines.append(f"known failure not seen: {job}:{failure}")
     states = [result.get('result') for result in needs.values()]
     verdict = 'green' if all(state in ('success', 'skipped') for state in states) else 'known-failures-only' if seen and not unexplained else 'red'
