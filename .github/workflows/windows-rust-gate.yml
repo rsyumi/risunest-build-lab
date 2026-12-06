@@ -24,6 +24,7 @@ env:
   SNAPSHOT_SHA: ${{ inputs.source_sha }}
   EXPECTED_SOURCE_COMMIT: ${{ inputs.expected_source_commit }}
   RUST_TOOLCHAIN: '1.97.1'
+  NODE_VERSION: '24.12.0'
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
   RUST_TEST_THREADS: '1'
@@ -49,7 +50,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
       - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
         with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
@@ -97,7 +98,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
       - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
         with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
@@ -148,7 +149,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../../control/scripts/rust-gate.py verify --source .. --control ../../control
       - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
         with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
@@ -184,7 +185,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../../control/scripts/rust-gate.py verify --source .. --control ../../control
       - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
         with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
@@ -222,7 +223,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../../control/scripts/rust-gate.py verify --source .. --control ../../control
       - uses: actions/download-artifact@v4
         with: { name: app-test-binary, path: '${{ runner.temp }}/app-binary' }
@@ -253,7 +254,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
       - uses: pnpm/action-setup@v5
         with: { package_json_file: source/package.json }
@@ -300,7 +301,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
       - uses: pnpm/action-setup@v5
         with: { package_json_file: source/package.json }
@@ -334,7 +335,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
       - uses: pnpm/action-setup@v5
         with: { package_json_file: source/package.json }
@@ -354,6 +355,7 @@ jobs:
         working-directory: source
     env:
       RUST_CORE_ORACLE_WRITE: '0'
+      RISUNEST_OLLAMA_TRANSPORT_ORACLE: .tmp/native-ollama-transport/oracle.json
     steps:
       - run: git config --global core.autocrlf false
         working-directory: ${{ github.workspace }}
@@ -364,7 +366,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
       - uses: pnpm/action-setup@v5
         with: { package_json_file: source/package.json }
@@ -395,7 +397,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
       - uses: pnpm/action-setup@v5
         with: { package_json_file: source/package.json }
@@ -412,8 +414,16 @@ jobs:
           node scripts/compatibleExportDependencies.mjs --prepare
           pnpm --dir .tmp/test-reference-dependencies/risuai install --no-frozen-lockfile
           pnpm --dir .tmp/test-reference-dependencies/pocket install --no-frozen-lockfile
-      - name: pnpm test:node
-        run: python ../control/scripts/rust-gate.py exec --job node --label 'pnpm test:node' --kind node -- pnpm test:node
+      - name: pnpm test:node without the files the snapshot leaves out
+        run: >-
+          python ../control/scripts/rust-gate.py exec --job node --label 'pnpm test:node' --kind node --
+          node ../control/scripts/rust-gate-node.mjs
+          --exclude tests/release/build-source-check.node-test.mjs
+          --exclude tests/release/build-workflow.node-test.mjs
+          --exclude tests/release/readme.node-test.mjs
+          --skip 'CI fetches the same approved source revisions without running reference applications'
+          --skip 'pull requests run only the standard, CodeQL and scoped native checks'
+          --skip 'CodeQL analyzes the native Rust sources without a product build'
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: gate-results-node, path: gate/, if-no-files-found: ignore, retention-days: 7 }
@@ -437,7 +447,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
       - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
         with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
@@ -478,7 +488,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v6
-        with: { node-version: 24, package-manager-cache: false }
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
       - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
       - name: Install native dependencies
         timeout-minutes: 20
