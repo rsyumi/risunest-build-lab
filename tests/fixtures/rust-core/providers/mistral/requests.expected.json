@@ -1,18 +1,19 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-mistral.oracle.test.ts",
-  "fixtureSha256": "d3c14be0cb9bbac6c7f8b2d5557bafd260e49d4b3b51974d41c60b909d9df857",
+  "fixtureSha256": "80d58d10506d9faaf4a3f5f6559892893773e91de8c26847a9534501f82a232e",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "e9c47045779ac1011f2e5870faa0489d28a6bc50a139b4d24ce57e5aa62ca5c3",
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/openAI/requests.ts": "58901b6539a523bdab03e92aa5b9154c6a192912e32b423bc70ef442ce27f233",
+    "src/ts/process/request/openAI/requests.ts": "51c962e0f07929efb5a7eb0faaa60dda63e6ab6f5efb2dd4a8b062a407c15ea3",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
-    "src/ts/globalApi.svelte.ts": "74c285e0038f8e1d033e267e1f3374fd925e1d3d73870cb97e811712e1ff2f0c",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf"
   },
   "node": "v24.12.0",
+  "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
     {
@@ -1234,7 +1235,7 @@
       }
     },
     {
-      "id": "tool-call-marker-declines",
+      "id": "tool-call-marker-decoded",
       "result": {
         "model": {
           "id": "mistral-large-latest",
@@ -1282,7 +1283,7 @@
       }
     },
     {
-      "id": "tool-call-marker-in-user-declines",
+      "id": "tool-call-marker-in-user-dropped",
       "result": {
         "model": {
           "id": "mistral-large-latest",
@@ -1322,6 +1323,54 @@
               ]
             ],
             "body": "{\"model\":\"mistral-large-latest\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"assistant\",\"content\":\"Hi \"}],\"safe_prompt\":false,\"max_tokens\":300,\"temperature\":0.8,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"top_p\":0.9}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "tool-call-marker-new-chat-memo",
+      "result": {
+        "model": {
+          "id": "mistral-large-latest",
+          "internalID": "mistral-large-latest",
+          "format": 4,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "mustStartWithUserInput",
+            "requiresAlternateRole"
+          ],
+          "parameters": [
+            "temperature",
+            "presence_penalty",
+            "frequency_penalty",
+            "top_p"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 5
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.mistral.ai/v1/chat/completions\",\"body\":{\"model\":\"mistral-large-latest\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hi\"},{\"role\":\"assistant\",\"content\":\"\"},{\"role\":\"tool\",\"content\":\"ok\\ndone\"},{\"role\":\"user\",\"content\":\"Again\"}],\"safe_prompt\":false,\"max_tokens\":300,\"temperature\":0.8,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"top_p\":0.9},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-mistral\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.mistral.ai/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-mistral"
+              ]
+            ],
+            "body": "{\"model\":\"mistral-large-latest\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hi\"},{\"role\":\"assistant\",\"content\":\"\"},{\"role\":\"tool\",\"content\":\"ok\\ndone\"},{\"role\":\"user\",\"content\":\"Again\"}],\"safe_prompt\":false,\"max_tokens\":300,\"temperature\":0.8,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"top_p\":0.9}"
           }
         ],
         "outcome": {

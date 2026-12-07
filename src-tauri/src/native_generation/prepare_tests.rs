@@ -154,7 +154,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
         (json!({"messages":[{"role":"char","data":"Foreign speaker.","chatId":"speaker","saying":"other-character"}]}), "historySpeakerLookup"),
-        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
 
     ]
 }
@@ -169,7 +169,7 @@ fn machine_refusals() -> Vec<(Value, &'static str)> {
     vec![
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"root":{"presetChain":7}}), "presetChain"),
-        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"root":{"enabledModules":["plain"],"modules":[{"id":"plain","name":"Plain module","assets":[["synthetic","asset","bin"]]}]}}), "modules"),
@@ -731,10 +731,10 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (directory, store, intent, snapshot)
     };
     let refusals = [
-        (json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
+        (json!({"root":{"customTokenizer":"llama"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
             "tokenizer"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
-        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"messages":[row("user", "A {{inlay::synthetic}}")]}), "inlay"),
@@ -777,8 +777,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         json!({"character":{"globalLore":lore,"chaId":"character"},"messages":[{"role":"user","data":"Q.","chatId":"q","saying":"other-character","name":"Other"},
             {"role":"user","data":"R.","chatId":"r","saying":"character"}]}),
         json!({"character":{"emotionImages":[["sad","assets/sad.png"]],"customscript":[script("greeting", "@@emo happy", "")]}}),
-        // Only the prompt text variant declines.
-        json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":false}}),
     ];
     for patch in unmet {
         let (_directory, _store, _intent, snapshot) = snapshot_of(&patch);
@@ -854,7 +852,7 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
-        ("tokenizer", json!({"root":{"customTokenizer":"mistral"}})),
+        ("tokenizer", json!({"root":{"customTokenizer":"llama"}})),
         ("plugins", json!({})),
         ("plugins", json!({"root":{"useStreaming":true}})),
     ];
@@ -1019,6 +1017,33 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
     let (_directory, mut store, intent) = stored(&card);
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(admitted(&snapshot), Ok(()));
+}
+
+#[test]
+fn mistral_routes_decline_stored_tool_history_before_dispatch() {
+    use crate::native_generation::service::{self, GenerationError};
+    let card = |preset: &Value, id: &str| database(&json!({
+        "preset": preset,
+        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages": [
+            {"role":"char","chatId":"assistant","data":format!("Looked it up.<tool_call>{id}\u{f100}synthetic</tool_call>")},
+            {"role":"user","chatId":"user","data":"Continue the story."}
+        ]
+    }));
+    for preset in [json!({"aiModel":"mistral-small-latest"}),
+        json!({"aiModel":"reverse_proxy","customAPIFormat":4,"forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"})] {
+        let (_directory, mut store, intent) = stored(&card(&preset, "known"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported("toolCallHistory".into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{preset}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        // A marker no stored call answers is dropped from the request, as `decodeToolCall` finds nothing for it.
+        let (_directory, mut store, intent) = stored(&card(&preset, "missing"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()), "{preset}");
+    }
 }
 
 #[test]
@@ -2349,7 +2374,7 @@ fn lore_variable(name: &str, budget: &risunest_ir::Budget) -> risunest_ir::stage
 
 #[test]
 fn variable_plan_keeps_assignment_order_and_original_presence() {
-    use crate::native_generation::preparation_effects::preparation_variables;
+    use crate::native_generation::preparation_effects::{preparation_plan, preparation_variables};
     let (_directory, mut store, intent) = stored(&database(&json!({"conversation":{"scriptstate":{
         "$__internal_ka_null":null,"$__internal_da_value":{"nested":[1,false]},"unrelated":"preserved"}}})));
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -2381,6 +2406,7 @@ fn variable_plan_keeps_assignment_order_and_original_presence() {
         assert_eq!(plan.assignments, names.map(|name| (name.to_owned(), json!("true"))));
         assert!(plan.original.values().all(Option::is_none));
         assert_eq!(plan.malformed_scriptstate.as_ref(), snapshot.history.conversation.get("scriptstate"));
+        assert_eq!(preparation_plan(&snapshot, &effects), (plan, Ok(())));
     }
 }
 
@@ -2958,6 +2984,7 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"triggerlua","code":"onStart = async(function(id) loadLoreBooksMain(id):await() end)"}]}]}), "lua-host:loadLoreBooksMain"),
         (json!({"assets":[["synthetic","asset","bin"]]}), "modules"),
+        (json!({"customModuleToggle":"synthetic-toggle"}), "modules"),
         (json!({"mcp":{"url":"synthetic"}}), "modules"),
     ] {
         for selected in [false, true] {
@@ -2984,8 +3011,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
     for module in [
         json!({"id":"selected","trigger":[],"assets":[],"customModuleToggle":false,"mcp":{}}),
         json!({"id":"selected","trigger":null,"assets":null,"customModuleToggle":null,"mcp":null}),
-        // A send reads module toggles only for `promptInfo`.
-        json!({"id":"selected","customModuleToggle":"synthetic-toggle"}),
     ] {
         let (_directory, mut store, mut intent) = stored(&lore_database(&json!({
             "root":{"modules":[module],"enabledModules":["selected"]},"preset":{"moduleIntergration":""}
