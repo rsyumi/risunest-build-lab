@@ -19,7 +19,6 @@ pub(crate) enum HostCall {
     Embed { model: Text, texts: Vec<Text>, finish_on_stop: bool },
     /// One call site's chain of script handlers, `pluginV2[mode]`, on one text.
     Script { mode: Text, text: Text },
-    BodyIntercepter { label: Text, body: Value },
 }
 
 impl fmt::Debug for HostCall {
@@ -32,7 +31,6 @@ impl fmt::Debug for HostCall {
             Self::Embed { texts, .. } => f.debug_struct("Embed").field("texts", &texts.len()).finish(),
             Self::Script { mode, text } => f.debug_struct("Script")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
-            Self::BodyIntercepter { label, .. } => f.debug_struct("BodyIntercepter").field("label_units", &label.len_units()).finish(),
         }
     }
 }
@@ -278,7 +276,6 @@ impl HostPort {
                 ("embed", "model", model, "texts", Value::Array(inputs))
             }
             HostCall::Script { mode, text } => ("script", "mode", mode, "text", Value::Text(text)),
-            HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
         };
         let mut payload = Value::Object(OwnedVec::new(budget)?);
         payload.define(Text::from_str("kind", budget)?, Value::Text(Text::from_str(kind, budget)?), budget)?;

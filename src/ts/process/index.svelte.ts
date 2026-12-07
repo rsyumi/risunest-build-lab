@@ -101,7 +101,7 @@ import {
     planSummaryAwareProcessedHistory,
     type SummaryAwarePromptHistoryPlan,
 } from './summaryAwarePromptHistory'
-import { applyGenerationErrorResponse } from './generationErrorResponse'
+import { applyGenerationErrorResponse, generationErrorResponseRows } from './generationErrorResponse'
 import { applyGenerationResponse } from './generationResponseApplication'
 import { getGenerationOutputPhase } from './generationOutputPhase'
 import { prepareSummaryAwareGeneration, type SummaryAwareGenerationPreparation } from './summaryAwareGenerationPreparation'
@@ -116,7 +116,7 @@ import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
-import type { NativeGenerationStatus, NativeGenerationTicket } from '../storage/nativeGeneration'
+import type { NativeGenerationTicket } from '../storage/nativeGeneration'
 import { runNativeOllamaPreview, runNativeOllamaRoute } from './nativeOllamaRoute'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import {
@@ -770,6 +770,63 @@ type SendChatArgs = {
     historyLimit?:boolean
 }
 
+/** Shows a native failure as `throwError` shows it: the error response when it is on, otherwise the alert. */
+async function showNativeGenerationError(lifecycle: GenerationCompletionLifecycle, error: string): Promise<void> {
+    if (!lifecycle.isTargetCurrent() || !DBState.db.inlayErrorResponse) {
+        alertError(error)
+        return
+    }
+    let controller: WindowedConversationMutationController | null = null
+    try {
+        // The adopted attempt replaced the shells, so the target is read again.
+        const characterIndex = get(selectedCharID)
+        const character = DBState.db.characters[characterIndex]
+        const page = character?.chatPage
+        const shell = character?.chats[page]
+        const session = getActiveConversationSession()
+        let chat = shell
+        if (shell && isMetadataOnlySelectedConversation(shell) && !session?.matchesConversation(character.chaId, shell)) {
+            // A windowed conversation holds no rows, so the error response starts from its stored last row.
+            const target = captureSelectedConversationTarget()
+            const source = getActiveConversationViewportSource()
+            const total = source?.snapshot().totalMessages ?? 0
+            if (source && total > 0) await source.ensureRange({ startIndex: total - 1, limit: 1, reason: 'viewport' })
+            const tail = total > 0 ? source?.snapshot().rowAt(total - 1)?.message : undefined
+            chat = { ...cloneConversationMetadata(shell), message: tail ? [safeStructuredClone(tail)] : [] } as Chat
+            controller = target && source && (total === 0 || tail) && lifecycle.isTargetCurrent()
+                ? captureWindowedConversationMutationController(target, chat, total - chat.message.length) : null
+            if (!controller) chat = undefined
+        }
+        if (!character || !chat) {
+            alertError(error)
+            return
+        }
+        const { suffix, appendMessage } = generationErrorResponseRows(error, character.chaId)
+        const applied = applyGenerationErrorResponse({
+            windowedController: controller,
+            session,
+            getCurrentSession: getActiveConversationSession,
+            characterId: character.chaId,
+            chat,
+            getCurrentChat: () => {
+                if (controller) return controller.isCurrent() ? chat : null
+                const current = DBState.db.characters[characterIndex]
+                return current === character && current.chatPage === page ? current.chats[page] : null
+            },
+            isOwnerCurrent: lifecycle.isTargetCurrent,
+            suffix,
+            appendMessage,
+        })
+        if (applied) noteGenerationMessage(lifecycle.generationTarget, chat.message.at(-1)?.chatId)
+        else alertError(error)
+    } catch (caught) {
+        console.error(caught)
+        alertError(error)
+    } finally {
+        controller?.release()
+    }
+}
+
 function hasNativeSendProfile(
     { aiModel, customAPIFormat, openrouterRequestModel, useInstructPrompt }: Partial<Pick<Database,
         'aiModel' | 'customAPIFormat' | 'openrouterRequestModel' | 'useInstructPrompt'>>,
@@ -853,11 +910,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             throw error
         }
     }
-    const isTargetCurrent = () =>
-        isAuthorityCurrent() && (!arg.autoContinueTarget || arg.autoContinueTarget.isCurrent()) && isChatCurrent()
-    // The send's chat is still the selected one: what TS checks before it speaks, as its own automatic Continue rounds carry
-    // no chain to check.
-    const isChatCurrent = () => {
+    const isTargetCurrent = () => {
+        if (!isAuthorityCurrent() || (arg.autoContinueTarget && !arg.autoContinueTarget.isCurrent())) return false
         const currentCharacter = DBState.db.characters[get(selectedCharID)]
         const currentConversation = currentCharacter?.chats[currentCharacter.chatPage]
         return currentCharacter?.chaId === characterId &&
@@ -969,23 +1023,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 lifecycle.releaseGeneration = releaseGeneration = registerGeneratingConversation(lifecycle.generationTarget)
                 generationSignal = joinGenerationSignal(arg.signal, background?.signal)
                 if (background) lifecycle.onProgress = completed => background.progress(completed)
-                const speechTarget = lifecycle.generationTarget
-                // As the TS route speaks: a buffered reply before the chat output listeners or a later failure, a stream
-                // after the listeners, and a reroll shows a speech failure without failing the send. Like TS, it reads Auto
-                // Speech when it speaks, speaks only while the send's chat is selected, and a stream only while its row
-                // outlasts the listeners.
-                const speak = async (speech: NativeGenerationStatus['speech'], streamed: boolean, messageId?: string) => {
-                    if (!speech || speech.streamed !== streamed || !DBState.db.ttsAutoSpeech || !isAuthorityCurrent() || !isChatCurrent()) return
-                    if (streamed && !(messageId && (await runtime.store.readConversationWindow({
-                        ...speechTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
-                    }).catch(() => null))?.value.messages.some(row => row.chatId === messageId))) return
-                    try {
-                        await sayTTS(DBState.db.characters.find(value => value.chaId === speechTarget.characterId) ?? initialCharacter, speech.text)
-                    } catch (error) {
-                        if (!lifecycle.reroll) throw error
-                        alertError(error)
-                    }
-                }
                 const result = await runNativeOllamaRoute({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue
@@ -1025,7 +1062,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         })
                         return { releaseMessageEdit, releaseNavigation }
                     },
-                    speakFailedOutput: speech => speak(speech, false),
+                    ollamaSdk: DBState.db.aiModel === 'ollama-hosted' || DBState.db.aiModel === 'ollama-cloud',
+                    hanuraiMemory: DBState.db.hanuraiEnable,
                 })
                 if ('refused' in result) {
                     // The refusal came before any native effect, so this send takes the TS route as if it never tried.
@@ -1045,12 +1083,17 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     lifecycle.acknowledgementAttempted = true
                     await drainDeferredLwwReceives(authorityEpoch)
                     lifecycle.responseCompleted = result.completed
+                    if ('error' in result) {
+                        lifecycle.diagnosticOutcome = 'failed'
+                        if (result.errorResponse) await showNativeGenerationError(lifecycle, result.error)
+                        else alertError(result.error)
+                        return false
+                    }
                     // A start trigger's stop ends the send as the TS route's own stop does, which records `failed`.
                     lifecycle.diagnosticOutcome = result.completed === true ? 'ok' : result.stopped ? 'failed' : 'aborted'
                     if (result.completed) {
                         runtime.assertPersistentMutationAllowed(authorityEpoch)
                         noteGenerationMessage(lifecycle.generationTarget, result.messageId)
-                        await speak(result.speech, false)
                         if (result.chatOutputSampled && result.messageId && pluginV2.chatOutput.size > 0 && !generationSignal.signal?.aborted) {
                             const { characterId, conversationId } = lifecycle.generationTarget
                             // The target can be offscreen and hold only a metadata shell after adoption.
@@ -1070,7 +1113,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             }
                             runtime.assertPersistentMutationAllowed(authorityEpoch)
                         }
-                        await speak(result.speech, true, result.messageId)
                         lifecycle.onProgress?.(3)
                         const followUp = result.followUp
                         if (followUp && (generationSignal.signal?.aborted || !canAutoContinue())) {
@@ -1304,19 +1346,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 return
             }
 
-            const suffix = `\n\`\`\`risuerror\n${error}\n\`\`\``
-            const m:Message = {
-                role: 'char',
-                data: `\`\`\`risuerror\n${error}\n\`\`\``,
-                time: Date.now(),
-                chatId: v4(),
-            }
-            if(currentChar?.chaId){
-                m.saying = currentChar.chaId
-            }
-            if(generationInfo){
-                m.generationInfo = generationInfo
-            }
+            const { suffix, appendMessage: m } = generationErrorResponseRows(error, currentChar?.chaId, generationInfo)
             const session = getActiveConversationSession()
             const applied = applyGenerationErrorResponse({
                 windowedController: boundedChat ? conversationResources.windowedController : null,

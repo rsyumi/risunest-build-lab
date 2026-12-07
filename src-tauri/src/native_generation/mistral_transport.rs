@@ -81,10 +81,9 @@ fn build_failure(error: BuildError) -> Failure {
 
 async fn execute(messages: Vec<PromptMessage>, config: &MistralConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let mut spec = config.build(messages, budget).map_err(build_failure)?;
+    let spec = config.build(messages, budget).map_err(build_failure)?;
     let credential = config.projected.credential().and_then(Text::as_unicode);
     let secrets = DiagnosticSecrets::for_credential(credential, budget)?;
-    http::intercept(&mut spec, "mistral", http::BodyForm::Object, context).await?;
     let opened = http::exchange(spec, limits, context, "native-generation-mistral").await?;
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),

@@ -28,6 +28,7 @@
 //! For a streamed script failure the owner retains its last processed publication.
 //!
 //! Declines, checked over the stored data before the first host request and the first effect: `groupChat`,
+//! `ttsAutoSpeech` (TS speaks each output through `sayTTS`),
 //! `chatOutput` (registered `pluginV2.chatOutput` listeners, which run after the output trigger),
 //! `inlayImageGeneration` (`viewScreen: 'imggen'` starts image generation and commits its result later) and
 //! `outputTrigger` (a character or module trigger that runs in output mode, without [`OutputTriggers`]), plus the
@@ -73,6 +74,7 @@ pub enum Reply {
 #[derive(Debug, Default)]
 pub struct ResponseSettings {
     pub remove_incomplete_response: bool,
+    pub tts_auto_speech: bool,
     /// `pluginV2.chatOutput.size`.
     pub output_listeners: usize,
     /// The send's chatroom is a group (`nowChatroom.type === 'group'`), whose speaking member CBS cannot name.
@@ -385,14 +387,11 @@ impl ResponseStage {
     /// The conversation with every effect recorded so far applied.
     pub fn conversation(&self) -> &Value { &self.conversation }
 
-    /// [`ResponseApplied::result`] as far as the stage got: set once a buffered output is committed, or a streamed
-    /// snapshot taken, so it is there when a later step fails.
-    pub fn result(&self) -> Option<&Text> { self.result.as_ref() }
-
     fn admit(&mut self, budget: &Budget) -> Result<(), StageError> {
         if !matches!(self.character, Value::Object(_)) { return Err(invalid("character")); }
         let length = messages(&self.conversation, budget)?.len();
         if self.settings.group_chat { return Err(unsupported("groupChat")); }
+        if self.settings.tts_auto_speech { return Err(unsupported("ttsAutoSpeech")); }
         if self.settings.output_listeners > 0 { return Err(unsupported("chatOutput")); }
         if self.inlay(budget)? == Some(false) { return Err(unsupported("inlayImageGeneration")); }
         if self.output_trigger(budget)? {

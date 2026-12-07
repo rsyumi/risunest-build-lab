@@ -52,8 +52,6 @@ mod anthropic_keepalive_send;
 mod plugin_editoutput;
 #[path = "tool_replay_send_tests.rs"]
 mod tool_replay_send;
-#[path = "body_intercepter_oracle_tests.rs"]
-mod body_intercepter_oracle;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -5483,10 +5481,10 @@ async fn async_preparing_a_setting_changed_after_the_reservation_fails_the_run_w
     let before = harness.conversation();
     harness.faults(vec![Some(Fault::After(Box::new(move |store| {
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![RootMutation::Set {
-            key: "inlayErrorResponse".into(), value: json!(true),
+            key: "ttsAutoSpeech".into(), value: json!(true),
         }]), ..Default::default() }).unwrap();
     })))]);
-    let original = PreparationError::Unsupported("inlayErrorResponse".into());
+    let original = PreparationError::Unsupported("ttsAutoSpeech".into());
     let ReadyPreparation::Failed { error, status } = prepared(harness.preparing(&ticket)).await.unwrap() else { panic!("the run must report the setting") };
     assert_eq!((error, status.phase, status.preparation_error), (original.clone(), Phase::Failed, Some(original)));
     let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();

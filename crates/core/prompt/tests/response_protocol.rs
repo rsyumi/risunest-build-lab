@@ -259,6 +259,7 @@ fn declines_come_before_any_host_request_or_effect() {
     let lua = CHARACTER.replace(r#""triggerscript":[]"#, r#""triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":""}]}]"#);
     let cases: Vec<(&str, ResponseStage)> = vec![
         ("groupChat", stage(&entry(CHARACTER, ONE, PLAIN, 1, &budget), with(ResponseSettings { group_chat: true, ..Default::default() }), None, &budget)),
+        ("ttsAutoSpeech", stage(&entry(CHARACTER, ONE, PLAIN, 1, &budget), with(ResponseSettings { tts_auto_speech: true, ..Default::default() }), None, &budget)),
         ("chatOutput", stage(&entry(CHARACTER, ONE, PLAIN, 1, &budget), with(ResponseSettings { output_listeners: 1, ..Default::default() }), None, &budget)),
         ("inlayImageGeneration", stage(&entry(&imggen, ONE, PLAIN, 1, &budget), |_| {}, None, &budget)),
         ("outputTrigger", stage(&entry(OUTPUT_TRIGGER, ONE, PLAIN, 1, &budget), |_| {}, None, &budget)),

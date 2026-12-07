@@ -145,9 +145,10 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"preset":{"enableCustomFlags":true}}), "customFlags"),
         (json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         (json!({"preset":{"fallbackModels":{"model":["fallback"]}}}), "fallbackModels"),
+        (json!({"root":{"ttsAutoSpeech":true}}), "ttsAutoSpeech"),
         (json!({"root":{"removeIncompleteResponse":true,"useStreaming":true}}), "removeIncompleteResponse"),
         (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
-        (json!({"root":{"inlayErrorResponse":true}}), "inlayErrorResponse"),
+        (json!({"root":{"autoTranslate":true}}), "autoTranslate"),
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
         (json!({"messages":[{"role":"char","data":"Foreign speaker.","chatId":"speaker","saying":"other-character"}]}), "historySpeakerLookup"),
@@ -427,11 +428,6 @@ fn response_features_decline_before_the_reservation() {
             "firstOutput":{"id":"message-c","offset":0},
             "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
         }}}), "autoContinue.reroll"),
-        // A Send over a prepared record that may continue automatically stays on the TS route with its Continue.
-        (json!({"root":{"autoContinueChat":true},"conversation":{"rerollRecovery":{
-            "phase":"prepared","attemptId":"synthetic-reroll","startIndex":1,"responseCount":1,
-            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],"outputs":{}
-        }}}), "autoContinue.reroll"),
         (json!({"root":{"igpPrompt":"Synthetic auxiliary prompt"}}), "igpPrompt"),
         (json!({"character":{"viewScreen":"emotion","inlayViewScreen":false}}), "viewScreen"),
         (json!({"character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
@@ -448,8 +444,6 @@ fn response_features_decline_before_the_reservation() {
         json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
         json!({"root":{"autoContinueMinTokens":-1,"igpPrompt":["ignored"]},"conversation":{"escapeOutput":true}}),
         json!({"root":{"removeIncompleteResponse":true},"character":{"escapeOutput":true}}),
-        // The WebView speaks and translates the adopted reply.
-        json!({"root":{"ttsAutoSpeech":true,"autoTranslate":true}}),
     ] {
         let (_directory, mut store, intent) = stored(&database(&patch));
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
@@ -866,6 +860,8 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
+        ("plugins", json!({})),
+        ("plugins", json!({"root":{"useStreaming":true}})),
     ];
     for (field, case) in cases {
         let mut card = database(&case);
@@ -874,7 +870,8 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
         let (_directory, mut store, mut intent) = stored(&card);
         let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1, ..Default::default() });
+        host.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1,
+            body_intercepters: u32::from(field == "plugins"), ..Default::default() });
         intent.host = Some(host);
         let root = store.read_root(None).unwrap().value;
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -1067,6 +1064,7 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("model", json!({"preset":{"aiModel":"anthropic.claude-3-opus-20240229-v1:0"}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
+        ("plugins", json!({"root":{"useStreaming":true}})),
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
@@ -1074,13 +1072,14 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"__proto__"}})),
+        ("plugins", json!({})),
     ];
     for (name, patch) in cases {
         let mut data = database(&patch);
         if patch["preset"]["aiModel"].is_null() { data["botPresets"][0]["aiModel"] = json!("claude-sonnet-4-6"); }
         let (_directory, mut store, mut intent) = stored(&data);
         let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
+        host.plugins = Some(PluginCapture { settled: true, body_intercepters: u32::from(name == "plugins"), ..Default::default() });
         intent.host = Some(host);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let expected = PreparationError::Unsupported(name.into());
@@ -1173,6 +1172,31 @@ fn time_checks_the_host_capture_and_case_uses_rust_tables() {
         ("{{date}}", zone(vec![(start, 0), (now - 1_000, -day + 1)]), None),
     ] {
         assert_eq!(reserve(prompt, host).as_deref(), refusal, "{prompt}");
+    }
+}
+
+#[test]
+fn ollama_cloud_declines_registered_body_interceptors_before_either_request_mode() {
+    use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
+    for streaming in [false, true] {
+        let card = database(&json!({
+            "root": {"useStreaming": streaming, "ollamaRequestFormat": 15, "ollamaCloudModel": "synthetic-cloud:latest"},
+            "preset": {"aiModel": "ollama-cloud"}
+        }));
+        let (_directory, mut store, mut intent) = stored(&card);
+        let mut host = lore_host();
+        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
+        intent.host = Some(host);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()));
+
+        intent.host.as_mut().unwrap().plugins.as_mut().unwrap().body_intercepters = 1;
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported("plugins".into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()));
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
 }
 
@@ -1308,7 +1332,7 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 16] = ["removeIncompleteResponse", "inlayErrorResponse",
+    const BUILT: [&str; 17] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding", "google-key-form"];

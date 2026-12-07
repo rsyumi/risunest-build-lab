@@ -197,7 +197,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
     // A streamed reply trims each snapshot it shows, which this route does not do.
-    for field in ["removeIncompleteResponse", "inlayErrorResponse"] {
+    for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate"] {
         if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
@@ -432,7 +432,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
-        for field in ["removeIncompleteResponse", "inlayErrorResponse"] {
+        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate"] {
             if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;

@@ -154,10 +154,9 @@ pub(super) fn preview(messages: Vec<PromptMessage>, config: &AnthropicConfig, bu
 async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits, context: &TransportContext,
     overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
-    http::intercept(&mut built.spec, "anthropic_http", http::BodyForm::Object, context).await?;
     let opened = http::exchange(built.spec, limits, context, "native-generation-anthropic").await?;
     let stage = Stage::BufferedJson;
     let at = |error| transport::at(stage, error);
@@ -208,10 +207,9 @@ async fn publish_streamed(text: Text, reply_keys: &DiagnosticSecrets, delivery: 
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
-    http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;
     let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
     let status = opened.status;
     if status != 200 {

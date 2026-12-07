@@ -13,7 +13,7 @@ import {
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
     nativeGenerationPreview,
-    type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease,
+    type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease, type NativeGenerationFailure,
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
     type NativeGenerationPreview,
 } from '../storage/nativeGeneration'
@@ -71,6 +71,24 @@ function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure'
     }
     return `Native generation ${status.preparationError?.kind ?? status.phase}`
 }
+// Replies the TS route cannot read as a `fail` result: it throws, or it has no such reply.
+const rejectedProviderDetails = new Set(['unsupported-reply', 'unexpected-tool-use', 'stream-reply', 'stream-content-type'])
+/**
+ * Whether the TS route reports this failure through its error response (`throwError`) and returns false, instead of
+ * rejecting the send. A request function returns a provider failure as `fail`, except the Ollama SDK, which throws; a
+ * stream fails as `fail` only when its response is rejected before the stream starts.
+ */
+function reportsFailure(failure: NativeGenerationFailure, streaming: boolean, options: NativeOllamaRouteOptions): boolean {
+    switch (failure.category) {
+        case 'context-limit': return true
+        // A hanurai failure is alerted or thrown, never reported.
+        case 'memory': return !options.hanuraiMemory
+        case 'http': case 'decode': case 'network':
+            return !options.ollamaSdk && failure.stage !== 'stream-json' && !rejectedProviderDetails.has(failure.field ?? '')
+                && !(streaming && failure.category === 'network')
+        default: return false
+    }
+}
 // A reservation that cannot prepare this send answers with a validation code instead of a ticket.
 function reservationFailureMessage(code: string): string | null {
     const [category, field] = code.split(/:(.*)/s)
@@ -118,20 +136,23 @@ export interface NativeOllamaRouteOptions {
         releaseNavigation(): void
         releaseMessageEdit(): void
     } | undefined
-    /** Speaks a buffered reply that a later failure keeps, before the failure is thrown, as TS speaks it first. */
-    speakFailedOutput?(speech: NonNullable<NativeGenerationStatus['speech']>): Promise<void>
+    /** The send's model uses the Ollama SDK, whose provider failures the TS route throws. */
+    ollamaSdk?: boolean
+    /** The send's memory is hanurai. */
+    hanuraiMemory?: boolean
 }
 
 /**
  * Runs the selected native route once. A reservation refusal comes before any native effect and returns `refused`, so
  * the send can take the JS route; any other failure never enters JS generation. `stopped` marks a send its start
- * trigger stopped.
+ * trigger stopped. A failure the TS route shows without rejecting the send returns `error`, after the attempt is
+ * adopted; `errorResponse` marks one it reports through its error response.
  */
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
     | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean;
-        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket };
-        speech?: NonNullable<NativeGenerationStatus['speech']> }
+        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket } }
     | { completed: false; stopped?: boolean }
+    | { completed: false; error: string; errorResponse: boolean }
     | { refused: string }
 > {
     const { runtime, target, signal } = options
@@ -150,7 +171,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveEditOutput = false
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
-    let serveBodyIntercepters = false
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
@@ -239,7 +259,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
-            serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
@@ -327,7 +346,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status)
         const outputHandlers = serveEditOutput && !status.streaming
-        if (!pluginHost && (serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
+        if (!pluginHost && (serveBeforeRequest || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.
@@ -354,8 +373,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         // The names belong to the adopted reply, even when the send then fails or stops.
         if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
         options.onProgress?.(2)
-        if (status.phase === 'failed' && status.output === 'committed' && status.speech && !status.speech.streamed) {
-            await options.speakFailedOutput?.(status.speech)
+        // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.
+        if (!signal?.aborted && (status.phase === 'stale'
+            || (status.phase === 'failed' && status.failure && reportsFailure(status.failure, status.streaming, options)))) {
+            return { completed: false, error: failureMessage(status), errorResponse: status.phase === 'failed' }
         }
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
@@ -363,8 +384,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)
         return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled,
-            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
-            ...(status.speech && { speech: status.speech }) }
+            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }) }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {
@@ -385,7 +405,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
             if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
             if (!ticket && typeof error.message === 'string' && error.message.startsWith('native-generation:')) {
-                const message = reservationFailureMessage(error.message.slice('native-generation:'.length))
+                const code = error.message.slice('native-generation:'.length)
+                const message = reservationFailureMessage(code)
+                if (message !== null && code.split(':', 1)[0] === 'context-limit' && !signal?.aborted) {
+                    return { completed: false, error: message, errorResponse: true }
+                }
                 if (message !== null) throw new Error(message)
             }
         }

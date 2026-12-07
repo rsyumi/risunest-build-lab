@@ -54,11 +54,7 @@ impl Profile {
 
     pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
 
-    // A family whose TS request passes through the plugin body interceptors without a native call to them. Hosted
-    // Ollama has no label; every other family calls them from its transport.
-    pub(super) fn uses_body_interceptors(self) -> bool {
-        match self { Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral => false }
-    }
+    pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
 
     pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
