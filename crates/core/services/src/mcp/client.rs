@@ -100,7 +100,7 @@ pub(super) async fn fetch(ctx: &Ctx, url: &[u16], method: HttpMethod, headers: &
     }
     let body = body.unwrap_or_default();
     ctx.budget().work(url.len() + body.len() + 1)?;
-    let need = HttpNeed { request: HttpRequestSpec { method, url, headers: wire, body, response: kind }, transport: Transport::Native, max_response_bytes: u64::MAX, read_body: crate::exchange::ReadBody::Always };
+    let need = HttpNeed { request: HttpRequestSpec { method, url, headers: wire, body, response: kind }, transport: Transport::Native, max_response_bytes: u64::MAX, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: Some(crate::exchange::FETCH_NATIVE_IDLE_TIMEOUT_MS) };
     let (request, cell) = ctx.with(|state| state.send(need));
     match ctx.wait(cell).await {
         Delivery::Head(head) => Ok(Response { request, status: head.headers.status, head }),

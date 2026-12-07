@@ -16,8 +16,9 @@ vi.mock('svelte/internal/client', async (original) => {
     } }
 })
 // The conversation is held by an active session, so the trigger reaches it through the script access scope. Host
-// boundaries (Lua, slash commands, model and image requests, embeddings, dialogs) are recorded, not executed: the native
-// runner declines every case that reaches one, except the Lua calls of a case that scripts them (`lua`).
+// boundaries (Lua, slash commands, model and image requests, embeddings, dialogs, waits) are recorded, not executed: the
+// native runner declines every case that reaches one, except the Lua calls of a case that scripts them (`lua`), the
+// dialogs, whose answers a case scripts (`dialog`), and the waits.
 const runtime = vi.hoisted(() => ({ session: null as unknown, hosts: [] as unknown[], lua: null as LuaCall[] | null }))
 vi.mock('../../src/ts/storage/persistentDataRuntime.svelte', async (original) => ({
     ...await original<typeof import('../../src/ts/storage/persistentDataRuntime.svelte')>(),
@@ -85,7 +86,7 @@ import { attachHistoryWindow, getHistoryMessageAt, toHistorySpliceIndex } from '
 import { processMultiCommand } from '../../src/ts/process/command'
 import { requestChatData } from '../../src/ts/process/request/request'
 import { HypaProcesser } from '../../src/ts/process/memory/hypamemory'
-import { alertNormal } from '../../src/ts/alert'
+import { alertError, alertInput, alertNormal, alertSelect } from '../../src/ts/alert'
 import { runTrigger } from '../../src/ts/process/triggers'
 import { createHistoryWindowController } from '../../src/ts/process/historyWindowController'
 
@@ -112,6 +113,8 @@ type TriggerCase = OracleCase & {
     llm?: LlmReply[]
     // What each `runScripted` call does, in call order.
     lua?: LuaCall[]
+    // What `alertInput` and `alertSelect` resolve with, in call order.
+    dialog?: string[]
 }
 // A call whose code fails at its top level (`init`), or a handler that runs `ops` in order and returns `returns`; an
 // `error` op ends the handler as a Lua error does.
@@ -238,6 +241,31 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         } as never
     })
     vi.mocked(alertNormal).mockImplementation((text: string) => { runtime.hosts.push(['alert', text]) })
+    vi.mocked(alertError).mockImplementation((text) => { runtime.hosts.push(['alertError', text]) })
+    // Each dialog resolves with the case's next scripted answer; a case that runs out throws.
+    const dialog: string[] = []
+    const answer = () => {
+        const next = dialog.shift()
+        if (next === undefined) throw new Error('dialog-script exhausted')
+        return next
+    }
+    vi.mocked(alertInput).mockImplementation(async (text: string) => { runtime.hosts.push(['alertInput', text]); return answer() })
+    vi.mocked(alertSelect).mockImplementation(async (options: string[], display?: string) => {
+        runtime.hosts.push(display === undefined ? ['alertSelect', options.slice()] : ['alertSelect', options.slice(), display])
+        return answer()
+    })
+    // `sleep` (`src/ts/util.ts`) passes a promise's resolve function to `setTimeout`: such a timer is recorded and fires at
+    // once, and any other runs as it would. A mock of that module does not reach `triggers.ts`, which its import cycle
+    // loads before the mock exists.
+    const realSetTimeout = globalThis.setTimeout
+    const sleepTimer = (callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+        if (typeof callback !== 'function' || callback.name !== '' || !/\[native code\]/.test(Function.prototype.toString.call(callback))) {
+            return realSetTimeout(callback, ms, ...args)
+        }
+        runtime.hosts.push(['sleep', ms])
+        queueMicrotask(() => callback(...args))
+        return 0 as unknown as ReturnType<typeof setTimeout>
+    }
     const tokenizer: string[] = []
     const results: unknown[] = []
     for (const entry of set.cases) {
@@ -294,6 +322,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         tokenizer.splice(0)
         llm.splice(0, llm.length, ...structuredClone(entry.llm ?? []))
         runtime.lua = entry.lua ? structuredClone(entry.lua) : null
+        dialog.splice(0, dialog.length, ...(entry.dialog ?? []))
         CurrentTriggerIdStore.set(entry.previousTriggerId ?? null)
         const writes: [string, string | number | boolean | null][] = []
         const setVariable = ScriptConversationAccess.prototype.setVariable
@@ -313,6 +342,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         const display = entry.mode === 'display' || entry.mode === 'request'
         let result: Awaited<ReturnType<typeof runTrigger>> | undefined
         let error: { name: string; message: string } | undefined
+        vi.stubGlobal('setTimeout', sleepTimer)
         try {
             result = await runTrigger(char, entry.mode, {
                 chat,
@@ -323,6 +353,8 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
             })
         } catch (thrown) {
             error = { name: (thrown as Error).name, message: (thrown as Error).message }
+        } finally {
+            vi.stubGlobal('setTimeout', realSetTimeout)
         }
         window?.release()
         if (window) {
@@ -340,6 +372,8 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         // Every scripted Lua call ran.
         expect(runtime.lua ?? [], entry.id).toEqual([])
         runtime.lua = null
+        // Every scripted dialog answer was used.
+        expect(dialog, entry.id).toEqual([])
         const messages = rows()?.map(message => {
             const known = originalIds.has(message.chatId)
             if (!known) expect(message.chatId, entry.id).toMatch(uuid)

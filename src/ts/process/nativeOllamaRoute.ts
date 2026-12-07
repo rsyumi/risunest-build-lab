@@ -1,6 +1,6 @@
 import { get } from 'svelte/store'
 import { language } from 'src/lang'
-import { alertError, alertStore } from '../alert'
+import { alertStore } from '../alert'
 import { CharEmotion } from '../stores.svelte'
 import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
@@ -145,6 +145,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveAfterRequest = false
     let serveEditProcess = false
     let serveEditOutput = false
+    let servePageCalls = false
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
@@ -232,6 +233,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 ...(options.intent.kind === 'ordinary' && { localMiniLM: true as const }),
+                pageCalls: true as const,
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
@@ -250,6 +252,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 return
             }
             ticket = reservation.ticket
+            servePageCalls = reservation.pageCalls === true
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const effectKeys = [
@@ -298,11 +301,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
         if (executing) {
-            if (serveEditProcess && !signal?.aborted) {
+            if ((serveEditProcess && !signal?.aborted) || servePageCalls) {
                 const { startNativePluginHost } = await import('./nativePluginHost')
                 // Request-phase calls wait until the preparation's commit is adopted, as they run after it in TS.
                 const requestPhase = new Promise<void>(resolve => { openRequestPhase = resolve })
-                pluginHost = startNativePluginHost(ticket, signal, { requestPhase })
+                // Stop leaves a trigger's dialog open, as TS keeps awaiting it; native cancels the other calls on Stop.
+                pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, { requestPhase })
                 void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
             }
             // TS holds the conversation's compatibility pin while `editprocess` handlers build the prompt.
@@ -350,8 +354,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
         // The names belong to the adopted reply, even when the send then fails or stops.
         if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
-        // TS shows each one while the tool rounds run.
-        for (const message of status.toolAlerts ?? []) alertError(message)
         options.onProgress?.(2)
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }

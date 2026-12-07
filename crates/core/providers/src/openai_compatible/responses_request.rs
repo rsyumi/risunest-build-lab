@@ -307,7 +307,7 @@ pub fn build_request(
     let mut tools: Vec<J> = Vec::new();
     for tool in &call.tools {
         tools.push(object(vec![
-            ("type", s("function", budget)?), ("name", js::from_value(&tool.name, budget)?), ("description", js::from_value(&tool.description, budget)?),
+            ("type", s("function", budget)?), ("name", J::Str(tool.name.copy(budget)?)), ("description", J::Str(tool.description.copy(budget)?)),
             ("parameters", simplify_schema(&js::from_value(&tool.input_schema, budget)?, budget)?),
         ], budget)?);
     }

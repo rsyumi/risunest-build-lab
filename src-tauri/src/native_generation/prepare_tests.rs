@@ -120,9 +120,7 @@ fn now() -> u64 {
 // Inputs the route refuses, with the refusal name.
 fn route_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":0}}), "ollamaRequestFormat"),
-        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":2}}), "ollamaRequestFormat"),
-        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":18}}), "ollamaRequestFormat"),
+        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":18,"ollamaApiKey":"synthetic-ollama-key"}}), "ollamaRequestFormat"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
         // The host records whether to include preset and module regex.
@@ -613,7 +611,7 @@ fn matches_real_typescript_ollama_oracle() {
             // The start trigger's writes belong to the owner, which stores them with the request or the failure.
             let prepared = service::prepare_ready_ollama(&mut store, &ticket, &owner_host).unwrap();
             match (case["outcome"].as_str().unwrap(), &prepared) {
-                ("provider-failure", ReadyPreparation::Ready(_)) | ("context-failure", ReadyPreparation::Failed { error: PreparationError::ContextLimit, .. }) => {}
+                ("success" | "provider-failure", ReadyPreparation::Ready(_)) | ("context-failure", ReadyPreparation::Failed { error: PreparationError::ContextLimit, .. }) => {}
                 // A stopping start trigger ends the send before the request, Cancelled and without an error.
                 ("stop", ReadyPreparation::Existing(status)) => assert_eq!((&status.phase, &status.preparation_error),
                     (&crate::native_generation::operation::Phase::Cancelled, &None), "{}", case["id"]),
@@ -937,11 +935,54 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
     }
 }
 
+// `requestOllama` sends Ollama Cloud in the Messages and the OpenAI-compatible format from the provider prompt, and any
+// value it does not compare equal to one of its formats in the Ollama format. An empty Ollama key is served in every
+// format; the Responses format stays with TS.
+#[test]
+fn ollama_cloud_request_formats_are_admitted_or_refused_before_reservation() {
+    use crate::native_generation::service::{self, GenerationError};
+    for (format, key, refusal, provider_prompt) in [
+        (json!(2), "synthetic-ollama-key", None, true),
+        (json!(0), "synthetic-ollama-key", None, true),
+        // `arg.key ?? db.openAIKey` keeps the empty Ollama key.
+        (json!(0), "", None, true),
+        (json!(15), "", None, false),
+        (json!(4), "", None, false),
+        (json!("2"), "", None, false),
+        (json!(2), "", None, true),
+        (json!(18), "synthetic-ollama-key", Some("ollamaRequestFormat"), false),
+    ] {
+        let card = database(&json!({"preset":{"aiModel":"ollama-cloud"}, "root":{"ollamaRequestFormat":format,"ollamaApiKey":key,
+            "claudeAPIKey":"synthetic-claude-key","openAIKey":"synthetic-openai-key","ollamaCloudModel":"synthetic-cloud"}}));
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let Some(name) = refusal else {
+            assert_eq!(admitted(&snapshot), Ok(()), "{format} {key:?}");
+            // The Messages and chat formats leave the provider prompt to their family's transport; the Ollama format lowers it.
+            assert_eq!(prepare_ollama(&snapshot).unwrap().messages.is_empty(), provider_prompt, "{format} {key:?}");
+            continue;
+        };
+        let refusal = PreparationError::Unsupported(name.into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{format} {key:?}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal), "{format}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{format}");
+    }
+}
+
 #[test]
 fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
+    let custom = |preset: Value, mut patch: Value| {
+        patch["preset"] = json!({"customAPIFormat":5,"customProxyRequestModel":"gemini-2.5-pro","forceReplaceUrl":"https://proxy.example.test/gemini"});
+        for (key, value) in preset.as_object().unwrap() { patch["preset"][key] = value.clone(); }
+        patch
+    };
     for (model, patch, field) in [
-        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}), "tokenizer"),
+        // The Custom API in the Gemini format falls under the same static declines.
+        ("reverse_proxy", custom(json!({"customProxyRequestModel":"gem ini/x"}), json!({})), "url-form"),
+        ("reverse_proxy", custom(json!({"customAPIFormat":6}), json!({})), "model"),
+        // The count API prints the stored key into its URL.
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
         ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
@@ -961,6 +1002,15 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+    // TypeScript counts a Custom API send with its own tokenizer setting, and a stock model through the count API.
+    for (model, patch) in [("reverse_proxy", custom(json!({}), json!({"root":{"googleClaudeTokenizing":true}}))),
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}))] {
+        let mut card = database(&patch);
+        card["google"] = json!({"accessToken":"synthetic"});
+        card["botPresets"][0]["aiModel"] = json!(model);
+        let (_directory, mut store, intent) = stored(&card);
+        assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Ok(()), "{model}");
     }
 }
 
@@ -1891,7 +1941,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (41, 6));
+    assert_eq!((native, declined), (43, 6));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and

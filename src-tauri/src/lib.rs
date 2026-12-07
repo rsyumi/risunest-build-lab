@@ -1200,6 +1200,9 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_mcp::native_mcp_order,
         native_mcp::native_mcp_page_next,
         native_mcp::native_mcp_page_answer,
+        native_media::copy_rendition::native_media_copy_rendition,
+        native_media::ipc::native_media_reencode_png,
+        native_media::ipc::native_media_reencode_png_finish,
     ]);
     #[cfg(all(test, target_os = "windows"))]
     let verification_handler = ollama_ui_verification::controller::handler();

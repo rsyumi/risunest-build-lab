@@ -134,3 +134,19 @@ async fn body_intercepters_match_the_typescript_mistral_oracle() {
         "benchmarks/generation-send/mistral-send.oracle.test.ts", "synthetic-direct-mistral-key-5b21",
         |ready, origin| ready.set_mistral_test_origin(origin)).await;
 }
+
+#[tokio::test]
+async fn body_intercepters_match_the_typescript_ollama_cloud_messages_oracle() {
+    replay(include_bytes!("../../../tests/fixtures/rust-core/native-generation/body-intercepters/ollama-cloud-messages.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/body-intercepters/ollama-cloud-messages.expected.json"),
+        "benchmarks/generation-send/ollama-cloud-body-intercepters.oracle.test.ts", "synthetic-body-intercepter-ollama-messages-key-7a51",
+        |ready, origin| ready.set_cloud_test_origin(origin)).await;
+}
+
+#[tokio::test]
+async fn body_intercepters_match_the_typescript_ollama_cloud_chat_oracle() {
+    replay(include_bytes!("../../../tests/fixtures/rust-core/native-generation/body-intercepters/ollama-cloud-chat.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/body-intercepters/ollama-cloud-chat.expected.json"),
+        "benchmarks/generation-send/ollama-cloud-body-intercepters.oracle.test.ts", "synthetic-body-intercepter-ollama-chat-key-2c96",
+        |ready, origin| ready.set_cloud_test_origin(origin)).await;
+}

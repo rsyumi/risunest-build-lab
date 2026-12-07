@@ -70,6 +70,8 @@ pub(super) struct Profile {
     pub listen: Function,
     pub handle: Function,
     pub fulfilled_nil: Function,
+    /// `timer(due)`: a pending promise the prelude settles with `true` once its wait for `due` returned.
+    pub timer: Function,
     pub null:mlua::AnyUserData,
 }
 
@@ -94,7 +96,7 @@ pub(super) fn is_memory_error(error: &mlua::Error) -> bool {
 }
 
 pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<std::cell::Cell<usize>>,
-    panicked: &Rc<std::cell::Cell<bool>>, modules: &[(&str, &str)]) -> mlua::Result<Profile> {
+    panicked: &Rc<std::cell::Cell<bool>>, modules: &[(&str, &str)], wait_until: Function) -> mlua::Result<Profile> {
     let decline_slot = slot.clone();
     let decline_panicked = panicked.clone();
     let decline = lua.create_function(move |lua, label: mlua::LuaString| -> mlua::Result<()> {
@@ -126,10 +128,10 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
     })))?;
     let loaders = lua.create_table()?;
     for (name, source) in modules { loaders.raw_set(*name, lua.load(*source).set_name(format!("@{name}.lua")).into_function()?)?; }
-    let (listen, handle, fulfilled_nil) = lua.load(PRELUDE).set_name("wasmoon")
-        .call::<(Function, Function, Function)>((make, create, array, js_text, decline, is_entry, memory, loaders))?;
+    let (listen, handle, fulfilled_nil, timer) = lua.load(PRELUDE).set_name("wasmoon")
+        .call::<(Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, memory, loaders, wait_until))?;
     let null=lua.globals().raw_get::<mlua::AnyUserData>("null")?;
-    Ok(Profile { listen, handle, fulfilled_nil, null })
+    Ok(Profile { listen, handle, fulfilled_nil, timer, null })
 }
 
 pub(super) fn gate_arguments(arguments: &MultiValue) -> Vec<GateArgument> {

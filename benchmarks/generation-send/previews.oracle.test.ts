@@ -68,10 +68,18 @@ it('captures the prompt and request body each wired family previews in TypeScrip
     }
     const forward = globalThis.fetch
     const unexpected: string[] = []
-    // Tokenizer models are served from the repository; a preview sends nothing else.
-    globalThis.fetch = async input => {
+    let counts: { url: string; method: string; body: string; totalTokens: number }[] = []
+    // Tokenizer models are served from the repository, and the Google count API answers each text with a total derived
+    // from its length; a preview sends nothing else.
+    globalThis.fetch = async (input, init) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
         if (url.startsWith('/token/')) return new Response(new Uint8Array(readFileSync(resolve('public' + url))))
+        if (/^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/[^/?]+:countTokens\?key=/.test(url) && typeof init?.body === 'string') {
+            const text: string = JSON.parse(init.body).contents[0].parts[0].text
+            const totalTokens = Math.max(1, Math.ceil(text.length / 5))
+            counts.push({ url, method: init.method ?? '', body: init.body, totalTokens })
+            return Response.json({ totalTokens })
+        }
         unexpected.push(url)
         throw new Error('Unexpected preview request')
     }
@@ -83,6 +91,7 @@ it('captures the prompt and request body each wired family previews in TypeScrip
             const database = await storedRecords()
             const revision = (await store.readRoot()).revision
             const alerts = observeAlerts()
+            counts = []
             let returned: { prompt: boolean; body: boolean }
             let prompt: unknown
             let body: unknown
@@ -104,7 +113,9 @@ it('captures the prompt and request body each wired family previews in TypeScrip
             expect(returned, entry.id).toEqual({ prompt: true, body: true })
             const changed = changedFields(database, await storedRecords())
             const stored = { unchanged: changed.length === 0 && (await store.readRoot()).revision === revision, changed }
-            results.push({ database, prompt, body, stored })
+            // Only a stock Gemini model under googleClaudeTokenizing asks the count API.
+            expect(counts.length > 0, entry.id).toBe(entry.root?.googleClaudeTokenizing === true)
+            results.push({ database, prompt, body, stored, ...(counts.length > 0 ? { counts } : {}) })
         }
     } finally {
         globalThis.fetch = forward

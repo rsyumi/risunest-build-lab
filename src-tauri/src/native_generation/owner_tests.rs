@@ -54,8 +54,8 @@ mod plugin_editoutput;
 mod tool_replay_send;
 #[path = "body_intercepter_oracle_tests.rs"]
 mod body_intercepter_oracle;
-#[path = "tool_send_chat_tests.rs"]
-mod tool_send_chat;
+#[path = "cloud_send_owner_tests.rs"]
+mod cloud_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -3921,6 +3921,36 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
             assert_eq!(&harness.messages()[..earlier.len()], &earlier[..]);
         }
         assert_eq!(server.requests().len(), 1, "{}", case["id"]);
+    }
+}
+
+// A buffered response's Lua waits for `sleep` through the owner at both of its Lua sites, the `editOutput` listener and
+// the output trigger: each resumes only once its timer is due, and its edit and writes are stored.
+#[tokio::test]
+async fn buffered_output_lua_waits_for_sleep_at_the_listener_and_the_output_trigger() {
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let wait = std::time::Duration::from_millis(400);
+    for (site, code, output) in [
+        ("listener", r#"listenEdit("editOutput", function(id, value) sleep(id, 400):await() setChatVar(id, "woke", "listener") return value .. " Slept." end)"#,
+            "Synthetic reply. Slept."),
+        ("trigger", r#"onOutput = async(function(id) sleep(id, 400):await() setChatVar(id, "woke", "trigger") end)"#, "Synthetic reply."),
+    ] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""Synthetic reply.""#, None))]).await;
+        let mut harness = output_harness(&server.origin, &json!({"character":{"triggerscript":[{"comment":"","type":"manual",
+            "conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}}));
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        let released = std::time::Instant::now();
+        release.notify_one();
+        let execution = finish(task).await;
+        let waited = released.elapsed();
+        assert_eq!(phase(&execution), Phase::Completed, "{site}: {:?}", execution.diagnostic);
+        assert!(waited >= wait, "{site}: the response ended {waited:?} after the reply");
+        assert_output_row(&harness, &ticket, &execution, output);
+        assert_eq!(harness.conversation()["scriptstate"]["$woke"], site);
     }
 }
 

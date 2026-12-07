@@ -15,7 +15,7 @@
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
     "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
-    "src/ts/process/nativePluginHost.ts": "82ec10451d55c20d8e0920a59b4508d6db43f7574f0dbbc5a0dc8b556ff2eb63"
+    "src/ts/process/nativePluginHost.ts": "98c2003b7339941cd7460f86d94aa2fb3a13a4d48ab8d821d4d1b185106f40b2"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

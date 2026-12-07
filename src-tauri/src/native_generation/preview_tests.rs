@@ -1,4 +1,5 @@
 use super::commands::{self, Preview, PreviewRequest};
+use super::{memory_http::OPENAI_MEMORY_LOOPBACK, ollama_transport_tests::generation::loopback::{respond, serve, End}};
 use crate::persistent_store::{commands::with_store, PersistentStore, PersistentStoreState, StoreError};
 use serde_json::{json, Value};
 use tauri::{test::MockRuntime, AppHandle, Manager};
@@ -85,7 +86,8 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
     assert_eq!(cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(), [
         "openai-compatible-reverse-proxy", "openai-direct-stream", "openai-responses", "openrouter", "nanogpt", "deepseek",
         "anthropic-direct", "anthropic-reverse-proxy", "gemini-flash", "ollama-hosted", "ollama-cloud", "mistral-direct",
-        "mistral-reverse-proxy",
+        "mistral-reverse-proxy", "ollama-cloud-messages", "ollama-cloud-chat", "gemini-legacy", "gemini-reverse-proxy",
+        "gemini-count-api",
     ]);
     let first = &cases[0]["result"];
     for case in cases {
@@ -94,7 +96,13 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         let (root, preset, character) = records(first, result);
         let harness = setup(&root, &preset, &character);
         let before = harness.stored().await;
-        let prompt = match commands::preview(harness.handle(), harness.request("prompt", None)).await {
+        // The count API answers each text with the total TS received for it, in the order TS asked.
+        let counts = result["counts"].as_array().cloned().unwrap_or_default();
+        let count_server = serve(|_, _| counts.iter().map(|count| respond("200 OK", &[("content-type", "application/json")],
+            vec![json!({ "totalTokens": count["totalTokens"] }).to_string().into_bytes()], End::Finish)).collect()).await;
+        let count_origin = url::Url::parse(&count_server.origin).unwrap();
+        let prompt = OPENAI_MEMORY_LOOPBACK.scope(count_origin.clone(), commands::preview(harness.handle(), harness.request("prompt", None))).await;
+        let prompt = match prompt {
             Ok(Preview::Prompt { prompt }) => prompt.get().to_owned(),
             Ok(Preview::Unsupported { unsupported }) => panic!("{id}: prompt preview refused as {unsupported}"),
             Ok(_) => panic!("{id}: prompt preview did not return a prompt"),
@@ -102,7 +110,7 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         };
         assert_eq!(serde_json::from_str::<Value>(&prompt).unwrap(), result["prompt"], "{id}: prompt");
         assert_eq!(prompt, serde_json::to_string(&result["prompt"]).unwrap(), "{id}: prompt text");
-        let body = match commands::preview(harness.handle(), harness.request("body", None)).await {
+        let body = match OPENAI_MEMORY_LOOPBACK.scope(count_origin, commands::preview(harness.handle(), harness.request("body", None))).await {
             Ok(Preview::Body { body }) => body,
             Ok(Preview::Unsupported { unsupported }) => panic!("{id}: body preview refused as {unsupported}"),
             Ok(Preview::Failure { failure }) => panic!("{id}: body preview failed: {:?} {:?}", failure.category, failure.field),
@@ -111,6 +119,13 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         };
         assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), result["body"], "{id}: body");
         assert_eq!(body, serde_json::to_string(&result["body"]).unwrap(), "{id}: body text");
+        let asked = count_server.requests();
+        assert_eq!(asked.len(), counts.len(), "{id}: count requests");
+        for (request, count) in asked.iter().zip(&counts) {
+            let path = count["url"].as_str().unwrap().strip_prefix("https://generativelanguage.googleapis.com").unwrap();
+            assert_eq!((request.method.as_str(), request.path.as_str()), (count["method"].as_str().unwrap(), path), "{id}");
+            assert_eq!(std::str::from_utf8(&request.body).unwrap(), count["body"].as_str().unwrap(), "{id}");
+        }
         assert_eq!(harness.stored().await, before, "{id}: stored state");
     }
 }

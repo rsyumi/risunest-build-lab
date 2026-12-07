@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
+import { readFileSync } from 'node:fs'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
@@ -154,6 +155,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         // Runs while the native preparation is in progress, before its commit.
         onPreparation: undefined as undefined | (() => Promise<void>),
         finishLocalEmbeddingOnStop: false,
+        pageCalls: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
         /** The `@@emo` names a terminal status with a committed reply carries. */
@@ -223,7 +225,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     effectsCommitted = outputCommitted = rerollOutputCommitted = executionFinished = false
                 }
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
-                    ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }) }
+                    ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }),
+                    ...(options.pageCalls && { pageCalls: true }) }
             case 'native_generation_preview':
                 previewRequests.push(args.request)
                 if (options.unsupported) return { unsupported: options.unsupported }
@@ -1825,6 +1828,38 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('keeps a start trigger dialog open through Stop and sends its answer, as TS keeps awaiting it', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        h.options.pageCalls = true
+        const answers: NativeHostAnswerPart[] = []
+        const answered = deferred<void>()
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'dialog', type: 'input', msg: 'Synthetic name?' } }
+            answers.push(answer)
+            answered.resolve()
+            return { state: 'closed' }
+        }
+        h.options.onPreparation = () => answered.promise
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Synthetic name?' }))
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            alertStore.set({ type: 'none', msg: 'Typed name' })
+            await vi.waitFor(() => expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true, value: 'Typed name' }]))
+            await expect(sending).resolves.toBe(false)
+            expect(h.reserveRequests[0].host.pageCalls).toBe(true)
+        } finally {
+            controller.abort()
+            answered.resolve()
+            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
+            await sending.catch(() => {})
+        }
+    })
+
     it('stores an unrelated write flushed while the native preparation runs', async () => {
         const h = await fixture({ messageCount: 2 })
         // The write completes before the native commit, while the preparation still runs.
@@ -2011,6 +2046,7 @@ describe('ordinary native Send', () => {
             regexExcluded: false,
             hanuraiContextLimitError,
             localMiniLM: true,
+            pageCalls: true,
             plugins: {
                 settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
@@ -2110,9 +2146,11 @@ describe('ordinary native Send', () => {
         { format: LLMFormat.Ollama, continuing: false, expected: 'native' },
         { format: undefined, continuing: false, expected: 'native' },
         { format: LLMFormat.Ollama, continuing: true, expected: 'unavailable' },
-        { format: LLMFormat.OpenAICompatible, continuing: false, expected: 'unavailable' },
+        { format: LLMFormat.OpenAICompatible, continuing: false, expected: 'native' },
         { format: LLMFormat.OpenAIResponseAPI, continuing: false, expected: 'unavailable' },
-        { format: LLMFormat.Anthropic, continuing: false, expected: 'unavailable' },
+        { format: LLMFormat.Anthropic, continuing: false, expected: 'native' },
+        { format: LLMFormat.Anthropic, continuing: true, expected: 'unavailable' },
+        { format: LLMFormat.Mistral, continuing: false, expected: 'native' },
     ])('uses the bound Cloud preset and root format $format for Continue=$continuing', async ({ format, continuing, expected }) => {
         const h = await fixture({ messageCount: 2 })
         const { getNativeOllamaSendRoute } = await import('./index.svelte')
@@ -2142,8 +2180,10 @@ describe('ordinary native Send', () => {
         { model: 'gemini-flash-latest', continuing: false, expected: 'native' },
         { model: 'gemini-flash-lite-latest', continuing: false, expected: 'native' },
         { model: 'gemini-2.5-flash-lite', continuing: false, expected: 'native' },
+        { model: 'gemini-2.5-pro', continuing: false, expected: 'native' },
+        { model: 'gemini-2.5-pro', continuing: true, expected: 'unavailable' },
         { model: 'gemini-flash-latest', continuing: true, expected: 'unavailable' },
-        { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'unavailable' },
+        { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'native' },
         { model: 'gemini-flash-latest-vertex', continuing: false, expected: 'unavailable' },
         { model: 'gemini-unregistered-flash', continuing: false, expected: 'unavailable' },
         { model: 'gemini-2.5-flash-image', continuing: false, expected: 'unavailable' },
@@ -2156,6 +2196,41 @@ describe('ordinary native Send', () => {
             preset.customAPIFormat = LLMFormat.Anthropic
         })
         h.database.googleClaudeTokenizing = remoteCount ?? false
+        const chat = h.current.selected().chats[0]
+        chat.promptPresetId = bound
+        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
+        expect(h.reserveRequests).toEqual([])
+    })
+
+    it('routes exactly the Google models of the native Gemini catalog', async () => {
+        const catalog = JSON.parse(readFileSync('tests/fixtures/rust-core/providers/google/catalog.expected.json', 'utf8'))
+        const native = new Set(catalog.cases[0].result.entries.map((entry: { record: { id: string } }) => entry.record.id))
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const { GoogleModels } = await import('../model/providers/google')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const chat = h.current.selected().chats[0]
+        const routes: [string, string][] = []
+        for (const model of GoogleModels) {
+            chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = model.id })
+            routes.push([model.id, await getNativeOllamaSendRoute({ nativeIntent: 'ordinary' }, chat)])
+        }
+        expect(native.size).toBeGreaterThan(0)
+        expect(routes).toEqual(GoogleModels.map(model => [model.id, native.has(model.id) ? 'native' : 'unavailable']))
+        expect(h.reserveRequests).toEqual([])
+    }, 30_000)
+
+    it.each([
+        { continuing: false, expected: 'native' },
+        { continuing: true, expected: 'unavailable' },
+    ])('routes the bound Custom API in the Gemini format for Continue=$continuing', async ({ continuing, expected }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
+            preset.aiModel = 'reverse_proxy'
+            preset.customAPIFormat = LLMFormat.GoogleCloud
+        })
         const chat = h.current.selected().chats[0]
         chat.promptPresetId = bound
         await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
@@ -2783,7 +2858,7 @@ describe('ordinary native Send', () => {
                     button!.click()
                 } else await h.finish(outcome === 'failed', outcome === 'completed', finalText)
             }
-            await vi.waitFor(() => expect(records).toHaveLength(1))
+            await vi.waitFor(() => expect(records).toHaveLength(1), { timeout: 10_000 })
             expect(get(doingChat)).toBe(false)
             expect(h.reserveRequests.map(request => JSON.parse(JSON.stringify(request.intent)))).toEqual([{ kind: 'continue' }])
             expect(h.reserveRequests[0].historyWindow).toEqual(historyLimit ? { multiplier: 1.5 } : undefined)

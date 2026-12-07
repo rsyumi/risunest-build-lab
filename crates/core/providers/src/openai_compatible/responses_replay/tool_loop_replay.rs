@@ -33,7 +33,7 @@ fn machine(fixture: &Jv, entry: &Jv, result: &Jv, alter: &dyn Fn(&mut J), b: &Bu
     alter(&mut built.body);
     let db = Db::new(fixture, entry);
     let options = ResponsesLoopOptions {
-        tool_names: prepared.call.tools.iter().filter_map(|tool| match &tool.name { risunest_ir::Value::Text(name) => Some(name.copy(b).unwrap()), _ => None }).collect(),
+        tool_names: prepared.call.tools.iter().map(|tool| tool.name.copy(b).unwrap()).collect(),
         remember_tool_usage: entry.get("rememberToolUsage").is_some_and(Jv::flag),
         simplified_tool_use: db.flag("simplifiedToolUse"),
         request_retries: db.num("requestRetrys"),
