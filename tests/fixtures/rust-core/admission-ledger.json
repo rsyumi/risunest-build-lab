@@ -98,7 +98,7 @@
     "sendMode": { "lane": "route", "reason": "The reservation did not specify a recognized send intent." },
     "sendMode.continue": { "lane": "L29", "reason": "Continue supports buffered Ollama and manual buffered Custom API Chat Completions on a nonempty answer." },
     "continue.base": { "lane": "L03/L04", "reason": "The stored Continue base requires CBS outside the supported output parser proof." },
-    "sendMode.reroll": { "lane": "L29", "reason": "Native output tracking requires a valid generating reroll record and a buffered Send or its automatic Continue." },
+    "sendMode.reroll": { "lane": "L29", "reason": "A manual Continue during a Reroll, an automatic Continue without a valid generating reroll record, and a reroll record that is neither prepared nor a valid generating record stay on the TS route." },
     "seperateParameters": { "lane": "L17", "reason": "The effective preset enables mode parameters and the root enables model-specific overrides on a profile that has not enabled them." },
     "syncBinding": { "lane": "L27", "reason": "Sync-bound devices stay on the TS route until receive protection lands (route S4)." },
     "thinking": { "lane": "L17", "reason": "A buffered Anthropic request would enable budget or adaptive thinking." },
