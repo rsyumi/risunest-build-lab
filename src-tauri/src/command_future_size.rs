@@ -228,11 +228,6 @@ async_commands![
     native_generation::commands::native_generation_active,
     native_generation::commands::native_generation_capture_witness,
     native_generation::commands::native_generation_proof,
-    native_mcp::native_mcp_open,
-    native_mcp::native_mcp_connect,
-    native_mcp::native_mcp_list_tools,
-    native_mcp::native_mcp_call_tool,
-    native_mcp::native_mcp_page_next,
 ];
 
 fn compact(path: &str) -> String {
