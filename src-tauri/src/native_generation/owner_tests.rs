@@ -2118,18 +2118,11 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
     let custom = |extra: Value, url: &str| proxy(extra, url, None);
     let tool_history = proxy(json!([]), &fixture, Some(json!([{"role":"char","chatId":"m","data":"<tool_call>synthetic</tool_call>"},
         {"role":"user","chatId":"u","data":"What happened?"}])));
-    // Admission reads stored tool calls only in replies, so this marker reaches the request builder.
-    let deepinfra_tool_history = database(&json!({
-        "preset":{"aiModel":"deepinfra_deepseek-ai/DeepSeek-V3"},
-        "conversation":{"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
-        "messages":[{"role":"user","chatId":"u","data":"Recall <tool_call>known\u{f100}synthetic</tool_call>."}],
-    }));
     let unsupported = |name: &str| failure("unsupported", Some(name), Some("request"));
     let cases = [
         ("openai prototype key", openai(json!([["constructor.x","true"]])), unsupported("additional-parameter-prototype-key")),
         ("openai receiver", openai(json!([["model.x","true"]])), unsupported("additional-parameter-receiver")),
         ("custom tool history", tool_history, unsupported("toolCallHistory")),
-        ("deepinfra tool history", deepinfra_tool_history, unsupported("toolCallHistory")),
         ("custom prototype key", custom(json!([["constructor.flag","true"]]), &fixture), unsupported("additional-parameter-prototype-key")),
         ("custom receiver", custom(json!([["model.label","true"]]), &fixture), unsupported("additional-parameter-receiver")),
         ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), unsupported("header-name-non-ascii")),
@@ -2145,8 +2138,7 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
     let mut observed = Vec::new();
     for (label, data, expected) in cases {
         let mut harness = setup_database(data);
-        let mut ready = harness.ready().await;
-        if label == "deepinfra tool history" { ready.set_deepinfra_test_origin(&server.origin); }
+        let ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
         observed.push((label, phase(&execution), harness.evidence(&ticket).failure, expected));

@@ -829,7 +829,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         }
         if let Some(preparation) = &record.preparation {
             if preparation.reroll_attempt.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512
-                || preparation.streaming || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
+                || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
                 return Err(invalid("protection-preparation"));
             }
             if preparation.continued_message_id.as_ref().is_some_and(|id| !preparation.mode.is_continue() || preparation.streaming
@@ -1100,7 +1100,10 @@ fn same_generation_target(left: &Target, right: &Target) -> bool {
 fn reroll_matches(record: &Record, conversation: &Value) -> bool {
     record.preparation.as_ref().is_none_or(|preparation| match preparation.reroll_attempt.as_deref() {
         Some(attempt) => send_mode::generating_reroll(conversation) == Some(attempt),
-        None => conversation["rerollRecovery"].is_null(),
+        None => {
+            let recovery = &conversation["rerollRecovery"];
+            recovery.is_null() || recovery["phase"] == "prepared"
+        }
     })
 }
 

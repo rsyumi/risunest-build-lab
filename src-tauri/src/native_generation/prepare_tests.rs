@@ -731,6 +731,8 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (directory, store, intent, snapshot)
     };
     let refusals = [
+        (json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
+            "tokenizer"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
@@ -775,8 +777,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         json!({"character":{"globalLore":lore,"chaId":"character"},"messages":[{"role":"user","data":"Q.","chatId":"q","saying":"other-character","name":"Other"},
             {"role":"user","data":"R.","chatId":"r","saying":"character"}]}),
         json!({"character":{"emotionImages":[["sad","assets/sad.png"]],"customscript":[script("greeting", "@@emo happy", "")]}}),
-        // A stored custom tokenizer counts with its bundled model.
-        json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
     ];
     for patch in unmet {
         let (_directory, _store, _intent, snapshot) = snapshot_of(&patch);
@@ -852,6 +852,7 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
+        ("tokenizer", json!({"root":{"customTokenizer":"mistral"}})),
         ("plugins", json!({})),
         ("plugins", json!({"root":{"useStreaming":true}})),
     ];
@@ -890,7 +891,6 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
         ("gpt-5-mini", json!({"genTime":2,"useStreaming":true}), "multiGen"),
         ("gpt41-mini", json!({"genTime":"2","useStreaming":true}), "multiGen"),
         ("gpt-5.5", json!({"cipherChat":true}), "cipherChat"),
-        ("deepinfra_deepseek-ai/DeepSeek-V3", json!({"cipherChat":true}), "cipherChat"),
         ("gpt-unregistered-response-api", json!({}), "model"),
         ("instructgpt35", json!({}), "model"),
     ] {
@@ -964,14 +964,10 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
 #[test]
 fn send_triggers_read_the_captured_model_metadata() {
     use crate::native_generation::prepare::prepare_ollama_owned;
-    for (model, key, expected) in [
-        ("gemini-flash-lite-latest", "modelinternalid", Some("gemini-flash-lite-latest")),
-        ("gemini-flash-lite-latest", "version", None),
-        ("deepinfra_deepseek-ai/DeepSeek-V3", "modelinternalid", Some("deepseek-ai/DeepSeek-V3")),
-    ] {
+    for (key, expected) in [("modelinternalid", Some("gemini-flash-lite-latest")), ("version", None)] {
         let card = database(&json!({
             "root": {"aiModel":"ollama-hosted","google":{"accessToken":"synthetic"}},
-            "preset": {"aiModel":model},
+            "preset": {"aiModel":"gemini-flash-lite-latest"},
             "character": {"triggerscript":[{"type":"start","conditions":[],"effect":[
                 {"type":"v2SetVar","operator":"=","var":"key","valueType":"value","value":key,"indent":0},
                 {"type":"v2SetVar","operator":"=","var":"observed","valueType":"value","value":"{{metadata::{{getvar::key}}}}","indent":0}

@@ -276,7 +276,6 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
                 || risunest_providers::catalog::is_direct_openai_chat(id)
                 || risunest_providers::catalog::is_direct_openai_responses(id)
                 || risunest_providers::catalog::is_direct_deepseek(id)
-                || risunest_providers::catalog::is_direct_deepinfra(id)
                 || risunest_providers::catalog::is_direct_gemini(id)) => {
             let source = super::profile::ProviderSource::new(&settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
             use risunest_providers::openai_compatible::BuildError;

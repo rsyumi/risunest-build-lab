@@ -1941,13 +1941,9 @@ describe('ordinary native Send', () => {
         expect(h.reserveRequests).toEqual([])
     })
 
-    it.each([
-        ['deepseek-v4-pro', 'deepseek-unregistered'], ['deepseek-v4-flash', 'deepseek-unregistered'],
-        ['deepseek-chat', 'deepseek-unregistered'], ['deepseek-reasoner', 'deepseek-unregistered'],
-        ['deepinfra_deepseek-ai/DeepSeek-V3', 'deepinfra_unregistered/model'], ['deepinfra_google/gemma-2-9b-it', 'deepinfra_unregistered/model'],
-    ])(
-        'routes stock %s for active and bound ordinary Send',
-        async (model, unregistered) => {
+    it.each(['deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-chat', 'deepseek-reasoner'])(
+        'routes stock DeepSeek %s for active and bound ordinary Send',
+        async model => {
             const h = await fixture({ messageCount: 2 })
             const { getNativeOllamaSendRoute } = await import('./index.svelte')
             const selectedPreset = h.database.botPresets[h.database.botPresetsId]
@@ -1957,7 +1953,7 @@ describe('ordinary native Send', () => {
                 preset.deepseekReasoningEffort = 'max'
             })
             await h.current.database.updatePresetById(selectedPreset.id, preset => {
-                preset.aiModel = unregistered
+                preset.aiModel = 'deepseek-unregistered'
             })
             const chat = h.current.selected().chats[0]
             const intent = { nativeIntent: 'ordinary' as const }
@@ -2430,14 +2426,22 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { model: null, historyLimit: false, outcome: 'completed' },
-        { model: null, historyLimit: true, outcome: 'completed' },
-        { model: null, historyLimit: false, outcome: 'aborted' },
-        { model: null, historyLimit: true, outcome: 'failed' },
-        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed' },
-        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted' },
-    ] as const)('handles a buffered native Reroll from the pager ($model, $outcome, windowed=$historyLimit)', async ({ model, historyLimit, outcome }) => {
+        { model: null, historyLimit: false, outcome: 'completed', streaming: false },
+        { model: null, historyLimit: true, outcome: 'completed', streaming: false },
+        { model: null, historyLimit: false, outcome: 'aborted', streaming: false },
+        { model: null, historyLimit: true, outcome: 'failed', streaming: false },
+        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed', streaming: false },
+        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted', streaming: false },
+        { model: null, historyLimit: false, outcome: 'completed', streaming: true },
+    ] as const)('handles a native Reroll from the pager ($model, $outcome, windowed=$historyLimit, streamed=$streaming)', async ({ model, historyLimit, outcome, streaming }) => {
         const h = await fixture({ messageCount: 2, realChat: true })
+        const reads: { have: string | undefined; resolve: (update: NativeGenerationStreamUpdate) => void }[] = []
+        if (streaming) {
+            h.database.useStreaming = true
+            h.database.streamingDisplayOptimizationMode = 'off'
+            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+            h.options.onStream = have => new Promise(resolve => { reads.push({ have, resolve }) })
+        }
         const selectedPreset = h.database.botPresets[h.database.botPresetsId]
         let presetId = selectedPreset.id
         if (model) {
@@ -2481,6 +2485,24 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests[0].historyWindow).toEqual(historyLimit ? { multiplier: 1.5 } : undefined)
             expect(h.reserveRequests[0].effectivePresetId).toBe(presetId)
             expect(isNativeGenerationNavigationAllowed()).toBe(false)
+            if (streaming) {
+                // The live reply takes the place of the reply being rerolled.
+                const streamed = 'Synthetic streamed reroll preview'
+                const read = (index: number) => vi.waitFor(() => {
+                    expect(reads).toHaveLength(index + 1)
+                    return reads[index]
+                })
+                const first = await read(0)
+                expect(first.have).toBeUndefined()
+                first.resolve({ sequence: '1', keep: 0, append: streamed, closed: false })
+                await vi.waitFor(() => {
+                    expect(target.querySelector('[data-native-live-reply="native-answer"]')?.textContent).toContain(streamed)
+                    expect(carrier()).toBeNull()
+                })
+                const closing = await read(1)
+                expect(closing.have).toBe('1')
+                closing.resolve({ sequence: '0', keep: 0, append: '', closed: true })
+            }
 
             if (outcome === 'aborted') {
                 const stopButton = target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')
