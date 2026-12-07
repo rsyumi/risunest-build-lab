@@ -584,7 +584,7 @@ async fn reservation_refusal_names_the_unsupported_setting() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let over_limit = json!(vec![json!({ "role": "user", "data": "Synthetic history." }); 4097]);
     for (root, messages, character, name) in [
-        (json!({ "banCharacterset": ["Latin"] }), None, json!({}), "banCharacterset"),
+        (json!({ "useStreaming": true }), None, json!({ "escapeOutput": true }), "escapeOutput"),
         (json!({}), Some(over_limit), json!({}), "historyReadLimit"),
     ] {
         let harness = setup_character(&server.origin, root, messages, character);
@@ -595,26 +595,6 @@ async fn reservation_refusal_names_the_unsupported_setting() {
         assert!(with_store(harness.state(), |store| store.generation_active()).unwrap().is_empty());
         assert_eq!(server.requests(), 0);
     }
-}
-
-// The character escapes its output, so the send is buffered whatever `useStreaming` says, as the TS stream oracle's
-// `escape-output` row records.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_escaped_send_with_streaming_on_is_reserved_buffered_and_stores_the_escaped_reply() {
-    let server = serve("200 OK", &reply(json!("Hello {{user}}.")), false).await;
-    let harness = setup_character(&server.origin, json!({ "useStreaming": true }), None, json!({ "escapeOutput": true }));
-    let ticket = match harness.reservation().await {
-        Reservation::Ticket { ticket, .. } => ticket,
-        other => panic!("not reserved: {other:?}"),
-    };
-    assert!(!harness.status(&ticket).await.streaming);
-    harness.execute(&ticket).await;
-    let status = harness.settled(&ticket).await;
-    assert_eq!((status.phase.clone(), status.output, status.streaming), (Phase::Completed, RouteOutput::Committed, false));
-    let bodies = server.bodies();
-    assert_eq!(bodies.len(), 1);
-    assert_eq!(serde_json::from_slice::<Value>(&bodies[0]).unwrap()["stream"], false);
-    assert_eq!(harness.messages().last().unwrap()["data"], "Hello \u{e9b8}\u{e9b8}user\u{e9b9}\u{e9b9}.");
 }
 
 #[tokio::test]
@@ -953,27 +933,6 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
     assert_eq!(serde_json::to_value(&settled).unwrap()["followUp"],
         json!({"kind":"continue","usedContinueTokens":count,"unfinished":false}));
     assert_eq!(harness.execute(&ticket).await.follow_up, settled.follow_up);
-    assert_eq!(server.requests(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_terminal_status_of_a_committed_reply_names_its_output_emotions() {
-    let server = serve("200 OK", &reply(json!("I smile, then I cry.")), true).await;
-    let harness = setup_character(&server.origin, json!({}), None, json!({
-        "emotionImages":[["Happy","assets/happy.png"],["Sad","assets/sad.png"]],
-        "customscript":[{"type":"editoutput","in":"cry","out":"@@emo Sad"},{"type":"editoutput","in":"smile","out":"@@emo Happy"}]
-    }));
-    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
-    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("the send should reserve") };
-    harness.execute(&ticket).await;
-    server.requested(1).await;
-    assert_eq!(serde_json::to_value(harness.issued(&ticket).await).unwrap().get("emotions"), None);
-    server.release();
-    let settled = harness.settled(&ticket).await;
-    assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed));
-    assert_eq!(serde_json::to_value(&settled).unwrap()["emotions"], json!(["Sad", "Happy"]));
-    assert_eq!(harness.execute(&ticket).await.emotions, settled.emotions);
-    assert_eq!(harness.messages().last().unwrap()["data"], "I smile, then I cry.");
     assert_eq!(server.requests(), 1);
 }
 

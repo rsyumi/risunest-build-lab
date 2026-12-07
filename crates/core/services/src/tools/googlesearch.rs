@@ -182,7 +182,7 @@ fn request(mut search: Search, args: Js<'_>, key: &Text, engine: &Text, budget: 
         body: Vec::new(),
         response: ResponseKind::Buffered,
     };
-    Ok((search, Need::Http(HttpNeed { request, transport: Transport::Native, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always })))
+    Ok((search, Need::Http(HttpNeed { request, transport: Transport::Native, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: Some(crate::exchange::FETCH_NATIVE_IDLE_TIMEOUT_MS) })))
 }
 
 /// `value.toString()` of an argument named `name`.

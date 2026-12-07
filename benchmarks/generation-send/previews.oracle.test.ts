@@ -92,8 +92,7 @@ it('captures the prompt and request body each wired family previews in TypeScrip
                 prompt = JSON.parse(JSON.stringify(send.previewFormated))
                 resetScriptCache()
                 const bodyReturned = await send.sendChat({ previewPrompt: true, historyLimit: false })
-                // A character that escapes its output shows the escaped body, which is no longer JSON.
-                body = entry.character?.escapeOutput ? send.previewBody : JSON.parse(send.previewBody)
+                body = JSON.parse(send.previewBody)
                 returned = { prompt: promptReturned, body: bodyReturned }
                 await runtime.flushPendingDataLocally(`preview-${entry.id}-result`)
                 await alerts.drain()

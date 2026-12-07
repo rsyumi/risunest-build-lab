@@ -50,8 +50,6 @@ mod plugin_editprocess;
 mod anthropic_keepalive_send;
 #[path = "plugin_editoutput_owner_tests.rs"]
 mod plugin_editoutput;
-#[path = "tool_replay_send_tests.rs"]
-mod tool_replay_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -1026,7 +1024,7 @@ async fn buffered_openai_reserved_send_matches_the_typescript_owner_oracle() {
 
 #[tokio::test]
 async fn succ_buffered_literals_store_the_trimmed_row_under_its_exact_receipt() {
-    let cases: Vec<_> = response_cases().into_iter().filter(|case| case.route == "success" && case.oracle_scope == "provider-envelope").collect();
+    let cases: Vec<_> = response_cases().into_iter().filter(|case| case.route == "success" && !case.id.starts_with("output-")).collect();
     assert_eq!(cases.iter().map(|case| case.id.as_str()).collect::<Vec<_>>(),
         ["text-trim", "text-empty", "text-pair", "text-high-unit", "text-low-unit", "thinking-coerces-number", "text-cbs"]);
     for case in cases {
@@ -1438,34 +1436,6 @@ async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provid
     assert_eq!(harness.store.revision().unwrap(), revision + 1);
     assert!(harness.store.generation_stream_partial(&ticket).unwrap().is_none());
     assert_eq!(server.requests().len(), 1);
-}
-
-// The TS stream oracle's `remove-incomplete` row: each published snapshot is trimmed before the scripts run, so `Sec`
-// never gains the rule's period, and the stored reply is trimmed the same way.
-#[tokio::test]
-async fn streamed_send_trims_each_published_snapshot_before_its_scripts() {
-    let gates: Vec<Arc<Notify>> = (0..4).map(|_| Arc::default()).collect();
-    let frames = [("No stop yet", false), (". Sec", false), ("ond", false), (" part! Tail", true)];
-    let server = serve(vec![Reply::Stream(frames.iter().zip(&gates).map(|((content, done), gate)|
-        (stream_line(&json!({"message":{"content":content},"done":done})), Some(gate.clone()))).collect())]).await;
-    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true,"removeIncompleteResponse":true},
-        "character":{"customscript":[output_rule("Sec$", "Sec.")]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    for (gate, expected) in gates.iter().zip(["", "No stop yet.", "No stop yet."]) {
-        gate.notify_one();
-        assert_eq!(&*wait_for_live_text(&live, |text| text == expected).await, expected);
-    }
-    gates[3].notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    assert_output_row(&harness, &ticket, &execution, "No stop yet. Second part!");
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].body, ORACLE_REQUEST.replace(r#""stream":false"#, r#""stream":true"#).as_bytes());
 }
 
 #[tokio::test]
@@ -1966,63 +1936,6 @@ async fn streamed_send_owner_matches_the_typescript_ollama_oracle() {
         "provider-error", "eof-without-done", "eof-mid-line"] {
         compare_early_stream_close(cases.iter().find(|entry| entry["id"] == id).unwrap()).await;
     }
-    compare_escaped_stream_setting(cases.iter().find(|entry| entry["id"] == "escape-output").unwrap()).await;
-    for id in ["remove-incomplete", "remove-incomplete-thinking"] {
-        compare_trimmed_stream(cases.iter().find(|entry| entry["id"] == id).unwrap()).await;
-    }
-}
-
-// The character escapes its output, so the send is buffered: no live reply, the buffered request, the escaped row.
-async fn compare_escaped_stream_setting(entry: &Value) {
-    let id = entry["id"].as_str().unwrap();
-    let release = Arc::new(Notify::new());
-    let content = serde_json::to_string(&entry["buffered"]).unwrap();
-    let server = serve(vec![gated(&release, reply(&content, None))]).await;
-    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},
-        "character":{"escapeOutput":true,"customscript":entry["rules"]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    assert!(owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).is_none(), "{id}");
-    assert_eq!(entry["streamingStates"], json!([]), "{id}");
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{id}: {:?}", execution.diagnostic);
-    assert_output_row(&harness, &ticket, &execution, entry["storedRow"]["text"].as_str().unwrap());
-    assert_stream_request_matches(&server, entry);
-}
-
-// Each step is held until the previous published state is seen, so every TS state after the empty row is compared.
-async fn compare_trimmed_stream(entry: &Value) {
-    let id = entry["id"].as_str().unwrap();
-    let recorded = entry["steps"].as_array().unwrap();
-    let gates: Vec<Arc<Notify>> = recorded.iter().map(|_| Arc::default()).collect();
-    let steps = recorded.iter().zip(&gates).map(|(step, gate)| (stream_step_bytes(step), Some(gate.clone()))).collect();
-    let server = serve(vec![Reply::Stream(steps)]).await;
-    let mut root = entry["root"].clone();
-    root["useStreaming"] = json!(true);
-    let mut harness = output_harness(&server.origin, &json!({"root":root,"character":{"customscript":entry["rules"]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    let shown = entry["streamingStates"].as_array().unwrap();
-    assert_eq!(shown.len(), recorded.len() + 1, "{id}");
-    // The last state is the terminal step's, which the stored row carries.
-    for (gate, expected) in gates.iter().zip(&shown[1..recorded.len()]) {
-        gate.notify_one();
-        let expected = expected.as_str().unwrap();
-        assert_eq!(&*wait_for_live_text(&live, |current| current == expected).await, expected, "{id}");
-    }
-    gates[recorded.len() - 1].notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{id}: {:?}", execution.diagnostic);
-    let stored = entry["storedRow"]["text"].as_str().unwrap();
-    assert_eq!(shown.last().unwrap(), stored, "{id}");
-    assert_output_row(&harness, &ticket, &execution, stored);
-    assert_stream_request_matches(&server, entry);
 }
 
 #[tokio::test]
@@ -2221,10 +2134,20 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         database(&patch)
     };
     let custom = |extra: Value, url: &str| proxy(extra, url, None);
+    let tool_history = proxy(json!([]), &fixture, Some(json!([{"role":"char","chatId":"m","data":"<tool_call>synthetic</tool_call>"},
+        {"role":"user","chatId":"u","data":"What happened?"}])));
+    // Admission reads stored tool calls only in replies, so this marker reaches the request builder.
+    let deepinfra_tool_history = database(&json!({
+        "preset":{"aiModel":"deepinfra_deepseek-ai/DeepSeek-V3"},
+        "conversation":{"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages":[{"role":"user","chatId":"u","data":"Recall <tool_call>known\u{f100}synthetic</tool_call>."}],
+    }));
     let unsupported = |name: &str| failure("unsupported", Some(name), Some("request"));
     let cases = [
         ("openai prototype key", openai(json!([["constructor.x","true"]])), unsupported("additional-parameter-prototype-key")),
         ("openai receiver", openai(json!([["model.x","true"]])), unsupported("additional-parameter-receiver")),
+        ("custom tool history", tool_history, unsupported("toolCallHistory")),
+        ("deepinfra tool history", deepinfra_tool_history, unsupported("toolCallHistory")),
         ("custom prototype key", custom(json!([["constructor.flag","true"]]), &fixture), unsupported("additional-parameter-prototype-key")),
         ("custom receiver", custom(json!([["model.label","true"]]), &fixture), unsupported("additional-parameter-receiver")),
         ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), unsupported("header-name-non-ascii")),
@@ -2240,6 +2163,7 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
     for (label, data, expected) in cases {
         let mut harness = setup_database(data);
         let mut ready = harness.ready().await;
+        if label == "deepinfra tool history" { ready.set_deepinfra_test_origin(&server.origin); }
         let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
         observed.push((label, phase(&execution), harness.evidence(&ticket).failure, expected));
@@ -3936,22 +3860,12 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 20);
+    assert_eq!(cases.len(), 17);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
     module_only["output"] = json!("Parsed module reply. [module-post]");
     cases.push(module_only);
-    // Seven named images match; a name past 256 UTF-16 units is dropped and the last five of the rest stay.
-    let mut last_five = cases.iter().find(|case| case["id"] == "script-emo").unwrap().clone();
-    let long = "L".repeat(257);
-    let names = ["One", "Two", "Missing", "Three", "Four", "Five", long.as_str(), "Six"];
-    last_five["id"] = json!("script-emo-last-five");
-    last_five["character"]["emotionImages"] = names.iter().filter(|name| **name != "Missing")
-        .map(|name| json!([name, "assets/emotion.png"])).collect();
-    last_five["character"]["customscript"] = names.iter().map(|name| output_rule("smile", &format!("@@emo {name}"))).collect();
-    last_five["emotions"] = json!(["Two", "Three", "Four", "Five", "Six"]);
-    cases.push(last_five);
     for case in &cases {
         let server = serve(vec![reply(&case["content"].to_string(), None)]).await;
         let mut harness = output_harness(&server.origin, case);
@@ -3971,7 +3885,6 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", case["id"], execution.diagnostic);
         assert_output_row(&harness, &ticket, &execution, case["output"].as_str().unwrap());
-        assert_eq!(json!(execution.emotions), case.get("emotions").cloned().unwrap_or(json!([])), "{}", case["id"]);
         if case["id"] == "output-trigger-parsed-reply" {
             let conversation = harness.conversation();
             assert_eq!(conversation["scriptstate"], json!({"$mood":"bright","$requestComparison":"left < right","$parsedFlag":"yes","$triggerSaw":"bright",
@@ -4104,17 +4017,6 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
     assert_eq!(harness.evidence(&ticket).failure, failure("type", Some("trim"), Some("output")));
     assert_output_row(&harness, &ticket, &execution, "alpha ,,7,nested,tail");
     assert_eq!(server.requests().len(), 1);
-    // Escaping calls `text.replace`, which fails on the same reply before anything is stored.
-    let server = serve(vec![reply(r#"[" alpha ",null,7,["nested","tail"]]"#, None)]).await;
-    let mut harness = output_harness(&server.origin, &json!({"character":{"escapeOutput":true}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Failed);
-    assert_eq!(harness.evidence(&ticket).failure, failure("type", Some("replace"), Some("request")));
-    assert_eq!(harness.messages().len(), harness.message_count);
-    assert!(execution.output.is_none());
-    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -4141,7 +4043,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 31);
+    assert_eq!(scoped.len(), 28);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -4215,7 +4117,6 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
                 assert_eq!(harness.evidence(&ticket).failure, failure("invalid", Some("trigger-extract-null"), Some("output")));
             }
             assert_output_row(&harness, &ticket, &execution, reply["data"].as_str().unwrap());
-            assert_eq!(json!(execution.emotions), observed["emotions"], "{}", case.id);
             assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
             assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
             if post_parser_lua {
@@ -4251,7 +4152,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 31);
+    assert_eq!(compared, 28);
 }
 
 #[test]
