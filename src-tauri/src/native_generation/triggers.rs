@@ -4,7 +4,7 @@ use super::cbs::{HostCapture, ScopedText};
 use super::rng::{RunEntropy, SharedRng};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, StageError, Step, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
+    Effect, HostReply, StageError, Step, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
     TriggerOutput, TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -38,7 +38,17 @@ pub(super) fn input(input: &PromptInput, modules: &SelectedModules, budget: &Bud
     let mut triggers = TriggerInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?;
     triggers.history_start = input.history_start.unwrap_or_default();
     triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
+    read_personas(&mut triggers, input, &input.conversation, budget)?;
     Ok(triggers)
+}
+
+/// The persona fields the persona effects read: the stored personas and the root `personaPrompt` as the load resolves
+/// it from the selected persona.
+fn read_personas(triggers: &mut TriggerInput, input: &PromptInput, conversation: &Value, budget: &Budget) -> Result<(), StageError> {
+    let preset = input.preset.as_ref().map(Preset::new).transpose()?;
+    let settings = Settings::derive(Root::new(&input.root)?, preset, budget)?;
+    let prompt = settings.get("personaPrompt", budget)?.map(|prompt| copy(prompt, budget)).transpose()?.unwrap_or(Value::Undefined);
+    triggers.read_personas(&input.root, conversation, &prompt, budget)
 }
 
 pub(super) fn has_card_output(character: &serde_json::Value) -> bool {
@@ -116,6 +126,7 @@ fn output_input(input: &PromptInput, card: &Value, conversation: &Value, modules
     };
     triggers.history_start = input.history_start.unwrap_or_default();
     triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, conversation, budget)?;
+    read_personas(&mut triggers, input, conversation, budget)?;
     Ok(triggers)
 }
 
@@ -151,7 +162,7 @@ impl TokenCounter for NoOutputTokens {
 }
 
 /// Whether the run counts tokens: a reachable `v2Tokenize` branches on its count and a system prompt adds one, so the
-/// admission that reserves the send counts exactly. A decline the stored triggers decide is the send's decline.
+/// run screens the counter's input limits. A decline the stored triggers decide is the send's decline.
 pub(super) fn reaches_counts(input: &TriggerInput, budget: &Budget) -> Result<bool, StageError> {
     runner::reaches_counts(input, &start(), budget).map_err(route_error)
 }
@@ -166,36 +177,22 @@ pub(super) fn admit_start(input: &TriggerInput, budget: &Budget) -> Result<(), S
 /// prompt's draws, the route's token counts, and appended message IDs from operating-system entropy, as TS draws them
 /// with `v4()`. The route answers no model or embedding request, so a run that can reach a low-level model call or a
 /// similarity search declines before it starts. A `triggerlua` effect asks the owner for its Lua call. A run that sets
-/// `stopSending` ends the send with its writes stored. `probe` is the admission's run, whose Lua calls run nothing.
-pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng,
-    probe: bool) -> Box<dyn TriggerRunner + Send> {
+/// `stopSending` ends the send with its writes stored.
+pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng)
+    -> Box<dyn TriggerRunner + Send> {
     let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua();
-    Box::new(StartTrigger { run, probe, lua: false })
+    Box::new(StartTrigger { run })
 }
 
 /// The runner with its declines named as route refusals. The runner counts a Lua request as a write, so a decline after
-/// one fails the run under the decline's name; the probe's Lua replies ran nothing, so there it stays the decline.
-struct StartTrigger<R> { run: R, probe: bool, lua: bool }
-impl<R> StartTrigger<R> {
-    fn settle(&mut self, step: Result<Step<TriggerOutput>, StageError>) -> Result<Step<TriggerOutput>, StageError> {
-        match step {
-            Ok(Step::NeedsHost(request)) => {
-                self.lua |= matches!(request, HostRequest::Lua { .. });
-                Ok(Step::NeedsHost(request))
-            }
-            Err(StageError::Invalid(name)) if self.probe && self.lua => Err(route_error(StageError::Unsupported(name))),
-            step => step.map_err(route_error),
-        }
-    }
-}
+/// one fails the run under the decline's name.
+struct StartTrigger<R> { run: R }
 impl<R: TriggerRunner> TriggerRunner for StartTrigger<R> {
     fn run(&mut self, request: TriggerRequest, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
-        let step = self.run.run(request, budget);
-        self.settle(step)
+        self.run.run(request, budget).map_err(route_error)
     }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
-        let step = self.run.resume(reply, budget);
-        self.settle(step)
+        self.run.resume(reply, budget).map_err(route_error)
     }
     fn admit(&self, request: &TriggerRequest, budget: &Budget) -> Result<(), StageError> {
         self.run.admit(request, budget).map_err(route_error)
@@ -207,11 +204,9 @@ impl<R: TriggerRunner> TriggerRunner for StartTrigger<R> {
 }
 
 // A CBS refusal of the scoped processor, a tokenizer guard and a failure of the Lua host keep their names; any other
-// effect, condition or regular expression the stage does not run is `triggers`. More `Math.random()` draws than an admission records is
-// `cbs.random-draws`, as in the prompt's CBS.
+// effect, condition or regular expression the stage does not run is `triggers`.
 fn route_error(error: StageError) -> StageError {
     match error {
-        StageError::Limit(name) if name == "cbs-draws" => StageError::Unsupported(Cow::Borrowed("cbs.random-draws")),
         StageError::Unsupported(name) if name.starts_with("cbs") || name.starts_with("tokenizer-") || name.starts_with("lua-host") =>
             StageError::Unsupported(name),
         StageError::Unsupported(_) => StageError::Unsupported(Cow::Borrowed("triggers")),

@@ -19,6 +19,7 @@ vi.mock('svelte/internal/client', async (original) => {
 const tape = vi.hoisted(() => ({ alerts: [] as unknown[], invokes: [] as string[], inlayWrites: 0 }))
 vi.mock('../../src/ts/platform', async () => (await import('../../src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
 vi.mock('@tauri-apps/plugin-http', async () => (await import('../../src/ts/globalApi.testSupport')).tauriHttpModule())
+vi.mock('@tauri-apps/plugin-fs', async () => (await import('../../src/ts/globalApi.testSupport')).tauriFsModule())
 vi.mock('@tauri-apps/api/webviewWindow', async () => (await import('../../src/ts/globalApi.testSupport')).webviewWindowModule())
 vi.mock('@tauri-apps/api/core', async (original) => ({
     ...await original<typeof import('@tauri-apps/api/core')>(),
@@ -34,8 +35,9 @@ vi.mock('../../src/ts/process/files/inlays', async (original) => ({
     writeInlayImage: async () => { tape.inlayWrites++; return 'inlay-id' },
 }))
 // NovelAI draws its seeds from `Math.random` through lodash, which keeps the function it finds when it loads, so the
-// case's tape replaces `Math.random` before anything is imported and answers only while a NovelAI case runs.
-const novelaiTape = vi.hoisted(() => {
+// case's tape replaces `Math.random` before anything is imported and answers only while a NovelAI case or a polling
+// case (ComfyUI draws its seeds from `Math.random` directly) runs.
+const randomTape = vi.hoisted(() => {
     const state = { active: false, values: [] as number[], draws: 0, overrun: false }
     const random = Math.random
     Math.random = () => {
@@ -48,9 +50,9 @@ const novelaiTape = vi.hoisted(() => {
 })
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
-type Reply = { status?: number; json?: Json; text?: string; base64?: string; headers?: Record<string, string>; throws?: string }
+type Reply = { status?: number; json?: Json; text?: string; base64?: string; headers?: Record<string, string>; throws?: string; elapse?: number }
 type Call = { prompt: string; neg: string; returnSdData: string }
-type Case = OracleCase & { db: Record<string, Json>; unset?: string[]; call: Call; replies: Reply[]; engine?: string } & NovelaiCase
+type Case = OracleCase & { db: Record<string, Json>; unset?: string[]; call: Call; replies: Reply[]; engine?: string } & NovelaiCase & Polling
 // NovelAI's inputs beyond the database: `Math.random`'s values, `options`, the character (its `image` left out when
 // the key is absent), the bytes `readImage` returns for a path (base64; a path not listed throws), and the PNG the
 // canvas encodes (base64; null for no blob).
@@ -58,6 +60,10 @@ type NovelaiCase = {
     random?: number[]; options?: { orientation?: 'landscape' | 'portrait' }; character?: { image?: string }
     assets?: Record<string, string>; canvas?: string | null
 }
+// The polling sets' inputs beyond `random` and `character`: what the file plugin's `readFile` gives `readImage`
+// (bytes, nothing, or a thrown string), `localStorage.fallbackRisuToken`, and the nightly account server.
+type Asset = { base64?: string; missing?: true; throws?: string }
+type Polling = { asset?: Asset; fallbackToken?: string; hub?: 'nightly' }
 type Fixture = { schema: number; now: number; boundaryTape: number[]; baseDb: Record<string, Json>; cases: Case[] }
 type Sent = { transport: 'webview' | 'native'; method: string; url: string; headers: [string, string][]; body: string | null }
 type Alert = { message: string } | { error: string }
@@ -73,6 +79,12 @@ type Result = {
     // NovelAI: what the run asked of the host besides requests, in order, and how many values it drew.
     needs?: NovelaiNeed[]
     randomDraws?: number
+    // The polling sets: each `setTimeout` waited out with the number of requests sent before it, the file `readImage`
+    // read, and for kei the database's `account` after the run and the account server; `randomDraws` as for NovelAI.
+    waits?: { before: number; ms: number }[]
+    assetRead?: string | null
+    account?: { value: Json } | null
+    hubUrl?: string
 }
 // `readImage`; the canvas, with the image as the WebView's `fetch` decodes its URL (null where that fails), its size
 // where it loads, then what was drawn and the PNG returned; `processZip`, with the archive where it is bytes, then the
@@ -98,6 +110,13 @@ const databaseKeys = [
 ]
 const novelaiKeys = ['NAIImgUrl', 'NAIApiKey', 'NAIImgModel', 'NAII2I', 'NAIImgConfig']
 const novelaiSources = ['src/ts/process/processzip.ts']
+// The further stored fields the polling sets read, and the TS they run beside `sources`.
+const pollingKeys: Record<string, string[]> = {
+    comfy: ['comfyUiUrl', 'comfyConfig'], comfyui: ['comfyUiUrl', 'comfyConfig'], wavespeed: ['wavespeedImage'], kei: ['keiServerURL', 'account'],
+}
+const pollingSources = ['src/ts/network/tauriHttpStream.ts', 'src/ts/kei/kei.ts', 'src/ts/characterCards.ts']
+// The idle timer of a native request, which a run that finishes its requests never reaches.
+const requestIdleMs = 600_000
 const chaId = 'synthetic-character'
 // The characters a multipart boundary of the WebView is drawn from, as Blink draws them.
 const boundaryAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789AB'
@@ -302,23 +321,26 @@ async function startNovelai(entry: Case, needs: NovelaiNeed[]) {
 }
 
 describe('generateAIImage requests and responses', () => {
-    for (const name of ['webui', 'dalle', 'stability', 'fal', 'imagen', 'openai-compat', 'selection', 'novelai']) {
+    for (const name of ['webui', 'dalle', 'stability', 'fal', 'imagen', 'openai-compat', 'selection', 'novelai', 'comfy', 'comfyui', 'wavespeed', 'kei']) {
         it(`matches the committed ${name} cases`, { timeout: 600_000 }, async () => {
             const set = readOracleCases<Case>(lane, name)
             const novelai = name === 'novelai'
-            const keys = novelai ? [...databaseKeys, ...novelaiKeys] : databaseKeys
+            const polling = pollingKeys[name] !== undefined
+            const keys = [...databaseKeys, ...novelai ? novelaiKeys : pollingKeys[name] ?? []]
             if (novelai) {
                 // lodash's `random` draws through the tape.
                 const random = (await import('lodash/random')).default
-                Object.assign(novelaiTape, { active: true, values: [0.5], draws: 0, overrun: false })
+                Object.assign(randomTape, { active: true, values: [0.5], draws: 0, overrun: false })
                 const drawn = random(0, 9)
-                novelaiTape.active = false
-                if (drawn !== 5 || novelaiTape.draws !== 1) throw new Error('lodash does not draw from the tape')
+                randomTape.active = false
+                if (drawn !== 5 || randomTape.draws !== 1) throw new Error('lodash does not draw from the tape')
             }
             const fixture = JSON.parse(readFileSync(set.casesPath, 'utf8')) as Fixture
             const database = await import('../../src/ts/storage/database.svelte')
             const stores = await import('../../src/ts/stores.svelte')
             const http = await import('@tauri-apps/plugin-http')
+            const fs = await import('@tauri-apps/plugin-fs')
+            const characterCards = await import('../../src/ts/characterCards')
             const stableDiff = await import('../../src/ts/process/stableDiff')
             const boundary = '----WebKitFormBoundary' + fixture.boundaryTape.map(value => boundaryAlphabet[Math.floor(value * 64)]).join('')
 
@@ -332,6 +354,12 @@ describe('generateAIImage requests and responses', () => {
                 const db = database.getDatabase() as unknown as Record<string, Json>
                 const snapshot = Object.fromEntries(keys.filter(key => db[key] !== undefined).map(key => [key, JSON.parse(JSON.stringify(db[key])) as Json]))
                 stores.CharEmotion.set({})
+                const clock = { now: fixture.now }
+                const timers: { id: number; ms: number; run: () => void }[] = []
+                const waits: { before: number; ms: number }[] = []
+                const assetReads: string[] = []
+                let nextTimer = 1
+                let inFlight = 0
 
                 const queue: Reply[] = structuredClone(entry.replies)
                 // Failures of the harness itself, which the code under test would otherwise catch and report as its own.
@@ -347,11 +375,12 @@ describe('generateAIImage requests and responses', () => {
                     const headers = plainHeaders(init.headers)
                     const names = Object.keys(headers)
                     const form = formEntries(body)
+                    inFlight++
                     const verdict = await new Promise<PlatformAnswer>(resolve => {
                         const id = nextAnswer++
                         answers.set(id, resolve)
                         platform.postMessage({ id, url, method, names, values: names.map(name => headers[name]), form })
-                    })
+                    }).finally(() => { inFlight-- })
                     if (verdict.harness !== undefined || (verdict.error !== undefined && verdict.error.name !== 'TypeError')) {
                         harness.push(verdict.harness ?? `${verdict.error!.name}: ${verdict.error!.message}`)
                         throw new Error('Harness failure')
@@ -373,6 +402,7 @@ describe('generateAIImage requests and responses', () => {
                         harness.push('a request found no scripted reply')
                         throw new Error('No scripted reply')
                     }
+                    clock.now += next.elapse ?? 0
                     if (next.throws !== undefined) throw new TypeError(next.throws)
                     return replyResponse(next)
                 }
@@ -383,20 +413,68 @@ describe('generateAIImage requests and responses', () => {
                 })
                 // The app installs the `buffer` package as `Buffer`; Node's own differs in what it accepts and says.
                 vi.stubGlobal('Buffer', AppBuffer)
-                vi.spyOn(Date, 'now').mockReturnValue(fixture.now)
+                vi.spyOn(Date, 'now').mockImplementation(() => clock.now)
                 vi.spyOn(console, 'error').mockImplementation(() => {})
                 vi.spyOn(console, 'log').mockImplementation(() => {})
                 vi.spyOn(console, 'warn').mockImplementation(() => {})
+                if (polling) {
+                    // Timers wait for the driver below, which runs one only when the call waits on nothing else.
+                    vi.stubGlobal('setTimeout', (run: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+                        const id = nextTimer++
+                        timers.push({ id, ms: Number(ms ?? 0), run: () => run(...args) })
+                        return id
+                    })
+                    vi.stubGlobal('clearTimeout', (id: unknown) => {
+                        const at = timers.findIndex(timer => timer.id === id)
+                        if (at !== -1) timers.splice(at, 1)
+                    })
+                    vi.mocked(fs.readFile).mockImplementation(async (path: string | URL) => {
+                        assetReads.push(String(path))
+                        if (entry.asset === undefined) { harness.push('a case without an asset read a file'); throw new Error('Harness failure') }
+                        if (entry.asset.throws !== undefined) throw entry.asset.throws
+                        if (entry.asset.missing) return undefined as unknown as Uint8Array<ArrayBuffer>
+                        return new Uint8Array(AppBuffer.from(entry.asset.base64 ?? '', 'base64'))
+                    })
+                    if (entry.fallbackToken !== undefined) localStorage.setItem('fallbackRisuToken', entry.fallbackToken)
+                    else localStorage.removeItem('fallbackRisuToken')
+                    characterCards.applyHubSelection({ getItem: (key: string) => (key === 'hub' && entry.hub === 'nightly' ? 'nightly' : null) } as unknown as Parameters<typeof characterCards.applyHubSelection>[0])
+                }
+                const hubUrl = characterCards.hubURL
+
+                // Runs the earliest pending timer below the request idle timer once no request is in flight and the
+                // call has stopped for a turn; a zero delay is a turn of the event loop, not a wait.
+                async function drive<T>(run: Promise<T>): Promise<T> {
+                    let settled = false
+                    run.then(() => { settled = true }, () => { settled = true })
+                    for (let idle = 0; !settled;) {
+                        await new Promise(resolve => setImmediate(resolve))
+                        if (settled || inFlight > 0) { idle = 0; continue }
+                        const due = timers.filter(timer => timer.ms < requestIdleMs).sort((a, b) => a.ms - b.ms || a.id - b.id)[0]
+                        if (due === undefined) {
+                            if (++idle > 10_000) throw new Error(`${entry.id}: the call waits on nothing`)
+                            continue
+                        }
+                        idle = 0
+                        timers.splice(timers.indexOf(due), 1)
+                        if (due.ms > 0) {
+                            clock.now += due.ms
+                            waits.push({ before: requests.length, ms: due.ms })
+                        }
+                        due.run()
+                    }
+                    return run
+                }
+
                 const needs: NovelaiNeed[] = []
                 const pending = Symbol('pending')
                 const hung = novelai ? (await startNovelai(entry, needs)).hung.then(() => pending) : new Promise<never>(() => {})
-                Object.assign(novelaiTape, { active: novelai, values: entry.random ?? [], draws: 0, overrun: false })
+                Object.assign(randomTape, { active: novelai || polling, values: entry.random ?? [], draws: 0, overrun: false })
 
                 let outcome: Result['outcome']
                 try {
                     const character = { chaId, ...(entry.character ?? { image: '' }), newGenData: { prompt: '', negative: '', instructions: '', emotionInstructions: '' } }
                     const generated = stableDiff.generateAIImage(entry.call.prompt, character as unknown as character, entry.call.neg, entry.call.returnSdData, entry.options)
-                    const value = await Promise.race([generated, hung])
+                    const value = await Promise.race([polling ? drive(generated) : generated, hung])
                     if (value === pending) {
                         outcome = { pending: true }
                     } else {
@@ -407,11 +485,16 @@ describe('generateAIImage requests and responses', () => {
                     if (error instanceof Error && error.message.startsWith(`${entry.id}:`)) throw error
                     outcome = { rejected: String(error) }
                 } finally {
-                    novelaiTape.active = false
+                    randomTape.active = false
                     vi.unstubAllGlobals()
                     vi.restoreAllMocks()
+                    if (polling) {
+                        localStorage.removeItem('fallbackRisuToken')
+                        characterCards.applyHubSelection({ getItem: () => null } as unknown as Parameters<typeof characterCards.applyHubSelection>[0])
+                    }
                 }
-                if (novelaiTape.overrun) harness.push('the case drew more random values than it lists')
+                const account = (database.getDatabase() as unknown as Record<string, Json | undefined>).account
+                if (randomTape.overrun) harness.push('the case drew more random values than it lists')
                 const alerts: Alert[] = tape.alerts.map(message => {
                     if (typeof message === 'string') return { message }
                     if (message instanceof Error) return { error: String(message) }
@@ -424,11 +507,17 @@ describe('generateAIImage requests and responses', () => {
                 if (harness.length !== 0) throw new Error(`${entry.id}: ${harness.join('; ')}`)
                 if (queue.length !== 0) throw new Error(`${entry.id}: ${queue.length} scripted replies were not requested`)
                 const result: Result = { db: snapshot, requests, outcome, alerts, emotion: emotions[chaId] ?? null }
-                if (novelai) Object.assign(result, { needs, randomDraws: novelaiTape.draws })
+                if (novelai) Object.assign(result, { needs, randomDraws: randomTape.draws })
+                if (polling) {
+                    if (assetReads.length > 1) throw new Error(`${entry.id}: read ${assetReads.length} files`)
+                    Object.assign(result, { waits, randomDraws: randomTape.draws, assetRead: assetReads[0] ?? null })
+                    if (name === 'kei') Object.assign(result, { account: account === undefined ? null : { value: JSON.parse(JSON.stringify(account)) as Json }, hubUrl })
+                }
                 checkEngine(entry, result)
                 results.push(result)
             }
-            settleOracle(set, results, { generator: import.meta.url, tsSources: novelai ? [...sources, ...novelaiSources] : sources })
+            const tsSources = novelai ? [...sources, ...novelaiSources] : polling ? [...sources, ...pollingSources] : sources
+            settleOracle(set, results, { generator: import.meta.url, tsSources })
         })
     }
 })

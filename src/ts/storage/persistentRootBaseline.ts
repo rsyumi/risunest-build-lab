@@ -161,11 +161,30 @@ export function diffRootCapture(baseline: PersistentRootBaseline, capture: Persi
     return mutations
 }
 
-/** The parts of a plain root, keeping its key order. */
-export function rootBaselineParts(root: PersistentRoot): PersistentRootBaselineParts {
-    const captured = captureRootFields(root, null)
+/** The two selections, which the live capture resolves through the working set and a captured root may resolve differently. */
+const ROOT_SELECTIONS: ReadonlySet<string> = new Set(['botPresetsId', 'selectedPersona'])
+
+/**
+ * The parts of a plain root, keeping its key order. `liveDigests`, the live capture's digests of the state `root` was
+ * captured from, lend every field's digest but the selections', so only the retained fields are serialized.
+ */
+export function rootBaselineParts(root: PersistentRoot, liveDigests?: ReadonlyMap<string, string>): PersistentRootBaselineParts {
     const values: Record<string, unknown> = {}
     const rootDigests = new Map<string, string>()
+    if (liveDigests) {
+        const record = root as unknown as Record<string, unknown>
+        for (const key of Object.keys(root)) {
+            const retained = RETAINED_ROOT_FIELDS.has(key)
+            const lent = ROOT_SELECTIONS.has(key) ? undefined : liveDigests.get(key)
+            const json = lent === undefined || retained ? canonicalFieldJson(record[key]) : undefined
+            // A field that serializes to nothing has no digest.
+            if (json === undefined && (lent === undefined || retained)) continue
+            rootDigests.set(key, lent ?? canonicalJsonDigest(json!))
+            if (retained) defineOwnEnumerableProperty(values, key, JSON.parse(json!))
+        }
+        return { root: values as unknown as PersistentRoot, rootDigests }
+    }
+    const captured = captureRootFields(root, null)
     for (const key of Object.keys(root)) {
         const digest = captured.digests.get(key)
         if (digest === undefined) continue

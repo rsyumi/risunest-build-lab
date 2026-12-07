@@ -86,11 +86,6 @@ impl std::fmt::Debug for Projected {
 /// The stored main-model settings for an Anthropic Messages request. Static Bedrock entries are available from
 /// the catalog; their packed key and signing are outside this projection.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
-    project_in_mode(source, &js::text("model", budget)?, budget)
-}
-
-/// [`project`] for a request in the model mode `mode` (`model`, `memory`, ...), which selects the separate parameters.
-pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
     let mut descriptor = catalog::describe(&ai_model, source, budget)?;
@@ -140,7 +135,7 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
             reader.flag("applyAdditionalParamsToAll"), None, budget)?,
     };
     let mut sampling = params::apply_parameters(&descriptor.parameters, &reader.sampling_settings()?,
-        mode, &ai_model, budget)?;
+        &js::text("model", budget)?, &ai_model, budget)?;
     // The Messages builder removes the thinking block for an explicit null budget before it serializes.
     if matches!(reader.get("thinkingTokens"), Some(Value::Null)) {
         if let Some((_, value)) = sampling.iter_mut()

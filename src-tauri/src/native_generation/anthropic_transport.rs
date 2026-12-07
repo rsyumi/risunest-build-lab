@@ -19,7 +19,6 @@ pub(super) struct AnthropicConfig {
     projected: Projected,
     extract_json: Option<Text>,
     streaming: bool,
-    mode: &'static str,
     #[cfg(test)]
     direct_url: Option<String>,
 }
@@ -33,12 +32,10 @@ impl std::fmt::Debug for AnthropicConfig {
 impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
-        Self { projected, extract_json, streaming: false, mode: "model", #[cfg(test)] direct_url: None }
+        Self { projected, extract_json, streaming: false, #[cfg(test)] direct_url: None }
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming; self }
-
-    pub(super) fn with_mode(mut self, mode: &'static str) -> Self { self.mode = mode; self }
 
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
 
@@ -100,7 +97,7 @@ fn raw_and_trimmed(value: &str) -> impl Iterator<Item = &str> {
     std::iter::once(value).chain((trimmed != value).then_some(trimmed))
 }
 
-pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     if messages.iter().any(|message| message.cache_point == Some(true)) {
         return Err(BuildError::Unsupported("promptCache"));
     }
@@ -111,7 +108,7 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
-        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str(config.mode, budget)?,
+        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
     };
     let mut tool_call = false;
     let request = build_request(&call, &projected.http_inputs(), &mut |_| {

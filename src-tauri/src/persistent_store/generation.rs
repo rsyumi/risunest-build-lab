@@ -5,7 +5,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::PreparedVariablePlan;
-use crate::native_generation::{cbs::{Entropy, HostCapture}, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -320,7 +320,6 @@ fn pin_preparation_end(record: &mut Record, end: PreparationEnd) -> StoreResult<
         PreparationEnd::Failed(_) => preparation.error = error,
         PreparationEnd::Stopped => preparation.stopped = true,
     }
-    preparation.entropy = None;
     preparation.host = None;
     Ok(())
 }
@@ -433,10 +432,6 @@ struct Preparation {
     normalized_at: Option<u64>,
     #[serde(default)]
     ready_at: Option<u64>,
-    // The clock reading and random draws a reservation's admission recorded before the reservation stopped recording
-    // them, which the preparation replays; a record without them draws afresh.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    entropy: Option<Entropy>,
     // The WebView's host capture of the reservation, which the preparation reads; a record without it declines what
     // reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -672,6 +667,8 @@ fn decode_journal(body: &str) -> StoreResult<Journal> {
     let members: JournalMembers = serde_json::from_str(body).map_err(format)?;
     let version = members.version.ok_or_else(|| invalid("journal-shape"))?;
     let version = serde_json::from_str::<u64>(version.get()).map_err(|_| invalid("journal-version"))?;
+    // A later build's journal is kept intact for that build; this one runs no native generation beside it.
+    if version > JOURNAL_VERSION { return Err(invalid("journal-newer")); }
     if version != JOURNAL_VERSION { return Err(invalid("journal-version")); }
     let body = members.journal.ok_or_else(|| invalid("journal-shape"))?.get();
     let journal: Journal = serde_json::from_str(body).map_err(format)?;
@@ -727,7 +724,7 @@ fn has_protected_target_limited(device: &Connection, library: &Connection, targe
     if library_identity.is_empty() { return Err(invalid("protection-identity")); }
     let authority = super::lww::authority(device)?;
     // This bounds the read, not all historical LWW request IDs captured in a fence.
-    let Some(journal) = read_journal_limited(device, max_bytes)? else { return Ok(false) };
+    let Some(journal) = read_owned_journal(device, max_bytes)? else { return Ok(false) };
     validate_protection_journal(&journal)?;
     Ok(journal.records.values().any(|record| {
         owns_target(record, &library_identity, authority)
@@ -739,7 +736,7 @@ fn has_protected_target_limited(device: &Connection, library: &Connection, targe
 /// The conversations a native generation of this library and binding still owns.
 // Unlike `has_protected_target` it needs no write guards, and without a journal it protects nothing.
 pub(crate) fn protected_conversations(device: &Connection, library: &Connection) -> StoreResult<Vec<super::lww::MessageLocator>> {
-    let Some(journal) = read_journal(device)? else { return Ok(Vec::new()) };
+    let Some(journal) = read_owned_journal(device, MAX_PROTECTION_JOURNAL_BYTES)? else { return Ok(Vec::new()) };
     validate_protection_journal(&journal)?;
     let library_identity = super::active_generation(library)?;
     if library_identity.is_empty() { return Err(invalid("protection-identity")); }
@@ -961,6 +958,64 @@ fn read_journal_limited(db: &Connection, max_bytes: usize) -> StoreResult<Option
 
 fn read_journal(db: &Connection) -> StoreResult<Option<Journal>> {
     read_journal_limited(db, MAX_PROTECTION_JOURNAL_BYTES)
+}
+
+// The runs this build owns: a later build's journal holds none of them.
+fn read_owned_journal(db: &Connection, max_bytes: usize) -> StoreResult<Option<Journal>> {
+    match read_journal_limited(db, max_bytes) {
+        Err(error) if error == invalid("journal-newer") => Ok(None),
+        result => result,
+    }
+}
+
+// Stores `next` at `sequence` with the terminal cleanup, then the pruned journal.
+fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Record) -> StoreResult<()> {
+    let mut stored = next.clone();
+    if stored.phase.terminal() && stored.attempt.is_none() {
+        if let Some(Preparation { normalization: Normalization::Pending { assignments }, .. }) = &mut stored.preparation {
+            *assignments = None;
+        }
+        tx.execute("DELETE FROM device_settings WHERE key=?1", [format!("{STREAM_PARTIAL_PREFIX}{}:{sequence}", journal.epoch)])?;
+    }
+    journal.records.insert(sequence, stored);
+    journal.prune();
+    write_journal(tx, journal)
+}
+
+fn replace_record_in(tx: &Connection, ticket: &Ticket, previous: &Record, next: &Record, external_hard: Option<&AtomicBool>) -> StoreResult<()> {
+    let mut journal = read_journal(tx)?.ok_or_else(|| invalid("expired-ticket"))?;
+    if journal.record(ticket)? != previous { return Err(StoreError::CommitBusy); }
+    require_preparing_admission(external_hard)?;
+    store_record(tx, &mut journal, ticket.sequence.0, next)
+}
+
+/// Clears the attempt that waits on `request_id`, in the device transaction that removes its intent
+/// once nothing of it was applied. `end_stale` ends a running record Stale, as a retargeted one does.
+/// A journal this build cannot use stays as it is, and never fails the caller's commit.
+pub(super) fn settle_unapplied_attempt(device: &Connection, library: &Connection, request_id: &str, end_stale: bool) -> StoreResult<()> {
+    let named: Option<bool> = device.query_row("SELECT instr(value,?2)>0 FROM device_settings WHERE key=?1",
+        params![JOURNAL_KEY, request_id], |row| row.get(0)).optional()?;
+    if named != Some(true) { return Ok(()); }
+    let mut journal = match read_journal(device) {
+        Ok(Some(journal)) => journal,
+        Ok(None) | Err(StoreError::Validation { .. }) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let Some((sequence, record)) = journal.records.iter()
+        .find(|(_, record)| record.attempt.as_ref().is_some_and(|attempt| attempt.request_id == request_id))
+        .map(|(sequence, record)| (*sequence, record.clone())) else { return Ok(()) };
+    if record.target.library_identity != super::active_generation(library)? { return Ok(()); }
+    let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)", [request_id], |row| row.get(0))?;
+    if receipt { return Ok(()); }
+    let mut next = record;
+    next.attempt = None;
+    if (end_stale || super::lww::authority(device)? != next.target.binding_authority) && !next.phase.terminal() {
+        next.phase = Phase::Stale;
+    }
+    match store_record(device, &mut journal, sequence, &next) {
+        Err(StoreError::Validation { .. }) => Ok(()),
+        result => result,
+    }
 }
 
 fn write_journal(db: &Connection, journal: &Journal) -> StoreResult<()> {
@@ -1442,16 +1497,7 @@ impl PersistentStore {
             BEFORE_PREPARING_JOURNAL_ADMISSION.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         }
         require_preparing_admission(external_hard)?;
-        let mut stored = next.clone();
-        if stored.phase.terminal() && stored.attempt.is_none() {
-            if let Some(Preparation { normalization: Normalization::Pending { assignments }, .. }) = &mut stored.preparation {
-                *assignments = None;
-            }
-            tx.execute("DELETE FROM device_settings WHERE key=?1", [stream_partial_key(ticket)])?;
-        }
-        journal.records.insert(ticket.sequence.0, stored);
-        journal.prune();
-        write_journal(&tx, &journal)?;
+        store_record(&tx, &mut journal, ticket.sequence.0, next)?;
         tx.commit()?;
         Ok(())
     }
@@ -1708,7 +1754,7 @@ impl PersistentStore {
     {
         let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
-        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, entropy: None, host: intent.host.clone(),
+        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
             hypa_v3_window: None }, fence))
     }
 
@@ -1760,7 +1806,10 @@ impl PersistentStore {
     }
 
     pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
-        self.generation_reserve_ollama_limited(intent, parent_ticket, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)
+        self.generation_reserve_ollama_limited(intent, parent_ticket, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map_err(|error| match error {
+            GenerationError::Store(error) if error == invalid("journal-newer") => PreparationError::Unsupported("generationJournalVersion".into()).into(),
+            error => error,
+        })
     }
 
     fn generation_follow_up_parent(&self, ticket: &Ticket, intent: &OllamaIntent,
@@ -1805,7 +1854,7 @@ impl PersistentStore {
             hypa_v3_window, streaming: admission.streaming,
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
-            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: None,
+            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None,
             host: intent.host.clone().map(|mut host| {
                 host.local_mini_lm = admission.local_embedding.is_some();
                 host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
@@ -1990,7 +2039,6 @@ impl PersistentStore {
         if !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         preparation.ready = true;
         preparation.ready_at = Some(now_millis()?);
-        preparation.entropy = None;
         preparation.host = None;
         next.preparing = None;
         next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None });
@@ -2059,7 +2107,6 @@ impl PersistentStore {
         let mut next = previous.clone();
         next.phase = phase;
         if let Some(preparation) = next.preparation.as_mut() {
-            preparation.entropy = None;
             preparation.host = None;
         }
         self.generation_replace_record(ticket, previous, &next)?;
@@ -2130,7 +2177,7 @@ impl PersistentStore {
                 snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: memos.into_effective_memos() });
             }
             Ok((PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
-                entropy: preparation.entropy.clone(), ..snapshot }, fence))
+                ..snapshot }, fence))
         })();
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
@@ -2251,20 +2298,30 @@ impl PersistentStore {
             let mut issued = previous.clone();
             if let Some(end) = end { pin_preparation_end(&mut issued, end)?; }
             if let Some(completion) = completion { pin_preparing_completion(&mut issued, completion)?; }
+            let pinned = issued.clone();
             issued.attempt = Some(attempt.clone());
-            self.generation_replace_record_checked(&owner.ticket, &previous, &issued, external_hard)?;
             let entered = std::cell::Cell::new(false);
             let hold = |store: &Self| {
                 let barrier = store.generation_barrier(owner, &attempt)?;
                 entered.set(true);
                 Ok(barrier)
             };
-            let result = match external_hard {
-                Some(flag) => self.commit_holding_checked(&commit, || require_preparing_admission(Some(flag)), hold),
-                None => self.commit_holding(&commit, hold),
-            };
-            let resolved = self.generation_resolve_attempt_after(&owner.ticket, &issued,
-                !entered.get() || matches!(&result, Err(StoreError::RevisionConflict { .. })))?;
+            // The attempt is stored with its intent, so a refusal before the reservation leaves neither.
+            let journal = |tx: &Connection| replace_record_in(tx, &owner.ticket, &previous, &issued, external_hard);
+            let check = || require_preparing_admission(external_hard);
+            let result = self.commit_holding_inner(&commit, external_hard.is_some().then_some(&check as &dyn Fn() -> StoreResult<()>),
+                Some(&journal), hold);
+            let current = self.generation_record(&owner.ticket)?;
+            let resolved = if current.attempt.as_ref() == Some(&attempt) {
+                self.generation_resolve_attempt_after(&owner.ticket, &current,
+                    !entered.get() || matches!(&result, Err(StoreError::RevisionConflict { .. })))?
+            } else if current == previous && pinned != previous {
+                // A refused commit still pins the preparation's end, as the attempt would have.
+                match self.generation_replace_record_checked(&owner.ticket, &previous, &pinned, external_hard) {
+                    Ok(()) => pinned,
+                    Err(_) => current,
+                }
+            } else { current };
             if resolved.phase != Phase::Running || effect_settled(&resolved, effect) { return Ok(resolved); }
             match result {
                 Err(StoreError::RevisionConflict { .. }) if retries < MAX_REVISION_RETRIES => { retries += 1; previous = resolved; }
@@ -2518,7 +2575,6 @@ impl PersistentStore {
         if end.is_none() && !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         if lifecycle.is_some() && preparation.ready { return Err(invalid("ready-unowned")); }
         preparation.ready = end.is_none();
-        preparation.entropy = None;
         preparation.host = None;
         if preparation.ready { preparation.ready_at = Some(now_millis()?); }
         preparation.error = end.and_then(PreparationEnd::durable_error);
@@ -2698,6 +2754,9 @@ impl PersistentStore {
         let retargeted = self.lww_binding_authority()? != previous.target.binding_authority
             || self.library_identity()? != previous.target.library_identity;
         if !known_unapplied { self.lww_recover_intents()?; }
+        // Removing an intent that applied nothing also clears its attempt.
+        let current = self.generation_record(ticket)?;
+        if current.attempt.as_ref().map(|value| &value.request_id) != Some(&attempt.request_id) { return Ok(current); }
         let receipt: Option<(String, i64)> = self.connection.query_row(
             "SELECT digest,revision FROM lww_requests WHERE request_id=?1", [&attempt.request_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         let mut pending: bool = self.device_store()?.connection().query_row(
@@ -2715,6 +2774,8 @@ impl PersistentStore {
                     if self.lww_discard_quarantined_intent(&attempt.request_id, &intent.token, self.revision()?)? && receipt.is_none() {
                         known_unapplied = true;
                     }
+                    let current = self.generation_record(ticket)?;
+                    if current.attempt.as_ref().map(|value| &value.request_id) != Some(&attempt.request_id) { return Ok(current); }
                     pending = self.device_store()?.connection().query_row(
                         "SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)", [&attempt.request_id], |row| row.get(0))?;
                 }
@@ -3122,7 +3183,7 @@ impl PersistentStore {
     // Read-only: reserved, running and unresolved records within the journal's own bounds.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_active(&self) -> StoreResult<Vec<ActiveGeneration>> {
-        let Some(journal) = read_journal(self.device_store()?.connection())? else { return Ok(Vec::new()) };
+        let Some(journal) = read_owned_journal(self.device_store()?.connection(), MAX_PROTECTION_JOURNAL_BYTES)? else { return Ok(Vec::new()) };
         validate_protection_journal(&journal)?;
         Ok(journal.records.iter().filter(|(_, record)| !record.phase.terminal() || record.attempt.is_some()).take(MAX_RESERVED + MAX_ACTIVE)
             .map(|(sequence, record)| ActiveGeneration {
@@ -3130,6 +3191,40 @@ impl PersistentStore {
                 character_id: record.target.character_id.clone(), conversation_id: record.target.conversation_id.clone(),
                 phase: record.phase.clone(), library_identity: record.target.library_identity.clone(),
             }).collect())
+    }
+
+    /// Deletes a journal that does not decode, with the stream partials only it could claim. A later
+    /// build's journal within the byte cap, and a read that fails in SQLite, stay in place.
+    pub(super) fn generation_reset_undecodable_journal(&mut self) -> StoreResult<()> {
+        let tx = self.device_store_mut()?.transaction()?;
+        let stored: Option<(i64, i64)> = tx.query_row("SELECT rowid,length(CAST(value AS BLOB)) FROM device_settings WHERE key=?1",
+            [JOURNAL_KEY], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        let Some((rowid, length)) = stored else { return Ok(()) };
+        let (failure, digest) = if usize::try_from(length).map_or(true, |length| length > MAX_PROTECTION_JOURNAL_BYTES) {
+            // No read of this build takes a body over the cap, whatever its version, so it is hashed in place.
+            use sha2::Digest;
+            let mut blob = tx.blob_open(rusqlite::MAIN_DB, "device_settings", "value", rowid, true)?;
+            let mut hash = sha2::Sha256::new();
+            let mut chunk = vec![0; 64 * 1024];
+            loop {
+                let read = std::io::Read::read(&mut blob, &mut chunk)?;
+                if read == 0 { break; }
+                hash.update(&chunk[..read]);
+            }
+            (invalid("protection-journal-limit"), hex::encode(hash.finalize()))
+        } else {
+            let body: Vec<u8> = tx.query_row("SELECT CAST(value AS BLOB) FROM device_settings WHERE rowid=?1", [rowid], |row| row.get(0))?;
+            match std::str::from_utf8(&body).map_err(|_| invalid("journal-format")).and_then(decode_journal) {
+                Ok(_) => return Ok(()),
+                Err(error) if error == invalid("journal-newer") => return Ok(()),
+                Err(error @ StoreError::Validation { .. }) => (error, risunest_sync_wire::hash(&body)),
+                Err(error) => return Err(error),
+            }
+        };
+        tx.execute("DELETE FROM device_settings WHERE key=?1 OR key GLOB ?2", params![JOURNAL_KEY, format!("{STREAM_PARTIAL_PREFIX}*")])?;
+        tx.commit()?;
+        crate::nlog!("warn", "native generation journal reset: {length} bytes, sha256 {digest}, {failure}");
+        Ok(())
     }
 
     pub(crate) fn generation_recover(&mut self, ticket: &Ticket) -> StoreResult<Status> {

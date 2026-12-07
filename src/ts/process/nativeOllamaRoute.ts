@@ -35,6 +35,7 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
 function failureMessage(status: NativeGenerationStatus): string {
+    if (status.phase === 'stale') return language.generationConversationChanged
     if (status.failure) {
         if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
         const message = nativeGenerationFailureMessage(status.failure)
@@ -179,7 +180,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 ...captureNativeHost(),
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
-                httpErrorPrefix: language.errors.httpError,
                 ...(options.intent.kind === 'ordinary' && { localMiniLM: true as const }),
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0

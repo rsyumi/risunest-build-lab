@@ -29,7 +29,6 @@ pub(crate) mod ollama_decode;
 pub(crate) mod ollama_transport;
 mod provider_http;
 mod anthropic_transport;
-mod aux_request;
 mod gemini_transport;
 mod openai_transport;
 pub(crate) mod sub_request;
