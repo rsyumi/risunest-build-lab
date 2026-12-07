@@ -429,6 +429,11 @@ fn response_features_decline_before_the_reservation() {
             "firstOutput":{"id":"message-c","offset":0},
             "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
         }}}), "autoContinue.reroll"),
+        // A Send over a prepared record that may continue automatically stays on the TS route with its Continue.
+        (json!({"root":{"autoContinueChat":true},"conversation":{"rerollRecovery":{
+            "phase":"prepared","attemptId":"synthetic-reroll","startIndex":1,"responseCount":1,
+            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],"outputs":{}
+        }}}), "autoContinue.reroll"),
         (json!({"root":{"igpPrompt":"Synthetic auxiliary prompt"}}), "igpPrompt"),
         (json!({"character":{"viewScreen":"emotion","inlayViewScreen":false}}), "viewScreen"),
         (json!({"character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
@@ -861,8 +866,6 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
-        ("plugins", json!({})),
-        ("plugins", json!({"root":{"useStreaming":true}})),
     ];
     for (field, case) in cases {
         let mut card = database(&case);
@@ -871,8 +874,7 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
         let (_directory, mut store, mut intent) = stored(&card);
         let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1,
-            body_intercepters: u32::from(field == "plugins"), ..Default::default() });
+        host.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1, ..Default::default() });
         intent.host = Some(host);
         let root = store.read_root(None).unwrap().value;
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -1065,7 +1067,6 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("model", json!({"preset":{"aiModel":"anthropic.claude-3-opus-20240229-v1:0"}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
-        ("plugins", json!({"root":{"useStreaming":true}})),
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
@@ -1073,14 +1074,13 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"__proto__"}})),
-        ("plugins", json!({})),
     ];
     for (name, patch) in cases {
         let mut data = database(&patch);
         if patch["preset"]["aiModel"].is_null() { data["botPresets"][0]["aiModel"] = json!("claude-sonnet-4-6"); }
         let (_directory, mut store, mut intent) = stored(&data);
         let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, body_intercepters: u32::from(name == "plugins"), ..Default::default() });
+        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
         intent.host = Some(host);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let expected = PreparationError::Unsupported(name.into());
@@ -1103,7 +1103,7 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
         ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
-        ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
+        ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
         ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), None),
         ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), None),
         ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), None),
@@ -1173,31 +1173,6 @@ fn time_checks_the_host_capture_and_case_uses_rust_tables() {
         ("{{date}}", zone(vec![(start, 0), (now - 1_000, -day + 1)]), None),
     ] {
         assert_eq!(reserve(prompt, host).as_deref(), refusal, "{prompt}");
-    }
-}
-
-#[test]
-fn ollama_cloud_declines_registered_body_interceptors_before_either_request_mode() {
-    use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
-    for streaming in [false, true] {
-        let card = database(&json!({
-            "root": {"useStreaming": streaming, "ollamaRequestFormat": 15, "ollamaCloudModel": "synthetic-cloud:latest"},
-            "preset": {"aiModel": "ollama-cloud"}
-        }));
-        let (_directory, mut store, mut intent) = stored(&card);
-        let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
-        intent.host = Some(host);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()));
-
-        intent.host.as_mut().unwrap().plugins.as_mut().unwrap().body_intercepters = 1;
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported("plugins".into());
-        assert_eq!(admitted(&snapshot), Err(refusal.clone()));
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
-        assert!(service::active_generations(&store).unwrap().is_empty());
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
 }
 
@@ -1788,72 +1763,6 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
     assert_eq!(refused, 6);
-}
-
-// The `multimodal-*` rows of the Send oracle (`benchmarks/rust-core-oracles/prompt.oracle.test.ts`): a start trigger's Lua
-// `editRequest` listener gives a user entry `multimodals`, which the route admits and counts as `tokenizeMultiModal` does,
-// in the token total and in the final recheck, which empties removable entries or fails the send.
-#[test]
-fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
-    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage, Role};
-    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
-    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.expected.json")).unwrap();
-    let recorded = expected["cases"].as_array().unwrap();
-    let base = &recorded[0]["result"]["database"]["root"];
-    let number = |value: &Value| value.as_f64().map_or(Value::Null, |value| json!(value));
-    // Role, content and each entry's type, data and dimensions, as the request array holds them.
-    let sent = |message: &Value| json!([message["role"], message["content"], message["multimodals"].as_array().map(|entries| entries.iter()
-        .map(|entry| json!([entry["type"], entry["base64"], number(&entry["width"]), number(&entry["height"])])).collect::<Vec<_>>())]);
-    let prepared = |message: &PromptMessage| {
-        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
-        let entries = message.multimodals.as_ref().map(|entries| entries.iter().map(|entry| {
-            let kind = match entry.kind {
-                MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",
-            };
-            let MultimodalData::Inline(data) = &entry.data else { panic!("an asset entry") };
-            json!([kind, data.as_unicode(), entry.width.map_or(Value::Null, |width| json!(width)), entry.height.map_or(Value::Null, |height| json!(height))])
-        }).collect::<Vec<_>>());
-        json!([role, message.content.as_unicode(), entries])
-    };
-    let (mut rows, mut media, mut failures) = (0, 0, Vec::new());
-    for (case, recorded) in cases["cases"].as_array().unwrap().iter().zip(recorded) {
-        assert_eq!(case["id"], recorded["id"]);
-        let id = case["id"].as_str().unwrap();
-        if !id.starts_with("multimodal-") { continue; }
-        rows += 1;
-        let (result, view) = (&recorded["result"], &recorded["result"]["database"]);
-        let mut root = view.get("root").cloned().unwrap_or_else(|| {
-            let mut root = base.clone();
-            for (key, value) in view["rootChanges"]["set"].as_object().unwrap() { root[key] = value.clone(); }
-            for key in view["rootChanges"]["removed"].as_array().unwrap() { root.as_object_mut().unwrap().remove(key.as_str().unwrap()); }
-            root
-        });
-        let mut character = view["character"].clone();
-        character["chats"] = json!([view["conversation"]]);
-        root["characters"] = json!([character]);
-        root["botPresets"] = json!([view["preset"]]);
-        let (_directory, mut store, intent) = stored(&root);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        if let Err(error) = admitted(&snapshot) { failures.push(format!("{id}: admission {error:?}")); continue; }
-        match prepare_ollama(&snapshot) {
-            Ok(turn) => {
-                let messages: Vec<Value> = turn.buffered_messages().unwrap().iter().map(prepared).collect();
-                media += turn.buffered_messages().unwrap().iter().filter(|message| message.multimodals.as_ref().is_some_and(|entries| !entries.is_empty())).count();
-                let got = json!({"sent": true, "messages": messages,
-                    "generation": {"inputTokens": turn.input_tokens, "outputTokens": turn.output_tokens, "maxContext": turn.max_context}});
-                let want = json!({"sent": result["sent"], "messages": result["request"]["prompt_chat"].as_array().map(|messages| messages.iter().map(sent).collect::<Vec<_>>()),
-                    "generation": result["generation"]});
-                if got != want { failures.push(format!("{id}:\n  want {want}\n  got  {got}")); }
-            }
-            Err(PreparationError::ContextLimit) if result["sent"] == false
-                && result["errors"][0].as_str().is_some_and(|error| error.contains("At token rechecking")) => {}
-            Err(error) => failures.push(format!("{id}: {error:?}, recorded sent {} with errors {}", result["sent"], result["errors"])),
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // Every sent row carries its media into the request.
-    assert_eq!((rows, media), (8, 7));
 }
 
 // The conversation's `scriptstate` and `note` once the send stores `plan`, as its Variables effect writes them.

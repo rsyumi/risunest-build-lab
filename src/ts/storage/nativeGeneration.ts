@@ -63,6 +63,7 @@ export type NativeHostCall =
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
     | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput'; text: string }
+    | { kind: 'bodyIntercepter'; label: string; body: unknown }
 
 export interface NativeHostAnswerPart {
     id: NativeGenerationDecimal

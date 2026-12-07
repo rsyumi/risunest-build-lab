@@ -2,7 +2,7 @@ import { get } from 'svelte/store'
 import { Buffer } from 'buffer'
 import { language } from 'src/lang'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
-import { loadedStore } from '../stores.svelte'
+import { bodyIntercepterStore, loadedStore } from '../stores.svelte'
 import {
     isUnknownNativeGenerationTicket, nativeGenerationCancel, nativeGenerationHostExchange, NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
     retryNativeGenerationRead, type NativeGenerationDecimal, type NativeGenerationTicket,
@@ -132,9 +132,44 @@ async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, sig
     return typeof data === 'string' ? replacerAnswer(data) : '{"ok":true,"value":false}'
 }
 
+/** The interceptor loop of `globalFetch` and `fetchNative`: a falsy result keeps the body and a throw is logged. */
+export async function runBodyIntercepters(label: string, body: unknown, signal?: AbortSignal): Promise<string> {
+    if (bodyIntercepterStore.length === 0) return '{"ok":true}'
+    if (label === 'meta_gemini' || label === 'meta_gemini_stream') {
+        // Gemini hands every interceptor the same response metadata, with all three fields, and ignores what they return.
+        const { usageMetadata, modelStatus, promptFeedback } = body as Record<string, unknown>
+        const value = label === 'meta_gemini' ? { usageMetadata, modelStatus, promptFeedback } : body
+        for (const interceptor of bodyIntercepterStore) {
+            signal?.throwIfAborted()
+            try {
+                await interceptor.callback(value, label)
+            }
+            catch (e) {
+                console.error(e)
+            }
+        }
+        signal?.throwIfAborted()
+        return '{"ok":true}'
+    }
+    const original = body
+    for (const interceptor of bodyIntercepterStore) {
+        signal?.throwIfAborted()
+        try {
+            body = await interceptor.callback(body, label) || body
+        }
+        catch (e) {
+            console.error(e)
+        }
+    }
+    signal?.throwIfAborted()
+    // An object callback can edit the body in place, so only an unchanged text keeps the native bytes.
+    return typeof original === 'string' && body === original ? '{"ok":true}' : replacerAnswer(body)
+}
+
 function runPluginCall(call: NativeHostCall, signal: AbortSignal): Promise<string> {
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal)
+    if (call.kind === 'bodyIntercepter') return runBodyIntercepters(call.label, call.body, signal)
     return call.kind === 'replacerBeforeRequest'
         ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer)
         : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)

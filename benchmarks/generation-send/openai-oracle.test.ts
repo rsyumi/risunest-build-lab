@@ -28,6 +28,7 @@ import {
     secretPaths, startFixture, storedConversation, storedRecords, tsSources, wireRequest, withOrigins, withoutOrigins,
     writeFreshCapture, type Overrides, type RecordValue, type Reply,
 } from './openaiOracleSupport'
+import { recordBodyIntercepters } from './bodyIntercepterOracleSupport'
 
 type SendCase = Overrides & { id: string; note?: string; replies?: Reply[]; differs?: ('url' | 'path' | 'body' | 'headers' | 'generationModel')[]; expectPath?: string }
 const set = readOracleCases<SendCase>('native-generation/openai-compatible', 'send')
@@ -417,4 +418,25 @@ it('captures manual buffered Custom API Continue through real sendChat and reope
         await dispose()
     }
     writeFreshCapture('RISUNEST_COMPATIBLE_CONTINUE_ORACLE', { schema: 1, cases: results })
+}, 120000)
+
+it('records the body interceptor rounds of direct Chat Completions from real Send', async () => {
+    const text = 'Synthetic intercepted reply 한글 🦊.'
+    expect(await recordBodyIntercepters({
+        set: 'openai-chat', key: directKey, requestLabels: ['openai_basic', 'openai_streaming'], url: () => directEndpoint,
+        overrides: streaming => ({
+            root: { openAIKey: directKey, usePlainFetch: true, useStreaming: streaming, removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off' },
+            preset: {
+                aiModel: 'gpt41-mini', forceReplaceUrl: 'https://synthetic-proxy.invalid/v1/chat/completions',
+                mainPrompt: 'Synthetic intercepted main 한글 🦊.', temperature: 37, top_p: 0.72, frequencyPenalty: 13, PresensePenalty: -20,
+            },
+        }),
+        replies: {
+            completion: { status: 200, contentType: 'application/json', body: JSON.stringify({ model: providerAlias, choices: [{
+                index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }] }) },
+            stream: { status: 200, contentType: 'text/event-stream',
+                body: `data: ${JSON.stringify({ model: providerAlias, choices: [{ index: 0, delta: { content: text } }] })}\n\ndata: [DONE]\n\n` },
+        },
+        activateRoots, generator: 'benchmarks/generation-send/openai-oracle.test.ts', tsSources: [...tsSources, 'src/ts/process/nativePluginHost.ts'],
+    })).toMatch(/^(written|matched)$/)
 }, 120000)

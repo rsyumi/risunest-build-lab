@@ -1681,19 +1681,21 @@ describe('ordinary native Send', () => {
 
     it.each([
         { kind: 'beforeRequest', streaming: false }, { kind: 'afterRequest', streaming: false },
-        { kind: 'beforeRequest', streaming: true },
+        { kind: 'beforeRequest', streaming: true }, { kind: 'bodyIntercepter', streaming: true },
     ] as const)('serves a sampled $kind hook after the write pause (streaming=$streaming)', async ({ kind, streaming }) => {
         const h = await fixture({ messageCount: 2 })
         h.database.useStreaming = streaming
         if (streaming) h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
         const events = await observeChatOutput('current')
         const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const { bodyIntercepterStore } = await import('../stores.svelte')
         const replacer = ((messages: OpenAIChat[] | string) =>
             h.runtime.withPausedPersistentWrites('synthetic-plugin-write', async () => typeof messages === 'string'
                 ? `${messages} [replacement]` : [
                 { ...messages[0], content: 'synthetic replacement' },
             ])) as Parameters<typeof api.addRisuReplacer>[1]
-        api.addRisuReplacer(kind, replacer)
+        if (kind === 'bodyIntercepter') bodyIntercepterStore.push({ id: 'synthetic-body-intercepter', callback: async body => replacer(body, 'model') })
+        else api.addRisuReplacer(kind, replacer)
         const answers: NativeHostAnswerPart[] = []
         h.options.onHostExchange = ({ serve, answer }) => {
             if (!serve) return new Promise(() => {})
@@ -1701,7 +1703,8 @@ describe('ordinary native Send', () => {
                 state: 'call', id: '1',
                 call: kind === 'beforeRequest'
                     ? { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic input' }] }
-                    : { kind: 'replacerAfterRequest', mode: 'model', text: 'synthetic reply' },
+                    : kind === 'afterRequest' ? { kind: 'replacerAfterRequest', mode: 'model', text: 'synthetic reply' }
+                        : { kind: 'bodyIntercepter', label: 'openai_streaming', body: 'synthetic body' },
             }
             answers.push(answer)
             return { state: 'closed' }
@@ -1710,16 +1713,18 @@ describe('ordinary native Send', () => {
             const sending = h.sendChat({ nativeIntent: 'ordinary' })
             await h.pending()
             await vi.waitFor(() => expect(answers).toHaveLength(1))
-            const sampled = kind === 'beforeRequest' ? 'replacerBeforeRequest' : 'replacerAfterRequest'
+            const sampled = ({ beforeRequest: 'replacerBeforeRequest', afterRequest: 'replacerAfterRequest', bodyIntercepter: 'bodyIntercepters' } as const)[kind]
             expect(h.reserveRequests[0].host.plugins[sampled]).toBe(1)
-            const value = kind === 'beforeRequest' ? [{ role: 'user', content: 'synthetic replacement' }] : 'synthetic reply [replacement]'
+            const value = kind === 'beforeRequest' ? [{ role: 'user', content: 'synthetic replacement' }]
+                : kind === 'afterRequest' ? 'synthetic reply [replacement]' : 'synthetic body [replacement]'
             expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value })
             await h.finish()
             await expect(sending).resolves.toBe(true)
             expect(events).toHaveLength(1)
             expect(events[0].chat.message[events[0].messageIndex]).toMatchObject({ chatId: 'native-answer', data: await h.storedReply() })
         } finally {
-            api.removeRisuReplacer(kind, replacer)
+            if (kind === 'bodyIntercepter') bodyIntercepterStore.splice(bodyIntercepterStore.findIndex(entry => entry.id === 'synthetic-body-intercepter'), 1)
+            else api.removeRisuReplacer(kind, replacer)
         }
     })
 
@@ -1917,8 +1922,10 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it('runs editoutput handlers on a buffered native reply while holding the conversation pin', async () => {
+    it.each([false, true])('runs editoutput handlers on a native reply while holding the conversation pin (streaming=%s)', async streaming => {
         const h = await fixture({ messageCount: 2 })
+        h.database.useStreaming = streaming
+        if (streaming) h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
         // A complete selection has the conversation session that TS pins.
         const completeLease = await h.runtime.acquireCompleteConversation('test-complete-selection', h.runtime.captureSelectedConversationTarget()!)
         const session = h.runtime.getActiveConversationSession()!
@@ -1976,6 +1983,37 @@ describe('ordinary native Send', () => {
             await h.finish(true)
             await failure
             expect(calls).toEqual([])
+            expect(provider).not.toHaveBeenCalled()
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            api.removeRisuScriptHandler('editoutput', handler)
+        }
+    })
+
+    it('fails a send that the output stage declines after an editoutput call without calling the handler again', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const calls: string[] = []
+        const handler = (text: string) => { calls.push(text); return `${text} edited` }
+        api.addRisuScriptHandler('editoutput', handler)
+        const provider = h.stubProvider()
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (answer) { answers.push(answer); return { state: 'closed' } }
+            return { state: 'call', id: '1', call: { kind: 'script', mode: 'editoutput', text: 'Synthetic native reply' } }
+        }
+        // An output trigger the native stage cannot run after the reply was committed.
+        h.options.failure = { category: 'invalid', field: 'triggerEffect-after-host', stage: 'output', httpStatus: null, sdkMessage: null }
+        try {
+            const failure = expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message: language.risuNest.nativeGeneration.unsupported })
+            await h.pending()
+            await vi.waitFor(() => expect(answers).toHaveLength(1))
+            await h.finish(true)
+            await failure
+            // The native failure ends the send: no TypeScript send follows, so the handler ran once.
+            expect(calls).toEqual(['Synthetic native reply'])
             expect(provider).not.toHaveBeenCalled()
             expect(await h.storedReply()).toBe('Synthetic native reply')
         } finally {
@@ -2816,14 +2854,22 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { model: null, historyLimit: false, outcome: 'completed' },
-        { model: null, historyLimit: true, outcome: 'completed' },
-        { model: null, historyLimit: false, outcome: 'aborted' },
-        { model: null, historyLimit: true, outcome: 'failed' },
-        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed' },
-        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted' },
-    ] as const)('handles a buffered native Reroll from the pager ($model, $outcome, windowed=$historyLimit)', async ({ model, historyLimit, outcome }) => {
+        { model: null, historyLimit: false, outcome: 'completed', streaming: false },
+        { model: null, historyLimit: true, outcome: 'completed', streaming: false },
+        { model: null, historyLimit: false, outcome: 'aborted', streaming: false },
+        { model: null, historyLimit: true, outcome: 'failed', streaming: false },
+        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed', streaming: false },
+        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted', streaming: false },
+        { model: null, historyLimit: false, outcome: 'completed', streaming: true },
+    ] as const)('handles a native Reroll from the pager ($model, $outcome, windowed=$historyLimit, streamed=$streaming)', async ({ model, historyLimit, outcome, streaming }) => {
         const h = await fixture({ messageCount: 2, realChat: true })
+        const reads: { have: string | undefined; resolve: (update: NativeGenerationStreamUpdate) => void }[] = []
+        if (streaming) {
+            h.database.useStreaming = true
+            h.database.streamingDisplayOptimizationMode = 'off'
+            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+            h.options.onStream = have => new Promise(resolve => { reads.push({ have, resolve }) })
+        }
         const selectedPreset = h.database.botPresets[h.database.botPresetsId]
         let presetId = selectedPreset.id
         if (model) {
@@ -2867,6 +2913,24 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests[0].historyWindow).toEqual(historyLimit ? { multiplier: 1.5 } : undefined)
             expect(h.reserveRequests[0].effectivePresetId).toBe(presetId)
             expect(isNativeGenerationNavigationAllowed()).toBe(false)
+            if (streaming) {
+                // The live reply takes the place of the reply being rerolled.
+                const streamed = 'Synthetic streamed reroll preview'
+                const read = (index: number) => vi.waitFor(() => {
+                    expect(reads).toHaveLength(index + 1)
+                    return reads[index]
+                })
+                const first = await read(0)
+                expect(first.have).toBeUndefined()
+                first.resolve({ sequence: '1', keep: 0, append: streamed, closed: false })
+                await vi.waitFor(() => {
+                    expect(target.querySelector('[data-native-live-reply="native-answer"]')?.textContent).toContain(streamed)
+                    expect(carrier()).toBeNull()
+                })
+                const closing = await read(1)
+                expect(closing.have).toBe('1')
+                closing.resolve({ sequence: '0', keep: 0, append: '', closed: true })
+            }
 
             if (outcome === 'aborted') {
                 const stopButton = target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')

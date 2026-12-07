@@ -4,14 +4,15 @@ use super::{
     tool_records::ToolRecords,
 };
 use risunest_ir::{
-    chat::{copy_value, PromptMessage}, provider::{FailureCategory, ProviderCall, ResponseKind, ToolSpec}, Budget, Charge, Text, Value,
+    chat::{copy_value, PromptMessage}, provider::{FailureCategory, HttpRequestSpec, ProviderCall, ResponseKind, ToolSpec}, Budget, Charge, OwnedVec,
+    Text, Value,
 };
 use risunest_providers::{
     common::{attempts::AttemptRule, built::BuiltRequest, reformat::reformat},
     google::{
         project::Projected,
         request::build_request,
-        response::{read_buffered_text, read_stream_start_text, Buffered, ReplyContext},
+        response::{read_buffered_reporting, read_stream_start_text, Buffered, Meta, ReplyContext},
         stream::StreamSession,
         BuildError,
     },
@@ -24,10 +25,13 @@ pub(super) struct GeminiConfig {
     // The tools offered with the request; a stored record of a tool not offered is left out of the replay.
     offered: Vec<ToolSpec>,
     // RESOURCE_EXHAUSTED retries the identical request after the owner obtains a new dispatch claim.
-    retry_request: Option<(reqwest::Request, Charge)>,
+    retry_request: Option<(Retry, Charge)>,
     #[cfg(test)]
     origin: Option<String>,
 }
+
+// TS stringifies the same body again for the retry, so a send with interceptors keeps the body from before them.
+enum Retry { Prepared(reqwest::Request), Built(HttpRequestSpec, Charge) }
 
 impl GeminiConfig {
     pub(super) fn new(projected: Projected, streaming: bool) -> Self {
@@ -105,6 +109,22 @@ fn provider_error(error: BuildError, stage: Stage, status: Option<u16>, secrets:
     }
 }
 
+/// TS calls the interceptors with `meta_gemini` for each reply item whose `usageMetadata` is truthy.
+async fn observe_meta(meta: Vec<Meta>, context: &TransportContext) -> Result<(), Failure> {
+    if context.interceptors.is_none() { return Ok(()); }
+    let budget = &context.budget;
+    let at = |error| transport::at(Stage::BufferedJson, error);
+    for item in meta {
+        let mut value = Value::Object(OwnedVec::new(budget).map_err(at)?);
+        for (name, field) in [("usageMetadata", item.usage_metadata), ("modelStatus", item.model_status), ("promptFeedback", item.prompt_feedback)] {
+            // An undefined property does not cross the plugin JSON boundary.
+            if !matches!(field, Value::Undefined) { value.define(Text::from_str(name, budget).map_err(at)?, field, budget).map_err(at)?; }
+        }
+        http::observe("meta_gemini", value, Stage::BufferedJson, context).await?;
+    }
+    Ok(())
+}
+
 async fn publish(session: &StreamSession, terminal: bool, secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>,
     limits: TransportLimits, budget: &Budget) -> Result<(), Failure> {
     let shown = session.snapshot(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
@@ -121,9 +141,9 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
     loop {
         let pull = body.pull(&context.cancel);
         tokio::pin!(pull);
-        let part = if let Some(ready_at) = delivery.stream_ready_at().filter(|_| pending) {
+        let part = if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
             tokio::select! { biased;
-                _ = tokio::time::sleep_until(ready_at) => {
+                _ = ready => {
                     publish(&session, false, secrets, delivery, limits, budget).await?;
                     pending = false;
                     pull.await
@@ -133,7 +153,13 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
         } else { pull.await };
         let part = match part {
             Ok(Some(part)) => part,
-            Ok(None) => return publish(&session, true, secrets, delivery, limits, budget).await,
+            Ok(None) => {
+                if context.interceptors.is_some() {
+                    let value = session.last_value(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
+                    http::observe("meta_gemini_stream", value, Stage::StreamJson, context).await?;
+                }
+                return publish(&session, true, secrets, delivery, limits, budget).await;
+            }
             Err(error) => {
                 if pending && !context.cancel.is_cancelled() { publish(&session, false, secrets, delivery, limits, budget).await?; }
                 return Err(http::read_failure(error.into(), status));
@@ -156,14 +182,28 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
     let budget = &context.budget;
     let key = config.projected.settings.access_token.as_unicode();
     let secrets = DiagnosticSecrets::for_credential(key, budget)?;
-    let (wire, charge) = match config.retry_request.take() {
-        Some(prepared) => prepared,
-        None => {
-            let spec = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?.spec;
-            http::prepare_request(spec, limits, budget)?
+    let anti_server_overloads = config.projected.settings.anti_server_overloads;
+    let (wire, charge, retry_wire) = match config.retry_request.take() {
+        Some((Retry::Prepared(wire), charge)) => {
+            let retry_wire = anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body")));
+            (wire, charge, retry_wire)
+        }
+        kept => {
+            let mut spec = match kept {
+                Some((Retry::Built(spec, _), _)) => spec,
+                _ => config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?.spec,
+            };
+            let built = match anti_server_overloads && context.interceptors.is_some() {
+                true => Some(Retry::Built(spec.clone(), budget.reserve_owned(spec.body.capacity()).map_err(|error| transport::at(Stage::Request, error))?)),
+                false => None,
+            };
+            let label = if config.streaming { "gemini_base_stream" } else { "gemini_base" };
+            http::intercept(&mut spec, label, http::BodyForm::Text, context).await?;
+            let (wire, charge) = http::prepare_request(spec, limits, budget)?;
+            let retry_wire = built.or_else(|| anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body"))));
+            (wire, charge, retry_wire)
         }
     };
-    let retry_wire = config.projected.settings.anti_server_overloads.then(|| wire.try_clone().expect("reusable Gemini JSON body"));
     let opened = http::exchange_prepared(wire, limits, context, "native-generation-gemini", Some(http::DEFAULT_STREAM_IDLE)).await?;
     let status = opened.status;
     let output_secrets = DiagnosticSecrets::for_output_credential(key.unwrap_or(""), budget)?;
@@ -175,10 +215,16 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
     let reply = ReplyContext { vertex: false, aborted: context.cancel.is_cancelled(),
         anti_server_overloads: config.projected.settings.anti_server_overloads, save_signatures: false };
     let body = http::read_body_text(opened, limits, context).await?;
+    // A reply that fails after its items are read still reports their usage to the interceptors first.
+    let mut read_meta = Vec::new();
     let (stage, result) = if config.streaming { (Stage::Body, read_stream_start_text(status, body, &reply, budget)) }
-        else { (Stage::BufferedJson, read_buffered_text(status, body, &reply, budget)) };
+        else { (Stage::BufferedJson, read_buffered_reporting(status, body, &reply, budget, &mut read_meta)) };
+    observe_meta(read_meta, context).await?;
     match result.map_err(|error| provider_error(error, stage, Some(status), &secrets, budget))? {
-        Buffered::Success { text, .. } => delivery.publish_buffered(Value::Text(output_secrets.output(text, budget)?), limits).await,
+        Buffered::Success { text, meta } => {
+            observe_meta(meta, context).await?;
+            delivery.publish_buffered(Value::Text(output_secrets.output(text, budget)?), limits).await
+        }
         Buffered::Fail { text, server_error, failure } => {
             let message = secrets.shown(&text, budget)?;
             *allow_retry = true;

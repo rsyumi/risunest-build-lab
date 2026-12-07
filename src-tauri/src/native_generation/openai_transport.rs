@@ -184,7 +184,10 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: Tr
     let built = build(messages, config, budget).map_err(build_failure)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
-    let opened = http::exchange(wire_request(built, config), limits, context, "native-generation-openai").await?;
+    let mut wire = wire_request(built, config);
+    let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
+    http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
+    let opened = http::exchange(wire, limits, context, "native-generation-openai").await?;
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),
         BufferedResponse::NotJson { status, body } => return Err(secrets.invalid_json(status, &body, budget)?),
@@ -297,7 +300,10 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, l
     let built = build(messages, config, budget).map_err(build_failure)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
-    let opened = http::exchange_streamed(wire_request(built, config), limits, context, "native-generation-openai", config.local_idle).await?;
+    let mut wire = wire_request(built, config);
+    let label = if config.is_responses() { "openai_response_api_streaming" } else { "openai_streaming" };
+    http::intercept(&mut wire, label, http::BodyForm::Text, context).await?;
+    let opened = http::exchange_streamed(wire, limits, context, "native-generation-openai", config.local_idle).await?;
     let status = opened.status;
     let content_type = opened.content_type(budget)?;
     let decision = if config.is_responses() && content_type.is_none() { StreamStart::Reject } else {
@@ -320,9 +326,9 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, l
         let part = {
             let pull = body.pull(&context.cancel);
             tokio::pin!(pull);
-            if let Some(ready_at) = delivery.stream_ready_at().filter(|_| pending) {
+            if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
                 tokio::select! { biased;
-                    _ = tokio::time::sleep_until(ready_at) => {
+                    _ = ready => {
                         publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?;
                         pending = false;
                         pull.await

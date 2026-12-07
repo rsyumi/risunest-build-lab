@@ -113,26 +113,6 @@ pub(crate) fn declined(id: TokenizerId) -> StageError {
     StageError::Unsupported(Cow::Borrowed(id.decline().unwrap_or("tokenizer")))
 }
 
-/// `tokenizeMultiModal` for one entry of a message's `multimodals`, whatever its type, as `tokenizeChat` adds it.
-/// Its quirks are kept: a missing dimension counts as 0, and the 768 clamp limits only the shorter side of an image
-/// (both sides of a square one), since TS scales the other side by the clamped value over itself.
-pub fn multimodal_tokens(accounting: &ChatAccounting, data: &Multimodal) -> f64 {
-    let additional = accounting.additional_tokens as f64;
-    if !accounting.inlay_images { return additional; }
-    if accounting.low_vision_quality { return 87.0; }
-    let mut height = data.height.unwrap_or(0.0);
-    let mut width = data.width.unwrap_or(0.0);
-    if height == width {
-        if height > 768.0 { height = 768.0; width = 768.0; }
-    } else if height > width {
-        if width > 768.0 { width = 768.0; height *= 768.0 / width; }
-    } else if height > 768.0 {
-        height = 768.0;
-        width *= 768.0 / height;
-    }
-    additional + (width / 512.0).ceil() * (height / 512.0).ceil() * 2.0 + 85.0
-}
-
 impl Counter {
     pub fn new(id: TokenizerId, accounting: ChatAccounting) -> Self {
         Self { id, accounting, memo: None, google: None, pending: None }
@@ -153,6 +133,24 @@ impl Counter {
         self
     }
     pub fn id(&self) -> TokenizerId { self.id }
+
+    // `tokenizeMultiModal`, including its dimension quirks: only a square image is clamped to 768.
+    fn multimodal(&self, data: &Multimodal) -> f64 {
+        let additional = self.accounting.additional_tokens as f64;
+        if !self.accounting.inlay_images { return additional; }
+        if self.accounting.low_vision_quality { return 87.0; }
+        let mut height = data.height.unwrap_or(0.0);
+        let mut width = data.width.unwrap_or(0.0);
+        if height == width {
+            if height > 768.0 { height = 768.0; width = 768.0; }
+        } else if height > width {
+            if width > 768.0 { width = 768.0; height *= 768.0 / width; }
+        } else if height > 768.0 {
+            height = 768.0;
+            width *= 768.0 / height;
+        }
+        additional + (width / 512.0).ceil() * (height / 512.0).ceil() * 2.0 + 85.0
+    }
 
     // The texts one input encodes, in TS order, and the tokens that do not depend on the tokenizer.
     fn plan<'a>(&self, input: TokenInput<'a>, budget: &Budget) -> Result<Plan<'a>, StageError> {
@@ -175,7 +173,7 @@ impl Counter {
         if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
             texts.push((name, 1.0));
         }
-        for multimodal in message.multimodals.iter().flatten() { *fixed += multimodal_tokens(&self.accounting, multimodal); }
+        for multimodal in message.multimodals.iter().flatten() { *fixed += self.multimodal(multimodal); }
     }
 
     // Ends the pending count unless it waits for the host, so a failed count leaves the counter free.

@@ -115,13 +115,9 @@ fn active_triggers(value: &Value, streaming: bool) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool,
-    streaming: bool) -> Result<(), PreparationError> {
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
-        // A buffered reply calls the handlers once at its end. A stream would call them for partial text, which needs
-        // to know whether the WebView is reading it.
-        Some(report) if streaming && report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
@@ -182,7 +178,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display, streaming)?;
+    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
@@ -339,7 +335,7 @@ type TokenizerFailure = Arc<Mutex<Option<String>>>;
 /// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in `failure`. A run whose lore, start
 /// trigger or memory reads the counts also screens the counter's input limits. Text counts have no message overhead, and
 /// supported tokenizer failures retain their production-boundary identity.
-struct Tokens { accounting: risunest_tokenizer::counter::ChatAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
+struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
 impl Tokens {
     fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
         self.counter.evaluate(text, budget, self.screen).map_err(|error| match error {
@@ -349,14 +345,6 @@ impl Tokens {
                 invalid("tokenizer")
             }
         })
-    }
-
-    // `total` with `tokenizeMultiModal` of each of the message's `multimodals` added in f64, as TS adds them. A total a
-    // count cannot hold, below 0 or above `u32::MAX`, is `Invalid("token-count")`.
-    fn with_media(&self, total: u32, message: &PromptMessage) -> Result<u32, StageError> {
-        let total = message.multimodals.iter().flatten().fold(f64::from(total),
-            |total, data| total + risunest_tokenizer::counter::multimodal_tokens(&self.accounting, data));
-        if (0.0..=f64::from(u32::MAX)).contains(&total) { Ok(total as u32) } else { Err(invalid("token-count")) }
     }
 }
 impl TokenCounter for Tokens {
@@ -370,7 +358,7 @@ impl TokenCounter for Tokens {
         if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
             total = total.saturating_add(self.encode(name, budget)?).saturating_add(1);
         }
-        self.with_media(total, message).map(Step::Done)
+        Ok(Step::Done(total))
     }
     fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> { Err(invalid("resume")) }
 }
@@ -437,7 +425,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
             super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
@@ -715,53 +703,6 @@ impl RawMachineCompletion {
     }
 }
 
-/// The `ChatTokenizer` of the send with what its `tokenizeMultiModal` reads: whether the main model (`db.aiModel`,
-/// with the custom flags when they are on) takes image input, and whether `gptVisionQuality` is `'low'`, which is also
-/// the load default of a missing or null field.
-fn chat_accounting(settings: &Settings<'_>, budget: &Budget) -> Result<risunest_tokenizer::counter::ChatAccounting, StageError> {
-    let MessageAccounting { additional_tokens, use_name } = message_accounting(settings, budget)?;
-    let model = match settings.text("aiModel", budget)? { Some(model) => model, None => Text::from_str("gemini-3-flash-preview", budget)? };
-    let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags"], budget)?;
-    let model = risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
-        risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
-        _ => StageError::Unsupported(Cow::Borrowed("model")),
-    })?;
-    let low_vision_quality = match settings.get("gptVisionQuality", budget)? {
-        None | Some(Ir::Null) => true,
-        Some(Ir::Text(quality)) => quality.equals_ascii(b"low"),
-        Some(_) => false,
-    };
-    Ok(risunest_tokenizer::counter::ChatAccounting { additional_tokens, use_name, low_vision_quality,
-        inlay_images: model.flags.contains(&risunest_ir::provider::LlmFlag::HasImageInput) })
-}
-
-#[cfg(test)]
-#[test]
-fn the_multimodal_term_reads_the_main_model_flags_and_the_vision_quality() {
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
-    let read = |root: Value, preset: Value| {
-        let (root, preset) = (ir_value(&root, 0, &budget).unwrap(), ir_value(&preset, 0, &budget).unwrap());
-        let settings = Settings::derive(Root::new(&root).unwrap(), Some(Preset::new(&preset).unwrap()), &budget).unwrap();
-        chat_accounting(&settings, &budget).map(|read| (read.additional_tokens, read.use_name, read.inlay_images, read.low_vision_quality))
-    };
-    let model = |id: &str| json!({"aiModel": id});
-    // A missing or null quality reads as the load default `'low'`; any other value, text or not, is not low.
-    assert_eq!(read(json!({}), model("openrouter")), Ok((3, true, true, true)));
-    assert_eq!(read(json!({"gptVisionQuality": null}), model("reverse_proxy")), Ok((3, true, false, true)));
-    assert_eq!(read(json!({"gptVisionQuality": "high"}), model("gpt4o")), Ok((5, false, true, false)));
-    assert_eq!(read(json!({"gptVisionQuality": "auto"}), model("gpt4_turbo")), Ok((5, false, false, false)));
-    assert_eq!(read(json!({"gptVisionQuality": "low"}), model("ollama-hosted")), Ok((3, true, false, true)));
-    assert_eq!(read(json!({"gptVisionQuality": 1}), model("openrouter")), Ok((3, true, true, false)));
-    // The custom flags replace the catalog's only when they are on.
-    let flags = |id: &str, on: bool, flags: Value| json!({"aiModel": id, "enableCustomFlags": on, "customFlags": flags});
-    assert_eq!(read(json!({}), flags("reverse_proxy", true, json!([6, 0]))), Ok((3, true, true, true)));
-    assert_eq!(read(json!({}), flags("openrouter", true, json!([6, 8]))), Ok((3, true, false, true)));
-    assert_eq!(read(json!({}), flags("reverse_proxy", false, json!([0]))), Ok((3, true, false, true)));
-    assert_eq!(read(json!({}), flags("openrouter", false, json!([]))), Ok((3, true, true, true)));
-    // A model the catalog does not hold cannot say whether it takes images, so the send does not run.
-    assert_eq!(read(json!({}), model("custom")), Err(StageError::Unsupported(Cow::Borrowed("model"))));
-}
-
 fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
     draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>)
     -> Result<MachineCore, RawMachineCompletion> {
@@ -774,7 +715,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         };
         let counter = profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
-        let accounting = chat_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
+        let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
         let capture = super::lore::capture(&input, &modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
