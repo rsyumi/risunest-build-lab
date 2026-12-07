@@ -25,7 +25,6 @@
     "effect": { "lane": "L10", "reason": "A trigger write the route does not store yet: a greeting change, non-text message data, an edited history beyond the stored history limits, or a variable value other than a Lua write that is an array, an object, undefined, not finite or text with an isolated surrogate." },
     "escapeOutput": { "lane": "L16", "reason": "The character setting escapes a buffered reply before output processing." },
     "fallbackModels": { "lane": "L29", "reason": "Fallback models (route U1)." },
-    "generationJournalVersion": { "lane": "route", "reason": "The device holds a native generation journal written by a later build, which this build leaves intact." },
     "groupChat": { "lane": "L29", "reason": "Group chats prepare through their members." },
     "historyReadLimit": { "lane": "history U1", "reason": "The complete conversation exceeds the native reservation row or byte cap, including assigned message IDs. TypeScript can send it with the complete conversation." },
     "historyWindowLimit": { "lane": "history U2", "reason": "The selected suffix exceeds the native history row or byte cap, including assigned message IDs. TypeScript can send it with its history window." },

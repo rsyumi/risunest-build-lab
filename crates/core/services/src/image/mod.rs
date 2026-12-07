@@ -1,14 +1,15 @@
-//! Image generation: `generateAIImage` (`src/ts/process/stableDiff.ts`) for the providers webui, dalle, stability, fal,
-//! Imagen and openai-compat, as one [`Generation`] machine per call over a [`Session`] that holds the clock and the
-//! random source.
+//! Image generation: `generateAIImage` (`src/ts/process/stableDiff.ts`) for the providers webui, NovelAI, dalle,
+//! stability, fal, Imagen and openai-compat, as one [`Generation`] machine per call over a [`Session`] that holds the
+//! clock and the random source.
 //!
 //! The machine reads the stored settings as TS reads `getDatabase()`: a value goes into a JSON body as stored, and where
 //! TS makes a string of it (a URL, a header, a form field) a primitive is its string form and an array or object is
 //! empty text. It returns what `generateAIImage` resolved to or the error it rejected with, the message `alertError`
 //! received, and the emotion image it set for the character. It stores nothing: the callers that keep the image write
-//! the inlay themselves. NovelAI, ComfyUI in both modes, kei and wavespeed are declined (`image-<provider>`), and so is a
+//! the inlay themselves. ComfyUI in both modes, kei and wavespeed are declined (`image-<provider>`), and so is a
 //! request URL in a form the URL model does not cover (`image-url-form`), before any request.
 
+mod novelai;
 #[cfg(test)]
 mod replay;
 mod wire;
@@ -23,10 +24,11 @@ use risunest_ir::{Budget, Error, Text, Value};
 use wire::{base64, buffer_text, bytes_text, form_fetch, global_fetch, json_text, Body, Fetched, Request};
 
 /// The stored database fields image generation reads.
-pub const DATABASE_KEYS: [&str; 21] = [
+pub const DATABASE_KEYS: [&str; 26] = [
     "sdProvider", "usePlainFetch", "webUiUrl", "sdSteps", "sdCFG", "sdConfig", "openAIKey", "dallEQuality", "stabilityModel",
     "stabilityKey", "stabllityStyle", "falModel", "falToken", "falLora", "falLoraScale", "ImagenModel", "ImagenImageSize",
     "ImagenAspectRatio", "ImagenPersonGeneration", "google", "openaiCompatImage",
+    "NAIImgUrl", "NAIApiKey", "NAIImgModel", "NAII2I", "NAIImgConfig",
 ];
 
 /// The decline for a request URL the URL model does not cover: TypeScript sends it, or rejects it with its own text.
@@ -82,10 +84,18 @@ pub struct Call {
     pub negative: Text,
     /// `inlay` returns the image; any other value sets the character's emotion image and is what most providers return.
     pub return_sd_data: Text,
+    /// `options.orientation`.
+    pub orientation: Option<Orientation>,
+    /// `currentChar.image`, `None` where it is `undefined`.
+    pub character_image: Option<Text>,
 }
 
+/// `ImageOrientation`: which edge of the configured size becomes the width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Orientation { Landscape, Portrait }
+
 /// What the TS module reaches outside the call: `Date.now()` for the emotion entry and the WebView's randomness for a
-/// multipart boundary.
+/// multipart boundary or `Math.random` for NovelAI's seeds (one call never needs both).
 pub struct Session {
     clock: Box<dyn Clock + Send>,
     rng: Box<dyn Rng + Send>,
@@ -140,6 +150,7 @@ enum Waiting {
     Nothing,
     Fetch(Provider),
     Form,
+    NovelAi(Box<novelai::Progress>),
     Finished,
 }
 
@@ -221,6 +232,8 @@ pub struct Generation {
     negative: Units,
     return_sd_data: Units,
     inlay: bool,
+    orientation: Option<Orientation>,
+    character_image: Option<Units>,
     waiting: Waiting,
     #[allow(dead_code)]
     held: Held,
@@ -234,6 +247,8 @@ impl Generation {
             negative: held.text(&call.negative, budget)?,
             inlay: call.return_sd_data.equals_ascii(b"inlay"),
             return_sd_data: held.text(&call.return_sd_data, budget)?,
+            orientation: call.orientation,
+            character_image: call.character_image.as_ref().map(|image| held.text(image, budget)).transpose()?,
             settings,
             waiting: Waiting::Nothing,
             held,
@@ -245,7 +260,7 @@ impl Generation {
         let name = match provider { Js::Value(Value::Text(text)) => Some(lossy(&units(text))), _ => None };
         match name.as_deref() {
             Some("webui") => self.webui(session, budget),
-            Some("novelai") => Err(ServiceError::Unsupported("image-novelai").into()),
+            Some("novelai") => self.novelai(session, budget),
             Some("dalle") => self.dalle(session, budget),
             Some("stability") => self.stability(session, budget),
             Some("comfy") => Err(ServiceError::Unsupported("image-comfy").into()),
@@ -564,6 +579,10 @@ impl Machine for Generation {
             Waiting::Form => {
                 budget.check()?;
                 self.form_replied(session, reply, budget)
+            }
+            Waiting::NovelAi(progress) => {
+                budget.check()?;
+                self.novelai_resumed(session, *progress, reply, budget)
             }
         };
         self.settle(flow, budget)

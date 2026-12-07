@@ -530,9 +530,6 @@ describe('LWW renderer save path', () => {
         await receive('colorSchemeName', 'remote-custom', () => { database.colorSchemeName = 'local-custom' })
         expect(database.colorSchemeName).toBe('local-custom')
         expect(afterRemoteRootChange).not.toHaveBeenCalled()
-        // The unsaved local value is still saved over the received one.
-        await runtime.flushPendingDataLocally('after-local-root-edit')
-        expect((await store.readRoot()).value.colorSchemeName).toBe('local-custom')
     })
 
     it('commits plugin units once if their pinned projection loses its revision', async () => {

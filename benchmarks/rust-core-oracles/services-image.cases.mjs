@@ -11,9 +11,10 @@
 //
 // `now` is what `Date.now()` returns. `boundaryTape` stands for the randomness the WebView draws for a multipart
 // boundary: sixteen values, each picking one character of `----WebKitFormBoundary` and its sixteen-character suffix.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { crc32 } from 'node:zlib'
 
 const out = process.argv[2] ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/services/image')
 mkdirSync(out, { recursive: true })
@@ -292,6 +293,211 @@ function writeSelection() {
     ])
 }
 
+// NovelAI. A case also lists the values `Math.random` returns (`random`), `generateAIImage`'s `options`, the character
+// (its `image` left out when `character` has none), the bytes `readImage` returns per path (`assets`, base64; another
+// path throws) and the PNG the canvas encodes (`canvas`, base64; null for no blob). Archives and images are built here
+// from stored deflate blocks or fixed bytes, so the fixtures do not depend on a compressor.
+const u16 = value => { const out = Buffer.alloc(2); out.writeUInt16LE(value); return out }
+const u32 = value => { const out = Buffer.alloc(4); out.writeUInt32LE(value); return out }
+const be32 = value => { const out = Buffer.alloc(4); out.writeUInt32BE(value); return out }
+
+function storedDeflate(data) {
+    const blocks = []
+    for (let at = 0; at < data.length || blocks.length === 0; at += 65535) {
+        const block = data.subarray(at, at + 65535)
+        blocks.push(Buffer.from([at + 65535 >= data.length ? 1 : 0]), u16(block.length), u16(~block.length & 0xffff), block)
+    }
+    return Buffer.concat(blocks)
+}
+
+function adler32(data) {
+    let a = 1, b = 0
+    for (const byte of data) { a = (a + byte) % 65521; b = (b + a) % 65521 }
+    return ((b << 16) | a) >>> 0
+}
+
+function pngChunk(type, data) {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
+    return Buffer.concat([be32(data.length), body, be32(crc32(body))])
+}
+
+// An RGB PNG of one colour.
+function png(width, height, rgb = [200, 40, 40]) {
+    const header = Buffer.alloc(13)
+    header.writeUInt32BE(width, 0)
+    header.writeUInt32BE(height, 4)
+    header[8] = 8
+    header[9] = 2
+    const row = Buffer.from([0, ...Array.from({ length: width }, () => rgb).flat()])
+    const pixels = Buffer.concat(Array.from({ length: height }, () => row))
+    const stream = Buffer.concat([Buffer.from([0x78, 0x01]), storedDeflate(pixels), be32(adler32(pixels))])
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', header), pngChunk('IDAT', stream), pngChunk('IEND', Buffer.alloc(0))])
+}
+
+// A zip archive. An entry is stored (method 0) or deflated with stored blocks (method 8) unless it brings its
+// `compressed` bytes; its name is UTF-8 with the UTF-8 flag, or Latin-1 without it.
+function zip(entries, comment = '') {
+    const locals = []
+    const centrals = []
+    let offset = 0
+    for (const { name, data, method = 0, compressed, latin1 = false } of entries) {
+        const nameBytes = Buffer.from(name, latin1 ? 'latin1' : 'utf8')
+        const body = compressed ?? (method === 8 ? storedDeflate(data) : data)
+        const fields = [u16(latin1 ? 0 : 0x0800), u16(method), u16(0), u16(0x21), u32(crc32(data)), u32(body.length), u32(data.length), u16(nameBytes.length), u16(0)]
+        const local = Buffer.concat([u32(0x04034b50), u16(20), ...fields, nameBytes, body])
+        centrals.push(Buffer.concat([u32(0x02014b50), u16(20), u16(20), ...fields, u16(0), u16(0), u16(0), u32(0), u32(offset), nameBytes]))
+        locals.push(local)
+        offset += local.length
+    }
+    const directory = Buffer.concat(centrals)
+    const note = Buffer.from(comment)
+    return Buffer.concat([
+        ...locals, directory, u32(0x06054b50), u16(0), u16(0), u16(entries.length), u16(entries.length), u32(directory.length), u32(offset), u16(note.length), note,
+    ])
+}
+
+// The raw deflate stream of `deflatedText`, fixed Huffman codes with one back reference.
+const deflatedText = 'synthetic deflated image bytes, synthetic deflated image bytes'
+const deflatedStream = '2baecc2bc9482dc94c5648494dcb492c494d51c8cc4d4c4f5548aa2c492dd65128c62b0f00'
+
+const naiConfig = {
+    width: 1024, height: 1024, sampler: 'k_euler_ancestral', noise_schedule: 'karras', steps: 28, scale: 5, cfg_rescale: 0, sm: true,
+    sm_dyn: false, noise: 0, strength: 0.6, image: '', base64image: '', InfoExtracted: 1, autoSmea: false, legacy_uc: false, use_coords: false,
+    v4_prompt: { caption: { base_caption: '', char_captions: [] }, use_coords: false, use_order: true },
+    v4_negative_prompt: { caption: { base_caption: '', char_captions: [] }, legacy_uc: false },
+    variety_plus: false, decrisp: false, reference_mode: '', character_image: '', character_base64image: '', style_aware: false,
+}
+
+function writeNovelai() {
+    const b64 = (data) => Buffer.from(data).toString('base64')
+    const entry = (name, content, extra = {}) => ({ name, data: Buffer.from(content), ...extra })
+    const archive = (...entries) => bytes(b64(zip(entries)))
+    const image = archive(entry('image_0.png', 'synthetic png bytes'))
+    const nai = (fields) => ({ NAIImgConfig: { ...naiConfig, ...fields } })
+    const model = (NAIImgModel) => ({ NAIImgModel })
+    const vibe = (encodings, fields = {}) => nai({ reference_mode: 'vibe', vibe_data: { identifier: 'synthetic', version: 1, encodings }, ...fields })
+    const encoding = (value, informationExtracted = 1) => ({ encoding: value, params: { information_extracted: informationExtracted } })
+    const stored = (fields) => nai({ reference_mode: 'character', character_image: 'reference.png', ...fields })
+    const ownImage = 'assets/synthetic-character.png'
+    const ownJpeg = 'assets/synthetic-character.jpg'
+    const assets = { [ownImage]: b64(png(3, 7)) }
+    const canvas = b64(png(2, 2, [0, 0, 0]))
+    const jpeg = b64(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/images/still.jpg')))
+    const reference = b64(png(5, 4))
+    if (!reference.slice(16).includes('A')) throw new Error('the padded reference needs an A to percent-encode')
+    const padded = `${reference.slice(0, 8)} \n${reference.slice(8, 16)}\t${reference.slice(16).replace('A', '%41')}  `
+    const emptySource = { db: { NAII2I: true }, character: { image: ownImage }, assets: { [ownImage]: '' } }
+    const entries = [
+        ['novelai-inlay', inlay(), [image]],
+        ['novelai-emotion', emotion(), [image]],
+        ['novelai-emotion-returns-mode', emotion('p', 'n', 'kept-value'), [image]],
+        ['novelai-v45-curated', inlay(), [image], { db: model('nai-diffusion-4-5-curated') }],
+        ['novelai-v4-full', inlay(), [image], { db: model('nai-diffusion-4-full') }],
+        ['novelai-v4-curated', inlay(), [image], { db: model('nai-diffusion-4-curated-preview') }],
+        ['novelai-v3', inlay(), [image], { db: { ...model('nai-diffusion-3'), ...nai({ decrisp: true, sm: false, sm_dyn: true }) } }],
+        ['novelai-furry-v3', inlay(), [image], { db: model('nai-diffusion-furry-3') }],
+        ['novelai-v2', inlay(), [image], { db: model('nai-diffusion-2') }],
+        ['novelai-other-model', inlay(), [image], { db: model('synthetic-model') }],
+        ['novelai-model-array', inlay(), [image], { db: model(['nai-diffusion-3']) }],
+        ['novelai-model-number', inlay(), [], { db: model(3), engine: '' }],
+        ['novelai-orientation-landscape', inlay(), [image], { db: nai({ width: 640, height: 1024 }), options: { orientation: 'landscape' } }],
+        ['novelai-orientation-portrait', emotion(), [image], { db: nai({ width: 1024, height: 640 }), options: { orientation: 'portrait' } }],
+        ['novelai-orientation-string-size', inlay(), [image], { db: nai({ width: '832', height: 1216 }), options: { orientation: 'landscape' } }],
+        ['novelai-orientation-size-missing', inlay(), [image], { db: nai({ width: undefined }), options: { orientation: 'portrait' } }],
+        ['novelai-size-as-stored', inlay(), [image], { db: nai({ width: '768', height: null }) }],
+        ['novelai-orientation-array-size', inlay(), [image], { db: nai({ width: [832], height: [] }), options: { orientation: 'portrait' } }],
+        ['novelai-orientation-to-string-key', inlay(), [], { db: nai({ width: { toString: 1 } }), options: { orientation: 'landscape' } }],
+        ['novelai-variety-plus-object-size', inlay(), [image], { db: nai({ variety_plus: true, width: { w: 1 } }) }],
+        ['novelai-variety-plus-v45', inlay(), [image], { db: nai({ variety_plus: true, width: 832, height: 1216 }) }],
+        ['novelai-variety-plus-v4', inlay(), [image], { db: { ...model('nai-diffusion-4-full'), ...nai({ variety_plus: true }) } }],
+        ['novelai-variety-plus-v3', inlay(), [image], { db: { ...model('nai-diffusion-3'), ...nai({ variety_plus: true, width: 640 }) } }],
+        ['novelai-variety-plus-other-model', inlay(), [image], { db: { ...model('synthetic-model'), ...nai({ variety_plus: true }) } }],
+        ['novelai-variety-plus-bad-size', inlay(), [image], { db: nai({ variety_plus: true, width: 'wide' }) }],
+        ['novelai-config-sparse', inlay(), [image], { db: { NAIImgConfig: { width: 512, height: 768 } } }],
+        ['novelai-config-values-as-stored', inlay(), [image], {
+            db: nai({ sampler: ['k_euler'], steps: '28', scale: null, cfg_rescale: { x: 1 }, noise_schedule: true, legacy_uc: 'yes' }),
+        }],
+        ['novelai-seed-bounds', inlay(), [image], { random: [0, 0.9999999999999999, 0.5] }],
+        ['novelai-key-empty', inlay(), [image], { db: { NAIApiKey: '' } }],
+        ['novelai-key-number', inlay(), [image], { db: { NAIApiKey: 12345 } }],
+        ['novelai-key-above-latin1', inlay(), [], { db: { NAIApiKey: 'synthetic키' }, engine: '' }],
+        ['novelai-plain-fetch', inlay(), [image], { db: { usePlainFetch: true } }],
+        ['novelai-url-invalid', emotion(), [], { db: { NAIImgUrl: 'not a url' }, engine: '' }],
+        ['novelai-prompt-weighting', inlay('a (castle), \\(literal\\), ((strong)) ♧ ♤ \\\\(x', 'neg (kept)'), [image]],
+        ['novelai-prompt-json-looking', inlay(jsonLooking, jsonLooking), [image]],
+        ['novelai-prompt-lone-surrogate', inlay(loneSurrogate, '\udc00'), [image]],
+        ['novelai-vibe-first-encoding', inlay(), [image], {
+            db: vibe({ 'v4-5full': { first: encoding('ENC-FIRST'), second: encoding('ENC-SECOND') } }, { reference_strength_multiple: [0.7, 0.2] }),
+        }],
+        ['novelai-vibe-selection', inlay(), [image], {
+            db: vibe({ v4full: { a: encoding('ENC-A', 1), b: encoding('ENC-B', 0.5) } }, { vibe_model_selection: 'v4full', InfoExtracted: 0.5 }),
+        }],
+        ['novelai-vibe-selection-default-information', inlay(), [image], {
+            db: vibe({ v4curated: { a: encoding('ENC-A', 0.7), b: encoding('ENC-B', 1) } }, { vibe_model_selection: 'v4curated', InfoExtracted: 0 }),
+        }],
+        ['novelai-vibe-selection-strict', inlay(), [image], {
+            db: vibe({ 'v4-5full': { a: encoding('ENC-A', 1) } }, { vibe_model_selection: 'v4-5full', InfoExtracted: '1' }),
+        }],
+        ['novelai-vibe-selection-unicode-key', inlay(), [image], { db: vibe({ '모델': { a: encoding('ENC-U') } }, { vibe_model_selection: '모델' }) }],
+        ['novelai-vibe-model-group-missing', inlay(), [image], { db: vibe({ v4full: { a: encoding('ENC-A') } }) }],
+        ['novelai-vibe-default-strength', inlay(), [image], { db: vibe({ 'v4-5full': { a: encoding('ENC-A') } }, { reference_strength_multiple: [] }) }],
+        ['novelai-vibe-strength-string', inlay(), [image], { db: vibe({ 'v4-5full': { a: encoding('ENC-A') } }, { reference_strength_multiple: 'xyz' }) }],
+        ['novelai-vibe-other-model', inlay(), [image], { db: { ...model('nai-diffusion-3'), ...vibe({ 'v4-5full': { a: encoding('ENC-A') } }) } }],
+        ['novelai-vibe-index-keys-first', inlay(), [image], { db: vibe({ 'v4-5full': { b: encoding('ENC-B'), 10: encoding('ENC-10'), 2: encoding('ENC-2') } }) }],
+        ['novelai-vibe-encoding-missing', inlay(), [image], { db: vibe({ 'v4-5full': { a: { params: {} } } }) }],
+        ['novelai-vibe-entry-without-params', inlay(), [], { db: vibe({ 'v4-5full': { a: { encoding: 'ENC-A' } } }, { vibe_model_selection: 'v4-5full' }) }],
+        ['novelai-vibe-empty-key', inlay(), [image], { db: vibe({ 'v4-5full': { '': encoding('ENC-EMPTY') } }) }],
+        ['novelai-character-stored-image', inlay(), [image], { db: stored({ character_base64image: reference }), canvas }],
+        ['novelai-character-own-image', emotion(), [image], { db: nai({ reference_mode: 'character' }), character: { image: ownImage }, assets, canvas }],
+        ['novelai-character-own-jpeg', inlay(), [image], { db: nai({ reference_mode: 'character' }), character: { image: ownJpeg }, assets: { [ownJpeg]: jpeg }, canvas }],
+        ['novelai-character-style-aware', inlay(), [image], {
+            db: { ...model('nai-diffusion-4-5-curated'), ...stored({ style_aware: true, character_base64image: b64(png(8, 2)) }) }, canvas,
+        }],
+        ['novelai-character-no-blob', inlay(), [image], { db: stored({ character_base64image: reference }), canvas: null }],
+        ['novelai-character-padded-base64', inlay(), [image], { db: stored({ character_base64image: padded }), canvas }],
+        ['novelai-character-asset-missing', inlay(), [], { db: nai({ reference_mode: 'character' }), character: { image: 'assets/missing.png' } }],
+        ['novelai-character-image-undefined', inlay(), [], { db: nai({ reference_mode: 'character' }), character: {} }],
+        ['novelai-character-other-model', inlay(), [image], { db: { ...model('nai-diffusion-4-full'), ...nai({ reference_mode: 'character' }) }, character: { image: ownImage }, assets }],
+        ['novelai-character-not-an-image', inlay(), [], { db: stored({ character_base64image: b64('not an image at all') }) }],
+        ['novelai-character-invalid-base64', emotion(), [], { db: stored({ character_base64image: 'not base64!' }) }],
+        ['novelai-character-stored-to-string-key', inlay(), [image], { db: stored({ character_base64image: { toString: 1 } }) }],
+        ['novelai-character-empty-asset', inlay(), [], { db: nai({ reference_mode: 'character' }), character: { image: ownImage }, assets: { [ownImage]: '' } }],
+        ['novelai-i2i-stored-image', inlay(), [image], { db: { NAII2I: true, ...nai({ image: 'source.png', base64image: 'QUJD' }) } }],
+        ['novelai-i2i-own-image', emotion(), [image], { db: { NAII2I: true, ...nai({ strength: 0, noise: 0.25 }) }, character: { image: ownImage }, assets }],
+        ['novelai-i2i-asset-missing', inlay(), [], { db: { NAII2I: true }, character: { image: 'assets/missing.png' } }],
+        ['novelai-i2i-with-character-reference', inlay(), [image], {
+            db: { NAII2I: true, ...nai({ reference_mode: 'character' }) }, character: { image: ownImage }, assets, canvas,
+        }],
+        ['novelai-i2i-no-source-error-json', inlay(), [json({ statusCode: 400, message: 'missing input' }, 400)], emptySource],
+        ['novelai-i2i-no-source-error-text', emotion(), [text('Unauthorized', 401)], { ...emptySource, engine: '' }],
+        ['novelai-i2i-no-source-ok-object', inlay(), [json({ ok: true })], emptySource],
+        ['novelai-i2i-no-source-ok-null', emotion(), [json(null)], emptySource],
+        ['novelai-zip-jpg-before-png', inlay(), [archive(entry('notes.txt', 'n'), entry('b.JPG', 'jpeg bytes'), entry('c.png', 'png bytes'))]],
+        ['novelai-zip-png-before-jpeg', emotion(), [archive(entry('image_0.png', 'png first'), entry('x.jpeg', 'jpeg second'))]],
+        ['novelai-zip-no-image', inlay(), [archive(entry('readme.txt', 'x'), entry('image.webp', 'y'))]],
+        ['novelai-zip-no-entries', emotion(), [archive()]],
+        ['novelai-not-a-zip', inlay(), [bytes(b64('PK this is not an archive'))]],
+        ['novelai-not-a-zip-emotion', emotion(), [bytes(b64('{"error":"a JSON body with status 200"}'))]],
+        ['novelai-zip-deflated', inlay(), [archive(entry('image.png', 'stored deflate blocks', { method: 8 }))]],
+        ['novelai-zip-fixed-huffman', inlay(), [archive(entry('image.png', deflatedText, { method: 8, compressed: Buffer.from(deflatedStream, 'hex') }))]],
+        ['novelai-zip-unknown-method', inlay(), [archive(entry('image.png', 'x', { method: 12 }))]],
+        ['novelai-zip-unknown-method-elsewhere', emotion(), [archive(entry('image.png', 'ok'), entry('other.bin', 'x', { method: 99 }))]],
+        ['novelai-zip-duplicate-name', inlay(), [archive(entry('a.png', 'first'), entry('b.png', 'second'), entry('a.png', 'third'))]],
+        ['novelai-zip-latin1-name', inlay(), [archive(entry('bild-ä.PNG', 'latin1 named', { latin1: true }))]],
+        ['novelai-zip-comment', inlay(), [bytes(b64(zip([entry('image.png', 'commented')], 'synthetic comment')))]],
+        ['novelai-zip-empty-image', emotion(), [archive(entry('empty.png', ''))]],
+        ['novelai-http-error-text', inlay(), [bytes(b64('Internal error 한글'), 500)]],
+        ['novelai-http-error-json-emotion', emotion(), [bytes(b64('{"statusCode":402,"message":"An active subscription is required"}'), 402)]],
+        ['novelai-transport-error', inlay(), [fetchFailed]],
+        ['novelai-transport-error-emotion', emotion(), [fetchFailed]],
+    ]
+    const defaults = {
+        sdProvider: 'novelai', NAIImgUrl: 'https://image.novelai.example.test/ai/generate-image', NAIApiKey: 'synthetic-nai-key',
+        NAIImgModel: 'nai-diffusion-4-5-full', NAII2I: false, NAIImgConfig: naiConfig,
+    }
+    writeSet('novelai', defaults, entries.map(([id, call, replies, extra = {}]) => [id, call, replies, { random: [0.5, 0.25, 0.75], ...extra }]))
+}
+
 writeWebui()
 writeDalle()
 writeStability()
@@ -299,3 +505,4 @@ writeFal()
 writeImagen()
 writeOpenaiCompat()
 writeSelection()
+writeNovelai()
