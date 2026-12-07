@@ -82,7 +82,7 @@ async fn start_trigger_similarity_replays_the_typescript_oracle_through_the_page
             with_store_mut(harness.state(), |store| store.device_store_mut()?.write_hypa_embeddings(&seeds)).unwrap();
         }
         let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
-        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true } = reserved
+        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true, .. } = reserved
             else { panic!("{id}: a MiniLM search reserves the page's MiniLM: {reserved:?}") };
         let consumer = uuid::Uuid::new_v4().to_string();
         let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
@@ -183,7 +183,7 @@ async fn start_trigger_similarity_finishes_after_a_user_stop_and_ends_at_a_hard_
         let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
         let harness = search_harness(&server.origin, json!({}), search_trigger("only"), json!({"$keep":"1"}));
         let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
-        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true } = reserved
+        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true, .. } = reserved
             else { panic!("a MiniLM search reserves the page's MiniLM: {reserved:?}") };
         let consumer = uuid::Uuid::new_v4().to_string();
         let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
@@ -244,7 +244,7 @@ async fn start_trigger_similarity_finishes_after_a_stop_that_stops_hypa_v3_embed
     let harness = setup_database(root, base["preset"].clone(), character);
     let before = harness.conversation();
     let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
-    let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: false } = reserved
+    let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: false, .. } = reserved
         else { panic!("HypaV3 reserves the page's MiniLM that stops on Stop: {reserved:?}") };
     let consumer = uuid::Uuid::new_v4().to_string();
     let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),

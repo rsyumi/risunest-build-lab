@@ -339,6 +339,11 @@ impl Lifecycle {
     }
     pub(super) fn defer_preparing_hard(self) { self.defer(Pending::PreparingHard); }
     pub(super) fn defer_decision(self, decision: TerminalDecision) { self.defer(Pending::Decision(decision)); }
+    /// Stops this lifecycle hard for `reason` while its driver holds it, as a caller's cancellation does.
+    pub(super) fn hard_stopper(&self, reason: CancelReason) -> impl Fn() + Send + Sync + 'static {
+        let (scope, ticket) = (self.scope.clone(), self.ticket.clone());
+        move || { signal_live(&scope, &ticket, reason); }
+    }
     fn defer(mut self, pending: Pending) {
         if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
             entry.pending = Some(pending);
@@ -669,12 +674,7 @@ impl ReadyOllama {
 
     #[cfg(test)]
     pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
-        let config = match &mut self.config {
-            ReadyConfig::Ollama(config) => config,
-            ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => return config.set_cloud_test_origin(origin),
-            ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => return config.set_cloud_test_origin(origin),
-            ReadyConfig::Compatible { .. } => panic!("expected an Ollama Cloud configuration"),
-        };
+        let ReadyConfig::Ollama(config) = &mut self.config else { panic!("expected Ollama configuration"); };
         config.cloud.as_mut().expect("expected captured Cloud configuration").use_loopback(origin, None);
         config.host = origin.to_owned();
     }

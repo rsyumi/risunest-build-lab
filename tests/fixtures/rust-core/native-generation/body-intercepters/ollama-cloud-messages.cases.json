@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "cases": [
-    { "id": "http", "reply": "message" },
-    { "id": "streaming", "reply": "stream", "streaming": true }
-  ]
-}

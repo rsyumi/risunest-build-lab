@@ -10,9 +10,9 @@ use super::{
     sub_request::{self, MemoryRequestConfig},
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, PluginHookKind, ScriptMode, StageError}, Budget, Charge, Text, Value};
+use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, Text, Value};
 use risunest_providers::embeddings::Failure;
-use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}};
+use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}, time::Duration};
 use tokio::{sync::Semaphore, task::JoinHandle};
 
 pub(super) fn admit(live: Arc<()>) -> Result<Operation, Failure> {
@@ -179,6 +179,8 @@ pub(super) struct Resources {
     lua: LuaRecords,
     charge: Charge,
     operation: Operation,
+    /// Stops the send hard when the document that shows its dialogs is gone.
+    page_lost: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Resources {
@@ -186,11 +188,11 @@ impl Resources {
         stop: Option<Cancellation>) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
         let executor = Executor::new(operation.clone(), limits)?;
-        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation })
+        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation, page_lost: None })
     }
     pub(super) fn no_memory(operation: Operation, transport: TransportLimits) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
-        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation })
+        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation, page_lost: None })
     }
     pub(super) fn for_snapshot(operation: Operation, transport: TransportLimits, host: &OwnerHost, stop: Option<Cancellation>,
         cache: Option<NativeCache>) -> Result<Self, Failure> {
@@ -204,9 +206,14 @@ impl Resources {
         self.embedding_port = port;
         self
     }
-    /// The port the send's plugin calls cross; without one, a plugin call fails as a lost document.
+    /// The port the send's plugin and page calls cross; without one, such a call fails as a lost document.
     pub(super) fn with_plugin_port(mut self, port: Option<Arc<HostPort>>) -> Self {
         self.plugin_port = port;
+        self
+    }
+    /// What ends the send when a page call is lost; without it the call still ends the preparation cancelled.
+    pub(super) fn with_page_loss(mut self, lost: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.page_lost = Some(lost);
         self
     }
     fn memory_http(&mut self) -> Result<Executor, Failure> {
@@ -398,6 +405,47 @@ async fn plugin_call(text: Text, port: Option<&HostPort>, operation: &Operation,
     }
 }
 
+/// One `alert*` call of the page. A user Stop leaves it waiting, as TS keeps awaiting the dialog; a hard stop, or a
+/// document change that loses the call, ends the send cancelled.
+pub(super) async fn page_call(call: PageCall, port: Option<&HostPort>, operation: &Operation, lost: Option<&(dyn Fn() + Send + Sync)>)
+    -> Result<HostReply, OwnerError> {
+    let budget = operation.budget();
+    let gone = || -> Result<HostReply, OwnerError> {
+        if let Some(lost) = lost { lost(); }
+        Err(StageError::Cancelled.into())
+    };
+    let Some(port) = port else { return gone(); };
+    let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
+        .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?)).ok_or_else(http::limit)?;
+    let _charge = budget.reserve_owned(controls)?;
+    let io = Cancellation::new();
+    let pending = port.call(HostCall::Dialog(call), &io, budget);
+    tokio::pin!(pending);
+    let reply = tokio::select! { biased;
+        _ = operation.cancel().cancelled() => { io.cancel_as(CancelOrigin::Owner); pending.await }
+        reply = &mut pending => reply,
+    };
+    operation.check()?;
+    match reply {
+        HostAnswer::Unchanged => Ok(HostReply::Value(Value::Undefined)),
+        HostAnswer::Value(value) => Ok(HostReply::Value(value)),
+        HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
+        HostAnswer::Lost | HostAnswer::Cancelled => gone(),
+        HostAnswer::Limit => Err(StageError::Limit(Cow::Borrowed("page-call")).into()),
+        HostAnswer::Fallback { .. } | HostAnswer::Invalid => Err(StageError::Invalid(Cow::Borrowed("page-call-result")).into()),
+    }
+}
+
+/// `sleep(milliseconds)`: a user Stop leaves the timer running as TS does, and a hard stop ends the run.
+async fn wait(milliseconds: u32, operation: &Operation) -> Result<HostReply, OwnerError> {
+    tokio::select! { biased;
+        _ = operation.cancel().cancelled() => {}
+        _ = tokio::time::sleep(Duration::from_millis(u64::from(milliseconds))) => {}
+    }
+    operation.check()?;
+    Ok(HostReply::Value(Value::Undefined))
+}
+
 pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
     let cache = resources.cache.take();
     drive(Work::Build(snapshot, cache), resources).await
@@ -543,6 +591,15 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }
+                    HostRequest::Page(call) => match page_call(call, resources.plugin_port.as_deref(), &resources.operation,
+                        resources.page_lost.as_deref()).await {
+                        Ok(reply) => work = Work::Resume { core, reply },
+                        Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                    },
+                    HostRequest::Wait { milliseconds } => match wait(milliseconds, &resources.operation).await {
+                        Ok(reply) => work = Work::Resume { core, reply },
+                        Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                    },
                     request => work = Work::Resume { core, reply: HostReply::Unsupported(Cow::Borrowed(prepare::host_refusal(&request))) },
                 }
             }

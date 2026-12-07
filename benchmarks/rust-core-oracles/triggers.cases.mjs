@@ -30,7 +30,7 @@ const base = {
 const cases = []
 function add(id, spec) {
     const entry = { id, mode: spec.mode ?? 'start' }
-    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm', 'historyStart']) {
+    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm', 'historyStart', 'dialog']) {
         if (spec[key] !== undefined) entry[key] = spec[key]
     }
     // Case variables add to the base ones, so the shallow chat override keeps them; any other value replaces them.
@@ -1050,6 +1050,41 @@ add('records-caller-write-after-a-call-replaces-the-called-write', {
     triggers: [S([setDesc('caller desc'), createLore('C1', 'c', 'cc', '1'), run('sub'), setDesc('caller again'), modifyLore('zz', 'x')]),
         T('sub', 'manual', calledWrites)],
 })
+// Page calls: a dialog resolves with the case's next `dialog` answer, a notice and a wait once made. A v2 dialog parses
+// its output name after the answer, v1 `showAlert` its `inputVar` before.
+add('alert-notice-then-input-in-order', {
+    triggers: [S([set('a', '1'), e('v2ShowAlert', { value: 'hi {{getvar::name}}', valueType: 'value' }),
+        out('v2GetAlertInput', { display: 'name?', displayType: 'value', outputVar: 'in_{{getvar::a}}' }), set('after', '[{{getvar::in_1}}]')])],
+    dialog: ['typed'],
+})
+add('alert-show-and-input-read-variables', {
+    triggers: [S([e('v2ShowAlert', { value: 'name', valueType: 'var' }), out('v2GetAlertInput', { display: 'hp', displayType: 'var' })])],
+    dialog: [''],
+})
+add('alert-select-splits-on-pipes-with-display', {
+    triggers: [S([out('v2GetAlertSelect', { display: 'Pick {{getvar::name}}', displayType: 'value', value: 'x|y||z', valueType: 'value', outputVar: 'pick' }),
+        out('v2GetAlertSelect', { display: 'name', displayType: 'var', value: 'arr', valueType: 'var', outputVar: 'second' })])],
+    dialog: ['2', '0'],
+})
+// A greeting stored as a number reaches the alerts as a number: a notice shows it, and `split` throws on it.
+add('alert-select-of-a-non-string-throws', {
+    character: { alternateGreetings: [5] }, chat: { fmIndex: 0 },
+    triggers: [S([set('a', '1'), out('v2GetFirstMessage'), e('v2ShowAlert', { value: 'out', valueType: 'var' }),
+        out('v2GetAlertSelect', { display: 'd', displayType: 'value', value: 'out', valueType: 'var', outputVar: 'pick' })])],
+})
+add('alert-dialog-that-throws-fails-the-run', { triggers: [S([set('a', '1'), out('v2GetAlertInput', { display: 'q', displayType: 'value' })])] })
+add('v1-show-alert-low-level', {
+    character: low,
+    triggers: [S([v1('showAlert', { alertType: 'normal', value: 'n {{getvar::name}}', inputVar: 'x' }), v1('showAlert', { alertType: 'error', value: 'e', inputVar: 'x' }),
+        v1('showAlert', { alertType: 'input', value: 'ask', inputVar: 'in_{{getvar::hp}}' }), v1('showAlert', { alertType: 'select', value: 'a§b§', inputVar: 'sel' }),
+        v1('showAlert', { alertType: 'other', value: 'o', inputVar: 'x' }), set('after', '{{getvar::in_10}}/{{getvar::sel}}')])],
+    dialog: ['typed', '1'],
+})
+add('wait-sleeps-the-seconds-as-milliseconds', {
+    chat: { scriptstate: { $w: '2' } },
+    triggers: [S([set('a', '1'), e('v2Wait', { value: '0.25', valueType: 'value' }), e('v2Wait', { value: 'w', valueType: 'var' }), set('b', '{{getvar::a}}')])],
+})
+add('update-gui-and-chat-at-refresh-nothing', { triggers: [S([set('a', '1'), e('v2UpdateGUI'), e('v2UpdateChatAt', { index: '1' }), set('b', '2')])] })
 
 // Declines: the native runner refuses before any effect. Unless a case is `admitted`, the refusal is admission's, which
 // an owner can ask for before its own first request.
@@ -1057,14 +1092,11 @@ add('decline-v1-command', { triggers: [S([v1('command', { value: '/pass x' })])]
 add('decline-v1-image-low-level', { character: { lowLevelAccess: true }, triggers: [S([v1('runImgGen', { value: 'q', negValue: '', inputVar: 'img' })])], native: 'unsupported-trigger-effect-runImgGen' })
 add('decline-lua', { triggers: [T('lua', 'output', [{ type: 'triggerlua', code: 'x' }])], native: 'unsupported-trigger-effect-triggerlua' })
 add('decline-split-regex', { triggers: [S([split('a1b2c', '/\\d/', 'regex', 'out')])], native: 'unsupported-trigger-split-regex' })
-add('decline-wait', { triggers: [S([e('v2Wait', { value: '0', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Wait' })
-add('decline-update-gui', { triggers: [S([e('v2UpdateGUI')])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
 add('decline-command', { triggers: [S([e('v2Command', { value: '/pass x', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Command' })
-add('decline-show-alert', { triggers: [S([e('v2ShowAlert', { value: 'hi', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2ShowAlert' })
 add('decline-display-state-outside-display', { triggers: [S([set('a', '1'), out('v2GetDisplayState')])], native: 'unsupported-trigger-early-return' })
-add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [e('v2UpdateGUI')])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
-add('unreachable-unsupported-ignored', { triggers: [S([set('a', '1')]), T('other', 'manual', [e('v2UpdateGUI')])] })
-add('decline-skipped-branch-still-declines', { triggers: [S([iff('hp', '=', '0'), e('v2UpdateGUI', {}, 1), end(1)])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
+add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [e('v2Command', { value: '/pass x', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Command' })
+add('unreachable-unsupported-ignored', { triggers: [S([set('a', '1')]), T('other', 'manual', [e('v2Command', { value: '/pass x', valueType: 'value' })])] })
+add('decline-skipped-branch-still-declines', { triggers: [S([iff('hp', '=', '0'), e('v2Command', { value: '/pass x', valueType: 'value' }, 1), end(1)])], native: 'unsupported-trigger-effect-v2Command' })
 // The display trigger writes only its `tempVars`; triggers-display.oracle.test.ts covers what it shows.
 add('display-mode-writes-no-chat-variable', { mode: 'display', triggers: [T('d', 'display', [set('a', '1')])] })
 add('decline-request-mode', { mode: 'request', triggers: [T('r', 'request', [set('a', '1')])], native: 'unsupported-trigger-request-mode' })
@@ -1073,7 +1105,7 @@ add('ifadv-approx-case', { triggers: [S([adv('value', 'ABC', '≒', 'value', 'ab
 
 // Admission for each `runTrigger` caller's mode: it compiles what that mode reaches, through `v2RunTrigger` and module
 // triggers included, and not the triggers of other modes.
-const declining = (indent = 0) => e('v2UpdateGUI', {}, indent)
+const declining = (indent = 0) => e('v2Command', { value: '/pass x', valueType: 'value' }, indent)
 add('admit-output-skips-a-start-decline', { mode: 'output', triggers: [S([declining()]), T('o', 'output', [set('ran', '1')])] })
 add('admit-input-skips-an-output-decline', { mode: 'input', triggers: [T('o', 'output', [declining()]), T('i', 'input', [set('ran', '1')])] })
 add('admit-manual-skips-a-mode-decline', {
@@ -1082,12 +1114,12 @@ add('admit-manual-skips-a-mode-decline', {
 add('admit-output-declines-a-module-trigger', {
     mode: 'output', triggers: [T('o', 'output', [set('ran', '1')])],
     root: { modules: [module('m1', [T('mo', 'output', [declining()])])], enabledModules: ['m1'] },
-    native: 'unsupported-trigger-effect-v2UpdateGUI',
+    native: 'unsupported-trigger-effect-v2Command',
 })
 // TS never makes the call, but admission compiles the trigger it names.
 add('admit-output-declines-an-unrun-call', {
     mode: 'output', triggers: [T('o', 'output', [iff('hp', '=', '0'), run('sub', 1), end(1), set('ran', '1')]), T('sub', 'manual', [declining()])],
-    native: 'unsupported-trigger-effect-v2UpdateGUI',
+    native: 'unsupported-trigger-effect-v2Command',
 })
 // The output owner admits before its provider request, so a decline while running comes after that request.
 add('admit-output-then-declines-while-running', {

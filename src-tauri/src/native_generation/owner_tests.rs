@@ -54,8 +54,6 @@ mod plugin_editoutput;
 mod tool_replay_send;
 #[path = "body_intercepter_oracle_tests.rs"]
 mod body_intercepter_oracle;
-#[path = "cloud_send_owner_tests.rs"]
-mod cloud_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};

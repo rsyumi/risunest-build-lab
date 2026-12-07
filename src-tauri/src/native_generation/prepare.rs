@@ -94,9 +94,10 @@ pub(crate) struct PreparationAttempt {
     pub(super) stoppable_embedding_failure: bool,
 }
 
-/// The admission that reserves a send: whether it streams, and the local embedding its memory needs.
+/// The admission that reserves a send: whether it streams, the local embedding its memory needs, and whether its start
+/// trigger can show a dialog the page answers.
 #[derive(Debug)]
-pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding> }
+pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding>, pub page_calls: bool }
 
 // Request and streamed output triggers stay on the TS route, as does a trigger whose first
 // effect is `triggercode`, which TS runs in every mode (it has no effect case for `triggercode`, so that effect does
@@ -505,23 +506,24 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
 // meets them: building its stages, the records and messages it reads before its first host request, then the
 // `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
-// start trigger can reach a MiniLM similarity search.
+// start trigger can reach a MiniLM similarity search, and whether it can show a dialog, which the host capture must say
+// the page answers.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<bool, PreparationError> {
+    -> Result<(bool, bool), PreparationError> {
     profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<bool, StageError> {
+    let check = || -> Result<(bool, bool), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
         super::triggers::reaches_counts(&trigger, budget)?;
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         admit_stored_messages(snapshot, input, budget)?;
-        super::triggers::admit_start(&trigger, budget)?;
+        let page_calls = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget).map(|()| search == Some(super::trigger_similarity::Model::MiniLm))
+        super::memory::admit_summary(snapshot, db, budget).map(|()| (search == Some(super::trigger_similarity::Model::MiniLm), page_calls))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -736,7 +738,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
         let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(),
             cache.as_ref().map(|(operation, cache)| (*operation, cache.clone())), budget)?;
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search);
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot));
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
@@ -885,10 +887,10 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
-    let local_search = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    let (local_search, page_calls) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding })
+    Ok(Admission { streaming, local_embedding, page_calls })
 }
 
 // A preview cannot fill nullish history IDs before its run, so it refuses them as the owned start does.
@@ -896,6 +898,11 @@ pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission,
     let admission = admit_ollama(snapshot)?;
     admit(snapshot, &effective_settings(snapshot)?, false)?;
     Ok(admission)
+}
+
+/// Whether the page that captured the host state answers page calls.
+fn page_calls(snapshot: &PreparationSnapshot) -> bool {
+    snapshot.host.as_ref().is_some_and(|host| host.page_calls)
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
@@ -947,7 +954,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
             conversion?;
             qualify_continue_edits(snapshot, variables)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
-            let profile = Profile::select(&snapshot.preset)?.transport(&snapshot.root);
+            let profile = Profile::select(&snapshot.preset)?;
             prepared_turn(output, variables, names, profile, before_request).map(PreparedSend::Turn)
         }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }
