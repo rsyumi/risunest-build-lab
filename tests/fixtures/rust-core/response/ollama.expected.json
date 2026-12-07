@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/response.oracle.test.ts",
-  "fixtureSha256": "55b21d00d19abf881adce199276b31afb48ee87fb7432633139bada316bba06e",
+  "fixtureSha256": "d577eb7739dfc7277090244043ec60b9b0ce9aab27c1166b24a7bf699267fb56",
   "tsSourceSha256": {
     "src/ts/characters.ts": "01d8ced5c3c4c7ffc226f5b78fb4cd8eb217ea44735ac2428f666a9f6d818ee9",
     "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
-    "src/ts/process/index.svelte.ts": "dddeb3b9e166e21b554ed59ab2e1e7d4f4e1ad882097a76c5df457272dc976d8",
+    "src/ts/process/index.svelte.ts": "30fef03e01762efd3c3d5978bf0bdc42ae37dcf5821707b7426070f05d260922",
     "src/ts/process/scripts.ts": "a9db2f39a06f2a9c3f5edf3a0a16bbc917e77ba990f805520f98850b74495be7",
     "src/ts/process/currentChatParserPass.ts": "8e463cdc7a708aeb8c342c869ec865c4b21b4940cc02a25c8b8661ca6cf5fca5",
     "src/ts/process/inlayScreen.ts": "4003ffc532ceff0a4b96ddb7fc06ab20bec1640fb750dc8b357806741f5a6827",

@@ -1,17 +1,13 @@
 use super::{cbs::Draws, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, preparation_effects::{self, PreparedVariablePlan}, prepare};
 use risunest_ir::{chat::MessageRole, clock::Fixed, Budget, Error as CompatError, Limits, Text, Value};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, MessageEdit, ScriptMode, StageError, Step, TextProcessor, TriggerMode};
-use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
+use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseEffect, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
 use crate::persistent_store::generation::FailureDescriptor;
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::{inputs::SendMode, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
 use super::host_port::{HostAnswer, HostCall, HostPort};
 use risunest_ir::stage::PluginHookKind;
-use std::sync::Arc;
-
-// Receives the text TS speaks for a reply with Auto Speech on, and whether the reply was streamed.
-pub(super) type SpeechSink = Arc<dyn Fn(String, bool) + Send + Sync>;
 
 // Text admitted for storage. A failure means output application wrote this fallback and then rethrew.
 pub(super) struct StorageText {
@@ -21,6 +17,22 @@ pub(super) struct StorageText {
     pub follow_up: Option<FollowUp>,
     /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
     pub message: Option<Vec<u16>>,
+    pub emotions: Vec<String>,
+}
+
+const MAX_EMOTIONS: usize = 5;
+const MAX_EMOTION_UNITS: usize = 256;
+
+// The `@@emo` names the WebView records in `CharEmotion`, which keeps the last five. A name past the unit bound or
+// with a lone surrogate is dropped.
+fn emotion_names(effects: &[ResponseEffect]) -> Vec<String> {
+    let mut names: Vec<String> = effects.iter().filter_map(|effect| match effect {
+        ResponseEffect::Emotion(emotion) if emotion.image.is_some() && emotion.name.len_units() <= MAX_EMOTION_UNITS =>
+            char::decode_utf16(emotion.name.units()).collect::<Result<String, _>>().ok(),
+        _ => None,
+    }).collect();
+    names.drain(..names.len().saturating_sub(MAX_EMOTIONS));
+    names
 }
 
 fn follow_up(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Result<Option<FollowUp>, Refusal> {
@@ -28,7 +40,7 @@ fn follow_up(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Re
     if minimum <= 0.0 && !unfinished { return Ok(None); }
     budget.work(text.len_units()).map_err(|error| compat(error, "auto-continue"))?;
     let counter = GenerationCounter::Tiktoken(risunest_tokenizer::tiktoken::Encoding::Cl100kBase);
-    let tokens = counter.evaluate(text, budget, true, false).map_err(|error| match error {
+    let tokens = counter.evaluate(text, budget, false).map_err(|error| match error {
         GenerationCountError::Stage(error) => stage_error(error),
         GenerationCountError::Tokenizer(code) => Refusal::Failed(descriptor("tokenizer", Some(&code), Some("auto-continue"))),
     })?;
@@ -69,21 +81,18 @@ pub(super) struct Response {
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     #[cfg(test)]
     entropy: Option<super::cbs::Entropy>,
-    speech: Option<SpeechSink>,
 }
 
 impl Response {
     pub(super) fn new(snapshot: PreparationSnapshot, message_id: String) -> Self {
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            #[cfg(test)] entropy: None, speech: None }
+            #[cfg(test)] entropy: None }
     }
 
     pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
         self.output_listener_notice = listener;
         self.output_trigger_notice = trigger;
     }
-
-    pub(super) fn set_speech(&mut self, speech: Option<SpeechSink>) { self.speech = speech; }
 
     fn refresh_host(&self, current: &mut PreparationSnapshot) -> Result<(), Refusal> {
         let previous = &self.snapshot;
@@ -138,6 +147,15 @@ impl Response {
         self.refresh_host(&mut snapshot)?;
         let failure = descriptor("plugin", Some("result"), Some("replacer-after"));
         raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes)
+    }
+
+    /// A buffered reply with the send's `escapeOutput`, escaped before the after-request replacers and the stage see
+    /// it; `None` when the setting is off.
+    pub(super) fn escape_reply(&self, value: &Value, budget: &Budget) -> Result<Option<Value>, Refusal> {
+        if !super::inputs::truth(&self.snapshot.history.character["escapeOutput"]) { return Ok(None); }
+        // `risuEscape` calls `text.replace`, so a reply that is not text fails before anything is stored.
+        let Value::Text(text) = value else { return Err(Refusal::Failed(descriptor("type", Some("replace"), Some("request")))) };
+        response::risu_escape(text, budget).map(|text| Some(Value::Text(text))).map_err(stage_error)
     }
 
     fn draws(&self) -> Draws {
@@ -222,7 +240,10 @@ impl Response {
             saying: output_text(snapshot.history.character["chaId"].as_str().unwrap_or_default(), budget)?,
             generation_info: Value::Undefined,
             prompt_info: Value::Undefined,
-            settings: ResponseSettings::default(),
+            settings: ResponseSettings {
+                remove_incomplete_response: super::inputs::truth(&snapshot.root["removeIncompleteResponse"]),
+                ..ResponseSettings::default()
+            },
         }, ResponseStages {
             pass: PassPolicy::Defer,
             text: Box::new(text),
@@ -266,20 +287,12 @@ impl Response {
             };
         }
         let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
-        // TS speaks this text, not the stored row: a buffered reply before its current-chat pass and output trigger, a
-        // stream's raw final snapshot. The page reads Auto Speech when it would speak.
-        let speak = |result: &Text| if let Some(speech) = self.speech.as_ref() {
-            if result.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes) {
-                speech(preparation_effects::saved_text(result), previous.is_some());
-            }
-        };
         let mut message = None;
         let (output, effects, failure, follow_up) = match step {
             Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
                     return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
                 }
-                speak(&applied.result);
                 let (follow_up, failure) = match if previous.is_none() {
                     // TS counts its semantic result, even if a later parser or output trigger edited the stored row.
                     follow_up(snapshot, &applied.result, budget)
@@ -295,8 +308,6 @@ impl Response {
             Err(error) => match stage_error(error) {
                 Refusal::Cancelled => return Err(Refusal::Cancelled),
                 Refusal::Failed(failure) => {
-                    // A failure after the output's commit comes after TS spoke it.
-                    if let Some(result) = stage.result() { speak(result); }
                     let failure = match plugin_failure {
                         Some(PluginFailure { cause, message: shown }) => {
                             message = shown;
@@ -320,9 +331,10 @@ impl Response {
         }
         let Some(Value::Text(data)) = get(b"data")? else { return Err(missing_output()); };
         let text = bounded_text(data, budget, max_bytes, "output")?;
+        let emotions = emotion_names(&effects);
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text, effects, failure, follow_up, message })
+        Ok(StorageText { text, effects, failure, follow_up, message, emotions })
     }
 }
 
@@ -413,7 +425,8 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     } else { input };
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
-    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None })
+    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None,
+        emotions: Vec::new() })
 }
 
 fn missing_output() -> Refusal {

@@ -53,18 +53,6 @@ async function observeChatOutput(history?: 'current', onOutput?: ChatOutputListe
     removeOutputListeners.push(() => removeChatOutputListener(pluginV2.chatOutput, listener))
     return events
 }
-
-/** Gives the selected character web speech and logs each utterance of the platform speech API as `speak <text>`. */
-async function stubSpeech(h: Awaited<ReturnType<typeof fixture>>, log: string[]) {
-    // A direct edit of the selected character saves through its complete conversation.
-    const lease = await h.runtime.acquireCompleteConversation('test-web-speech')
-    try {
-        h.current.selected().ttsMode = 'webspeech'
-        await h.runtime.flushPendingDataLocally('test-web-speech')
-    } finally { lease.release() }
-    vi.stubGlobal('SpeechSynthesisUtterance', class { voice: unknown; constructor(readonly text: string) {} })
-    vi.stubGlobal('speechSynthesis', { getVoices: () => [], speak: (utterance: { text: string }) => { log.push(`speak ${utterance.text}`) } })
-}
 beforeAll(async () => {
     const warm = await bootChatInteractionApp({ realChat: true })
     await import('./index.svelte')
@@ -96,7 +84,6 @@ afterEach(async () => {
         boundary.native = false
         if (cachesDescriptor) Object.defineProperty(globalThis, 'caches', cachesDescriptor)
         else Reflect.deleteProperty(globalThis, 'caches')
-        vi.unstubAllGlobals()
         vi.restoreAllMocks()
     }
     expect(navigationAllowed).toBe(false)
@@ -169,6 +156,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         finishLocalEmbeddingOnStop: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
+        /** The `@@emo` names a terminal status with a committed reply carries. */
+        emotions: undefined as string[] | undefined,
         onProof: undefined as undefined | (() => Promise<void>),
         onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
         onHostExchange: undefined as undefined | ((request: { serve: boolean; preparation: boolean; releasePreparation: boolean;
@@ -347,8 +336,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         releaseCancellation: () => { for (const release of cancellationWaiters.splice(0)) release() },
         pending: () => vi.waitFor(() => expect(wake.length).toBeGreaterThan(0)),
-        async finish(failed: boolean | 'stale' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp'],
-            speech?: NativeGenerationStatus['speech']) {
+        async finish(failed: boolean | 'stale' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp']) {
             if (withOutput) {
                 const metadata = await current.raw.readConversationMetadata(characterId, conversationId)
                 const count = metadata!.value.totalMessages
@@ -373,7 +361,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             // The command reports a stale run with the bare `stale` category.
             status = failed === 'stale'
                 ? { ...status, phase: 'stale', failure: { category: 'stale', stage: null, field: null, httpStatus: null, sdkMessage: null } }
-                : { ...status, phase: failed ? 'failed' : 'completed', followUp, speech,
+                : { ...status, phase: failed ? 'failed' : 'completed', followUp,
+                    ...(withOutput && options.emotions && { emotions: options.emotions }),
                     failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
@@ -729,6 +718,50 @@ describe('ordinary native Send', () => {
             controller.abort()
             prepared.resolve()
             inference.resolve({ data: new Float32Array([1, 0]) })
+            watcher.resolve({ state: 'closed' })
+            await sending.catch(() => {})
+        }
+    })
+
+    it('finishes the MiniLM calls native marks finishOnStop after a Stop that stops the other calls', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const prepared = deferred<void>()
+        const watcher = deferred<NativeHostExchange>()
+        const tensor = { data: new Float32Array([1, 0]) }
+        const inference = deferred<typeof tensor>()
+        const extract = vi.fn(async (_texts: string[]) => tensor).mockImplementationOnce(() => inference.promise)
+        transformer.pipeline.mockResolvedValue(extract)
+        stubEmbeddingCache()
+        h.options.onEmbeddingPreparation = () => prepared.promise
+        // A start trigger's similarity search: its documents, then its query.
+        const texts = ['synthetic trigger document', 'synthetic trigger query']
+        const request = (index: number): NativeHostExchange => ({ state: 'call', id: String(index + 1),
+            call: { kind: 'embed', model: 'MiniLM', texts: [texts[index]], finishOnStop: true } })
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onHostExchange = ({ preparation, serve, answer }) => {
+            expect(preparation).toBe(true)
+            if (!serve) return watcher.promise
+            if (!answer) return request(0)
+            answers.push(answer)
+            if (answers.length < texts.length) return request(answers.length)
+            prepared.resolve()
+            return { state: 'closed' }
+        }
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce())
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            inference.resolve(tensor)
+            await vi.waitFor(() => expect(answers.map(answer => [answer.id, JSON.parse(answer.text).ok])).toEqual([['1', true], ['2', true]]))
+            await expect(sending).resolves.toBe(false)
+            expect(extract.mock.calls.map(([batch]) => batch)).toEqual(texts.map(text => [text]))
+            expect(await h.storedReply()).toBeUndefined()
+        } finally {
+            controller.abort()
+            inference.resolve(tensor)
+            prepared.resolve()
             watcher.resolve({ state: 'closed' })
             await sending.catch(() => {})
         }
@@ -1648,19 +1681,21 @@ describe('ordinary native Send', () => {
 
     it.each([
         { kind: 'beforeRequest', streaming: false }, { kind: 'afterRequest', streaming: false },
-        { kind: 'beforeRequest', streaming: true },
+        { kind: 'beforeRequest', streaming: true }, { kind: 'bodyIntercepter', streaming: true },
     ] as const)('serves a sampled $kind hook after the write pause (streaming=$streaming)', async ({ kind, streaming }) => {
         const h = await fixture({ messageCount: 2 })
         h.database.useStreaming = streaming
         if (streaming) h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
         const events = await observeChatOutput('current')
         const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const { bodyIntercepterStore } = await import('../stores.svelte')
         const replacer = ((messages: OpenAIChat[] | string) =>
             h.runtime.withPausedPersistentWrites('synthetic-plugin-write', async () => typeof messages === 'string'
                 ? `${messages} [replacement]` : [
                 { ...messages[0], content: 'synthetic replacement' },
             ])) as Parameters<typeof api.addRisuReplacer>[1]
-        api.addRisuReplacer(kind, replacer)
+        if (kind === 'bodyIntercepter') bodyIntercepterStore.push({ id: 'synthetic-body-intercepter', callback: async body => replacer(body, 'model') })
+        else api.addRisuReplacer(kind, replacer)
         const answers: NativeHostAnswerPart[] = []
         h.options.onHostExchange = ({ serve, answer }) => {
             if (!serve) return new Promise(() => {})
@@ -1668,7 +1703,8 @@ describe('ordinary native Send', () => {
                 state: 'call', id: '1',
                 call: kind === 'beforeRequest'
                     ? { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic input' }] }
-                    : { kind: 'replacerAfterRequest', mode: 'model', text: 'synthetic reply' },
+                    : kind === 'afterRequest' ? { kind: 'replacerAfterRequest', mode: 'model', text: 'synthetic reply' }
+                        : { kind: 'bodyIntercepter', label: 'openai_streaming', body: 'synthetic body' },
             }
             answers.push(answer)
             return { state: 'closed' }
@@ -1677,16 +1713,18 @@ describe('ordinary native Send', () => {
             const sending = h.sendChat({ nativeIntent: 'ordinary' })
             await h.pending()
             await vi.waitFor(() => expect(answers).toHaveLength(1))
-            const sampled = kind === 'beforeRequest' ? 'replacerBeforeRequest' : 'replacerAfterRequest'
+            const sampled = ({ beforeRequest: 'replacerBeforeRequest', afterRequest: 'replacerAfterRequest', bodyIntercepter: 'bodyIntercepters' } as const)[kind]
             expect(h.reserveRequests[0].host.plugins[sampled]).toBe(1)
-            const value = kind === 'beforeRequest' ? [{ role: 'user', content: 'synthetic replacement' }] : 'synthetic reply [replacement]'
+            const value = kind === 'beforeRequest' ? [{ role: 'user', content: 'synthetic replacement' }]
+                : kind === 'afterRequest' ? 'synthetic reply [replacement]' : 'synthetic body [replacement]'
             expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value })
             await h.finish()
             await expect(sending).resolves.toBe(true)
             expect(events).toHaveLength(1)
             expect(events[0].chat.message[events[0].messageIndex]).toMatchObject({ chatId: 'native-answer', data: await h.storedReply() })
         } finally {
-            api.removeRisuReplacer(kind, replacer)
+            if (kind === 'bodyIntercepter') bodyIntercepterStore.splice(bodyIntercepterStore.findIndex(entry => entry.id === 'synthetic-body-intercepter'), 1)
+            else api.removeRisuReplacer(kind, replacer)
         }
     })
 
@@ -2312,6 +2350,45 @@ describe('ordinary native Send', () => {
         expect(events).toEqual([])
     })
 
+    it.each([
+        { name: 'keeps the last five', emotions: ['Sad', 'Missing', 'Happy', 'Sad', 'Happy'], failed: false,
+            recorded: ['Calm', 'Sad', 'Happy', 'Sad', 'Happy'] },
+        { name: 'skips a name without an image', emotions: ['Missing'], failed: false, recorded: ['Calm', 'Calm'] },
+        { name: 'records a failed send that kept its reply', emotions: ['Sad'], failed: true, recorded: ['Calm', 'Calm', 'Sad'] },
+    ])('records the output emotions of an adopted native reply ($name)', async ({ emotions, failed, recorded }) => {
+        const images: [string, string][] = [['Calm', 'assets/calm.png'], ['Happy', 'assets/happy.png'], ['Sad', 'assets/sad.png']]
+        const h = await fixture({ messageCount: 2, emotionImages: images })
+        const { CharEmotion } = h.current.stores
+        const earlier: [string, string, number][] = [['Calm', 'assets/calm.png', 1], ['Calm', 'assets/calm.png', 2]]
+        CharEmotion.set({ [characterId]: structuredClone(earlier) })
+        let updates = 0
+        const unsubscribe = CharEmotion.subscribe(() => { updates++ })
+        const settle = h.runtime.settleNativeGeneration.bind(h.runtime)
+        const atAdoption: unknown[] = []
+        vi.spyOn(h.runtime, 'settleNativeGeneration').mockImplementation(async status => {
+            atAdoption.push(structuredClone(get(CharEmotion)))
+            return settle(status)
+        })
+        h.options.emotions = emotions
+        try {
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            const settled = failed ? expect(sending).rejects.toThrow('Synthetic provider failure') : expect(sending).resolves.toBe(true)
+            await h.pending()
+            await h.finish(failed)
+            await settled
+            expect(atAdoption).toEqual([{ [characterId]: earlier }])
+            const history = get(CharEmotion)[characterId]
+            expect(history.map(([name]) => name)).toEqual(recorded)
+            expect(history.map(([name, image]) => [name, image]))
+                .toEqual(recorded.map(name => images.find(([imageName]) => imageName === name)))
+            expect(updates).toBe(recorded.length === earlier.length ? 1 : 2)
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            unsubscribe()
+            if (h.status().phase === 'running') await h.finish(true, false)
+        }
+    })
+
     it('reports a native run that ended stale as a changed conversation without sending again', async () => {
         const h = await fixture()
         const { language } = await import('../../lang')
@@ -2388,12 +2465,9 @@ describe('ordinary native Send', () => {
         h.database.autoContinueMinTokens = 20
         h.database.autoContinueChat = true
         h.database.notification = true
-        h.database.ttsAutoSpeech = true
-        const spoken: string[] = []
-        await stubSpeech(h, spoken)
         const device = await import('../storage/deviceSettings')
         device.updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1.5 })
-        const events = await observeChatOutput('current', event => { spoken.push(`listener ${event.chat.message[event.messageIndex].chatId}`) })
+        const events = await observeChatOutput('current')
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
         const { subscribeGenerationEnd } = await import('./generationEnd')
         const { doingChat } = await import('./generationState')
@@ -2411,20 +2485,18 @@ describe('ordinary native Send', () => {
             input.dispatchEvent(new Event('input', { bubbles: true }))
             target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
             await h.pending()
-            await h.finish(false, true, 'The first.', { kind: 'continue', usedContinueTokens: 8, unfinished: false },
-                { text: 'Spoken first.', streamed: false })
+            await h.finish(false, true, 'The first.', { kind: 'continue', usedContinueTokens: 8, unfinished: false })
             await h.pending()
             expect(currentReply()).toMatchObject({ data: 'The first.', chatId: 'native-answer' })
             expect((await h.current.raw.readConversation(characterId, conversationId))!.value.message.at(-1))
                 .toMatchObject({ data: 'The first.', chatId: 'native-answer' })
             expect(notifications()).toEqual([])
-            await h.finish(false, true, 'The first. The second', { kind: 'continue', usedContinueTokens: 23, unfinished: true },
-                { text: 'Spoken first. Spoken second', streamed: false })
+            await h.finish(false, true, 'The first. The second', { kind: 'continue', usedContinueTokens: 23, unfinished: true })
             await h.pending()
             expect(currentReply()).toMatchObject({ data: 'The first. The second', chatId: 'native-answer-2' })
             expect(notifications()).toEqual([])
             expect(records).toEqual([])
-            await h.finish(false, true, 'The first. The second ends.', undefined, { text: 'Spoken first. Spoken second ends.', streamed: false })
+            await h.finish(false, true, 'The first. The second ends.')
             await vi.waitFor(() => expect(records).toEqual([{ characterId, conversationId, reroll: false, status: 'completed',
                 messageIds: ['native-answer', 'native-answer-2', 'native-answer-3'] }]))
             expect(h.reserveRequests.map(({ intent, characterId, conversationId, historyWindow }) =>
@@ -2439,9 +2511,6 @@ describe('ordinary native Send', () => {
                 'native-answer', 'native-answer-2', 'native-answer-3',
             ])
             expect(notifications()).toEqual(['The first. The second ends.'])
-            // Each round speaks its own reported text once, before its chat output listeners and before the next round.
-            expect(spoken).toEqual(['speak Spoken first.', 'listener native-answer', 'speak Spoken first. Spoken second', 'listener native-answer-2',
-                'speak Spoken first. Spoken second ends.', 'listener native-answer-3'])
             expect(provider).not.toHaveBeenCalled()
             const saved = (await h.current.raw.readConversation(characterId, conversationId))!.value.message
             expect(saved.slice(-2)).toMatchObject([{ data: 'Synthetic input', role: 'user' },
@@ -2452,152 +2521,6 @@ describe('ordinary native Send', () => {
             if (h.status().phase === 'running') await h.finish(true, false)
             await vi.waitFor(() => expect(get(doingChat)).toBe(false))
         }
-    })
-
-    // As TS speaks each round while the send's chat is selected, a page hidden during a later round still hears that
-    // round and only ends the chain.
-    it('speaks a later automatic Continue round when the page is hidden during it', async () => {
-        const h = await fixture({ messageCount: 2 })
-        h.database.autoContinueMinTokens = 20
-        h.database.ttsAutoSpeech = true
-        const log: string[] = []
-        await stubSpeech(h, log)
-        h.options.onReserve = () => {
-            if (h.reserveRequests.length > 2) throw new Error('Unexpected automatic Continue')
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            await h.finish(false, true, 'The first.', { kind: 'continue', usedContinueTokens: 8, unfinished: false },
-                { text: 'Spoken first.', streamed: false })
-            await vi.waitFor(() => expect(h.reserveRequests).toHaveLength(2))
-            await h.pending()
-            window.dispatchEvent(new Event('pagehide'))
-            await h.finish(false, true, 'The first. The second.', { kind: 'continue', usedContinueTokens: 15, unfinished: false },
-                { text: 'Spoken second.', streamed: false })
-            await expect(sending).resolves.toBe(false)
-            expect(log).toEqual(['speak Spoken first.', 'speak Spoken second.'])
-            expect(h.reserveRequests).toHaveLength(2)
-        } finally {
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await sending.catch(() => {})
-        }
-    })
-
-    // The reported text differs from the stored row: an output trigger edits a buffered row after it is spoken, and
-    // scripts edit a stream's row after its raw snapshot. As in TS, Auto Speech counts as it is when the reply would be
-    // spoken, a buffered reply that a later failure keeps is spoken before the failure, and nothing is spoken once the user
-    // left the chat during the send.
-    it.each([
-        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'listener Stored by the trigger.'] },
-        { streaming: true, speech: true, stored: 'Scripted reply.', order: ['listener Scripted reply.', 'speak Raw reply.'] },
-        { streaming: false, speech: false, stored: 'Stored by the trigger.', order: ['listener Stored by the trigger.'] },
-        { streaming: false, speech: 'mid-send', stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'listener Stored by the trigger.'] },
-        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['listener Stored by the trigger.'], change: 'navigation' },
-        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.'], change: 'failure' },
-        { streaming: true, speech: true, stored: 'Scripted reply.', order: [], change: 'failure' },
-    ])('speaks the reported text of a native reply (streaming=$streaming, speech=$speech, change=$change)', async ({ streaming, speech, stored, order, change }) => {
-        const h = await fixture({ messageCount: 2 })
-        h.database.useStreaming = streaming
-        h.database.ttsAutoSpeech = speech === true
-        if (streaming) h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
-        const log: string[] = []
-        await stubSpeech(h, log)
-        await observeChatOutput('current', event => { log.push(`listener ${event.chat.message[event.messageIndex].data}`) })
-        const { changeChatTo } = await import('../globalApi.svelte')
-        let otherConversation: string | undefined
-        if (change === 'navigation') {
-            await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
-            otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
-            await expect(changeChatTo(conversationId)).resolves.toBe(true)
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        await h.pending()
-        if (speech === 'mid-send') h.database.ttsAutoSpeech = true
-        if (otherConversation) {
-            await expect(changeChatTo(otherConversation)).resolves.toBe(true)
-            await expect(changeChatTo(conversationId)).resolves.toBe(true)
-        }
-        await h.finish(change === 'failure', true, streaming ? 'Scripted reply.' : 'Stored by the trigger.', undefined,
-            { text: streaming ? 'Raw reply.' : 'Scripted reply.', streamed: streaming })
-        if (change === 'failure') await expect(sending).rejects.toThrow('Synthetic provider failure')
-        else await expect(sending).resolves.toBe(true)
-        expect(await h.storedReply()).toBe(stored)
-        expect(log).toEqual(order)
-    })
-
-    // Both routes speak a stream after a chat output listener that edits another row through the plugin API and keeps
-    // the reply row, and neither speaks once the stored reply row was replaced during the listeners.
-    it.each([
-        { route: 'TypeScript', edit: 'none' }, { route: 'native', edit: 'none' },
-        { route: 'TypeScript', edit: 'other' }, { route: 'native', edit: 'other' },
-        { route: 'TypeScript', edit: 'replaced' }, { route: 'native', edit: 'replaced' },
-    ] as const)('speaks a streamed $route reply after a listener that edits the chat (edit=$edit)', async ({ route, edit }) => {
-        const h = await fixture({ messageCount: 2 })
-        h.database.useStreaming = true
-        h.database.ttsAutoSpeech = true
-        const log: string[] = []
-        await stubSpeech(h, log)
-        const { createProductionPluginDatabaseAccess } = await import('../plugins/pluginDatabaseAccess')
-        const { DBState } = await import('../stores.svelte')
-        const runtime = h.runtime
-        const access = createProductionPluginDatabaseAccess({
-            owner: 'speech-listener',
-            getLiveRuntime: () => runtime,
-            getPersistentRevision: () => runtime.revision,
-            commitPersistentUnitIntent: runtime.commitPersistentUnitIntent,
-            flushPendingData: runtime.flushPendingDataLocally,
-            assertPersistentMutationAllowed: runtime.assertPersistentMutationAllowed,
-            getStorageAuthorityEpoch: runtime.getStorageAuthorityEpoch,
-            getCompatibilityDatabase: () => DBState.db,
-            getSelectedCharacterId: () => characterId,
-            captureSelectedConversationTarget: runtime.captureSelectedConversationTarget,
-            acquireCompleteConversation: runtime.acquireCompleteConversation,
-            refreshSelectedConversationAfterReplacement: runtime.refreshSelectedConversationAfterReplacement,
-            invalidateActiveConversationSession: runtime.invalidateActiveConversationSession,
-            reportIdentityReplacementRejected: vi.fn(),
-            getNavigationGeneration: runtime.getNavigationGeneration,
-            readPluginStorageSnapshot: async () => ({}),
-            snapshot: <T>(value: T) => JSON.parse(JSON.stringify(value)) as T,
-        })
-        await observeChatOutput('current', async event => {
-            log.push(`listener ${event.chat.message[event.messageIndex].data}`)
-            if (edit === 'replaced') {
-                // Another writer: a sandboxed plugin cannot replace the reply row on the TypeScript route.
-                const lease = await h.runtime.acquireCompleteConversation('test-replaced-reply')
-                try {
-                    lease.session.replaceRange(lease.session.positionAt(event.messageIndex), 1, [{ chatId: 'replacement', data: 'Another reply.', role: 'char' }])
-                    await h.runtime.flushPendingDataLocally('test-replaced-reply')
-                } finally { lease.release() }
-            } else if (edit === 'other') {
-                const call = { pluginName: 'speech-listener', signal: new AbortController().signal }
-                const index = get(h.current.stores.selectedCharID)
-                const page = h.current.selected().chatPage
-                const chat = (await access.getChatFromIndex(index, page, call))!
-                chat.message[0].data = 'Edited by the listener.'
-                await access.setChatToIndex(index, page, chat, call)
-            }
-        })
-        try {
-            let sent: boolean
-            if (route === 'TypeScript') {
-                h.options.unsupported = 'fallbackModels'
-                h.stubProvider('Raw reply.')
-                sent = await h.sendChat({ nativeIntent: 'ordinary' })
-            } else {
-                h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
-                const sending = h.sendChat({ nativeIntent: 'ordinary' })
-                await h.pending()
-                await h.finish(false, true, 'Raw reply.', undefined, { text: 'Raw reply.', streamed: true })
-                sent = await sending
-            }
-            await runtime.flushPendingDataLocally('speech-listener')
-            const stored = (await h.current.raw.readConversation(characterId, conversationId))!.value.message
-            expect(log).toEqual(edit === 'replaced' ? ['listener Raw reply.'] : ['listener Raw reply.', 'speak Raw reply.'])
-            expect(stored.at(-1)).toMatchObject(edit === 'replaced' ? { chatId: 'replacement' } : { role: 'char', data: 'Raw reply.' })
-            if (edit !== 'replaced') expect(sent).toBe(true)
-            expect(stored[0].data).toBe(edit === 'other' ? 'Edited by the listener.' : 'Synthetic interaction row 0')
-        } finally { access.closeReadBaselines() }
     })
 
     it.each(['navigation', 'pagehide', 'Stop', 'settings'] as const)('keeps a committed reply when %s ends automatic Continue', async reason => {
@@ -2898,14 +2821,22 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { model: null, historyLimit: false, outcome: 'completed' },
-        { model: null, historyLimit: true, outcome: 'completed' },
-        { model: null, historyLimit: false, outcome: 'aborted' },
-        { model: null, historyLimit: true, outcome: 'failed' },
-        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed' },
-        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted' },
-    ] as const)('handles a buffered native Reroll from the pager ($model, $outcome, windowed=$historyLimit)', async ({ model, historyLimit, outcome }) => {
+        { model: null, historyLimit: false, outcome: 'completed', streaming: false },
+        { model: null, historyLimit: true, outcome: 'completed', streaming: false },
+        { model: null, historyLimit: false, outcome: 'aborted', streaming: false },
+        { model: null, historyLimit: true, outcome: 'failed', streaming: false },
+        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed', streaming: false },
+        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted', streaming: false },
+        { model: null, historyLimit: false, outcome: 'completed', streaming: true },
+    ] as const)('handles a native Reroll from the pager ($model, $outcome, windowed=$historyLimit, streamed=$streaming)', async ({ model, historyLimit, outcome, streaming }) => {
         const h = await fixture({ messageCount: 2, realChat: true })
+        const reads: { have: string | undefined; resolve: (update: NativeGenerationStreamUpdate) => void }[] = []
+        if (streaming) {
+            h.database.useStreaming = true
+            h.database.streamingDisplayOptimizationMode = 'off'
+            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+            h.options.onStream = have => new Promise(resolve => { reads.push({ have, resolve }) })
+        }
         const selectedPreset = h.database.botPresets[h.database.botPresetsId]
         let presetId = selectedPreset.id
         if (model) {
@@ -2949,6 +2880,24 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests[0].historyWindow).toEqual(historyLimit ? { multiplier: 1.5 } : undefined)
             expect(h.reserveRequests[0].effectivePresetId).toBe(presetId)
             expect(isNativeGenerationNavigationAllowed()).toBe(false)
+            if (streaming) {
+                // The live reply takes the place of the reply being rerolled.
+                const streamed = 'Synthetic streamed reroll preview'
+                const read = (index: number) => vi.waitFor(() => {
+                    expect(reads).toHaveLength(index + 1)
+                    return reads[index]
+                })
+                const first = await read(0)
+                expect(first.have).toBeUndefined()
+                first.resolve({ sequence: '1', keep: 0, append: streamed, closed: false })
+                await vi.waitFor(() => {
+                    expect(target.querySelector('[data-native-live-reply="native-answer"]')?.textContent).toContain(streamed)
+                    expect(carrier()).toBeNull()
+                })
+                const closing = await read(1)
+                expect(closing.have).toBe('1')
+                closing.resolve({ sequence: '0', keep: 0, append: '', closed: true })
+            }
 
             if (outcome === 'aborted') {
                 const stopButton = target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')
