@@ -277,7 +277,7 @@ fn fetch(url: &[u16], method: HttpMethod, headers: &[(&str, Units)], body: Vec<u
         wire.push(((*name).to_owned(), value));
     }
     let request = HttpRequestSpec { method, url: lossy(url), headers: wire, body, response: ResponseKind::Buffered };
-    Ok(Need::Http(HttpNeed { request, transport: Transport::WebView, max_response_bytes, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: None }))
+    Ok(Need::Http(HttpNeed { request, transport: Transport::WebView, max_response_bytes, read_body: crate::exchange::ReadBody::Always }))
 }
 
 /// A request `globalFetch` sends, or the text it returns as `data` for a request it fails before sending.
@@ -307,7 +307,7 @@ fn global_fetch(url: &[u16], method: HttpMethod, headers: &[(&str, Units)], body
     }
     let Some(url) = url else { return Ok(Fetch::Failed(utf16("TypeError: Unsupported URL scheme"))) };
     let request = HttpRequestSpec { method, url, headers: wire, body, response: ResponseKind::Buffered };
-    Ok(Fetch::Need(Need::Http(HttpNeed { request, transport, max_response_bytes, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: None })))
+    Ok(Fetch::Need(Need::Http(HttpNeed { request, transport, max_response_bytes, read_body: crate::exchange::ReadBody::Always })))
 }
 
 /// A completed response, or what `fetch` threw.

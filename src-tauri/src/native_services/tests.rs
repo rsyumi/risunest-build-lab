@@ -204,12 +204,12 @@ fn fetch(url: &str, transport: Transport, max_response_bytes: u64) -> Need {
         body: b"{\"q\":1}".to_vec(),
         response: ResponseKind::Buffered,
     };
-    Need::Http(HttpNeed { request, transport, max_response_bytes, read_body: ReadBody::Always, idle_timeout_ms: None })
+    Need::Http(HttpNeed { request, transport, max_response_bytes, read_body: ReadBody::Always })
 }
 
 fn get(url: &str, read_body: ReadBody) -> Need {
     let request = HttpRequestSpec { method: HttpMethod::Get, url: url.to_owned(), headers: Vec::new(), body: Vec::new(), response: ResponseKind::Buffered };
-    Need::Http(HttpNeed { request, transport: Transport::Native, max_response_bytes: 1 << 20, read_body, idle_timeout_ms: None })
+    Need::Http(HttpNeed { request, transport: Transport::Native, max_response_bytes: 1 << 20, read_body })
 }
 
 fn driver_with(http: NativeHttp, caps: Caps) -> Driver<Toy> {

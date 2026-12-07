@@ -103,6 +103,10 @@ mod windows_appearance;
 mod windows_webview;
 mod webview_navigation;
 mod webview_navigation_policy;
+mod script_records;
+// The display regex pass has no caller until the display render routes to it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod render_display_regex;
 
 use risunest_network_log::reqwest::RequestBuilderExt;
 use base64::{engine::general_purpose, Engine as _};
