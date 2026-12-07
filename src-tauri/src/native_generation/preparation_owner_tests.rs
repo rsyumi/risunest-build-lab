@@ -45,8 +45,7 @@ async fn owned_preparation_matches_sync_prompt_prefix_stop_and_failures() {
             {"type":"v2SetVar","operator":"=","var":"stopped","valueType":"value","value":"true","indent":0},
             {"type":"v2StopPromptSending","indent":0}]}]}}), true, None),
     ] {
-        let mut snapshot = snapshot(&patch);
-        snapshot.admitted_stop = stopped;
+        let snapshot = snapshot(&patch);
         let expected = result(prepare_ollama_owned(&snapshot));
         assert_eq!(expected.0.as_ref().err(), failure.as_ref(), "{patch}");
         let (operation, slots, weak) = operation_fixture();

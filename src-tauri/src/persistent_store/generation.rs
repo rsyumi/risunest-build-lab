@@ -318,8 +318,6 @@ fn pin_preparation_end(record: &mut Record, end: PreparationEnd) -> StoreResult<
     }
     match end {
         PreparationEnd::Failed(_) => preparation.error = error,
-        // Only the stop the reservation's admission reached ends a send this way.
-        PreparationEnd::Stopped if !preparation.admitted_stop => return Err(invalid("stop-unadmitted")),
         PreparationEnd::Stopped => preparation.stopped = true,
     }
     preparation.entropy = None;
@@ -435,8 +433,8 @@ struct Preparation {
     normalized_at: Option<u64>,
     #[serde(default)]
     ready_at: Option<u64>,
-    // The clock reading and random draws of the reservation's admission, which later admissions and the preparation
-    // replay; a record without them draws afresh.
+    // The clock reading and random draws a reservation's admission recorded before the reservation stopped recording
+    // them, which the preparation replays; a record without them draws afresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     entropy: Option<Entropy>,
     // The WebView's host capture of the reservation, which the preparation reads; a record without it declines what
@@ -454,10 +452,6 @@ struct Preparation {
     hypa_v2_written: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     hypa_v3_written: bool,
-    // The reservation's admission stopped at a start trigger's `stopSending`, where the owned run must stop as well; a
-    // record without it was admitted to send.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    admitted_stop: bool,
     // The owned run stopped there: the Variables write keeps the trigger's writes and the record ends Cancelled with no
     // request, as a pinned `error` ends it Failed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -870,8 +864,8 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 || record.attempt.as_ref().is_some_and(|attempt| !matches!(attempt.kind, AttemptKind::Effect { effect: SendEffect::Variables }))) {
                 return Err(invalid("protection-preparation"));
             }
-            // A stop ends only a send whose admission stopped, and never with an error as well.
-            if preparation.stopped && (preparation.error.is_some() || !preparation.admitted_stop) { return Err(invalid("protection-preparation")); }
+            // A stop never ends a send with an error as well.
+            if preparation.stopped && preparation.error.is_some() { return Err(invalid("protection-preparation")); }
             if record.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_some())
                 && [SendEffect::Interaction, SendEffect::Variables, SendEffect::Memory].into_iter().any(|effect| !effect_settled(record, effect)) {
                 return Err(invalid("protection-effects"));
@@ -1715,7 +1709,7 @@ impl PersistentStore {
         let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
         Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, entropy: None, host: intent.host.clone(),
-            admitted_stop: false, hypa_v3_window: None }, fence))
+            hypa_v3_window: None }, fence))
     }
 
     fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
@@ -1811,12 +1805,12 @@ impl PersistentStore {
             hypa_v3_window, streaming: admission.streaming,
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
-            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: Some(admission.entropy),
+            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: None,
             host: intent.host.clone().map(|mut host| {
                 host.local_mini_lm = admission.local_embedding.is_some();
                 host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
                 host
-            }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, admitted_stop: admission.stops, stopped: false,
+            }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, stopped: false,
         }), parent_ticket)?;
         Ok((ticket, admission.streaming, admission.local_embedding))
     }
@@ -2136,7 +2130,7 @@ impl PersistentStore {
                 snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: memos.into_effective_memos() });
             }
             Ok((PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
-                entropy: preparation.entropy.clone(), admitted_stop: preparation.admitted_stop, ..snapshot }, fence))
+                entropy: preparation.entropy.clone(), ..snapshot }, fence))
         })();
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
@@ -2153,7 +2147,9 @@ impl PersistentStore {
         Ok(next)
     }
 
-    // The current preparation view under the record's fence, admitted for this route; a changed target ends Stale.
+    // The current preparation view under the record's fence, with a history the store can read back whole; a changed
+    // target ends Stale. Admission ran at the reservation: the Interaction commit after it writes only root `statics`
+    // and the character's `lastInteraction`, which admission does not read.
     fn generation_admitted_snapshot(&mut self, ticket: &Ticket, previous: &Record) -> Result<Result<PreparationSnapshot, Status>, GenerationError> {
         let (snapshot, fence) = match self.generation_preparation_for_record(previous) {
             Ok(value) => value,
@@ -2161,7 +2157,6 @@ impl PersistentStore {
             Err(error) => return Err(error.into()),
         };
         if fence != previous.fence { return Ok(Err(self.generation_stale(ticket, previous)?)); }
-        admit_ollama(&snapshot)?;
         normalized_history_fits(&snapshot.history.messages, MAX_HISTORY_BYTES)?;
         Ok(Ok(snapshot))
     }
@@ -2522,7 +2517,6 @@ impl PersistentStore {
         let preparation = next.preparation.as_mut().ok_or_else(|| invalid("preparation-required"))?;
         if end.is_none() && !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         if lifecycle.is_some() && preparation.ready { return Err(invalid("ready-unowned")); }
-        if matches!(end, Some(PreparationEnd::Stopped)) && !preparation.admitted_stop { return Err(invalid("stop-unadmitted")); }
         preparation.ready = end.is_none();
         preparation.entropy = None;
         preparation.host = None;
