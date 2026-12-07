@@ -971,15 +971,20 @@ fn read_owned_journal(db: &Connection, max_bytes: usize) -> StoreResult<Option<J
 // Stores `next` at `sequence` with the terminal cleanup, then the pruned journal.
 fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Record) -> StoreResult<()> {
     let mut stored = next.clone();
-    if stored.phase.terminal() && stored.attempt.is_none() {
+    let ended = stored.phase.terminal() && stored.attempt.is_none();
+    if ended {
         if let Some(Preparation { normalization: Normalization::Pending { assignments }, .. }) = &mut stored.preparation {
             *assignments = None;
         }
-        tx.execute("DELETE FROM device_settings WHERE key=?1", [format!("{STREAM_PARTIAL_PREFIX}{}:{sequence}", journal.epoch)])?;
     }
     journal.records.insert(sequence, stored);
     journal.prune();
-    write_journal(tx, journal)
+    // The journal validates first, so a refused write deletes nothing.
+    write_journal(tx, journal)?;
+    if ended {
+        tx.execute("DELETE FROM device_settings WHERE key=?1", [format!("{STREAM_PARTIAL_PREFIX}{}:{sequence}", journal.epoch)])?;
+    }
+    Ok(())
 }
 
 fn replace_record_in(tx: &Connection, ticket: &Ticket, previous: &Record, next: &Record, external_hard: Option<&AtomicBool>) -> StoreResult<()> {
@@ -2497,14 +2502,17 @@ impl PersistentStore {
             intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false };
         let mut issued = previous.clone();
         issued.attempt = Some(attempt.clone());
-        self.generation_replace_record_checked(&owner.ticket, &previous, &issued, external_hard)?;
         let hold = |store: &Self| store.generation_barrier(owner, &attempt);
-        let result = match external_hard {
-            Some(flag) => self.commit_holding_checked(&commit, || require_preparing_admission(Some(flag)), hold),
-            None => self.commit_holding(&commit, hold),
-        };
-        let resolved = self.generation_resolve_attempt_after(&owner.ticket, &issued,
-            matches!(&result, Err(StoreError::RevisionConflict { .. } | StoreError::Validation { .. })))?;
+        // The attempt is stored with its intent, so a refusal before the reservation leaves neither.
+        let journal = |tx: &Connection| replace_record_in(tx, &owner.ticket, &previous, &issued, external_hard);
+        let check = || require_preparing_admission(external_hard);
+        let result = self.commit_holding_inner(&commit, external_hard.is_some().then_some(&check as &dyn Fn() -> StoreResult<()>),
+            Some(&journal), hold);
+        let current = self.generation_record(&owner.ticket)?;
+        let resolved = if current.attempt.as_ref() == Some(&attempt) {
+            self.generation_resolve_attempt_after(&owner.ticket, &current,
+                matches!(&result, Err(StoreError::RevisionConflict { .. } | StoreError::Validation { .. })))?
+        } else { current };
         if resolved.preparation.as_ref().is_some_and(|value| matches!(value.normalization, Normalization::Settled { .. })) {
             return Ok(status(&owner.ticket, &resolved));
         }
@@ -3197,9 +3205,10 @@ impl PersistentStore {
     /// build's journal within the byte cap, and a read that fails in SQLite, stay in place.
     pub(super) fn generation_reset_undecodable_journal(&mut self) -> StoreResult<()> {
         let tx = self.device_store_mut()?.transaction()?;
-        let stored: Option<(i64, i64)> = tx.query_row("SELECT rowid,length(CAST(value AS BLOB)) FROM device_settings WHERE key=?1",
-            [JOURNAL_KEY], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
-        let Some((rowid, length)) = stored else { return Ok(()) };
+        let stored: Option<(i64, i64, bool)> = tx.query_row(
+            "SELECT rowid,length(CAST(value AS BLOB)),typeof(value)='text' FROM device_settings WHERE key=?1",
+            [JOURNAL_KEY], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+        let Some((rowid, length, text)) = stored else { return Ok(()) };
         let (failure, digest) = if usize::try_from(length).map_or(true, |length| length > MAX_PROTECTION_JOURNAL_BYTES) {
             // No read of this build takes a body over the cap, whatever its version, so it is hashed in place.
             use sha2::Digest;
@@ -3214,7 +3223,10 @@ impl PersistentStore {
             (invalid("protection-journal-limit"), hex::encode(hash.finalize()))
         } else {
             let body: Vec<u8> = tx.query_row("SELECT CAST(value AS BLOB) FROM device_settings WHERE rowid=?1", [rowid], |row| row.get(0))?;
-            match std::str::from_utf8(&body).map_err(|_| invalid("journal-format")).and_then(decode_journal) {
+            // Every reader takes the value as text, so a value stored as another type cannot be read.
+            let decoded = if text { std::str::from_utf8(&body).map_err(|_| invalid("journal-format")).and_then(decode_journal) }
+                else { Err(invalid("journal-format")) };
+            match decoded {
                 Ok(_) => return Ok(()),
                 Err(error) if error == invalid("journal-newer") => return Ok(()),
                 Err(error @ StoreError::Validation { .. }) => (error, risunest_sync_wire::hash(&body)),
@@ -3520,7 +3532,9 @@ impl PersistentStore {
         for ticket in tickets {
             match self.generation_recover(&ticket) {
                 Ok(status) => recovered.push(status),
-                Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket" => {},
+                // A record whose attempt cannot resolve stays as it is, protected, and holds back no other run.
+                Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket"
+                    || message == "native-generation:receipt-missing" => {},
                 Err(error) => if failure.is_none() { failure = Some(error); },
             }
         }
