@@ -3,17 +3,16 @@
   "generator": "benchmarks/rust-core-oracles/providers-anthropic.oracle.test.ts",
   "fixtureSha256": "ffaff402b1487375ccd8379dfc718cb88ac82a7237f89fbecb94a724f2ee7088",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
+    "src/ts/process/request/request.ts": "e9c47045779ac1011f2e5870faa0489d28a6bc50a139b4d24ce57e5aa62ca5c3",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/anthropic.ts": "b7afab1fa2a40ef3b86550db13f4d234b588ea143e3f03503d66cb8722367ff1",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
-    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/process/request/anthropic.ts": "3d8769ec23df45405dd293e2ff6325d592f824e0976dde00c1dd4f94793e0aff",
+    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
+    "src/ts/globalApi.svelte.ts": "74c285e0038f8e1d033e267e1f3374fd925e1d3d73870cb97e811712e1ff2f0c",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
     "src/ts/process/templates/jsonSchema.ts": "3306d98d052e2972e0d38344c8174e3e5ff83798a2f6694496240d9a958abef7"
   },
   "node": "v24.12.0",
-  "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
     {
@@ -3323,7 +3322,7 @@
             "body": "{\"requests\":[{\"custom_id\":\"00000000-0000-4000-8000-000000000001\",\"params\":{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}}]}"
           },
           {
-            "url": "https://api.anthropic.com/v1/messages/batches/[object%20Object]",
+            "url": "https://api.anthropic.com/v1/messages/batches/[object Object]",
             "method": "GET",
             "headers": [
               [
@@ -3350,7 +3349,7 @@
             "body": null
           },
           {
-            "url": "https://api.anthropic.com/v1/messages/batches/[object%20Object]/results",
+            "url": "https://api.anthropic.com/v1/messages/batches/[object Object]/results",
             "method": "GET",
             "headers": [
               [
@@ -3698,7 +3697,7 @@
             "body": "{\"requests\":[{\"custom_id\":\"00000000-0000-4000-8000-000000000001\",\"params\":{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}}]}"
           },
           {
-            "url": "https://api.anthropic.com/v1/messages/batches/a%20b",
+            "url": "https://api.anthropic.com/v1/messages/batches/a b",
             "method": "GET",
             "headers": [
               [
@@ -3725,7 +3724,7 @@
             "body": null
           },
           {
-            "url": "https://api.anthropic.com/v1/messages/batches/a%20b/results",
+            "url": "https://api.anthropic.com/v1/messages/batches/a b/results",
             "method": "GET",
             "headers": [
               [

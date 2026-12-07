@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-novellist.oracle.test.ts",
-  "fixtureSha256": "db0dfdb0dbdea54389560e325472c37b18e9b66995a61e671231e10f280b405e",
+  "fixtureSha256": "c507fae53232d78296202e1740aab2ba0394be8a5cd1268d53619d6729cbd566",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
+    "src/ts/process/request/request.ts": "2d280c8be7499f92798cc1d1f7f6e4dae3203e55decda7eb3ce2e07d55be4d79",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
     "src/ts/process/stringlize.ts": "f0877476b33d0e65ed41f320a626cf8a374986afc1dd215a21494fba5add9679",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b"
   },
@@ -1114,7 +1114,7 @@
       }
     },
     {
-      "id": "reverse-proxy-invalid-url-fails",
+      "id": "reverse-proxy-invalid-url-declines",
       "result": {
         "names": {
           "char": "Aria",

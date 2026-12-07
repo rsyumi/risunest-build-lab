@@ -177,10 +177,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits:
     #[cfg(test)]
     assert_test_origin(&built);
     config.keep_alive(&built, limits);
-    http::global_fetch_url_refusal(&built)?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     http::intercept(&mut built.spec, "anthropic_http", http::BodyForm::Object, context).await?;
-    http::fetch_refusal(built.fetch_error)?;
     let opened = http::exchange(built.spec, limits, context, "native-generation-anthropic").await?;
     let stage = Stage::BufferedJson;
     let at = |error| transport::at(stage, error);
@@ -237,7 +235,6 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;
-    http::fetch_refusal(built.fetch_error)?;
     let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
     let status = opened.status;
     if status != 200 {

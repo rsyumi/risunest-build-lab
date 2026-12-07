@@ -5,7 +5,6 @@ import { runBodyIntercepters } from '../../src/ts/process/nativePluginHost'
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
-import { fetchTarget } from '../rust-core-oracles/providerFetch'
 import {
     compactRoots, databaseFor, installCase, observeAlerts, readBase, secretPaths, storedConversation, storedRecords,
     type Base, type Overrides, type RecordValue,
@@ -13,7 +12,7 @@ import {
 
 type Intercepter = 'edit' | 'falsy' | 'throw' | 'second'
 // `reply` names the reply of each request in order; the last one answers any further request.
-export type IntercepterCase = { id: string; reply: string | string[]; streaming?: boolean; chain?: Intercepter[]; root?: RecordValue; preset?: RecordValue }
+export type IntercepterCase = { id: string; reply: string | string[]; streaming?: boolean; chain?: Intercepter[]; root?: RecordValue }
 export type IntercepterReply = { status: number; contentType: string; body: string }
 export type IntercepterFamily = {
     // The set under tests/fixtures/rust-core/native-generation/body-intercepters.
@@ -74,7 +73,7 @@ export async function recordBodyIntercepters(family: IntercepterFamily) {
     for (const entry of set.cases) {
         const streaming = entry.streaming === true
         const overrides = family.overrides(streaming)
-        const input = databaseFor(base, { ...overrides, root: { ...overrides.root, ...entry.root }, preset: { ...overrides.preset, ...entry.preset } })
+        const input = databaseFor(base, { ...overrides, root: { ...overrides.root, ...entry.root } })
         const runtime = await installCase(input, `body-intercepters-${family.set}-${entry.id}`, family.activateRoots)
         const database = await storedRecords()
         const before = (await storedConversation()).message
@@ -83,23 +82,18 @@ export async function recordBodyIntercepters(family: IntercepterFamily) {
         const requests: { method: string; path: string; body: string }[] = []
         const replies: IntercepterReply[] = []
         const unexpected: string[] = []
-        // Whether each request the app's `fetch` received reached the fixture.
-        const reached: boolean[] = []
         const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
             const href = typeof request === 'string' ? request : request instanceof URL ? request.href : request.url
             const asset = family.assets?.[href]
             if (asset) return new Response(new Uint8Array(readFileSync(asset)))
             const resolved = new URL(href, globalThis.location.href)
             if (resolved.href !== url) {
-                // A URL the app's `fetch` refuses throws as it does there; any other destination is a fixture error.
-                await fetchTarget(href).catch((error: unknown) => { reached.push(false); throw error })
                 unexpected.push(resolved.pathname)
                 throw new Error('Unexpected body interceptor fixture destination')
             }
             const body = init?.body
             if (typeof body !== 'string' && !ArrayBuffer.isView(body)) throw new Error('Expected a serialized request body')
             requests.push({ method: init?.method ?? '', path: resolved.pathname, body: typeof body === 'string' ? body : new TextDecoder().decode(body) })
-            reached.push(true)
             const reply = family.replies[names[Math.min(replies.length, names.length - 1)]]
             replies.push(reply)
             return new Response(reply.body, { status: reply.status, headers: { 'content-type': reply.contentType } })
@@ -118,12 +112,10 @@ export async function recordBodyIntercepters(family: IntercepterFamily) {
             return id
         })
         const alerts = observeAlerts()
-        let returned: boolean | null
-        let thrown = false
+        let returned: boolean
         try {
             resetScriptCache()
-            // A streamed request the app's `fetch` refuses throws out of Send.
-            returned = await sendChat({ historyLimit: false }).catch(() => { thrown = true; return null })
+            returned = await sendChat({ historyLimit: false })
             await runtime.flushPendingDataLocally(`body-intercepters-${family.set}-${entry.id}-result`)
             await alerts.drain()
             recording = false
@@ -147,12 +139,12 @@ export async function recordBodyIntercepters(family: IntercepterFamily) {
         }
         const label = family.requestLabels[streaming ? 1 : 0]
         const sent = answered.filter(round => family.requestLabels.includes(round.label))
-        expect(sent.map(round => round.label), entry.id).toEqual(reached.map(() => label))
-        expect(requests.map(request => request.body), entry.id).toEqual(sent.filter((_, index) => reached[index]).map(sentBody))
+        expect(sent.map(round => round.label), entry.id).toEqual(requests.map(() => label))
+        expect(requests.map(request => request.body), entry.id).toEqual(sent.map(sentBody))
         const saved = (await storedConversation()).message
         expect(saved.slice(0, before.length), entry.id).toEqual(before)
         const output = saved.length > before.length ? saved.at(-1)!.data : null
-        results.push({ database, rounds: answered, requests, replies, output, returned, ...(thrown ? { thrown } : {}), alerts: alerts.shown.map(({ type }) => type) })
+        results.push({ database, rounds: answered, requests, replies, output, returned, alerts: alerts.shown.map(({ type }) => type) })
     }
     return settleOracle(set, compactRoots(results), { generator: family.generator, tsSources: family.tsSources })
 }

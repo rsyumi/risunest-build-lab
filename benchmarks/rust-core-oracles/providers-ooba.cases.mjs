@@ -91,11 +91,8 @@ function writeRequests() {
     O('url-path-replaced', { db: { textgenWebUIBlockingURL: 'http://ooba.example.test:5000/some/deep/path' } })
     O('url-query-and-hash-kept', { db: { textgenWebUIBlockingURL: 'http://ooba.example.test/api?x=1#frag' } })
     O('url-default-port', { db: { textgenWebUIBlockingURL: 'HTTPS://Ooba.Example.Test:443/api/' } })
-    // `localhost:5000` parses with the scheme `localhost` and an opaque path, which the pathname setter leaves alone, and
-    // `fetch` refuses its scheme.
-    O('url-localhost-port-fails', { db: { textgenWebUIBlockingURL: 'localhost:5000' } })
-    O('url-userinfo-fails', { db: { textgenWebUIBlockingURL: 'http://a:b@ooba.example.test/api' } })
-    O('url-relative-throws', { db: { textgenWebUIBlockingURL: '/api' } })
+    O('url-invalid-declines', { declines: 'url-form', db: { textgenWebUIBlockingURL: 'localhost:5000' } })
+    O('url-userinfo-declines', { declines: 'url-form', db: { textgenWebUIBlockingURL: 'http://a:b@ooba.example.test/api' } })
     O('penalties-zero-fall-back', { db: { PresensePenalty: 0, frequencyPenalty: 0 } })
     O('penalties-disabled-value', { db: { PresensePenalty: -1000, frequencyPenalty: -1000 } })
     O('ooba-args-copied', { db: { reverseProxyOobaArgs: { mode: 'instruct', min_p: 0.1, top_k: 0, seed: 12, custom_token_bans: '1,2', grammar_string: '' } } })
@@ -112,7 +109,7 @@ function writeRequests() {
     L('url-api-suffix-replaced', { db: { textgenWebUIBlockingURL: 'https://mancer.example.test/api/v2/generate?x=1' } })
     L('url-no-api-kept', { db: { textgenWebUIBlockingURL: 'https://mancer.example.test/v1/generate' } })
     L('url-first-api-wins', { db: { textgenWebUIBlockingURL: 'https://mancer.example.test/x/apis/api/y' } })
-    L('url-invalid-fails', { db: { textgenWebUIBlockingURL: 'mancer.example.test/api' } })
+    L('url-invalid-declines', { declines: 'url-form', db: { textgenWebUIBlockingURL: 'mancer.example.test/api' } })
     L('mancer-header-empty', { db: { mancerHeader: '' } })
     L('ooba-settings', { db: { ooba: { ...ooba, do_sample: false, top_p: 0.5, typical_p: 0.95, top_k: 0, num_beams: 2, ban_eos_token: true, add_bos_token: false } } })
     L('ooba-settings-missing-fields', { db: { ooba: { formating: ooba.formating, top_k: 3 } } })

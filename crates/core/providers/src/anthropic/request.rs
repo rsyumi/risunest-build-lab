@@ -6,7 +6,7 @@ pub use crate::common::tools::{DecodedToolCall, ToolResponsePart};
 use crate::common::tools::tool_call_matches;
 use super::settings::{Settings, ThinkingType};
 use super::BuildError;
-use crate::common::built::{finish, url_text};
+use crate::common::built::{finish, utf8};
 pub use crate::common::built::BuiltRequest;
 use crate::common::js::{self, J};
 use crate::common::params;
@@ -384,7 +384,7 @@ pub fn build_request(
     if settings.claude_one_hour_caching { betas.push("extended-cache-ttl-2025-04-11"); }
     if !betas.is_empty() && !custom_beta { js::set_str(&mut headers, "anthropic-beta", s(&betas.join(","), budget)?, budget)?; }
 
-    finish(url_text(&url), body, &headers, call.stream, budget)
+    finish(utf8(&url)?, body, &headers, call.stream, budget)
 }
 
 /// Whether an additional parameter enables streaming in the final request.

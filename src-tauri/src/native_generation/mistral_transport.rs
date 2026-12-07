@@ -3,7 +3,7 @@ use super::{
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
     tool_records::ToolRecords,
 };
-use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall}, Budget, Text};
+use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, HttpRequestSpec, ProviderCall}, Budget, Text};
 use risunest_providers::{
     common::{built::BuiltRequest, owner::BufferedReply, reformat::reformat},
     mistral::{project::Projected, request::build_request, response::{read_buffered, MistralOutcome}, BuildError},
@@ -62,20 +62,15 @@ impl MistralConfig {
         self.built(messages, budget).and_then(|built| built.preview(budget)).map_err(build_failure)
     }
 
-    pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
-        let built = self.built(messages, budget)?;
+    pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
+        let spec = self.built(messages, budget)?.spec;
         #[cfg(test)]
-        let built = match &self.test_origin {
-            Some(origin) if built.fetch_error.is_none() => {
-                let mut built = built;
-                let sent = reqwest::Url::parse(&built.spec.url).expect("request URL").origin().ascii_serialization();
-                let path = built.spec.url.strip_prefix(&sent).expect("request origin").to_owned();
-                built.spec.url = format!("{origin}{path}");
-                built
-            }
-            _ => built,
-        };
-        Ok(built)
+        let spec = if let Some(origin) = &self.test_origin {
+            let sent = reqwest::Url::parse(&spec.url).expect("request URL").origin().ascii_serialization();
+            let path = spec.url.strip_prefix(&sent).expect("request origin").to_owned();
+            HttpRequestSpec { url: format!("{origin}{path}"), ..spec }
+        } else { spec };
+        Ok(spec)
     }
 }
 
@@ -89,13 +84,11 @@ fn build_failure(error: BuildError) -> Failure {
 
 async fn execute(messages: Vec<PromptMessage>, config: &MistralConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let mut built = config.build(messages, budget).map_err(build_failure)?;
-    http::global_fetch_url_refusal(&built)?;
+    let mut spec = config.build(messages, budget).map_err(build_failure)?;
     let credential = config.projected.credential().and_then(Text::as_unicode);
     let secrets = DiagnosticSecrets::for_credential(credential, budget)?;
-    http::intercept(&mut built.spec, "mistral", http::BodyForm::Object, context).await?;
-    http::fetch_refusal(built.fetch_error)?;
-    let opened = http::exchange(built.spec, limits, context, "native-generation-mistral").await?;
+    http::intercept(&mut spec, "mistral", http::BodyForm::Object, context).await?;
+    let opened = http::exchange(spec, limits, context, "native-generation-mistral").await?;
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),
         BufferedResponse::NotJson { status, body } => return Err(secrets.invalid_json(status, &body, budget)?),

@@ -7,7 +7,6 @@ license-file = "../../../LICENSE"
 
 [dependencies]
 risunest-ir = { path = "../ir" }
-risunest-url = { path = "../url" }
 ring = "0.17.14"
 
 [dev-dependencies]

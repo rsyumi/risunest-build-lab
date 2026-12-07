@@ -977,16 +977,13 @@ async fn buffered_openai_reserved_send_matches_the_typescript_owner_oracle() {
         let server = serve(replies).await;
         let mut harness = setup_database(buffered_oracle_database(first, result, &server.origin));
         if id == "empty-url" {
-            // `fetch` refuses the relative URL before any network access, and the route fails as TypeScript's does.
+            // The builder refuses the empty URL when the owner dispatches, and no request leaves.
             let ready = harness.ready().await;
             let ticket = ready.ticket().clone();
             let execution = finish(harness.execute(ready)).await;
             assert_eq!(phase(&execution), Phase::Failed);
-            assert_eq!(harness.evidence(&ticket).failure, failure("network", None, Some("request")));
-            let alert = &result["alerts"][0];
-            assert_eq!(execution.diagnostic.as_ref().and_then(|diagnostic| diagnostic.prefix), alert["prefix"].as_str());
+            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported", Some("url-form"), Some("request")));
             assert!(server.requests().is_empty());
-            assert_buffered_output(&harness, &execution, &result["stored"]["output"], id);
             continue;
         }
         let ready = harness.ready().await;
@@ -1447,34 +1444,6 @@ async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provid
     assert_eq!(harness.store.revision().unwrap(), revision + 1);
     assert!(harness.store.generation_stream_partial(&ticket).unwrap().is_none());
     assert_eq!(server.requests().len(), 1);
-}
-
-// The TS stream oracle's `remove-incomplete` row: each published snapshot is trimmed before the scripts run, so `Sec`
-// never gains the rule's period, and the stored reply is trimmed the same way.
-#[tokio::test]
-async fn streamed_send_trims_each_published_snapshot_before_its_scripts() {
-    let gates: Vec<Arc<Notify>> = (0..4).map(|_| Arc::default()).collect();
-    let frames = [("No stop yet", false), (". Sec", false), ("ond", false), (" part! Tail", true)];
-    let server = serve(vec![Reply::Stream(frames.iter().zip(&gates).map(|((content, done), gate)|
-        (stream_line(&json!({"message":{"content":content},"done":done})), Some(gate.clone()))).collect())]).await;
-    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true,"removeIncompleteResponse":true},
-        "character":{"customscript":[output_rule("Sec$", "Sec.")]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    for (gate, expected) in gates.iter().zip(["", "No stop yet.", "No stop yet."]) {
-        gate.notify_one();
-        assert_eq!(&*wait_for_live_text(&live, |text| text == expected).await, expected);
-    }
-    gates[3].notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    assert_output_row(&harness, &ticket, &execution, "No stop yet. Second part!");
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].body, ORACLE_REQUEST.replace(r#""stream":false"#, r#""stream":true"#).as_bytes());
 }
 
 #[tokio::test]
@@ -1975,63 +1944,6 @@ async fn streamed_send_owner_matches_the_typescript_ollama_oracle() {
         "provider-error", "eof-without-done", "eof-mid-line"] {
         compare_early_stream_close(cases.iter().find(|entry| entry["id"] == id).unwrap()).await;
     }
-    compare_escaped_stream_setting(cases.iter().find(|entry| entry["id"] == "escape-output").unwrap()).await;
-    for id in ["remove-incomplete", "remove-incomplete-thinking"] {
-        compare_trimmed_stream(cases.iter().find(|entry| entry["id"] == id).unwrap()).await;
-    }
-}
-
-// The character escapes its output, so the send is buffered: no live reply, the buffered request, the escaped row.
-async fn compare_escaped_stream_setting(entry: &Value) {
-    let id = entry["id"].as_str().unwrap();
-    let release = Arc::new(Notify::new());
-    let content = serde_json::to_string(&entry["buffered"]).unwrap();
-    let server = serve(vec![gated(&release, reply(&content, None))]).await;
-    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},
-        "character":{"escapeOutput":true,"customscript":entry["rules"]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    assert!(owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).is_none(), "{id}");
-    assert_eq!(entry["streamingStates"], json!([]), "{id}");
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{id}: {:?}", execution.diagnostic);
-    assert_output_row(&harness, &ticket, &execution, entry["storedRow"]["text"].as_str().unwrap());
-    assert_stream_request_matches(&server, entry);
-}
-
-// Each step is held until the previous published state is seen, so every TS state after the empty row is compared.
-async fn compare_trimmed_stream(entry: &Value) {
-    let id = entry["id"].as_str().unwrap();
-    let recorded = entry["steps"].as_array().unwrap();
-    let gates: Vec<Arc<Notify>> = recorded.iter().map(|_| Arc::default()).collect();
-    let steps = recorded.iter().zip(&gates).map(|(step, gate)| (stream_step_bytes(step), Some(gate.clone()))).collect();
-    let server = serve(vec![Reply::Stream(steps)]).await;
-    let mut root = entry["root"].clone();
-    root["useStreaming"] = json!(true);
-    let mut harness = output_harness(&server.origin, &json!({"root":root,"character":{"customscript":entry["rules"]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    let shown = entry["streamingStates"].as_array().unwrap();
-    assert_eq!(shown.len(), recorded.len() + 1, "{id}");
-    // The last state is the terminal step's, which the stored row carries.
-    for (gate, expected) in gates.iter().zip(&shown[1..recorded.len()]) {
-        gate.notify_one();
-        let expected = expected.as_str().unwrap();
-        assert_eq!(&*wait_for_live_text(&live, |current| current == expected).await, expected, "{id}");
-    }
-    gates[recorded.len() - 1].notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{id}: {:?}", execution.diagnostic);
-    let stored = entry["storedRow"]["text"].as_str().unwrap();
-    assert_eq!(shown.last().unwrap(), stored, "{id}");
-    assert_output_row(&harness, &ticket, &execution, stored);
-    assert_stream_request_matches(&server, entry);
 }
 
 #[tokio::test]
@@ -2243,7 +2155,7 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
         ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
-        ("custom url", custom(json!([]), &format!("{userinfo}/")), failure("network", None, Some("request"))),
+        ("custom url", custom(json!([]), &format!("{userinfo}/")), unsupported("url-form")),
     ];
     let mut observed = Vec::new();
     for (label, data, expected) in cases {

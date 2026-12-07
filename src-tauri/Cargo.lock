@@ -4909,7 +4909,6 @@ version = "0.1.0"
 dependencies = [
  "ring",
  "risunest-ir",
- "risunest-url",
 ]
 
 [[package]]

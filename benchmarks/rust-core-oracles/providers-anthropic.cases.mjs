@@ -212,8 +212,8 @@ function writeRequests() {
     proxy('proxy-autofill-messages', { db: { autofillRequestUrl: true, forceReplaceUrl: 'https://proxy.example.test/x/messages' }, messages: chat })
     proxy('proxy-autofill-messages-slash', { db: { autofillRequestUrl: true, forceReplaceUrl: 'https://proxy.example.test/x/messages/' }, messages: chat })
     proxy('proxy-no-autofill-keeps-url', { db: { forceReplaceUrl: 'https://proxy.example.test/api' }, messages: chat })
-    // An empty URL is not nullish, so `??` keeps it and `fetch` rejects it.
-    proxy('proxy-empty-url-fails', { db: { forceReplaceUrl: '' }, messages: chat })
+    // An empty URL is not nullish, so `??` keeps it and `new URL('')` throws.
+    proxy('proxy-empty-url-is-kept', { db: { forceReplaceUrl: '' }, messages: chat, declines: 'url-form' })
     proxy('proxy-empty-key-falls-back', { db: { forceReplaceUrl: 'https://proxy.example.test/v1/messages', proxyKey: '' }, messages: chat })
     proxy('proxy-additional-params', { db: { forceReplaceUrl: 'https://proxy.example.test/v1/messages', additionalParams: [['top_k', '7'], ['header::x-route', 'r']] }, messages: chat })
     proxy('proxy-nanogpt-messages-format', { db: { forceReplaceUrl: 'https://proxy.example.test/v1/messages', customAPIFormat: 22 }, messages: chat })
@@ -221,14 +221,13 @@ function writeRequests() {
     proxy('proxy-bedrock-format-takes-normal-path', { db: { forceReplaceUrl: 'https://proxy.example.test/v1/messages', customAPIFormat: 17 }, messages: chat })
     add('custom-model', { model: 'xcustom:::one', customModels: [customModel()], messages: chat })
     add('custom-model-stream', { model: 'xcustom:::one', stream: true, customModels: [customModel()], messages: chat })
-    add('custom-model-empty-url-fails', { model: 'xcustom:::one', customModels: [customModel({ url: '' })], messages: chat })
+    add('custom-model-empty-url-is-kept', { model: 'xcustom:::one', customModels: [customModel({ url: '' })], messages: chat, declines: 'url-form' })
     add('custom-model-empty-key-falls-back', { model: 'xcustom:::one', customModels: [customModel({ key: '' })], messages: chat })
     add('custom-model-nanogpt-messages', { model: 'xcustom:::one', customModels: [customModel({ format: 22 })], messages: chat })
     add('custom-model-image', { model: 'xcustom:::one', customModels: [customModel({ flags: [F.hasFirstSystemPrompt, F.hasImageInput] })], messages: [sys('Be brief.'), user('Look.', { multimodals: [image()] })] })
     add('custom-model-params', { model: 'xcustom:::one', customModels: [customModel({ params: 'top_k=9\nheader::x-custom=yes' })], messages: chat })
     add('custom-model-unicode-url', { model: 'xcustom:::one', customModels: [customModel({ url: 'https://llm.example.test/v1/me ssages?a=b c' })], messages: chat })
-    add('custom-model-userinfo-url-fails', { model: 'xcustom:::one', customModels: [customModel({ url: 'https://user:pw@llm.example.test/v1/messages' })], messages: chat })
-    add('custom-model-userinfo-url-stream-throws', { model: 'xcustom:::one', stream: true, customModels: [customModel({ url: 'https://user:pw@llm.example.test/v1/messages' })], messages: chat })
+    add('custom-model-userinfo-url', { model: 'xcustom:::one', customModels: [customModel({ url: 'https://user:pw@llm.example.test/v1/messages' })], messages: chat, declines: 'url-form' })
 
     // Variants the native path hands back to TS.
 

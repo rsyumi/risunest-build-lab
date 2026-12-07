@@ -7,7 +7,7 @@ mod response_support;
 use response_support::*;
 use risunest_ir::stage::{HostReply, HostRequest, StageError};
 use risunest_ir::{Budget, Text, Value};
-use risunest_prompt::response::{risu_escape, stream_snapshot, OutputTarget, PassPolicy, Reply, ResponseOutcome, ResponseStage};
+use risunest_prompt::response::{risu_escape, OutputTarget, PassPolicy, Reply, ResponseOutcome, ResponseStage};
 use sha2::{Digest, Sha256};
 
 const APPLICATION_CASES: &[u8] = include_bytes!("../../../../tests/fixtures/rust-core/response/application.cases.json");
@@ -29,8 +29,7 @@ fn lf(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Default)]
-struct Tally { compared: usize, declined: usize, failed: usize, stale: usize, excluded: Vec<String>, hooks: usize, published: usize,
-    mismatches: Vec<String> }
+struct Tally { compared: usize, declined: usize, failed: usize, stale: usize, excluded: Vec<String>, hooks: usize, mismatches: Vec<String> }
 
 fn tape_reply(hook: &Value, budget: &Budget) -> HostReply {
     let reply = field(hook, "reply", budget).unwrap();
@@ -58,30 +57,6 @@ fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, decline: 
         let escaped = risu_escape(raw, &budget).unwrap();
         if !escaped.equals(recorded) { differ("escaped provider text", format!("{:?} != {:?}", string(&escaped), string(recorded))); }
         inputs.input.reply = Reply::Success(escaped);
-    }
-    if let Some(stream) = field(recorded, "stream", &budget) {
-        // Each recorded snapshot through a preview runner of the same scripts must publish what TS published. The stage
-        // then gets the last snapshot, with the text published before it in the output row.
-        let raw = values(field(stream, "raw", &budget).unwrap());
-        let published = values(field(stream, "published", &budget).unwrap());
-        if raw.len() != published.len() { differ("published", format!("{} snapshots, {} published", raw.len(), published.len())); }
-        let mut preview = stages(&mut response_support::inputs(entry, &budget), None, &budget).scripts;
-        let index = inputs.input.history_start + values(field(&inputs.input.conversation, "message", &budget).unwrap()).len();
-        let remove = inputs.input.settings.remove_incomplete_response;
-        let mut shown = Vec::new();
-        for (snapshot, recorded) in raw.iter().zip(published) {
-            let Value::Text(snapshot) = snapshot else { panic!("{id}: snapshot") };
-            let Some(Value::Number(at)) = field(recorded, "index", &budget) else { panic!("{id}: published index") };
-            if *at != index as f64 { differ("published index", format!("{index} != {at}")); }
-            let Some(Value::Text(output)) = field(recorded, "output", &budget) else { panic!("{id}: published output") };
-            let text = stream_snapshot(preview.as_mut(), snapshot, index, remove, &budget).unwrap();
-            if !text.equals(output) { differ("published", format!("{:?} != {:?}", string(&text), string(output))); }
-            shown.push(text);
-            tally.published += 1;
-        }
-        let Some(Value::Text(last)) = raw.last() else { panic!("{id}: no snapshot") };
-        let previous = if shown.len() >= 2 { shown.swap_remove(shown.len() - 2) } else { text("", &budget) };
-        inputs.input.reply = Reply::Streamed { cumulative: last.copy(&budget).unwrap(), previous };
     }
     let conversation = copy(&inputs.input.conversation, &budget);
     let mut stages = stages(&mut inputs, None, &budget);
@@ -206,11 +181,11 @@ fn replays_the_typescript_application_oracle() {
             for drain in [false, true] { replay(&id, result, raw_escape_input, decline.as_deref(), pass, drain, &mut tally); }
         }
     }
-    println!("application: {} cases, {} replays compared ({} failed, {} stale, {} declined), {} hook calls, {} stream snapshots",
-        count, tally.compared, tally.failed, tally.stale, tally.declined, tally.hooks, tally.published);
+    println!("application: {} cases, {} replays compared ({} failed, {} stale, {} declined), {} hook calls",
+        count, tally.compared, tally.failed, tally.stale, tally.declined, tally.hooks);
     assert!(tally.mismatches.is_empty(), "{} mismatches:\n{}", tally.mismatches.len(), tally.mismatches.join("\n"));
     assert_eq!(tally.compared + tally.declined, 4 * count);
-    assert!(tally.declined >= 4 * 4 && tally.failed >= 4 * 3 && tally.compared >= 4 * 40 && tally.published >= 4 * 4);
+    assert!(tally.declined >= 4 * 4 && tally.failed >= 4 * 3 && tally.compared >= 4 * 40);
 }
 
 #[test]

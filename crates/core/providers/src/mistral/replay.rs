@@ -103,7 +103,9 @@ fn assert_request(id: &str, spec: &HttpRequestSpec, want: &Jv) {
 }
 
 const REQUEST_CASES: usize = 73;
-const REQUEST_DECLINED: [&str; 3] = ["image-on-user-declines", "ooba-mode-declines", "other-format-declines"];
+const REQUEST_DECLINED: [&str; 5] = [
+    "image-on-user-declines", "ooba-mode-declines", "reverse-proxy-no-url-declines", "reverse-proxy-userinfo-declines", "other-format-declines",
+];
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
@@ -116,7 +118,7 @@ fn request_bytes_match_the_typescript_requests() {
     assert_eq!(cases.len(), REQUEST_CASES);
     assert_eq!(observed.len(), REQUEST_CASES);
     assert_eq!(ids_of(cases, "declines"), REQUEST_DECLINED);
-    let (mut sent, mut thrown, mut declined, mut failed, mut refused) = (0, 0, 0, 0, 0);
+    let (mut sent, mut thrown, mut declined, mut failed) = (0, 0, 0, 0);
     for (entry, record) in cases.iter().zip(observed) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -136,16 +138,6 @@ fn request_bytes_match_the_typescript_requests() {
                 thrown += 1;
             }
             ("fail", Err(BuildError::Fail(text))) => { assert_eq!(s(&text), preview.need("result").string(), "{id}"); failed += 1; }
-            ("success", Ok(built)) if built.fetch_error.is_some() => {
-                // `fetch` throws before any request, so `globalFetch` fails.
-                assert!(requests.is_empty(), "{id}");
-                assert_eq!(s(&built.preview(&b).unwrap()), preview.need("result").string(), "{id}: preview");
-                assert_eq!(result.need("outcome").need("type").string(), "fail", "{id}");
-                let error = t(built.fetch_error.unwrap().error_text(), &b);
-                let read = read_buffered(&BufferedReply::Transport { error: &error }, &t("", &b), &b).unwrap();
-                assert!(matches!(read.result, MistralOutcome::Fail(_)) && read.failure.is_some(), "{id}");
-                refused += 1;
-            }
             ("success", Ok(built)) => {
                 assert_eq!(requests.len(), 1, "{id}");
                 assert_request(&id, &built.spec, &requests[0]);
@@ -156,7 +148,7 @@ fn request_bytes_match_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, native with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, failed, declined, refused), (65, 3, 0, 3, 2));
+    assert_eq!((sent, thrown, failed, declined), (65, 3, 0, 5));
 }
 
 fn json_text(value: &Jv) -> String {
@@ -269,7 +261,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
     let expected = parse(EXPECTED[0], &b);
-    let (mut sent, mut thrown, mut declined, mut refused) = (0, 0, 0, 0);
+    let (mut sent, mut thrown, mut declined) = (0, 0, 0);
     for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
         let id = entry.need("id").string();
         // Custom models and request arguments are not stored settings of the main model.
@@ -286,10 +278,6 @@ fn projected_stored_settings_build_the_typescript_requests() {
                 assert!(preview.need("error").string().ends_with(&format!(": {}", s(&text))), "{id}: threw `{}`", s(&text));
                 thrown += 1;
             }
-            ("success", Ok((_, built))) if built.fetch_error.is_some() => {
-                assert!(result.need("requests").list().is_empty(), "{id}");
-                refused += 1;
-            }
             ("success", Ok((projected, built))) => {
                 assert_request(&id, &built.spec, &result.need("requests").list()[0]);
                 let model = prepare(&fixture, entry, result.need("model"), &b).unwrap().call.model;
@@ -302,7 +290,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, the projection with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, declined, refused), (42, 3, 3, 2));
+    assert_eq!((sent, thrown, declined), (42, 3, 5));
 }
 
 #[test]

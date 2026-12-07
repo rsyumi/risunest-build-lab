@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-google.oracle.test.ts",
-  "fixtureSha256": "a108fb26872a35b1d2f533cdd36e6c826a84a6d611dab88b2b8aff05764bbf29",
+  "fixtureSha256": "c913a871c2a4a24df124982b7fb29891a3a8e7f7ceed6dbc88b0c88c60876e14",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
@@ -5793,7 +5793,7 @@
       }
     },
     {
-      "id": "project-with-slash",
+      "id": "project-with-unsafe-character-declines",
       "result": {
         "model": {
           "id": "gemini-2.5-pro-vertex",
@@ -5851,7 +5851,7 @@
       }
     },
     {
-      "id": "region-with-space-throws",
+      "id": "region-with-unsafe-character-declines",
       "result": {
         "model": {
           "id": "gemini-2.5-pro-vertex",
@@ -5882,14 +5882,29 @@
           "result": "{\"url\":\"https://us central-aiplatform.googleapis.com/v1/projects/proj-synthetic/locations/us central/publishers/google/models/gemini-2.5-pro:generateContent\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hello\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}},\"headers\":{\"Content-Type\":\"application/json\",\"Authorization\":\"Bearer ya29.cached-synthetic\"}}"
         },
         "previewRequests": [],
-        "requests": [],
+        "requests": [
+          {
+            "url": "https://us central-aiplatform.googleapis.com/v1/projects/proj-synthetic/locations/us central/publishers/google/models/gemini-2.5-pro:generateContent",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer ya29.cached-synthetic"
+              ]
+            ],
+            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hello\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}}"
+          }
+        ],
         "cache": {
           "token": "ya29.cached-synthetic",
           "expires": 1767326645000
         },
         "outcome": {
-          "type": "thrown",
-          "error": "TypeError: Invalid URL"
+          "type": "success"
         }
       }
     },
@@ -5948,7 +5963,7 @@
       }
     },
     {
-      "id": "key-with-ampersand",
+      "id": "key-with-ampersand-declines",
       "result": {
         "model": {
           "id": "gemini-2.5-pro",
@@ -6002,7 +6017,7 @@
       }
     },
     {
-      "id": "key-with-space",
+      "id": "key-with-space-declines",
       "result": {
         "model": {
           "id": "gemini-2.5-pro",
@@ -6035,7 +6050,7 @@
         "previewRequests": [],
         "requests": [
           {
-            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=a%20b",
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=a b",
             "method": "POST",
             "headers": [
               [
@@ -6521,7 +6536,7 @@
       }
     },
     {
-      "id": "custom-model-url-with-query",
+      "id": "custom-model-url-with-query-declines",
       "result": {
         "model": {
           "id": "xcustom:::one",
@@ -6572,7 +6587,7 @@
       }
     },
     {
-      "id": "custom-model-url-with-fragment",
+      "id": "custom-model-url-with-fragment-declines",
       "result": {
         "model": {
           "id": "xcustom:::one",
@@ -6619,137 +6634,6 @@
         },
         "outcome": {
           "type": "success"
-        }
-      }
-    },
-    {
-      "id": "custom-model-url-with-query-stream",
-      "result": {
-        "model": {
-          "id": "xcustom:::one",
-          "internalID": "gemini-proxy-model",
-          "format": 5,
-          "flags": [
-            "hasFirstSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "provider": 4
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://llm.example.test/v1beta/models/gemini-proxy-model:streamGenerateContent?key=custom-key-synthetic&alt=sse\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hello\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}},\"headers\":{\"Content-Type\":\"application/json\"}}"
-        },
-        "previewRequests": [],
-        "requests": [
-          {
-            "url": "https://llm.example.test/v1beta/models/gemini-proxy-model:streamGenerateContent?key=custom-key-synthetic&alt=sse",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hello\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}}"
-          }
-        ],
-        "cache": {
-          "token": "ya29.cached-synthetic",
-          "expires": 1767326645000
-        },
-        "outcome": {
-          "type": "streaming"
-        }
-      }
-    },
-    {
-      "id": "custom-model-relative-url-throws",
-      "result": {
-        "model": {
-          "id": "xcustom:::one",
-          "internalID": "gemini-proxy-model",
-          "format": 5,
-          "flags": [
-            "hasFirstSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "provider": 4
-        },
-        "preview": {
-          "type": "thrown",
-          "error": "TypeError: Invalid URL"
-        },
-        "previewRequests": [],
-        "requests": [],
-        "cache": {
-          "token": "ya29.cached-synthetic",
-          "expires": 1767326645000
-        },
-        "outcome": {
-          "type": "thrown",
-          "error": "TypeError: Invalid URL"
-        }
-      }
-    },
-    {
-      "id": "custom-model-userinfo-url-throws",
-      "result": {
-        "model": {
-          "id": "xcustom:::one",
-          "internalID": "gemini-proxy-model",
-          "format": 5,
-          "flags": [
-            "hasFirstSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "provider": 4
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://u:p@llm.example.test/v1beta/models/gemini-proxy-model:generateContent?key=custom-key-synthetic\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hello\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}},\"headers\":{\"Content-Type\":\"application/json\"}}"
-        },
-        "previewRequests": [],
-        "requests": [],
-        "cache": {
-          "token": "ya29.cached-synthetic",
-          "expires": 1767326645000
-        },
-        "outcome": {
-          "type": "thrown",
-          "error": "TypeError: Request cannot be constructed from a URL that includes credentials"
         }
       }
     },
@@ -6864,7 +6748,7 @@
       }
     },
     {
-      "id": "custom-model-unsafe-id",
+      "id": "custom-model-unsafe-id-declines",
       "result": {
         "model": {
           "id": "xcustom:::one",
@@ -7708,7 +7592,7 @@
       }
     },
     {
-      "id": "reverse-proxy-url-with-query",
+      "id": "reverse-proxy-url-with-query-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -7760,7 +7644,7 @@
       }
     },
     {
-      "id": "reverse-proxy-unsafe-model",
+      "id": "reverse-proxy-unsafe-model-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -7812,7 +7696,7 @@
       }
     },
     {
-      "id": "reverse-proxy-no-url-key-with-ampersand",
+      "id": "reverse-proxy-no-url-key-with-ampersand-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",

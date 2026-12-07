@@ -91,7 +91,7 @@ impl GeminiConfig {
         let built = build_request(&call, &projected.inputs(), &mut |marker| records.decode(marker, budget), budget)?;
         if (built.spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
         #[cfg(test)]
-        let built = if let Some(origin) = self.origin.as_ref().filter(|_| built.fetch_error.is_none()) {
+        let built = if let Some(origin) = &self.origin {
             // The request keeps its path and query on the loopback, a Custom API URL's included.
             let mut built = built;
             let sent = reqwest::Url::parse(&built.spec.url).expect("request URL").origin().ascii_serialization();
@@ -202,13 +202,9 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
             (wire, charge, retry_wire)
         }
         kept => {
-            // A kept request already passed `fetch`.
-            let (mut spec, fetch_error) = match kept {
-                Some((Retry::Built(spec, _), _)) => (spec, None),
-                _ => {
-                    let built = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?;
-                    (built.spec, built.fetch_error)
-                }
+            let mut spec = match kept {
+                Some((Retry::Built(spec, _), _)) => spec,
+                _ => config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?.spec,
             };
             let built = match anti_server_overloads && context.interceptors.is_some() {
                 true => Some(Retry::Built(spec.clone(), budget.reserve_owned(spec.body.capacity()).map_err(|error| transport::at(Stage::Request, error))?)),
@@ -216,7 +212,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
             };
             let label = if config.streaming { "gemini_base_stream" } else { "gemini_base" };
             http::intercept(&mut spec, label, http::BodyForm::Text, context).await?;
-            http::fetch_refusal(fetch_error)?;
             let (wire, charge) = http::prepare_request(spec, limits, budget)?;
             let retry_wire = built.or_else(|| anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body"))));
             (wire, charge, retry_wire)

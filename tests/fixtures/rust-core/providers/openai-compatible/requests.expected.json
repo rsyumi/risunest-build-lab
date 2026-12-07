@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-openai-compatible.oracle.test.ts",
-  "fixtureSha256": "23d38ed55dd26f0fdf51e75a9d99368ba24688459b01392e494a5e4b8c7b3be7",
+  "fixtureSha256": "b07b0048c4b79440606daa22953b3316888befc118e72ec8aa11e7ffdac78f89",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
+    "src/ts/process/request/request.ts": "2d280c8be7499f92798cc1d1f7f6e4dae3203e55decda7eb3ce2e07d55be4d79",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/openAI/requests.ts": "51c962e0f07929efb5a7eb0faaa60dda63e6ab6f5efb2dd4a8b062a407c15ea3",
+    "src/ts/process/request/openAI/requests.ts": "40e18f700b28880cdf4717d1554149206ea4766412797649748d77a4d42167f1",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d"
   },
   "node": "v24.12.0",
@@ -4918,7 +4918,7 @@
         },
         "requests": [
           {
-            "url": "https://proxy.example.test/v1/chat/completions",
+            "url": "HTTPS://Proxy.Example.TEST:443/v1/chat/completions",
             "method": "POST",
             "headers": [
               [
@@ -5024,7 +5024,7 @@
         },
         "requests": [
           {
-            "url": "https://proxy.example.test/",
+            "url": "https://proxy.example.test",
             "method": "POST",
             "headers": [
               [
@@ -5257,7 +5257,7 @@
       }
     },
     {
-      "id": "proxy-url-userinfo-fails",
+      "id": "proxy-url-userinfo-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -5287,83 +5287,9 @@
           "type": "success",
           "result": "{\"url\":\"https://user:pw@proxy.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
         },
-        "requests": [],
-        "outcome": {
-          "type": "fail"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-userinfo-stream-throws",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://user:pw@proxy.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "thrown"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-empty-userinfo",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://@proxy.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
         "requests": [
           {
-            "url": "https://proxy.example.test/v1/chat/completions",
+            "url": "https://user:pw@proxy.example.test/v1/chat/completions",
             "method": "POST",
             "headers": [
               [
@@ -5384,7 +5310,7 @@
       }
     },
     {
-      "id": "proxy-url-empty-userinfo-stream",
+      "id": "proxy-url-dot-segment-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -5412,60 +5338,7 @@
         },
         "preview": {
           "type": "success",
-          "result": "{\"url\":\"https://@proxy.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [
-          {
-            "url": "https://proxy.example.test/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ],
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024}"
-          }
-        ],
-        "outcome": {
-          "type": "streaming"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-dot-segment",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://proxy.example.test/v1/../v2/./chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
+          "result": "{\"url\":\"https://proxy.example.test/v1/../v2/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
         },
         "requests": [
           {
@@ -5490,60 +5363,7 @@
       }
     },
     {
-      "id": "proxy-url-dot-segment-stream",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://proxy.example.test/v1/../v2/./chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [
-          {
-            "url": "https://proxy.example.test/v2/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ],
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024}"
-          }
-        ],
-        "outcome": {
-          "type": "streaming"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-numeric-host",
+      "id": "proxy-url-numeric-host-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -5596,272 +5416,7 @@
       }
     },
     {
-      "id": "proxy-url-numeric-host-stream",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"http://1.2.3/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [
-          {
-            "url": "http://1.2.0.3/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ],
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024}"
-          }
-        ],
-        "outcome": {
-          "type": "streaming"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-missing-slashes",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https:proxy.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [
-          {
-            "url": "https://proxy.example.test/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ]
-            ],
-            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024}"
-          }
-        ],
-        "outcome": {
-          "type": "success"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-missing-slashes-stream",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https:proxy.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [
-          {
-            "url": "https://proxy.example.test/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ],
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024}"
-          }
-        ],
-        "outcome": {
-          "type": "streaming"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-ipv6",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"http://[2001:DB8::1]:8080/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [
-          {
-            "url": "http://[2001:db8::1]:8080/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ]
-            ],
-            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024}"
-          }
-        ],
-        "outcome": {
-          "type": "success"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-ipv6-stream",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"http://[2001:DB8::1]:8080/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [
-          {
-            "url": "http://[2001:db8::1]:8080/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ],
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024}"
-          }
-        ],
-        "outcome": {
-          "type": "streaming"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-not-a-url-fails",
+      "id": "proxy-url-not-a-url-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -5898,7 +5453,7 @@
       }
     },
     {
-      "id": "proxy-url-not-a-url-stream-throws",
+      "id": "proxy-url-not-a-url-stream-keeps-raw",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -5928,411 +5483,25 @@
           "type": "success",
           "result": "{\"url\":\"proxy.example.test/v1\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
         },
-        "requests": [],
-        "outcome": {
-          "type": "thrown"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-relative-fails",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "fail"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-relative-stream-throws",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "thrown"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-host-space-fails",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://proxy .example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "fail"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-host-space-stream-throws",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://proxy .example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "thrown"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-invalid-punycode-fails",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://xn--a.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "fail"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-invalid-punycode-stream-throws",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://xn--a.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "thrown"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-refused-scheme-fails",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"ftp://proxy.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "fail"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-refused-scheme-stream-throws",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"ftp://proxy.example.test/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "thrown"
-        }
-      }
-    },
-    {
-      "id": "proxy-url-data-answered",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"data:application/json;base64,eyJjaG9pY2VzIjpbeyJtZXNzYWdlIjp7InJvbGUiOiJhc3Npc3RhbnQiLCJjb250ZW50IjoiRnJvbSBkYXRhLiJ9fV19\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
         "requests": [
           {
-            "url": "data:application/json;base64,eyJjaG9pY2VzIjpbeyJtZXNzYWdlIjp7InJvbGUiOiJhc3Npc3RhbnQiLCJjb250ZW50IjoiRnJvbSBkYXRhLiJ9fV19",
+            "url": "proxy.example.test/v1",
             "method": "POST",
             "headers": [
               [
-                "Content-Type",
-                "application/json"
-              ],
-              [
                 "Authorization",
                 "Bearer sk-synthetic-proxy"
-              ]
-            ],
-            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024}"
-          }
-        ],
-        "outcome": {
-          "type": "success"
-        }
-      }
-    },
-    {
-      "id": "proxy-flex-official-url-idna",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "proxy-model",
-          "format": 0,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://ＡＰＩ.openai.com/v1/chat/completions\",\"body\":{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024,\"service_tier\":\"flex\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
+              ],
               [
                 "Content-Type",
                 "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
               ]
             ],
-            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024,\"service_tier\":\"flex\"}"
+            "body": "{\"model\":\"proxy-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024}"
           }
         ],
         "outcome": {
-          "type": "success"
+          "type": "streaming"
         }
       }
     },
@@ -6761,7 +5930,7 @@
       }
     },
     {
-      "id": "proxy-url-ipv4-three-labels",
+      "id": "proxy-url-ipv4-three-labels-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6814,7 +5983,7 @@
       }
     },
     {
-      "id": "proxy-url-ipv4-leading-zero",
+      "id": "proxy-url-ipv4-leading-zero-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6867,7 +6036,7 @@
       }
     },
     {
-      "id": "proxy-url-ipv4-trailing-dot",
+      "id": "proxy-url-ipv4-trailing-dot-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6920,7 +6089,7 @@
       }
     },
     {
-      "id": "proxy-url-ipv4-five-labels-fails",
+      "id": "proxy-url-ipv4-five-labels-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6957,7 +6126,7 @@
       }
     },
     {
-      "id": "proxy-url-ipv4-out-of-range-fails",
+      "id": "proxy-url-ipv4-out-of-range-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6994,7 +6163,7 @@
       }
     },
     {
-      "id": "proxy-url-ipv4-hex",
+      "id": "proxy-url-ipv4-hex-declines",
       "result": {
         "model": {
           "id": "reverse_proxy",

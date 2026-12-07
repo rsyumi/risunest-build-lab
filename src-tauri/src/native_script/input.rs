@@ -3,8 +3,8 @@
 //! the `input` trigger, the `editinput` plugin handlers, CBS over the input, the `editinput` regex scripts, then the
 //! user row, or the `*says nothing*` row for a blank input, in one commit fenced by the revision the WebView saved. A
 //! replay of a request id returns the reply of its first call and commits nothing more. With plugin handlers the stage
-//! takes two calls: `handlers` admits the input, declining it when a trigger runs for input, and runs the handlers
-//! through the WebView (`input_host`), and `chained` runs the rest over their text.
+//! takes two calls: `handlers` admits the input and runs the handlers through the WebView (`input_host`), and `chained`
+//! runs the trigger and the rest over their text.
 
 use crate::native_generation::cbs::{OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
@@ -41,7 +41,7 @@ use tauri::{AppHandle, Manager};
 /// Every name a request declines with besides those of the `input` trigger's admission, which keep the runner's names
 /// (`trigger-effect-<type>` and the like) and add [`TOKENIZE`]. Each is decided before any effect, and the TypeScript
 /// input stage then runs.
-pub(crate) const DECLINES: [&str; 9] = [
+pub(crate) const DECLINES: [&str; 8] = [
     // Input that starts with `/` runs `processMultiCommand` first.
     "command",
     // A plugin is still starting, so its hooks are unknown (plugins D2).
@@ -58,8 +58,6 @@ pub(crate) const DECLINES: [&str; 9] = [
     "history-window",
     // The stored records cannot be read as the stage reads them.
     "records",
-    // A trigger that runs for input on a submit the `editinput` plugin handlers see: TypeScript runs it before them.
-    "trigger-with-handlers",
 ];
 
 /// The registrations whose host state the stage does not capture, as the Send route declines them.
@@ -349,11 +347,10 @@ fn input_trigger() -> TriggerRequest {
         trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope }
 }
 
-/// The decline the stored triggers call for: Lua listeners first, then, for an input the plugin `handlers` see, any
-/// trigger that runs for input, then, when the `input` trigger `runs`, what its admission declines with no Lua, model, similarity or record
-/// host and no dialog, or a `v2Tokenize` it can reach. Nothing reads `stopSending` or `sendAIprompt` after the input
-/// stage, so those effects run without a decline.
-fn trigger_decline(input: &PromptInput, modules: &SelectedModules, runs: bool, handlers: bool, budget: &Budget)
+/// The decline the stored triggers call for: Lua listeners first, then, when the `input` trigger `runs`, what its
+/// admission declines with no Lua, model, similarity or record host and no dialog, or a `v2Tokenize` it can reach.
+/// Nothing reads `stopSending` or `sendAIprompt` after the input stage, so those effects run without a decline.
+fn trigger_decline(input: &PromptInput, modules: &SelectedModules, runs: bool, budget: &Budget)
     -> Result<Option<Cow<'static, str>>, StageError> {
     let mut triggers = Vec::new();
     if let Some(list) = input.character.get(b"triggerscript", budget)? { triggers.extend(list.stored_list().iter()); }
@@ -367,15 +364,10 @@ fn trigger_decline(input: &PromptInput, modules: &SelectedModules, runs: bool, h
             None => Ok(None),
         }
     };
-    let mut input_capable = false;
     for trigger in triggers {
         budget.work(1)?;
-        let first = first_effect(trigger)?;
-        if is_text(first.as_ref(), "triggerlua") { return Ok(Some(Cow::Borrowed("lua"))); }
-        // The runner's selection for input: an `input` trigger, or a `triggercode`-first trigger of any type.
-        input_capable |= is_text(trigger.get(b"type", budget)?, "input") || is_text(first.as_ref(), "triggercode");
+        if is_text(first_effect(trigger)?.as_ref(), "triggerlua") { return Ok(Some(Cow::Borrowed("lua"))); }
     }
-    if handlers && input_capable { return Ok(Some(Cow::Borrowed("trigger-with-handlers"))); }
     if !runs { return Ok(None); }
     let triggers = crate::native_generation::trigger_input(input, modules, budget)?;
     match admit(&triggers, &input_trigger(), Dependencies::default(), budget) {
@@ -641,7 +633,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
                 history: StoredHistory { revision: request.expected_revision, character: character.clone(), conversation: metadata.conversation.clone(),
                     messages: Vec::new(), window: None },
                 hypa_v3_window: None, root: root.clone(), preset: preset.value.clone(), mode: SendMode::Ordinary, streaming: None,
-                defer_streaming_display: None, selected_preset_id: None, host: None, record_units: None,
+                defer_streaming_display: None, selected_preset_id: None, host: None,
             };
             if !window.multiplier.is_finite() || window.multiplier < 1.0 { return Err(ReadError::Reply(declined("history-window"))); }
             let selected = history_window_selector(&snapshot, total, window.multiplier).map_err(|_| ReadError::Reply(declined("history-window")))?;
@@ -761,9 +753,7 @@ pub(crate) fn run_request<R: Rng + Send>(store: &mut PersistentStore, request: &
     };
     // The `input` trigger runs for a nonblank composer, also when the plugin handlers returned an empty text.
     let runs = !request.blank();
-    // A trigger that appears between the two calls declines the `chained` one.
-    let handlers = matches!(request.phase, InputPhase::Handlers | InputPhase::Chained);
-    let decline = modules(&records.input, &budget).and_then(|modules| trigger_decline(&records.input, &modules, runs, handlers, &budget));
+    let decline = modules(&records.input, &budget).and_then(|modules| trigger_decline(&records.input, &modules, runs, &budget));
     match decline {
         Ok(None) => {}
         Ok(Some(name)) => return Ok(Outcome::Reply(InputReply::Declined { name })),

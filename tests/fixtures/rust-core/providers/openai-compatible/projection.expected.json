@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-openai-compatible.oracle.test.ts",
-  "fixtureSha256": "fb54c8c494bbe824b8802d11ae418a7dd77c7b775d43cce9800900dbe332bbd1",
+  "fixtureSha256": "7e3b4360049d488bef243a4dda34170884c4bad74cd84074f975099b240f3154",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",

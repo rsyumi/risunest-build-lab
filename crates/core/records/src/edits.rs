@@ -169,8 +169,8 @@ pub fn message_edit_applies(stored: &Value, window_start: usize, edit: &MessageE
 }
 
 /// Applies one `ir` effect to the stored conversation as TS stores it. `setChatVar` writes `scriptstate['$' + name]`
-/// (`setChatVarOnConversation`, `src/ts/parser/chatVar.svelte.ts:29-39`); a character field or the persona prompt
-/// belongs to its own record, not the conversation, and changes nothing here.
+/// (`setChatVarOnConversation`, `src/ts/parser/chatVar.svelte.ts:29-39`); a character field belongs to the character,
+/// not the conversation, and changes nothing here.
 pub fn apply_conversation_effect(conversation: &mut Value, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
     apply_window_conversation_effect(conversation, 0, effect, budget)
 }
@@ -207,7 +207,7 @@ pub fn apply_window_conversation_effect(conversation: &mut Value, window_start: 
             edit_window_messages(&mut stored, window_start, edit, budget)?;
             define(conversation, "message", stored, budget)
         }
-        Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. } => Ok(()),
+        Effect::CharacterField { .. } => Ok(()),
         _ => Err(unsupported("effect")),
     }
 }

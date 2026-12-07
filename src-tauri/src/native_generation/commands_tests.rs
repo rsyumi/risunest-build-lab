@@ -584,7 +584,7 @@ async fn reservation_refusal_names_the_unsupported_setting() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let over_limit = json!(vec![json!({ "role": "user", "data": "Synthetic history." }); 4097]);
     for (root, messages, character, name) in [
-        (json!({ "banCharacterset": ["Latin"] }), None, json!({}), "banCharacterset"),
+        (json!({ "useStreaming": true }), None, json!({ "escapeOutput": true }), "escapeOutput"),
         (json!({}), Some(over_limit), json!({}), "historyReadLimit"),
     ] {
         let harness = setup_character(&server.origin, root, messages, character);
@@ -595,26 +595,6 @@ async fn reservation_refusal_names_the_unsupported_setting() {
         assert!(with_store(harness.state(), |store| store.generation_active()).unwrap().is_empty());
         assert_eq!(server.requests(), 0);
     }
-}
-
-// The character escapes its output, so the send is buffered whatever `useStreaming` says, as the TS stream oracle's
-// `escape-output` row records.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_escaped_send_with_streaming_on_is_reserved_buffered_and_stores_the_escaped_reply() {
-    let server = serve("200 OK", &reply(json!("Hello {{user}}.")), false).await;
-    let harness = setup_character(&server.origin, json!({ "useStreaming": true }), None, json!({ "escapeOutput": true }));
-    let ticket = match harness.reservation().await {
-        Reservation::Ticket { ticket, .. } => ticket,
-        other => panic!("not reserved: {other:?}"),
-    };
-    assert!(!harness.status(&ticket).await.streaming);
-    harness.execute(&ticket).await;
-    let status = harness.settled(&ticket).await;
-    assert_eq!((status.phase.clone(), status.output, status.streaming), (Phase::Completed, RouteOutput::Committed, false));
-    let bodies = server.bodies();
-    assert_eq!(bodies.len(), 1);
-    assert_eq!(serde_json::from_slice::<Value>(&bodies[0]).unwrap()["stream"], false);
-    assert_eq!(harness.messages().last().unwrap()["data"], "Hello \u{e9b8}\u{e9b8}user\u{e9b9}\u{e9b9}.");
 }
 
 #[tokio::test]

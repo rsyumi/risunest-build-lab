@@ -3377,7 +3377,7 @@
       ]
     },
     {
-      "id": "project-with-slash",
+      "id": "project-with-unsafe-character-declines",
       "model": "gemini-2.5-pro-vertex",
       "clock": "2026-01-02T03:04:05Z",
       "db": {
@@ -3395,10 +3395,11 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
+      ],
+      "declines": "google-url-form"
     },
     {
-      "id": "region-with-space-throws",
+      "id": "region-with-unsafe-character-declines",
       "model": "gemini-2.5-pro-vertex",
       "clock": "2026-01-02T03:04:05Z",
       "db": {
@@ -3413,7 +3414,8 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
+      ],
+      "declines": "google-url-form"
     },
     {
       "id": "key-from-database",
@@ -3437,7 +3439,7 @@
       ]
     },
     {
-      "id": "key-with-ampersand",
+      "id": "key-with-ampersand-declines",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "db": {
@@ -3455,10 +3457,11 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
+      ],
+      "declines": "google-key-form"
     },
     {
-      "id": "key-with-space",
+      "id": "key-with-space-declines",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "db": {
@@ -3476,7 +3479,8 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
+      ],
+      "declines": "google-key-form"
     },
     {
       "id": "key-with-tilde",
@@ -3739,7 +3743,7 @@
       ]
     },
     {
-      "id": "custom-model-url-with-query",
+      "id": "custom-model-url-with-query-declines",
       "model": "xcustom:::one",
       "clock": "2026-01-02T03:04:05Z",
       "customModels": [
@@ -3767,10 +3771,11 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
+      ],
+      "declines": "google-custom-url"
     },
     {
-      "id": "custom-model-url-with-fragment",
+      "id": "custom-model-url-with-fragment-declines",
       "model": "xcustom:::one",
       "clock": "2026-01-02T03:04:05Z",
       "customModels": [
@@ -3798,101 +3803,8 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
-    },
-    {
-      "id": "custom-model-url-with-query-stream",
-      "model": "xcustom:::one",
-      "clock": "2026-01-02T03:04:05Z",
-      "stream": true,
-      "customModels": [
-        {
-          "id": "xcustom:::one",
-          "name": "One",
-          "internalId": "gemini-proxy-model",
-          "url": "https://llm.example.test/v1beta/?alt=json&key=old",
-          "key": "custom-key-synthetic",
-          "format": 5,
-          "flags": [
-            7,
-            8
-          ],
-          "tokenizer": 0,
-          "params": ""
-        }
       ],
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ]
-    },
-    {
-      "id": "custom-model-relative-url-throws",
-      "model": "xcustom:::one",
-      "clock": "2026-01-02T03:04:05Z",
-      "customModels": [
-        {
-          "id": "xcustom:::one",
-          "name": "One",
-          "internalId": "gemini-proxy-model",
-          "url": "/v1beta",
-          "key": "custom-key-synthetic",
-          "format": 5,
-          "flags": [
-            7,
-            8
-          ],
-          "tokenizer": 0,
-          "params": ""
-        }
-      ],
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ]
-    },
-    {
-      "id": "custom-model-userinfo-url-throws",
-      "model": "xcustom:::one",
-      "clock": "2026-01-02T03:04:05Z",
-      "customModels": [
-        {
-          "id": "xcustom:::one",
-          "name": "One",
-          "internalId": "gemini-proxy-model",
-          "url": "https://u:p@llm.example.test/v1beta",
-          "key": "custom-key-synthetic",
-          "format": 5,
-          "flags": [
-            7,
-            8
-          ],
-          "tokenizer": 0,
-          "params": ""
-        }
-      ],
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ]
+      "declines": "google-custom-url"
     },
     {
       "id": "custom-model-vertex-format",
@@ -3957,7 +3869,7 @@
       ]
     },
     {
-      "id": "custom-model-unsafe-id",
+      "id": "custom-model-unsafe-id-declines",
       "model": "xcustom:::one",
       "clock": "2026-01-02T03:04:05Z",
       "customModels": [
@@ -3985,7 +3897,8 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
+      ],
+      "declines": "google-custom-url"
     },
     {
       "id": "custom-model-params",
@@ -4474,7 +4387,7 @@
       "stream": true
     },
     {
-      "id": "reverse-proxy-url-with-query",
+      "id": "reverse-proxy-url-with-query-declines",
       "model": "reverse_proxy",
       "clock": "2026-01-02T03:04:05Z",
       "db": {
@@ -4497,10 +4410,11 @@
           "role": "user",
           "content": "Walk in."
         }
-      ]
+      ],
+      "declines": "google-custom-url"
     },
     {
-      "id": "reverse-proxy-unsafe-model",
+      "id": "reverse-proxy-unsafe-model-declines",
       "model": "reverse_proxy",
       "clock": "2026-01-02T03:04:05Z",
       "db": {
@@ -4524,10 +4438,11 @@
           "role": "user",
           "content": "Walk in."
         }
-      ]
+      ],
+      "declines": "google-custom-url"
     },
     {
-      "id": "reverse-proxy-no-url-key-with-ampersand",
+      "id": "reverse-proxy-no-url-key-with-ampersand-declines",
       "model": "reverse_proxy",
       "clock": "2026-01-02T03:04:05Z",
       "db": {
@@ -4542,7 +4457,8 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
+      ],
+      "declines": "google-key-form"
     },
     {
       "id": "token-cached",

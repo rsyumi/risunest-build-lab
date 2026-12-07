@@ -1,8 +1,8 @@
 // Writes tests/fixtures/rust-core/response/application.cases.json, the synthetic replies of the response oracle
 // (`response.oracle.test.ts`). Each case overrides the Ollama baseline (`tests/fixtures/native-generation/ollama-text.json`):
 // `root`, `preset`, `character` and `conversation` are merged into it and `messages` replaces its messages. `reply` is
-// what the synthetic provider answers: `{ content }` from Ollama, `{ multiline }` as OpenAI choices of a `gpt` model
-// with `genTime` 2 over plain fetch, or `{ stream }` as Ollama content chunks with streaming on in the `off` display mode. `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
+// what the synthetic provider answers: `{ content }` from Ollama, or `{ multiline }` as OpenAI choices of a `gpt` model
+// with `genTime` 2 over plain fetch. `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
 // (`{ value }`, `{ suffix }` appended to the input, `{ null }`, `{ undefined }`, `{ throw }`); `listeners` registers
 // `chatOutput` listeners. `decline` names what the Rust stage declines before any host request; TS still runs the case.
 // It also writes tests/fixtures/rust-core/response/variants.cases.json, stored messages and values for
@@ -196,12 +196,6 @@ add('decline-tts', { root: { ttsAutoSpeech: true }, hooks: 1, replies: [{ suffix
 add('decline-inlay-imggen', {
     character: { inlayViewScreen: true, viewScreen: 'imggen', newGenData: genData({ prompt: 'best quality, {{slot}}', instructions: 'Describe the scene.' }) }, hooks: 1, replies: [{ suffix: ' [h]' }],
     reply: { content: 'No image tag.' }, decline: 'inlayImageGeneration',
-})
-
-// A stream publishes every snapshot through the scripts, each trimmed to its last punctuation first.
-add('stream-incomplete-trim', {
-    root: { removeIncompleteResponse: true }, character: { customscript: [script('Sec$', 'Sec.')] },
-    reply: { stream: ['No stop yet', '. Sec', 'ond', ' part! Tail'] },
 })
 
 // `precomputedResponseVariants` over stored messages, called directly: the stage's output message always carries the

@@ -1,7 +1,7 @@
 //! The request `requestCohere` sends: a `v1/chat` body with the last user turn as `message`, the earlier turns as
 //! `chat_history` and a leading system message as `preamble`.
 
-use crate::common::built::{finish, url_text, BuiltRequest};
+use crate::common::built::{finish, utf8, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::params;
 use crate::common::settings::SamplingSettings;
@@ -129,6 +129,6 @@ pub fn build_request(call: &ProviderCall, inputs: &CohereInputs<'_>, budget: &Bu
     js::set_str(&mut headers, "Content-Type", js::str_value("application/json", budget)?, budget)?;
     params::apply_additional_parameters(&mut body, &mut headers, &inputs.settings.additional_params, budget)?;
 
-    let url = match inputs.custom_url { Some(url) => url_text(url), None => DEFAULT_URL.to_owned() };
+    let url = match inputs.custom_url { Some(url) => utf8(url)?, None => DEFAULT_URL.to_owned() };
     finish(url, body, &headers, false, budget)
 }

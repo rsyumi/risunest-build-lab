@@ -2,15 +2,15 @@
 //! allowed `db.reverseProxyOobaArgs` merged in, and `choices[0].text` without `##\n` as its reply.
 
 use super::{http_failure, stop_list, OobaBuffered, OobaInputs, OobaOutcome};
-use crate::common::built::{finish, url_text, BuiltRequest};
+use crate::common::built::{finish, utf8, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::jsprop::{read, Failed};
 use crate::common::owner::{classify, BufferedReply};
 use crate::common::params;
+use crate::common::url::href;
 use crate::common::BuildError;
 use risunest_ir::provider::{LlmFormat, ProviderCall};
 use risunest_ir::{Budget, Text, Value};
-use risunest_url::Url;
 
 /// `OobaParams` (`src/ts/process/prompt.ts`): the `reverseProxyOobaArgs` keys copied into the body.
 pub const OOBA_PARAMS: [&str; 33] = [
@@ -21,12 +21,13 @@ pub const OOBA_PARAMS: [&str; 33] = [
     "skip_special_tokens", "grammar_string",
 ];
 
-/// `new URL(url)` with `pathname = "/v1/completions"`, which leaves an opaque path alone; the query and fragment stay.
-/// An invalid URL throws.
-fn completions_url(source: &Text, budget: &Budget) -> Result<String, BuildError> {
-    let Ok(mut url) = Url::parse_in(&url_text(source), None, budget)? else { return Err(BuildError::Thrown(js::text("Invalid URL", budget)?)) };
-    url.set_pathname("/v1/completions")?;
-    Ok(url.href().to_owned())
+/// `new URL(url)` with `pathname = "/v1/completions"`; the query and fragment stay.
+fn completions_url(source: &Text) -> Result<String, BuildError> {
+    let parsed = href(&utf8(source)?)?;
+    let authority = parsed.find("://").map(|at| at + 3).ok_or(BuildError::Unsupported("url-form"))?;
+    let path_start = parsed[authority..].find('/').map(|at| authority + at).ok_or(BuildError::Unsupported("url-form"))?;
+    let path_end = parsed[path_start..].find(['?', '#']).map_or(parsed.len(), |at| path_start + at);
+    Ok(format!("{}/v1/completions{}", &parsed[..path_start], &parsed[path_end..]))
 }
 
 /// `arg.value || db.value / 100`.
@@ -48,7 +49,7 @@ pub fn build_request(call: &ProviderCall, inputs: &OobaInputs<'_>, budget: &Budg
     js::set_str(&mut body, "stop", stop, budget)?;
     js::set_str(&mut body, "temperature", J::Num(inputs.temperature), budget)?;
     js::set_str(&mut body, "top_p", J::Num(settings.top_p), budget)?;
-    let url = completions_url(&settings.blocking_url, budget)?;
+    let url = completions_url(&settings.blocking_url)?;
 
     // A set, allowed argument replaces the body value; any other key removes a truthy body value.
     if let Value::Object(entries) = &settings.ooba_args {

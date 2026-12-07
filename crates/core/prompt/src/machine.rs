@@ -582,22 +582,6 @@ fn adopted_messages(ctx: &Ctx, conversation: Conversation<'_>, history_start: us
     Ok(Some(adopted))
 }
 
-/// The stored character with every character write the stages before the history made, in order; `None` when they
-/// made none.
-fn written_character(ctx: &Ctx, character: &Value, budget: &Budget) -> Result<Option<Value>, StageError> {
-    let mut written = None;
-    for effect in &ctx.effects {
-        let (field, value) = match effect {
-            Effect::CharacterValue { field, value } => (field, copy(value, budget)?),
-            Effect::CharacterField { field, value } => (field, Value::Text(value.copy(budget)?)),
-            _ => continue,
-        };
-        let target = match &mut written { Some(target) => target, None => written.insert(copy(character, budget)?) };
-        target.define(field.copy(budget)?, value, budget)?;
-    }
-    Ok(written)
-}
-
 /// `runTrigger(currentChar, 'start', { chat })`.
 fn start_trigger() -> TriggerRequest {
     TriggerRequest { mode: TriggerMode::Start, display: None, manual_name: None, display_mode: false, temp_vars: None,
@@ -672,10 +656,6 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let trigger = ctx.trigger(start_trigger()).await?;
     tokens += f64::from(trigger.tokens);
     if trigger.stop_sending { return Ok(failed(ctx, PromptFailure::StopSending)); }
-    // `currentChar` is the stored character, which the trigger's and its Lua's writes changed in place.
-    let budget = ctx.budget();
-    let written = written_character(ctx, &input.character, &budget)?;
-    let character = match &written { Some(written) => Character::new(written)?, None => character };
     // TS adopts the trigger's chat (`currentChat = triggerResult.chat`, `index.svelte.ts:1861-1882`) and selects the
     // history again over it (`beginPromptHistoryOperation` and `selectPromptHistory`, `:1910-1921`).
     let budget = ctx.budget();

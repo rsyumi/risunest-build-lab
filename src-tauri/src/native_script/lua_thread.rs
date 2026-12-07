@@ -5,7 +5,7 @@ pub(crate) use super::lua_edit::{Deadlines, HostAnswer, HostCall, HostCalls, Nes
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
-pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, PROCESSOR_API, RECORD_WRITE_API, WRAPPER};
+pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, PROCESSOR_API, WRAPPER};
 #[cfg(test)]
 pub(crate) use super::lua_edit::{test_hold, TEST_HOLD};
 pub(crate) use super::lua_view::{history_projection, ConversationSnapshot};
@@ -42,8 +42,6 @@ pub(crate) struct LuaJob {
     pub processor: Option<Box<dyn risunest_ir::stage::ScopedTextProcessor + Send>>,
     pub budget: Budget,
     pub request_listener_notice: Option<RequestListenerNoticeSink>,
-    /// A send's preparation, which stores the Lua character and local lorebook writes; elsewhere they decline.
-    pub record_writes: bool,
     /// Where the request's [`OWNER_API`] calls go while the thread waits for each answer. The thread drops it when the
     /// request ends, before its response is sent.
     pub calls: Option<HostCalls>,
@@ -153,10 +151,9 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, job: LuaJob, shu
         Some(host) => host,
         None => host.insert(LuaHost::new(config.limits, config.deadlines, config.capacity).map_err(LuaFailure::plain)?),
     };
-    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, calls } = job;
+    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, calls } = job;
     let processor = processor.map(|processor| Rc::new(RefCell::new(processor)));
     let records = match &processor {
-        _ if record_writes => Records::Preparation(&snapshot, processor.as_ref()),
         Some(processor) => Records::ProcessedSnapshot(&snapshot, processor),
         None => Records::Snapshot(&snapshot),
     };
@@ -227,8 +224,7 @@ mod tests {
 
     fn job(code: &str, deadline: LuaDeadline, budget: &Budget) -> LuaJob {
         LuaJob { request: request(code, deadline, budget), owner: "char-b".into(), triggers: Vec::new(),
-            snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(), request_listener_notice: None,
-            record_writes: false, calls: None }
+            snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(), request_listener_notice: None, calls: None }
     }
 
     fn config() -> LuaThreadConfig { LuaThreadConfig { limits: Limits::default(), deadlines: Deadlines::default(), capacity: 4 } }
@@ -290,8 +286,7 @@ mod tests {
                         payload: Value::Text(Text::from_str("original", &budget).unwrap()), view: LuaView::default() },
                     owner: "listener-notice".into(), triggers: vec![code, continuation.clone()],
                     snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(),
-                    request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))),
-                    record_writes: false, calls: None,
+                    request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))), calls: None,
                 };
                 let reply = response_once(thread.submit(job).ok().unwrap());
                 assert_eq!(text(&reply), Some(expected), "{registration}: {reply:?}");

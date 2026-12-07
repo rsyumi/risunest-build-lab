@@ -75,10 +75,10 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, ho
         }
         PreviewKind::Body => match service::preview_config(&mut prepared, &snapshot, host) {
             Ok(ReadyConfig::Ollama(config)) => transport::preview(&prepared, &config.captured(), config.cloud(),
-                &ollama_source(&snapshot.root), ollama_stream(&snapshot).as_ref(), limits.transport, &budget),
-            Ok(ReadyConfig::Compatible { provider, messages, before_request }) => body(provider, messages, before_request, &budget),
+                &ollama_source(&snapshot.root), ollama_stream(&snapshot.root).as_ref(), limits.transport, &budget).map(Outcome::Body),
+            Ok(ReadyConfig::Compatible { provider, messages, before_request }) => body(provider, messages, before_request, &budget).map(Outcome::Body),
             Err(error) => return Outcome::Preparation(error),
-        }.map(|text| Outcome::Body(escaped(&snapshot, text))),
+        },
     };
     result.unwrap_or_else(|failure| Outcome::Request(owner::transport_failure(&failure)))
 }
@@ -104,13 +104,6 @@ fn body(provider: CompatibleProvider, mut messages: Vec<PromptMessage>, before_r
     text.as_unicode().map(str::to_owned).ok_or(Failure::Type { stage: Stage::Request, operation: "serialize-request" })
 }
 
-// `requestChatData` applies `risuEscape` to a successful result when the chatroom escapes its output, and the body
-// preview is such a result.
-fn escaped(snapshot: &PreparationSnapshot, body: String) -> String {
-    if !truth(&snapshot.history.character["escapeOutput"]) { return body; }
-    body.chars().map(|unit| match unit { '{' => '\u{e9b8}', '}' => '\u{e9b9}', '(' => '\u{e9ba}', ')' => '\u{e9bb}', unit => unit }).collect()
-}
-
 // `db.ollamaModelSource`, which database loading defaults from the selected models.
 fn ollama_source(root: &Value) -> Value {
     match root.get("ollamaModelSource") {
@@ -119,8 +112,9 @@ fn ollama_source(root: &Value) -> Value {
     }
 }
 
-// `db.useStreaming && arg.useStreaming` as `requestChatDataMain` sets it: the stored value when it is falsy, otherwise the
-// reserved delivery, which `escapeOutput` turns off; none when it is not stored.
-fn ollama_stream(snapshot: &PreparationSnapshot) -> Option<Value> {
-    snapshot.root.get("useStreaming").map(|value| if truth(value) { Value::Bool(snapshot.requested_streaming()) } else { value.clone() })
+// `db.useStreaming && arg.useStreaming` as `requestChatDataMain` sets it. `escapeOutput` turns `arg.useStreaming` off, but
+// admission takes it only when the stored value is falsy, so this is the stored value when it is falsy, otherwise true;
+// none when it is not stored.
+fn ollama_stream(root: &Value) -> Option<Value> {
+    root.get("useStreaming").map(|value| if truth(value) { Value::Bool(true) } else { value.clone() })
 }

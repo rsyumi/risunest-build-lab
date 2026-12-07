@@ -39,17 +39,13 @@ async fn replay(definitions: &[u8], expected: &[u8], generator: &str, key: &str,
         harness.intent.host = Some(capture);
         let before = harness.messages();
         let mut ready = harness.ready().await;
-        // A case that names its own request URL keeps it.
-        if definition["preset"]["forceReplaceUrl"].is_null() { target(&mut ready, &server.origin); }
+        target(&mut ready, &server.origin);
         let port = Arc::<HostPort>::default();
         ready.attach_host_port(|| Some(port.clone()));
-        let mut owner = Some(harness.execute(ready));
+        let owner = harness.execute(ready);
         let consumer = uuid::Uuid::new_v4();
         let rounds = result["rounds"].as_array().unwrap();
-        // A request refused before the interceptors settles without offering a round.
-        let settled = if rounds.is_empty() { Some(finish(owner.take().unwrap()).await) } else { None };
-        let wait = if settled.is_some() { Duration::ZERO } else { Duration::from_secs(20) };
-        let mut next = port.exchange(consumer, true, None, None, wait).await.unwrap();
+        let mut next = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
         for (index, round) in rounds.iter().enumerate() {
             let text = serde_json::to_string(&next).unwrap();
             let HostExchange::Call { id: call_id, .. } = next else { panic!("{id}: no round {index}: {text}"); };
@@ -66,7 +62,7 @@ async fn replay(definitions: &[u8], expected: &[u8], generator: &str, key: &str,
             }
         }
         assert!(matches!(next, HostExchange::Idle), "{id}: {next:?}");
-        let execution = match owner { Some(owner) => finish(owner).await, None => settled.unwrap() };
+        let execution = finish(owner).await;
         let requests = server.requests();
         let expected_requests = result["requests"].as_array().unwrap();
         let bodies: Vec<_> = requests.iter().map(|request| std::str::from_utf8(&request.body).unwrap()).collect();
@@ -86,9 +82,7 @@ async fn replay(definitions: &[u8], expected: &[u8], generator: &str, key: &str,
             assert_eq!(phase(&execution), Phase::Failed, "{id}: {execution:?}");
             assert_eq!(rows.len(), before.len(), "{id}");
         }
-        // A Send that threw returned nothing; the native owner fails it like any other.
-        let returned = if result["thrown"] == true { Value::Null } else { json!(result["output"].is_string()) };
-        assert_eq!(result["returned"], returned, "{id}");
+        assert_eq!(result["returned"], result["output"].is_string(), "{id}");
         assert!(!format!("{execution:?}").contains(key), "{id}");
     }
 }

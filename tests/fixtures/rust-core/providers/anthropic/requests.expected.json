@@ -1,18 +1,17 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-anthropic.oracle.test.ts",
-  "fixtureSha256": "7ed186f95d5ceed8a86563d61981cc260fc5c608fa662e323a962e5d1950d58a",
+  "fixtureSha256": "af7b7422da9f75acd00f21ba8bfc2d2cdc1e67a53ce27b78841b2ad76c23d16a",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
+    "src/ts/process/request/request.ts": "e9c47045779ac1011f2e5870faa0489d28a6bc50a139b4d24ce57e5aa62ca5c3",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/anthropic.ts": "b7afab1fa2a40ef3b86550db13f4d234b588ea143e3f03503d66cb8722367ff1",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
-    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/process/request/anthropic.ts": "3d8769ec23df45405dd293e2ff6325d592f824e0976dde00c1dd4f94793e0aff",
+    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
+    "src/ts/globalApi.svelte.ts": "74c285e0038f8e1d033e267e1f3374fd925e1d3d73870cb97e811712e1ff2f0c",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf"
   },
   "node": "v24.12.0",
-  "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
     {
@@ -6081,7 +6080,7 @@
       }
     },
     {
-      "id": "proxy-empty-url-fails",
+      "id": "proxy-empty-url-is-kept",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6575,7 +6574,7 @@
       }
     },
     {
-      "id": "custom-model-empty-url-fails",
+      "id": "custom-model-empty-url-is-kept",
       "result": {
         "model": {
           "id": "xcustom:::one",
@@ -6936,7 +6935,7 @@
       }
     },
     {
-      "id": "custom-model-userinfo-url-fails",
+      "id": "custom-model-userinfo-url",
       "result": {
         "model": {
           "id": "xcustom:::one",
@@ -6965,46 +6964,37 @@
           "type": "success",
           "result": "{\"url\":\"https://user:pw@llm.example.test/v1/messages\",\"body\":{\"model\":\"my-claude\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}},\"headers\":{\"Content-Type\":\"application/json\",\"x-api-key\":\"sk-custom-synthetic\",\"anthropic-version\":\"2023-06-01\",\"accept\":\"application/json\",\"anthropic-dangerous-direct-browser-access\":\"true\"}}"
         },
-        "requests": [],
+        "requests": [
+          {
+            "url": "https://user:pw@llm.example.test/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-custom-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"my-claude\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          }
+        ],
         "outcome": {
-          "type": "fail"
-        }
-      }
-    },
-    {
-      "id": "custom-model-userinfo-url-stream-throws",
-      "result": {
-        "model": {
-          "id": "xcustom:::one",
-          "internalID": "my-claude",
-          "format": 2,
-          "flags": [
-            "hasFirstSystemPrompt"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": false
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://user:pw@llm.example.test/v1/messages\",\"body\":{\"model\":\"my-claude\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}},\"headers\":{\"Content-Type\":\"application/json\",\"x-api-key\":\"sk-custom-synthetic\",\"anthropic-version\":\"2023-06-01\",\"accept\":\"application/json\",\"anthropic-dangerous-direct-browser-access\":\"true\"}}"
-        },
-        "requests": [],
-        "outcome": {
-          "type": "thrown",
-          "error": "TypeError: Request cannot be constructed from a URL that includes credentials"
+          "type": "success"
         }
       }
     }

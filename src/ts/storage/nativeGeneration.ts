@@ -83,7 +83,7 @@ export type NativeHostExchange =
     | { state: 'more' | 'idle' | 'closed' }
 
 export type NativeGenerationReservation =
-    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true; recordKeys?: string[] }
+    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true }
     | { unsupported: string }
 
 export type NativeGenerationFailureCategory =

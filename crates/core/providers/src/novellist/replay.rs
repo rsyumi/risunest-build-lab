@@ -4,8 +4,8 @@
 
 use super::{build_request, read_buffered, NovelListInputs, NovelListOutcome, NovelListSettings, ReplyContext, Speaker};
 use crate::common::js::tests::budget;
-use crate::common::owner::{settle, BufferedReply, Progress, Settled};
-use crate::common::replay_kit::{parse, same_hash, t, to_value, Jv};
+use crate::common::owner::{settle, Progress, Settled};
+use crate::common::replay_kit::{parse, same_hash, to_value, Jv};
 use crate::common::BuildError;
 use crate::text_completion::testkit::{assert_request, common, ids_of, json_text, messages, reply, s};
 use risunest_ir::provider::{FailureStage, ProviderCall, ResponseKind};
@@ -20,8 +20,7 @@ const EXPECTED: [&[u8]; 2] = [
     include_bytes!("../../../../../tests/fixtures/rust-core/providers/novellist/responses.expected.json"),
 ];
 
-/// Returns `(sent, declined, replies, refused)`.
-fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize) {
+fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
     let b = budget();
     let fixture = parse(CASES[set], &b);
     let expected = parse(EXPECTED[set], &b);
@@ -29,7 +28,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize) {
     let cases = fixture.need("cases").list();
     let records = expected.need("cases").list();
     assert_eq!(cases.len(), records.len());
-    let (mut sent, mut declined, mut replies, mut refused) = (0, 0, 0, 0);
+    let (mut sent, mut declined, mut replies) = (0, 0, 0);
     for (entry, record) in cases.iter().zip(records) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -55,20 +54,10 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize) {
             Ok(request) => request,
         };
         let requests = result.need("requests").list();
-        assert_eq!(s(&request.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
-        if let Some(error) = request.fetch_error {
-            // `fetch` throws before any request, so `globalFetch` fails.
-            assert!(requests.is_empty(), "{id}");
-            let context = ReplyContext { formated: &call.messages, char_name: &char_name, user_name: &user_name };
-            let read = read_buffered(&BufferedReply::Transport { error: &t(error.error_text(), &b) }, &context, &b).unwrap();
-            assert!(matches!(read.result, NovelListOutcome::Fail(_)) && read.failure.is_some(), "{id}: {read:?}");
-            assert_eq!(result.need("outcome").need("type").string(), "fail", "{id}");
-            refused += 1;
-            continue;
-        }
         assert_eq!(requests.len(), 1, "{id}");
         assert_request(&id, &request.spec, &requests[0]);
         assert_eq!(request.spec.response, ResponseKind::Buffered, "{id}");
+        assert_eq!(s(&request.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
         sent += 1;
         if !check_reply { assert!(decline.is_none(), "{id}: expected the decline"); continue; }
         let scripted = reply(&entry.need("replies").list()[0], &b);
@@ -103,19 +92,19 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize) {
         }
         replies += 1;
     }
-    (sent, declined, replies, refused)
+    (sent, declined, replies)
 }
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
     let b = budget();
-    assert!(ids_of(parse(CASES[0], &b).need("cases").list(), "declines").is_empty());
-    assert_eq!(replay(0, false), (24, 0, 0, 1));
+    assert_eq!(ids_of(parse(CASES[0], &b).need("cases").list(), "declines"), ["reverse-proxy-invalid-url-declines"]);
+    assert_eq!(replay(0, false), (24, 1, 0));
 }
 
 #[test]
 fn buffered_replies_match_the_typescript_outcomes() {
     let b = budget();
     assert_eq!(ids_of(parse(CASES[1], &b).need("cases").list(), "declines"), ["error-number-declines", "data-missing-throws", "json-null-throws"]);
-    assert_eq!(replay(1, true), (24, 3, 21, 0));
+    assert_eq!(replay(1, true), (24, 3, 21));
 }

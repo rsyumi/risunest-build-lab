@@ -4,7 +4,7 @@
 
 use super::js::{self, J};
 pub use crate::common::built::BuiltRequest;
-use crate::common::built::{finish, url_text};
+use crate::common::built::{finish, utf8};
 use super::params;
 use super::schema::simplify_schema;
 use super::settings::Settings;
@@ -13,7 +13,6 @@ use super::BuildError;
 use risunest_ir::chat::{Multimodal, MultimodalData, PromptMessage, Role};
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall};
 use risunest_ir::{Budget, Error, Text, Value};
-use risunest_url::Url;
 
 /// What `requestChatDataMain` and `requestOpenAI` take from `arg` and the database besides the `ProviderCall`.
 pub struct RequestInputs<'a> {
@@ -160,9 +159,38 @@ fn process_tool_calls(
 
 fn string_of(value: Option<&J>) -> Option<&Text> { match value { Some(J::Str(text)) => Some(text), _ => None } }
 
-/// `new URL(url).hostname === 'api.openai.com'`, false where `new URL` throws.
-fn is_official_openai_url(url: &Text, budget: &Budget) -> Result<bool, Error> {
-    Ok(Url::parse_in(&url_text(url), None, budget)?.is_ok_and(|parsed| parsed.hostname() == "api.openai.com"))
+/// `new URL(url).hostname === 'api.openai.com'`.
+/// The host is compared after ASCII case folding and percent decoding only: the IDNA mapping `new URL` also applies (full-width
+/// letters, for example) is not modelled, so such a URL is not recognised as official.
+fn is_official_openai_url(url: &Text) -> bool {
+    let Some(source) = url.as_unicode() else { return false };
+    let cleaned: String = source.trim_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let Some((scheme, rest)) = cleaned.split_once(':') else { return false };
+    if scheme.is_empty() || !scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) { return false; }
+    let special = matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "ws" | "wss" | "ftp");
+    let authority = if special { rest.trim_start_matches(['/', '\\']) } else {
+        match rest.strip_prefix("//") { Some(value) => value, None => return false }
+    };
+    let end = authority.find(|c: char| matches!(c, '/' | '?' | '#') || (special && c == '\\')).unwrap_or(authority.len());
+    let authority = &authority[..end];
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = if host_port.starts_with('[') { return false } else { host_port.rsplit_once(':').map_or(host_port, |(host, port)| if port.chars().all(|c| c.is_ascii_digit()) { host } else { host_port }) };
+    if special { percent_decode(host).eq_ignore_ascii_case("api.openai.com") } else { host == "api.openai.com" }
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Some(byte) = value.get(index + 1..index + 3).and_then(|digits| u8::from_str_radix(digits, 16).ok()) { output.push(byte); index += 3; continue; }
+        }
+        output.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&output).into_owned()
 }
 
 fn autofill_url(url: &Text, budget: &Budget) -> Result<Text, Error> {
@@ -398,7 +426,7 @@ pub fn build_request(
     if js::starts_with(&url, "risu::") { risu_identify = true; url = url.slice(6, url.len_units(), budget)?; }
     if reverse_proxy && settings.autofill_request_url { url = autofill_url(&url, budget)?; }
     let custom_endpoint = reverse_proxy || js::starts_with(ai_model, "xcustom:::");
-    if settings.open_ai_flex_processing && (inputs.provider_is_openai || (custom_endpoint && is_official_openai_url(&url, budget)?)) {
+    if settings.open_ai_flex_processing && (inputs.provider_is_openai || (custom_endpoint && is_official_openai_url(&url))) {
         js::set_str(&mut body, "service_tier", js::str_value("flex", budget)?, budget)?;
     }
     let bearer = |key: &Text| js::concat(&js::text("Bearer ", budget)?, key, budget);
@@ -429,7 +457,7 @@ pub fn build_request(
     }
     params::apply_additional_parameters(&mut body, &mut headers, &settings.additional_params, budget)?;
     js::set_str(&mut body, "stream", J::Bool(call.stream), budget)?;
-    finish(url_text(&url), body, &headers, call.stream, budget)
+    finish(utf8(&url)?, body, &headers, call.stream, budget)
 }
 
 /// The direct native owner consumes one ordinary text choice. Additional parameters can change the final body.

@@ -251,8 +251,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
     context: &TransportContext) -> Result<Text, Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(build_failure)?;
-    http::global_fetch_url_refusal(&built)?;
-    let fetch_error = built.fetch_error;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
     // A tool round continues from the request as built, before the interceptors.
@@ -261,7 +259,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
     let mut wire = wire_request(spec, config);
     let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
     http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
-    http::fetch_refusal(fetch_error)?;
     let opened = http::exchange(wire, limits, context, "native-generation-openai").await?;
     let status = opened.status;
     let body = http::read_body_text(opened, limits, context).await?;
@@ -418,13 +415,11 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, l
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(build_failure)?;
-    let fetch_error = built.fetch_error;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
     let mut wire = wire_request(built.spec, config);
     let label = if config.is_responses() { "openai_response_api_streaming" } else { "openai_streaming" };
     http::intercept(&mut wire, label, http::BodyForm::Text, context).await?;
-    http::fetch_refusal(fetch_error)?;
     let opened = http::exchange_streamed(wire, limits, context, "native-generation-openai", config.local_idle).await?;
     let status = opened.status;
     let content_type = opened.content_type(budget)?;
