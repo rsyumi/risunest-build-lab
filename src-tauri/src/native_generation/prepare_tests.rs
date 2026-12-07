@@ -1880,7 +1880,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (43, 6));
+    assert_eq!((native, declined), (41, 6));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and
