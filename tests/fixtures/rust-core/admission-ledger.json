@@ -62,7 +62,7 @@
     "native-http-embedding-request": { "lane": "L13", "reason": "An embeddings host request outside the native POST and buffered-response profile." },
     "native-http-scheme": { "lane": "route", "reason": "An embeddings URL whose parsed scheme is neither HTTP nor HTTPS." },
     "ollamaApiKey": { "lane": "route", "reason": "The stored Cloud credential cannot form a Bearer authorization header." },
-    "ollamaRequestFormat": { "lane": "L06/L17", "reason": "A Cloud request uses a selectable wire format other than Ollama." },
+    "ollamaRequestFormat": { "lane": "L06/L17", "reason": "A Cloud request in the OpenAI Responses format." },
     "openrouter-free-model-unresolved": { "lane": "L17", "reason": "OpenRouter risu/free uses the TypeScript catalog lookup and model selection until native Send can resolve the free model dynamically." },
     "openrouter-instruct-prompt": { "lane": "L17", "reason": "OpenRouter instruct mode uses the TypeScript chat template to send a prompt instead of messages until native Send supports that formatter." },
     "plugins": { "lane": "L25", "reason": "An enabled v3 plugin without a participation sample, or an unserved plugin host request, or a registered body interceptor on an OpenAI-compatible, Anthropic, or Ollama Cloud request." },

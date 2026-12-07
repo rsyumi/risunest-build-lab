@@ -85,6 +85,15 @@ impl OpenAiConfig {
     }
 
     #[cfg(test)]
+    pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
+        let url = self.projected.custom_url.as_mut().expect("an Ollama Cloud request URL");
+        assert_eq!(url.as_unicode(), Some("https://ollama.com/v1/chat/completions"));
+        assert!(origin.starts_with("http://127.0.0.1:"));
+        let budget = Budget::new(super::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
+        *url = Text::from_str(&format!("{origin}/v1/chat/completions"), &budget).unwrap();
+    }
+
+    #[cfg(test)]
     fn direct_test_destination(&self) -> (&'static str, &'static str) {
         if self.is_nanogpt() {
             let path = if self.projected.settings.nanogpt_use_subscription_endpoint { "/api/subscription/v1/chat/completions" }
@@ -190,6 +199,8 @@ fn wire_request(built: BuiltRequest, _config: &OpenAiConfig) -> HttpRequestSpec 
         request.url = url.clone();
         return request;
     }
+    #[cfg(test)]
+    assert!(!built.spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
     built.spec
 }
 

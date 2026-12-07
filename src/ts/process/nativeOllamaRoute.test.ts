@@ -2058,9 +2058,11 @@ describe('ordinary native Send', () => {
         { format: LLMFormat.Ollama, continuing: false, expected: 'native' },
         { format: undefined, continuing: false, expected: 'native' },
         { format: LLMFormat.Ollama, continuing: true, expected: 'unavailable' },
-        { format: LLMFormat.OpenAICompatible, continuing: false, expected: 'unavailable' },
+        { format: LLMFormat.OpenAICompatible, continuing: false, expected: 'native' },
         { format: LLMFormat.OpenAIResponseAPI, continuing: false, expected: 'unavailable' },
-        { format: LLMFormat.Anthropic, continuing: false, expected: 'unavailable' },
+        { format: LLMFormat.Anthropic, continuing: false, expected: 'native' },
+        { format: LLMFormat.Anthropic, continuing: true, expected: 'unavailable' },
+        { format: LLMFormat.Mistral, continuing: false, expected: 'native' },
     ])('uses the bound Cloud preset and root format $format for Continue=$continuing', async ({ format, continuing, expected }) => {
         const h = await fixture({ messageCount: 2 })
         const { getNativeOllamaSendRoute } = await import('./index.svelte')

@@ -122,6 +122,18 @@
       "family": "ollama-cloud",
       "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaThinkingMode": "high" },
       "preset": { "aiModel": "ollama-cloud" }
+    },
+    {
+      "id": "ollama-cloud-messages",
+      "family": "anthropic",
+      "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaRequestFormat": 2 },
+      "preset": { "aiModel": "ollama-cloud" }
+    },
+    {
+      "id": "ollama-cloud-chat",
+      "family": "openai-compatible",
+      "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaRequestFormat": 0 },
+      "preset": { "aiModel": "ollama-cloud" }
     }
   ]
 }
