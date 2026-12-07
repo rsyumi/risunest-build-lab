@@ -37,8 +37,6 @@ type Scenario = {
     error?: string
     rules?: Rule[]
     buffered?: string
-    // Stored settings beside the streaming ones.
-    root?: Record<string, unknown>
     trackCounter?: boolean
     // At a held terminal write, wait for this many row states before releasing it.
     // The producer can error a JS ReadableStream before a queued update is consumed.
@@ -85,16 +83,6 @@ const scenarios: Scenario[] = [
         terminalAfterStates: 2, visible: ['', 'Kept.'], stored: 'Kept.', error: prematureEof },
     { id: 'escape-output', steps: [line('Unexpected stream.', true)], buffered: 'Hello {{user}}.',
         visible: [], stored: 'Hello \uE9B8\uE9B8user\uE9B9\uE9B9.' },
-    // Each snapshot is trimmed before the scripts run, so `Sec` never gains the rule's period.
-    { id: 'remove-incomplete', root: { removeIncompleteResponse: true },
-        steps: [held(line('No stop yet')), held(line('. Sec')), held(line('ond')), held(line(' part! Tail', true))],
-        rules: [{ type: 'editoutput', in: 'Sec$', out: 'Sec.' }],
-        visible: ['', '', 'No stop yet.', 'No stop yet.', 'No stop yet. Second part!'], stored: 'No stop yet. Second part!' },
-    { id: 'remove-incomplete-thinking', root: { removeIncompleteResponse: true },
-        steps: [held({ lines: [{ message: { thinking: 'A thought.' }, done: false }] }), held(line('Reply ends. Then')), held(line(' more', true))],
-        visible: ['', '<Thoughts>\nA thought.\n</Thoughts>', '<Thoughts>\nA thought.\n</Thoughts>\n\nReply ends.',
-            '<Thoughts>\nA thought.\n</Thoughts>\n\nReply ends.'],
-        stored: '<Thoughts>\nA thought.\n</Thoughts>\n\nReply ends.' },
 ]
 
 const activateRoots = () => {
@@ -113,7 +101,7 @@ async function observe(entry: Scenario) {
         const streaming = entry.buffered === undefined
         if (!streaming) fixture.setReply({ content: entry.buffered })
         const runtime = await installCase(databaseFor(base, {
-            root: { ...entry.root, ollamaURL: fixture.origin, useStreaming: true, streamingDisplayOptimizationMode: 'off' },
+            root: { ollamaURL: fixture.origin, useStreaming: true, streamingDisplayOptimizationMode: 'off' },
             preset: { useStreaming: true },
             character: { escapeOutput: !streaming, customscript: entry.rules ?? [] },
             ...(entry.trackCounter ? { conversation: { scriptstate: { preserve: 'value', $n: '0' } } } : {}),
@@ -238,7 +226,7 @@ async function observe(entry: Scenario) {
         expect(fixture.heldCount).toBe(0)
         return {
             id: entry.id, steps: entry.steps, stopBefore: entry.stopBefore ?? null, buffered: entry.buffered ?? null,
-            rules: entry.rules ?? [], root: entry.root ?? {}, terminalAfterStates: entry.terminalAfterStates ?? null,
+            rules: entry.rules ?? [], terminalAfterStates: entry.terminalAfterStates ?? null,
             request: { method: request.method, path: request.url, body: request.text },
             visibleStates, streamingStates, outcome,
             ...(entry.trackCounter ? { counter: {

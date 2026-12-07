@@ -1,5 +1,6 @@
 use super::{
     anthropic_transport::{self, AnthropicConfig},
+    aux_request::BufferedAttempts,
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
@@ -20,7 +21,7 @@ use crate::persistent_store::{
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use async_trait::async_trait;
 use risunest_ir::{self as ir, chat::PromptMessage, Budget, Error as CompatError, Text};
-use risunest_providers::common::attempts::{AttemptRule, Next};
+use risunest_providers::common::attempts::Next;
 use std::{sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
 use tokio::task::JoinHandle;
 
@@ -48,6 +49,7 @@ const MAX_RECONCILED: usize = 16;
 const MAX_DIAGNOSTIC_UNITS: usize = 4096;
 const STREAM_IDLE_INTERVAL: Duration = Duration::from_secs(2);
 const STREAM_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
+const STREAM_DISPLAY_INTERVAL: Duration = Duration::from_millis(125);
 
 fn invalid(code: &str) -> StoreError {
     StoreError::Validation { message: format!("native-generation:{code}") }
@@ -339,6 +341,11 @@ impl Lifecycle {
     }
     pub(super) fn defer_preparing_hard(self) { self.defer(Pending::PreparingHard); }
     pub(super) fn defer_decision(self, decision: TerminalDecision) { self.defer(Pending::Decision(decision)); }
+    /// Stops this lifecycle hard for `reason` while its driver holds it, as a caller's cancellation does.
+    pub(super) fn hard_stopper(&self, reason: CancelReason) -> impl Fn() + Send + Sync + 'static {
+        let (scope, ticket) = (self.scope.clone(), self.ticket.clone());
+        move || { signal_live(&scope, &ticket, reason); }
+    }
     fn defer(mut self, pending: Pending) {
         if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
             entry.pending = Some(pending);
@@ -459,7 +466,7 @@ pub(super) enum CompatibleProvider {
 }
 
 impl CompatibleProvider {
-    fn attempts(&self) -> BufferedAttempts {
+    pub(super) fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Mistral(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
@@ -468,7 +475,7 @@ impl CompatibleProvider {
         }
     }
 
-    async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
+    pub(super) async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
         sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
         match self {
             Self::OpenAiCompatible(config) if config.is_streaming() => {
@@ -484,37 +491,6 @@ impl CompatibleProvider {
                 (outcome, overloaded, true)
             }
             Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
-        }
-    }
-}
-
-enum BufferedAttempts {
-    OpenAi { remaining: u32 },
-    Anthropic { rule: AttemptRule, tries: f64 },
-    Gemini { rule: AttemptRule, tries: f64 },
-}
-
-impl BufferedAttempts {
-    fn may_retry(&self) -> bool {
-        match *self {
-            Self::OpenAi { remaining } => remaining != 0,
-            // Overloads spend the smallest possible share of the remaining budget.
-            Self::Anthropic { rule, mut tries } | Self::Gemini { rule, mut tries } =>
-                matches!(rule.after_failure(&mut tries, true), Next::Retry { .. }),
-        }
-    }
-
-    fn after_failure(&mut self, failure: &Failure, overloaded: bool, offered: bool) -> Next {
-        if offered { return Next::Stop; }
-        match self {
-            Self::OpenAi { remaining } if *remaining != 0 && openai_transport::retryable(failure) => {
-                *remaining -= 1;
-                Next::Retry { wait_ms: 0 }
-            }
-            Self::Anthropic { rule, tries } if anthropic_transport::retryable(failure) => rule.after_failure(tries, overloaded),
-            Self::Gemini { rule, .. } if overloaded && rule.half_on_overload => Next::Retry { wait_ms: 0 },
-            Self::Gemini { rule, tries } => rule.after_failure(tries, false),
-            _ => Next::Stop,
         }
     }
 }
@@ -558,6 +534,7 @@ pub(crate) struct ReadyOllama {
     preparation_retention: Option<super::preparation_owner::PreparationRetention>,
     host_port: Option<Arc<HostPort>>,
     edit_output: bool,
+    body_intercepters: bool,
 }
 
 impl std::fmt::Debug for ReadyOllama {
@@ -575,10 +552,11 @@ impl ReadyOllama {
         snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
         let streaming = config.is_streaming();
         let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(streaming));
-        let edit_output = snapshot.host.as_ref().is_some_and(|host| host.has_edit_output(streaming));
+        let edit_output = snapshot.host.as_ref().is_some_and(|host| host.has_edit_output());
+        let body_intercepters = snapshot.host.as_ref().is_some_and(|host| host.has_body_intercepters());
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
         Self { variables, owner, lifecycle, prepared, config, status, response, after_request, preparation_retention: None, host_port: None,
-            edit_output }
+            edit_output, body_intercepters }
     }
     #[cfg(test)]
     pub(super) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }
@@ -586,7 +564,7 @@ impl ReadyOllama {
     pub(super) fn set_prepared_variables(&mut self, variables: super::preparation_effects::PreparedVariablePlan) { self.variables = variables; }
     pub(super) fn attach_host_port(&mut self, port: impl FnOnce() -> Option<Arc<HostPort>>) {
         if self.after_request || self.prepared.before_request.is_some()
-            || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) || self.edit_output {
+            || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) || self.edit_output || self.body_intercepters {
             self.host_port = port();
         }
     }
@@ -652,6 +630,11 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
+    pub(super) fn set_google_count_test_origin(&mut self, origin: &str) {
+        self.response.set_count_origin(url::Url::parse(origin).unwrap());
+    }
+
+    #[cfg(test)]
     pub(super) fn set_mistral_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Mistral(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Mistral");
@@ -667,7 +650,12 @@ impl ReadyOllama {
 
     #[cfg(test)]
     pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
-        let ReadyConfig::Ollama(config) = &mut self.config else { panic!("expected Ollama configuration"); };
+        let config = match &mut self.config {
+            ReadyConfig::Ollama(config) => config,
+            ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => return config.set_cloud_test_origin(origin),
+            ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => return config.set_cloud_test_origin(origin),
+            ReadyConfig::Compatible { .. } => panic!("expected an Ollama Cloud configuration"),
+        };
         config.cloud.as_mut().expect("expected captured Cloud configuration").use_loopback(origin, None);
         config.host = origin.to_owned();
     }
@@ -821,6 +809,7 @@ struct CheckpointSink {
     refusal: Option<Diagnostic>,
     after_request: bool,
     host_port: Option<Arc<HostPort>>,
+    transport: TransportLimits,
     // The row's generation metadata; stage 3 runs from the dispatch claim to each offer.
     info: OutputInfo,
     dispatched: Instant,
@@ -832,7 +821,10 @@ struct CheckpointSink {
 struct StreamingOutput {
     latest: Arc<LiveOutput>,
     preview: Option<StreamPreview>,
+    // When the next snapshot is processed while a display read waits for it.
     ready_at: tokio::time::Instant,
+    // When it is processed without one. A send with `editoutput` handlers processes partial text only on demand.
+    idle_at: Option<tokio::time::Instant>,
     live: Arc<()>,
     worker_done: Option<tokio::sync::oneshot::Receiver<()>>,
 }
@@ -902,7 +894,8 @@ impl CheckpointSink {
         match error {
             Refusal::Cancelled => OfferResult::Rejected(ConsumerStop::Cancelled),
             Refusal::Failed(failure) => {
-                self.refusal = Some(Diagnostic { failure, message: None, prefix: None });
+                // A failed plugin call leaves what the route shows for it.
+                self.refusal = Some(Diagnostic { failure, message: self.failure_message.take(), prefix: None });
                 OfferResult::Rejected(ConsumerStop::Failed)
             }
         }
@@ -915,25 +908,33 @@ impl CheckpointSink {
         let (cancel, limits, maximum) = (self.cancel.clone(), *self.budget.limits(), self.max_output_bytes);
         let setup = preview.is_none().then(|| {
             let response = self.response.as_ref().expect("stream owner retains its response context").clone();
-            (response, self.access.clone(), self.owner.clone())
+            (response, self.access.clone(), self.owner.clone(), self.host_port.clone())
         });
-        let (preview, text) = self.response_worker(move || {
+        let (mut preview, text) = self.response_worker(move || {
             let mut preview = match setup {
-                Some((response, access, owner)) => {
+                Some((response, access, owner, port)) => {
                     let (current, _) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
-                    response.preview(current, limits, &cancel)?
+                    response.preview(current, limits, &cancel, port)?
                 }
                 None => preview.expect("initialized preview"),
             };
-            let text = preview.process(&snapshot.value, maximum)?;
+            let text = preview.process(&snapshot.value, maximum);
             Ok((preview, text))
         }).await?;
+        let text = match text {
+            Ok(text) => text,
+            Err(error) => {
+                self.failure_message = preview.take_message();
+                return Err(error);
+            }
+        };
         if self.cancel.is_cancelled() { return Err(Refusal::Cancelled); }
         let stream = self.stream.as_mut().expect("stream remained live during its preview");
         if !stream.latest.publish(text) { return Err(Refusal::Cancelled); }
         stream.preview = Some(preview);
-        // Use the idle interval while there is no display demand.
-        stream.ready_at = start + STREAM_IDLE_INTERVAL.max(start.elapsed().saturating_mul(2));
+        let cost = start.elapsed().saturating_mul(2);
+        stream.ready_at = start + STREAM_DISPLAY_INTERVAL.max(cost);
+        stream.idle_at = stream.idle_at.map(|_| start + STREAM_IDLE_INTERVAL.max(cost));
         Ok(())
     }
 
@@ -986,6 +987,12 @@ async fn joined_ref<T>(handle: &mut JoinHandle<StoreResult<T>>) -> StoreResult<T
 impl OutputSink for CheckpointSink {
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.stream.as_ref().map(|stream| stream.ready_at) }
 
+    fn stream_ready(&self) -> Option<transport::StreamReady> {
+        let stream = self.stream.as_ref()?;
+        let (latest, ready_at, idle_at) = (stream.latest.clone(), stream.ready_at, stream.idle_at);
+        Some(Box::pin(async move { latest.ready(ready_at, idle_at).await }) as transport::StreamReady)
+    }
+
     async fn credit(&mut self) -> Result<(), ConsumerStop> {
         if self.refusal.is_some() || matches!(self.state, OfferState::Pending(_) | OfferState::Unresolved { .. }) { return Err(ConsumerStop::Failed); }
         Ok(())
@@ -1027,16 +1034,23 @@ impl OutputSink for CheckpointSink {
         let storage = self.response_worker(move || {
             let (current, time) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
             if let Some(previous) = stream_previous {
-                return response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum);
+                let mut shown = None;
+                let storage = response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum,
+                    &cancel, port.as_deref(), &mut shown);
+                return Ok((storage, shown));
             }
-            match replacement {
+            Ok((match replacement {
                 AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel, maximum, port.as_deref()),
                 AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum, port.as_deref()),
                 AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
-            }
+            }, None))
         }).await;
-        let storage = match storage {
-            Ok(storage) => storage,
+        let mut storage = match storage {
+            Ok((Ok(storage), _)) => storage,
+            Ok((Err(error), shown)) => {
+                self.failure_message = shown;
+                return self.refuse(error);
+            }
             Err(error) => return self.refuse(error),
         };
         self.follow_up = storage.follow_up;
@@ -1044,6 +1058,9 @@ impl OutputSink for CheckpointSink {
         self.failure_message = storage.message;
         if self.stream.is_some() && self.cancel.is_cancelled() {
             return OfferResult::Rejected(ConsumerStop::Cancelled);
+        }
+        if let Some(count) = storage.count.take() {
+            storage.failure = super::output_count::send(count, self.transport, &self.cancel).await.err();
         }
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
@@ -1334,7 +1351,8 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
 }
 
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
-    let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, edit_output, .. } = ready;
+    let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, edit_output,
+        body_intercepters, .. } = ready;
     let data = PreparedData { variables, prepared, config, response, retention: preparation_retention };
     let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None, emotions: Vec::new() };
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
@@ -1374,7 +1392,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             store.generation_claim_dispatch(&owner, &id)
         })).await
     };
-    let (context, budget) = match checked {
+    let (mut context, budget) = match checked {
         Ok(value) => value,
         Err(failure) => {
             execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
@@ -1382,6 +1400,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             return execution;
         }
     };
+    if body_intercepters { context.interceptors = host_port.clone(); }
     let dispatched = Instant::now();
     match claim {
         Ok(DispatchClaim::Issued { dispatch_id, .. }) => execution.dispatch_id = Some(dispatch_id),
@@ -1410,7 +1429,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let PreparedData { variables, mut prepared, config, response, .. } = data;
     drop(variables);
     let stream = live_output.map(|latest| StreamingOutput {
-        latest, preview: None, ready_at: tokio::time::Instant::now(),
+        latest, preview: None, ready_at: tokio::time::Instant::now(), idle_at: (!edit_output).then(tokio::time::Instant::now),
         live: lifecycle.live.as_ref().expect("streaming runs on a live owner").clone(), worker_done: None,
     });
     if let Some(stream) = &stream {
@@ -1421,8 +1440,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, follow_up: None, refusal: None, after_request,
-        host_port: if after_request || edit_output { host_port.clone() } else { None }, info, dispatched, emotions: Vec::new(),
-        failure_message: None };
+        host_port: if after_request || edit_output { host_port.clone() } else { None }, transport: limits.transport, info, dispatched,
+        emotions: Vec::new(), failure_message: None };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
             if let Some(messages) = prepared.before_request.take() {
@@ -1487,9 +1506,10 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 if !allow_retry { break outcome; }
                 let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
                 let offered = sink.response.is_none() || outcome.last_accepted.is_some() || outcome.in_flight.is_some();
-                if overloaded && matches!(attempts, BufferedAttempts::Gemini { rule, .. } if !rule.half_on_overload) {
+                let overload_wait = attempts.overload_wait_ms(overloaded);
+                if overload_wait != 0 {
                     // requestChatData waits even if this overload exhausts the outer retry count.
-                    if let Err(error) = wait_for_retry(&context.cancel, 1000).await {
+                    if let Err(error) = wait_for_retry(&context.cancel, overload_wait).await {
                         break transport::Delivery::new(&context, &mut sink).settle(Err(error));
                     }
                 }

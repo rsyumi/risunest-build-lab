@@ -41,8 +41,11 @@ export interface NativeGenerationHost {
     regexExcluded: boolean
     displayRecovery?: boolean
     hanuraiContextLimitError?: string
+    httpErrorPrefix?: string
     plugins?: NativePluginParticipation
     localMiniLM?: true
+    /** The page answers the dialogs the send's triggers show. */
+    pageCalls?: true
 }
 
 export interface NativePluginParticipation {
@@ -62,7 +65,10 @@ export type NativeHostCall =
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
     | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
-    | { kind: 'script'; mode: 'editprocess' | 'editoutput'; text: string }
+    | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string }
+    | { kind: 'bodyIntercepter'; label: string; body: unknown }
+    | { kind: 'dialog'; type: 'normal' | 'error' | 'input' | 'confirm'; msg: unknown }
+    | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown }
 
 export interface NativeHostAnswerPart {
     id: NativeGenerationDecimal
@@ -77,7 +83,7 @@ export type NativeHostExchange =
     | { state: 'more' | 'idle' | 'closed' }
 
 export type NativeGenerationReservation =
-    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true }
+    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true }
     | { unsupported: string }
 
 export type NativeGenerationFailureCategory =

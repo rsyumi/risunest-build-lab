@@ -18,6 +18,7 @@ mod triggers;
 pub(crate) mod service;
 pub(crate) mod owner;
 mod owner_response;
+mod output_count;
 mod live_output;
 #[cfg(test)]
 mod owner_tests;
@@ -31,6 +32,7 @@ pub(crate) mod ollama_transport;
 mod provider_http;
 mod anthropic_transport;
 mod anthropic_keepalive;
+mod aux_request;
 mod gemini_transport;
 mod mistral_transport;
 mod openai_transport;
@@ -48,3 +50,9 @@ mod trigger_similarity;
 mod preview;
 #[cfg(test)]
 mod preview_tests;
+
+/// The records a trigger run over `input` reads, as the start trigger reads them.
+pub(crate) fn trigger_input(input: &risunest_prompt::machine::PromptInput, modules: &risunest_records::modules::SelectedModules,
+    budget: &risunest_ir::Budget) -> Result<risunest_triggers::input::TriggerInput, risunest_ir::stage::StageError> {
+    triggers::input(input, modules, budget)
+}

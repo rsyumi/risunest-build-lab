@@ -1,14 +1,14 @@
 //! `oauthLogin()`: the stored refresh token, then discovery, client registration and the authorization code flow.
 //! The browser, the code prompt and the refresh token store are the owner's.
 
-use super::client::{fetch, object, read_json, stringify, text_units, owned, url_form, Response};
+use super::client::{fetch, object, read_json, stringify, text_units, owned, Response};
 use super::runtime::{Ctx, Delivery, State};
 use super::{Action, RefreshRecord};
 use crate::exchange::ServiceError;
 use crate::js::{lossy, read, thrown, to_string, utf16, Fault, Js};
-use crate::url::{href, Href};
 use risunest_ir::provider::{HttpMethod, ResponseKind};
 use risunest_ir::{Budget, Error, Value};
+use risunest_url::{form_serialize, Url};
 
 const REDIRECT: &str = "https://account.sionyw.com/oauthhelper";
 const HELPER: &str = "https://account.sionyw.com/oauthhelper/api";
@@ -21,106 +21,13 @@ const REGISTRATION: &str = concat!(
 
 fn protocol() -> Fault { ServiceError::Protocol("mcp-delivery").into() }
 
-/// A URL `new URL` parsed, in the parts the client changes.
-pub(super) struct UrlParts {
-    pub(super) origin: String,
-    path: String,
-    query: Option<String>,
-    fragment: Option<String>,
-}
-
-impl UrlParts {
-    /// `new URL(String(value))`. A URL `new URL` accepts but the URL model does not cover ends the call that needs it
-    /// ([`url_form`]).
-    pub(super) fn parse(url: &[u16]) -> Result<Self, Fault> {
-        match href(&lossy(url)) {
-            Ok(Href::Valid(href)) => Ok(Self::split(&href)),
-            Ok(Href::Invalid) => Err(thrown("TypeError: Invalid URL")),
-            Ok(Href::Credentials | Href::Scheme) | Err(_) => Err(url_form()),
-        }
-    }
-
-    /// The parts of an `http:` or `https:` href, whose path starts with `/` and holds no `?` or `#`, and whose query
-    /// holds no `#`.
-    fn split(href: &str) -> Self {
-        let (rest, fragment) = match href.split_once('#') { Some((rest, fragment)) => (rest, Some(fragment.to_owned())), None => (href, None) };
-        let (rest, query) = match rest.split_once('?') { Some((rest, query)) => (rest, Some(query.to_owned())), None => (rest, None) };
-        let authority = rest.find("://").map_or(0, |index| index + 3);
-        let path = rest[authority..].find('/').map_or(rest.len(), |index| authority + index);
-        Self { origin: rest[..path].to_owned(), path: rest[path..].to_owned(), query, fragment }
-    }
-
-    pub(super) fn href(&self) -> String {
-        let mut href = format!("{}{}", self.origin, self.path);
-        if let Some(query) = &self.query { href.push('?'); href.push_str(query); }
-        if let Some(fragment) = &self.fragment { href.push('#'); href.push_str(fragment); }
-        href
-    }
-}
-
-/// The `application/x-www-form-urlencoded` byte serializer `URLSearchParams` uses.
-fn form_encode(value: &str, output: &mut String) {
-    for byte in value.bytes() {
-        match byte {
-            b' ' => output.push('+'),
-            b'*' | b'-' | b'.' | b'_' => output.push(byte as char),
-            _ if byte.is_ascii_alphanumeric() => output.push(byte as char),
-            _ => output.push_str(&format!("%{byte:02X}")),
-        }
-    }
+/// `new URL(String(value))`.
+fn parse(url: &[u16], budget: &Budget) -> Result<Url, Fault> {
+    Url::parse_in(&lossy(url), None, budget)?.map_err(|_| thrown("TypeError: Invalid URL"))
 }
 
 /// `new URLSearchParams(pairs).toString()`.
-pub(crate) fn form(pairs: &[(String, String)]) -> String {
-    let mut output = String::new();
-    for (index, (name, value)) in pairs.iter().enumerate() {
-        if index != 0 { output.push('&'); }
-        form_encode(name, &mut output);
-        output.push('=');
-        form_encode(value, &mut output);
-    }
-    output
-}
-
-fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut output = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        let hex = |at: usize| bytes.get(at).and_then(|byte| (*byte as char).to_digit(16));
-        match (byte, hex(index + 1), hex(index + 2)) {
-            (b'%', Some(high), Some(low)) => {
-                output.push((high * 16 + low) as u8);
-                index += 3;
-            }
-            (b'+', ..) => { output.push(b' '); index += 1; }
-            _ => { output.push(byte); index += 1; }
-        }
-    }
-    String::from_utf8_lossy(&output).into_owned()
-}
-
-/// The pairs `url.searchParams` reads from a query.
-fn parse_query(query: &str) -> Vec<(String, String)> {
-    query.split('&').filter(|pair| !pair.is_empty()).map(|pair| {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (percent_decode(name), percent_decode(value))
-    }).collect()
-}
-
-/// `searchParams.set(name, value)`: the first pair named `name` takes the value and the others are removed, or the
-/// pair is appended.
-fn set(pairs: &mut Vec<(String, String)>, name: &str, value: String) {
-    match pairs.iter().position(|(candidate, _)| candidate == name) {
-        Some(first) => {
-            pairs[first].1 = value;
-            let mut index = 0;
-            pairs.retain(|(candidate, _)| { index += 1; index - 1 == first || candidate != name });
-        }
-        None => pairs.push((name.to_owned(), value)),
-    }
-}
+fn form(pairs: &[(String, String)]) -> String { form_serialize(pairs.iter().map(|(name, value)| (name.as_str(), value.as_str()))) }
 
 const ROUND: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
@@ -214,14 +121,17 @@ pub(super) async fn login(ctx: &Ctx) -> Result<(), Fault> {
         }
     }
 
-    let mut discovery = UrlParts::parse(&ctx.with(|state| state.client.url.clone()))?;
-    discovery.path = "/.well-known/oauth-authorization-server".to_owned();
-    let response = fetch(ctx, &utf16(&discovery.href()), HttpMethod::Get, &[("Accept", utf16(JSON))], None, ResponseKind::Buffered).await?;
+    let (discovery, origin) = {
+        let mut discovery = parse(&ctx.with(|state| state.client.url.clone()), &ctx.budget())?;
+        discovery.set_pathname("/.well-known/oauth-authorization-server")?;
+        (discovery.href().to_owned(), discovery.origin())
+    };
+    let response = fetch(ctx, &utf16(&discovery), HttpMethod::Get, &[("Accept", utf16(JSON))], None, ResponseKind::Buffered).await?;
     let urls = if response.status == 200 {
         read_json(ctx, &response).await?
     } else {
         let budget = ctx.budget();
-        let endpoint = |path: &str| text_units(&utf16(&format!("{}{path}", discovery.origin)), &budget);
+        let endpoint = |path: &str| text_units(&utf16(&format!("{origin}{path}")), &budget);
         object(vec![("authorization_endpoint", endpoint("/authorize")?), ("token_endpoint", endpoint("/token")?), ("registration_endpoint", endpoint("/register")?)], &budget)?
     };
 
@@ -239,17 +149,19 @@ pub(super) async fn login(ctx: &Ctx) -> Result<(), Fault> {
         Ok(format!("{}{}", lossy(&first), lossy(&second)).replace('-', ""))
     })?;
     let challenge = base64url(&sha256(verifier.as_bytes()));
-    let mut authorization = UrlParts::parse(&to_string(read(Js::Value(&urls), "authorization_endpoint", &budget)?, &budget)?)?;
-    let mut pairs = authorization.query.as_deref().map(parse_query).unwrap_or_default();
-    set(&mut pairs, "client_id", string(read(Js::Value(&client), "client_id", &budget)?, &budget)?);
-    set(&mut pairs, "response_type", "code".to_owned());
-    set(&mut pairs, "redirect_uri", REDIRECT.to_owned());
-    set(&mut pairs, "scope", String::new());
-    set(&mut pairs, "state", lossy(&ctx.with(State::uuid)?));
-    set(&mut pairs, "code_challenge", challenge);
-    set(&mut pairs, "code_challenge_method", "S256".to_owned());
-    authorization.query = Some(form(&pairs));
-    let url = authorization.href();
+    // Opened, not fetched: no credentials or scheme check.
+    let mut authorization = parse(&to_string(read(Js::Value(&urls), "authorization_endpoint", &budget)?, &budget)?, &budget)?;
+    let mut params = authorization.search_params();
+    params.set("client_id", &string(read(Js::Value(&client), "client_id", &budget)?, &budget)?);
+    params.set("response_type", "code");
+    params.set("redirect_uri", REDIRECT);
+    params.set("scope", "");
+    params.set("state", &lossy(&ctx.with(State::uuid)?));
+    params.set("code_challenge", &challenge);
+    params.set("code_challenge_method", "S256");
+    authorization.set_search_params(&params)?;
+    let url = authorization.href().to_owned();
+    drop(authorization);
     budget.work(url.len() + 1)?;
     let cell = ctx.with(|state| {
         state.act(Action::OpenUrl { url });
@@ -295,7 +207,7 @@ pub(super) async fn login(ctx: &Ctx) -> Result<(), Fault> {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64url, form, parse_query, set, sha256};
+    use super::{base64url, sha256};
     use sha2::Digest;
 
     #[test]
@@ -313,15 +225,5 @@ mod tests {
         assert_eq!(base64url(b"fo"), "Zm8");
         assert_eq!(base64url(b"foo"), "Zm9v");
         assert_eq!(base64url(&[0xfb, 0xff, 0xbf]), "-_-_");
-    }
-
-    // `new URLSearchParams(query)`, `set` and `toString()` as V8 runs them.
-    #[test]
-    fn search_params_round_trip() {
-        let mut pairs = parse_query("a=1&b=x+y%20z&a=2&&c&%zz=%E2%82%AC");
-        assert_eq!(pairs.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>(), ["a=1", "b=x y z", "a=2", "c=", "%zz=\u{20ac}"]);
-        set(&mut pairs, "a", "new value".to_owned());
-        set(&mut pairs, "d", "~*'!".to_owned());
-        assert_eq!(form(&pairs), "a=new+value&b=x+y+z&c=&%25zz=%E2%82%AC&d=%7E*%27%21");
     }
 }

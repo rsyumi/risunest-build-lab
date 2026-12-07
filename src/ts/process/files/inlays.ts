@@ -420,6 +420,14 @@ export async function reencodeImage(img:Uint8Array){
     if(getImageType(img) === 'PNG'){
         return img
     }
+    if(isTauri){
+        try {
+            return await (await import('./reencodeImageNative')).nativeReencodePng(img)
+        } catch (error) {
+            // The canvas draws what the native encoder declines.
+            void error
+        }
+    }
     const canvas = document.createElement('canvas')
     const imgObj = new Image()
     const url = URL.createObjectURL(new Blob([asBuffer(img)], {type: `image/png`}))

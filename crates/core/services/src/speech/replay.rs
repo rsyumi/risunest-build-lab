@@ -341,7 +341,7 @@ fn oracle_say() {
     digest_matches(SAY.0, &expected, &b);
     let entries = list(need(&fixture, "cases", &b));
     let results = list(need(&expected, "cases", &b));
-    assert_eq!((entries.len(), results.len()), (124, 124), "say case count");
+    assert_eq!((entries.len(), results.len()), (136, 136), "say case count");
     let mut applied = 0;
     for (entry, result) in entries.iter().zip(results) {
         let id = lossy(&string(need(entry, "id", &b)));
@@ -515,11 +515,7 @@ fn routes_and_declines_end_the_first_step() {
     assert_eq!(first_step(r#"{"character":{"ttsMode":"vits"}}"#, "Hello", &b).unwrap_err(), ServiceError::Protocol("speech-vits"));
     let settings = VoiceSettings { eleven_labs_key: Value::Undefined, voicevox_url: Value::Undefined, fish_speech_key: Value::Undefined };
     assert_eq!(VoiceList::new(Voices::WebSpeech, settings).start(&mut (), &b).unwrap_err(), ServiceError::Protocol("speech-webspeech"));
-    let gpt = |auto: &str| format!(r#"{{"character":{{"ttsMode":"gptsovits","gptSoVitsConfig":{{"url":"http://[::1]:9880","use_auto_path":{auto},"ref_audio_data":{{"fileName":"a.wav","assetId":"assets/a.wav"}}}}}}}}"#);
     let declines = [
-        (gpt("false"), ServiceError::Unsupported("speech-url-form")),
-        (gpt("\"yes\""), ServiceError::Unsupported("speech-url-form")),
-        (r#"{"character":{"ttsMode":"openai","oaiTTSConfig":{"enabled":true,"baseURL":"http://[::1]:8000/v1"}}}"#.to_owned(), ServiceError::Unsupported("speech-url-form")),
         (r#"{"character":{"ttsMode":"VOICEVOX","ttsSpeech":"3"},"db":{"translatorType":"llm"}}"#.to_owned(), ServiceError::Unsupported("translation-llm")),
         (r#"{"character":{"ttsMode":"huggingface","hfTTS":{"model":"m","language":"ja"}},"db":{"translatorType":"llm"}}"#.to_owned(), ServiceError::Unsupported("translation-llm")),
         (r#"{"character":{"ttsMode":"VOICEVOX","ttsSpeech":"3"},"db":{"translatorType":"bergamot"}}"#.to_owned(), ServiceError::Protocol("translation-bergamot")),

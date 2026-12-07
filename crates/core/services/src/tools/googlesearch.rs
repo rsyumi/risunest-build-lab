@@ -6,9 +6,9 @@
 use super::{caught, destructure, joined_content, owned, text_content, Call, Flow, Outcome};
 use crate::exchange::{HttpNeed, HttpResponse, Need, Reply, ServiceError, Setting, Transport};
 use crate::js::{self, lossy, read, thrown, to_string, units, utf16, Fault, Js, Units};
-use crate::mcp::oauth::form;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::{json, Budget, Error, OwnedVec, Text, Value};
+use risunest_url::form_serialize;
 
 /// `serverInfo`: the `MCPClientLike` defaults with the name, version and instructions the constructor sets.
 const SERVER_INFO: &str = r#"{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"Google Search Client","version":"1.0.0"},"instructions":"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images"}"#;
@@ -173,7 +173,7 @@ fn request(mut search: Search, args: Js<'_>, key: &Text, engine: &Text, budget: 
         let value = read(args, argument, budget)?;
         if value.truthy() { pairs.push(((*parameter).to_owned(), lossy(&to_string(value, budget)?))); }
     }
-    let url = format!("{ENDPOINT}?{}", form(&pairs));
+    let url = format!("{ENDPOINT}?{}", form_serialize(pairs.iter().map(|(name, value)| (name.as_str(), value.as_str()))));
     budget.work(url.len())?;
     let request = HttpRequestSpec {
         method: HttpMethod::Get,
@@ -182,7 +182,7 @@ fn request(mut search: Search, args: Js<'_>, key: &Text, engine: &Text, budget: 
         body: Vec::new(),
         response: ResponseKind::Buffered,
     };
-    Ok((search, Need::Http(HttpNeed { request, transport: Transport::Native, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always })))
+    Ok((search, Need::Http(HttpNeed { request, transport: Transport::Native, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: Some(crate::exchange::FETCH_NATIVE_IDLE_TIMEOUT_MS) })))
 }
 
 /// `value.toString()` of an argument named `name`.

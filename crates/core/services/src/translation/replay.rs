@@ -238,10 +238,6 @@ fn declines_and_routes_follow_the_stored_settings() {
     let with = |change: &dyn Fn(&mut Settings)| { let mut settings = settings(&fixture, &[], &b); change(&mut settings); settings };
     let declines = [
         (with(&|settings| settings.translator_type = Text::from_str("llm", &b).unwrap()), "translation-llm"),
-        (with(&|settings| {
-            settings.translator_type = Text::from_str("deeplX", &b).unwrap();
-            settings.deeplx_url = Some(Text::from_str("http://[::1]:1188", &b).unwrap());
-        }), "translation-url-form"),
     ];
     for (settings, form) in declines {
         // An empty text and a blank chunk return before any service is asked.

@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-translation.oracle.test.ts",
-  "fixtureSha256": "246a8b50d129aec0e8cc4979f497fc7b98d08cfb9115f85bae9663cf12f8a4bc",
+  "fixtureSha256": "3600596f13f6808e7fec0cfef2b7ace5c292ac005b1b09f99bacd4fbd8eb6978",
   "tsSourceSha256": {
-    "src/ts/translator/translator.ts": "7dfc87749ea06bd3507ccaddde62965fb7ba5336ce85bd1bd5bd5a565d66e1fc",
+    "src/ts/translator/translator.ts": "8577e9597c51572eb1e83f9ca8607efc970333666b42ecbc399bdc1e59c5b47f",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49",
     "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
@@ -3593,6 +3593,56 @@
             ],
             "outcome": {
               "resolved": "Port"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-url-punycode-invalid",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://xn--a.example.test\",false]Label",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API ErrorTypeError: Invalid URL"
+            ],
+            "outcome": {
+              "resolved": "Label"
+            }
+          }
+        ],
+        "sleeps": []
+      }
+    },
+    {
+      "id": "deeplx-url-host-space",
+      "result": {
+        "runs": [
+          {
+            "requests": [],
+            "cache": [
+              [
+                "get",
+                "[false,\"deeplX\",\"auto\",\"ko\",\"en\",\"http://deeplx example.test:1188\",false]Space",
+                null
+              ]
+            ],
+            "parses": [],
+            "alerts": [
+              "ERR::DeepLX API ErrorTypeError: Invalid URL"
+            ],
+            "outcome": {
+              "resolved": "Space"
             }
           }
         ],

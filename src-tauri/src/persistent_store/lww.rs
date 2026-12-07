@@ -144,6 +144,15 @@ fn intent_can_complete<T>(result: &StoreResult<T>) -> bool {
         if !admission_failure(failure))
 }
 
+// Requests this process saw refused before their library commit, or fail it definitively, whose completion then
+// failed. Nothing of them applied, so recovery completes them as the live call would have, whatever the revision.
+static UNAPPLIED_UNCOMPLETED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn unapplied_uncompleted() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<String>> {
+    UNAPPLIED_UNCOMPLETED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// How long a caller that waits for device admission retries before it reports commit-busy, while a
 /// commit on another connection, such as a native generation saving its output, still holds it.
 #[derive(Clone, Copy, Debug)]
@@ -1761,7 +1770,10 @@ impl PersistentStore {
             Ok(held) => held,
             Err(error) => {
                 if !admission_failure(&error) {
-                    self.complete_unapplied_intent_holding(&admission,&header, intent.kept_after_completion())?;
+                    if let Err(failure) = self.complete_unapplied_intent_holding(&admission,&header, intent.kept_after_completion()) {
+                        unapplied_uncompleted().insert(header.request_id.clone());
+                        return Err(failure);
+                    }
                     #[cfg(test)]
                     AFTER_INTENT_COMPLETED.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
                 }
@@ -1779,7 +1791,10 @@ impl PersistentStore {
         *committed_revision = result.as_ref().ok().map(|value| value.revision);
         if intent_can_complete(&result) {
             // The library commit is one transaction, so a failed one applied nothing.
-            self.complete_intent_inner(&admission, &header, intent.kept_after_completion(), result.is_err())?;
+            if let Err(failure) = self.complete_intent_inner(&admission, &header, intent.kept_after_completion(), result.is_err()) {
+                if result.is_err() { unapplied_uncompleted().insert(header.request_id.clone()); }
+                return Err(failure);
+            }
             #[cfg(test)]
             AFTER_INTENT_COMPLETED.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         }
@@ -2017,6 +2032,12 @@ impl PersistentStore {
         }
         if header.binding_authority != authority {
             return Err(error("unfinished-intent-authority-changed"));
+        }
+        if unapplied_uncompleted().contains(request_id) && !self.lww_request_recorded(request_id)? {
+            crate::nlog!("warn", "unfinished intent {} completed without changes after its failed completion", request_id);
+            self.complete_unapplied_intent_holding(admission, &header, keep)?;
+            unapplied_uncompleted().remove(request_id);
+            return Ok(());
         }
         // A replay that the current state rejects is closed the way the live
         // call closes it, unless part of it already committed or its frozen

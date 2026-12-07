@@ -52,9 +52,11 @@ pub(crate) fn admit(snapshot: &PreparationSnapshot, mode: SendMode, automatic: b
         return Err(unsupported("sendMode.continue"));
     }
     if !conversation["rerollRecovery"].is_null() {
-        if (mode.is_ordinary() || automatic && mode.is_continue()) && !truth(&snapshot.root["useStreaming"]) {
+        if mode.is_ordinary() || automatic && mode.is_continue() {
             if let Some(attempt) = generating_reroll(conversation) { return Ok(Some(attempt)); }
         }
+        // TypeScript tracks outputs only for a generating record, so a Send leaves a prepared one as it is.
+        if mode.is_ordinary() && conversation["rerollRecovery"]["phase"] == "prepared" { return Ok(None); }
         return Err(unsupported("sendMode.reroll"));
     }
     if mode.is_continue() {

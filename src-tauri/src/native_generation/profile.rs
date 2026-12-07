@@ -17,23 +17,30 @@ use risunest_providers::{
     openai_compatible::{project as openai, BuildError},
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
+use risunest_tokenizer::counter::google::{GoogleCloud, GoogleCloudMemo};
 use risunest_tokenizer::id::{self, ModelTokenizer, TokenizerId, TokenizerSettings};
 use serde_json::Value;
-use std::{sync::{atomic::AtomicBool, Arc}, time::Duration};
+use std::{sync::{atomic::AtomicBool, Arc, OnceLock}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
+        Self::select_model(preset["aiModel"].as_str(), preset)
+    }
+
+    /// The profile of `model` read with the effective preset's format and routing settings.
+    pub(super) fn select_model(model: Option<&str>, preset: &Value) -> Result<Self, PreparationError> {
         // A bound preset resets the root's unprotected model and format mirrors before applying its values.
-        match preset["aiModel"].as_str() {
+        match model {
             Some("ollama-hosted") => Ok(Self::Ollama),
             Some("ollama-cloud") => Ok(Self::OllamaCloud),
             Some("reverse_proxy") => match preset["customAPIFormat"].as_f64() {
                 Some(2.0) => Ok(Self::Anthropic),
                 Some(0.0) => Ok(Self::OpenAiCompatible),
                 Some(4.0) => Ok(Self::Mistral),
+                Some(5.0) => Ok(Self::Gemini),
                 None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
                 _ => Err(unsupported("model")),
             },
@@ -54,22 +61,53 @@ impl Profile {
 
     pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
 
-    pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
+    /// The profile whose transport sends the request: Ollama Cloud in the Messages or the OpenAI-compatible format uses
+    /// those transports.
+    pub(super) fn transport(self, root: &Value) -> Self {
+        match (self, cloud_format(root)) {
+            (Self::OllamaCloud, Ok(CloudFormat::Anthropic)) => Self::Anthropic,
+            (Self::OllamaCloud, Ok(CloudFormat::OpenAi)) => Self::OpenAiCompatible,
+            _ => self,
+        }
+    }
 
-    /// `requested` is `PreparationSnapshot::requested_streaming`.
-    pub(super) fn check_streaming(self, mode: SendMode, root: &Value, requested: bool) -> Result<bool, PreparationError> {
+    // A family whose TS request passes through the plugin body interceptors without a native call to them. Hosted
+    // Ollama has no label; every other family calls them from its transport.
+    pub(super) fn uses_body_interceptors(self) -> bool {
+        match self { Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral => false }
+    }
+
+    pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
-            let format = &root["ollamaRequestFormat"];
-            if !format.is_null() && format.as_f64() != Some(15.0) { return Err(unsupported("ollamaRequestFormat")); }
+            // The Responses format stays with TS, whatever the send mode.
+            cloud_format(root)?;
             if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         }
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         // The Mistral branch sends the buffered request whatever `useStreaming` says.
         if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
-        if mode.is_ordinary() || !requested { Ok(requested) } else { Err(unsupported("useStreaming")) }
+        let streaming = reserved.unwrap_or_else(|| truth(&root["useStreaming"]));
+        if mode.is_ordinary() || !streaming { Ok(streaming) } else { Err(unsupported("useStreaming")) }
     }
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+        if self == Self::OllamaCloud {
+            return match cloud_format(&snapshot.root)? {
+                CloudFormat::Ollama => Ok(()),
+                // `requestClaude` never batches an Ollama Cloud request.
+                CloudFormat::Anthropic if truth(&db["claudeBatching"]) => {
+                    let mut db = db.clone();
+                    db["claudeBatching"] = Value::Bool(false);
+                    Self::Anthropic.admit(snapshot, &db)
+                }
+                CloudFormat::Anthropic => Self::Anthropic.admit(snapshot, db),
+                CloudFormat::OpenAi => {
+                    // `requestOpenAI` clears a stored `cipherChat`, a write the native send does not make.
+                    if truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
+                    Self::OpenAiCompatible.admit(snapshot, db)
+                }
+            };
+        }
         if self == Self::Anthropic {
             if truth(&db["claudeBatching"]) { return Err(unsupported("claudeBatching")); }
             if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
@@ -78,7 +116,9 @@ impl Profile {
             return Ok(());
         }
         if self == Self::Gemini {
-            if truth(&db["googleClaudeTokenizing"]) { return Err(unsupported("tokenizer")); }
+            // The count API prints the stored key into its URL; the Custom API counts with its own tokenizer setting.
+            if truth(&db["googleClaudeTokenizing"]) && db["aiModel"] != "reverse_proxy"
+                && google_access_token(db).is_some_and(|token| !token.is_string()) { return Err(unsupported("tokenizer")); }
             return Ok(());
         }
         if self == Self::Mistral {
@@ -111,7 +151,18 @@ impl Profile {
     pub(super) fn capture_provider(self, snapshot: &PreparationSnapshot) -> Result<Option<CompatibleProvider>, PreparationError> {
         let provider_fields;
         let fields = match self {
-            Self::Ollama | Self::OllamaCloud => return Ok(None),
+            Self::Ollama => return Ok(None),
+            Self::OllamaCloud => match cloud_format(&snapshot.root)? {
+                CloudFormat::Ollama => return Ok(None),
+                CloudFormat::Anthropic => {
+                    provider_fields = [anthropic::OLLAMA_CLOUD_FIELDS, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
+                    &provider_fields
+                }
+                CloudFormat::OpenAi => {
+                    provider_fields = [openai::FIELDS, openai::OLLAMA_CLOUD_FIELDS].concat();
+                    &provider_fields
+                }
+            },
             Self::OpenAiCompatible => {
                 provider_fields = [openai::FIELDS, &["localNetworkMode", "localNetworkTimeoutSec"]].concat();
                 &provider_fields
@@ -132,9 +183,20 @@ impl Profile {
         let settings = Settings::derive(root, Some(preset), &budget).map_err(|_| unsupported("requestBudget"))?;
         let source = ProviderSource::new(&settings, fields, &budget).map_err(|_| unsupported("requestBudget"))?
             .with_defaults(&budget).map_err(capture_error)?;
-        let streaming = self.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
+        let streaming = self.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
         let provider = match self {
-            Self::Ollama | Self::OllamaCloud => unreachable!("Ollama has its own transport"),
+            Self::Ollama => unreachable!("Ollama has its own transport"),
+            Self::OllamaCloud if cloud_format(&snapshot.root)? == CloudFormat::Anthropic => {
+                // `requestClaude` registers the Cloud request for retrieval caching as it does a direct one.
+                let config = anthropic_config(&source, &budget)?.with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"]));
+                let records = ToolRecords::capture(&snapshot.history.conversation);
+                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records)))
+            }
+            Self::OllamaCloud => {
+                let config = ollama_cloud_openai_config(&source, &snapshot.root, &budget)?
+                    .with_tool_records(ToolRecords::capture(&snapshot.history.conversation));
+                CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, None)))
+            }
             Self::OpenAiCompatible => {
                 let id = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
                 let config = openai_config(id, &source, &snapshot.root, &budget)?
@@ -189,6 +251,37 @@ pub(super) fn route_counter(model: &Value, custom_tokenizer: Option<&str>, budge
     crate::native_tokenizer::GenerationCounter::resolve(id).map_err(|_| unsupported("tokenizerModel"))
 }
 
+// `db.google?.accessToken`: absent when `google` is not an object or has no key.
+fn google_access_token(db: &Value) -> Option<&Value> { db.get("google").and_then(|google| google.get("accessToken")) }
+
+struct NoFields;
+impl Source for NoFields {
+    fn get(&self, _: &str) -> Option<&Ir> { None }
+    fn default(&self, _: &str) -> Option<&Ir> { None }
+}
+
+/// `tokenizeGoogleCloud`, which `encode` reaches for a stock Gemini model under `googleClaudeTokenizing` in place of
+/// Gemma. Its answers are kept for the session, as TypeScript keeps its count cache.
+pub(super) fn google_count(model: &Value, db: &Value, budget: &Budget) -> Result<Option<GoogleCloud>, PreparationError> {
+    static MEMO: OnceLock<GoogleCloudMemo> = OnceLock::new();
+    let Some(name) = model.as_str().filter(|name| catalog::is_direct_gemini(name)) else { return Ok(None) };
+    let invalid = |_| unsupported("requestBudget");
+    let model = Text::from_str(name, budget).map_err(invalid)?;
+    let model_tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
+    let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: None,
+        google_claude_tokenizing: truth(&db["googleClaudeTokenizing"]),
+        model_tokenizer: ModelTokenizer::from_number(f64::from(model_tokenizer)), plugin: None };
+    if !matches!(id::select(&settings), Ok(TokenizerId::GoogleCloud)) { return Ok(None); }
+    let internal_id = catalog::describe(&model, &NoFields, budget).map_err(build_error)?.internal_id
+        .ok_or_else(|| unsupported("model"))?;
+    let access_token = match google_access_token(db) {
+        None => None,
+        Some(Value::String(token)) => Some(Text::from_str(token, budget).map_err(invalid)?),
+        Some(_) => return Err(unsupported("tokenizer")),
+    };
+    Ok(Some(GoogleCloud { internal_id, access_token, memo: MEMO.get_or_init(GoogleCloudMemo::new).clone() }))
+}
+
 #[cfg(test)]
 #[test]
 fn the_anthropic_catalog_capture_selects_only_direct_messages_models() {
@@ -204,6 +297,26 @@ fn the_anthropic_catalog_capture_selects_only_direct_messages_models() {
         } else {
             assert!(!matches!(Profile::select(&preset), Ok(Profile::Anthropic)), "{}", record["id"]);
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_google_catalog_capture_selects_text_models_and_the_custom_gemini_format() {
+    let catalog: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/providers/google/catalog.expected.json")).unwrap();
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let result = &catalog["cases"][0]["result"];
+    for entry in result["entries"].as_array().unwrap() {
+        let preset = serde_json::json!({"aiModel":entry["record"]["id"]});
+        assert!(matches!(Profile::select(&preset), Ok(Profile::Gemini)), "{}", preset["aiModel"]);
+        assert_eq!(route_tokenizer(&preset["aiModel"], None, &budget).unwrap(), TokenizerId::Gemma);
+    }
+    for id in result["refused"].as_array().unwrap() {
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Err(error) if error == unsupported("model")), "{id}");
+    }
+    for (format, gemini) in [(serde_json::json!(5), true), (serde_json::json!(6), false), (serde_json::json!("5"), false)] {
+        let selected = Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":format}));
+        assert_eq!(matches!(selected, Ok(Profile::Gemini)), gemini, "{format}");
     }
 }
 
@@ -299,8 +412,9 @@ fn mistral_routes_send_buffered_whatever_the_streaming_setting() {
     assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":4})), Ok(Profile::Mistral)));
     assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"mistral-tiny"})), Err(_)));
     let streamed = serde_json::json!({"useStreaming": true});
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false));
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, false),
+    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, None), Ok(false));
+    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, Some(true)), Ok(false));
+    assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, None),
         Err(unsupported("sendMode.continue")));
 }
 
@@ -354,7 +468,7 @@ impl<'a> ProviderSource<'a> {
         Ok(Self { settings: values, defaults: Ir::Undefined })
     }
 
-    fn with_defaults(mut self, budget: &Budget) -> Result<Self, Error> {
+    pub(super) fn with_defaults(mut self, budget: &Budget) -> Result<Self, Error> {
         self.defaults = risunest_ir::parse_json(DEFAULTS, budget)?;
         Ok(self)
     }
@@ -386,24 +500,53 @@ pub(super) fn build_error(error: BuildError) -> PreparationError {
 }
 
 fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
-    let id = Text::from_str(id, budget).map_err(|_| unsupported("requestBudget"))?;
+    openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)
+}
+
+pub(super) fn openai_config_in_mode(id: &str, source: &dyn Source, raw_root: &Value, mode: &'static str, no_multi_gen: bool,
+    budget: &Budget) -> Result<OpenAiConfig, BuildError> {
+    let id = Text::from_str(id, budget)?;
+    let model_mode = Text::from_str(mode, budget)?;
+    let model = catalog::describe(&id, source, budget)?;
+    let projected = openai::project(source, model, &model_mode, budget)?;
+    let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+    Ok(OpenAiConfig::new(projected, retry_count).with_mode(mode, no_multi_gen))
+}
+
+fn ollama_cloud_openai_config(source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
+    let id = Text::from_str("ollama-cloud", budget).map_err(|_| unsupported("requestBudget"))?;
     let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
     let model = catalog::describe(&id, source, budget).map_err(build_error)?;
-    let projected = openai::project(source, model, &mode, budget).map_err(build_error)?;
+    let projected = openai::project_ollama_cloud(source, model, &mode, budget).map_err(build_error)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
     Ok(OpenAiConfig::new(projected, retry_count))
+}
+
+/// The request format `requestOllama` selects for `ollama-cloud`; it compares `db.ollamaRequestFormat` with `===`, and
+/// any other value takes the Ollama format.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloudFormat { Ollama, Anthropic, OpenAi }
+
+fn cloud_format(root: &Value) -> Result<CloudFormat, PreparationError> {
+    match root["ollamaRequestFormat"].as_f64() {
+        Some(2.0) => Ok(CloudFormat::Anthropic),
+        Some(0.0) => Ok(CloudFormat::OpenAi),
+        Some(18.0) => Err(unsupported("ollamaRequestFormat")),
+        _ => Ok(CloudFormat::Ollama),
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn ordinary_compatible_providers_respect_the_reserved_streaming_mode() {
-    let root = serde_json::json!({});
+    let buffered = serde_json::json!({"useStreaming": false});
+    let streamed = serde_json::json!({"useStreaming": true});
     let continuing = SendMode::Continue { used_continue_tokens: 0 };
     for profile in [Profile::OpenAiCompatible, Profile::Anthropic] {
-        assert_eq!(profile.check_streaming(SendMode::Ordinary, &root, true), Ok(true));
-        assert_eq!(profile.check_streaming(SendMode::Ordinary, &root, false), Ok(false));
-        assert_eq!(profile.check_streaming(continuing, &root, false), Ok(false));
-        assert_eq!(profile.check_streaming(continuing, &root, true), Err(unsupported("useStreaming")));
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, None), Ok(true));
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, Some(false)), Ok(false));
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &buffered, Some(true)), Ok(true));
+        assert_eq!(profile.check_streaming(continuing, &streamed, None), Err(unsupported("useStreaming")));
     }
 }
 
@@ -421,23 +564,36 @@ fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<Anth
         && source.get("seperateParametersByModel").is_some_and(Ir::truthy) {
         return Err(unsupported("seperateParameters"));
     }
-    let projected = anthropic::project(source, budget).map_err(build_error)?;
+    // The main model `ollama-cloud` in the Anthropic format sends Ollama Cloud's Messages request.
+    let cloud = matches!(source.get("aiModel"), Some(Ir::Text(model)) if model.equals_ascii(b"ollama-cloud"));
+    if !cloud { return anthropic_config_in_mode(source, "model", budget).map_err(build_error); }
+    let projected = anthropic::project_ollama_cloud(source, budget).map_err(build_error)?;
+    anthropic_config_with(projected, source, "model", budget).map_err(build_error)
+}
+
+/// The direct Anthropic request of a call in model mode `mode`, whose `aiModel` is the model the call targets.
+pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget) -> Result<AnthropicConfig, BuildError> {
+    let projected = anthropic::project_in_mode(source, &Text::from_str(mode, budget)?, budget)?;
+    anthropic_config_with(projected, source, mode, budget)
+}
+
+fn anthropic_config_with(projected: anthropic::Projected, source: &dyn Source, mode: &'static str, budget: &Budget)
+    -> Result<AnthropicConfig, BuildError> {
     // The Anthropic reply parser tests extractJson but reads the format from jsonSchema.
     let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
         && source.get("extractJson").is_some_and(Ir::truthy) {
         let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
-            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))
-            .map_err(|_| unsupported("requestBudget"))?;
+            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))?;
         let units: Vec<_> = format.units().collect();
         if !supports_literal_json_extraction(&format) || risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
-            return Err(unsupported("jsonSchema"));
+            return Err(BuildError::Unsupported("jsonSchema"));
         }
         Some(format)
     } else { None };
-    Ok(AnthropicConfig::new(projected, format))
+    Ok(AnthropicConfig::new(projected, format).with_mode(mode))
 }
 
-fn provider_record(record: &Value, preset: bool, fields: &[&str], budget: &Budget) -> Result<Ir, Error> {
+pub(super) fn provider_record(record: &Value, preset: bool, fields: &[&str], budget: &Budget) -> Result<Ir, Error> {
     let mut result = Ir::Object(OwnedVec::new(budget)?);
     let protection = ["disableSeperateParameterChangeOnPresetChange", "protectedPresetValues"];
     for &name in fields.iter().chain(protection.iter().take(if preset { 0 } else { protection.len() })) {

@@ -133,13 +133,38 @@ const owner = [
     { id: 'stop-while-response-held', action: 'stop-held', root: { requestRetrys: 0 } },
 ]
 
+// Ollama Cloud in `ollamaRequestFormat` 2 (Anthropic Messages) and 0 (OpenAI-compatible chat), sent to ollama.com.
+const cloudPreset = { aiModel: 'ollama-cloud' }
+const cloudRoot = { ollamaCloudModel: 'synthetic-cloud:latest', ollamaCloudModelName: 'Synthetic Cloud', ollamaModel: 'synthetic-local:latest', ollamaModelName: '' }
+// `requestOpenAI` throws on a record without a response and on an id only the object prototype has, so the chat
+// history leaves those two markers out.
+const { call_no_response: _, ...chatToolCalls } = toolCalls
+const chatToolHistory = { conversation: { toolCalls: chatToolCalls }, messages: toolRows.map(row => row.chatId === 'message-d'
+    ? assistant(marker('call_missing', 'synthetic_lookup') + '\n\nUnknown marker text.', 'message-d') : row) }
+const cloud = [
+    { id: 'cloud-messages', preset: cloudPreset, root: { ...cloudRoot, ollamaRequestFormat: 2 } },
+    { id: 'cloud-chat', preset: cloudPreset, root: { ...cloudRoot, ollamaModelName: 'Synthetic Local', ollamaRequestFormat: 0 },
+        expectPath: '/v1/chat/completions', replies: [{ kind: 'json', body: { choices: [{ message: { role: 'assistant', content: 'Synthetic reply.' } }] } }] },
+    // Both keys empty: native sends this request for an empty Ollama key even when the Claude key is set.
+    { id: 'cloud-messages-empty-keys', preset: cloudPreset, credential: 'empty', ollamaKey: 'empty', root: { ...cloudRoot, ollamaRequestFormat: 2 } },
+    { id: 'cloud-chat-empty-keys', preset: cloudPreset, credential: 'empty', ollamaKey: 'empty', root: { ...cloudRoot, ollamaRequestFormat: 0 },
+        expectPath: '/v1/chat/completions', replies: [{ kind: 'json', body: { choices: [{ message: { role: 'assistant', content: 'Synthetic reply.' } }] } }] },
+    // Stored tool call markers replay in both formats as they do on the direct routes.
+    { id: 'cloud-messages-stored-tool-calls', preset: cloudPreset, root: { ...cloudRoot, ollamaRequestFormat: 2 }, ...toolHistory },
+    { id: 'cloud-chat-stored-tool-calls', preset: cloudPreset, root: { ...cloudRoot, ollamaRequestFormat: 0 }, ...chatToolHistory,
+        expectPath: '/v1/chat/completions', replies: [{ kind: 'json', body: { choices: [{ message: { role: 'assistant', content: 'Synthetic reply.' } }] } }] },
+]
+
 // Retrieval caching: the Send, then the observer's 20-second ticks driven past its five keep-alive requests.
 const keepalive = [
     { id: 'retrieval-caching', root: { claudeRetrivalCaching: true }, keepAliveTicks: 100 },
     { id: 'retrieval-caching-proxy', root: { claudeRetrivalCaching: true }, preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/v1' },
         expectPath: '/fixture/v1/messages', keepAliveTicks: 15 },
+    // Ollama Cloud in the Messages format registers its request with the same observer.
+    { id: 'retrieval-caching-cloud', preset: cloudPreset, root: { ...cloudRoot, ollamaRequestFormat: 2, claudeRetrivalCaching: true },
+        keepAliveTicks: 15 },
 ]
 
-for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive]]) {
+for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive], ['cloud-send', cloud]]) {
     writeFileSync(new URL(name + '.cases.json', output), JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
 }

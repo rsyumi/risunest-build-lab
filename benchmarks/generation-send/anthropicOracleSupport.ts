@@ -1,4 +1,4 @@
-import { afterEach, expect, vi } from 'vitest'
+import { afterAll, afterEach, expect, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -35,16 +35,21 @@ import {
     startFixture, storedConversation, storedRecords, tsSources, withOrigins, withoutOrigins, writeFreshCapture,
     type Fixture, type Overrides, type RecordValue, type Reply,
 } from './openaiOracleSupport'
+import { recordBodyIntercepters } from './bodyIntercepterOracleSupport'
 
 const API_ORIGIN = 'https://api.anthropic.com'
+const CLOUD_ORIGIN = 'https://ollama.com'
+const CHAT_PATH = '/v1/chat/completions'
 const TOKENIZER_PATH = '/token/claude/claude.json'
 const CLAUDE_KEY = 'synthetic-an3-key-claude'
 const PROXY_KEY = 'synthetic-an3-key-proxy'
+const OLLAMA_KEY = 'synthetic-an16-key-ollama-cloud'
 const REDACTED = '<redacted>'
 
 type Case = Overrides & {
     id: string
     credential?: 'missing' | 'null' | 'empty'
+    ollamaKey?: 'empty'
     shippedPreset?: boolean
     expectPath?: string
     replies?: Reply[]
@@ -62,8 +67,12 @@ const activateRoots = () => {
     for (const activate of startup.roots.splice(0)) activate()
 }
 
-afterEach(() => {
+// A test file may record several sets: the startup effects stay active until its last test.
+afterAll(() => {
     for (const dispose of startup.dispose.splice(0)) dispose()
+})
+
+afterEach(() => {
     vi.restoreAllMocks()
 })
 
@@ -86,13 +95,15 @@ async function installTokenizerAsset(root: string) {
 }
 
 function scrub(value: string) {
-    return value.replaceAll(CLAUDE_KEY, REDACTED).replaceAll(PROXY_KEY, REDACTED)
+    return value.replaceAll(CLAUDE_KEY, REDACTED).replaceAll(PROXY_KEY, REDACTED).replaceAll(OLLAMA_KEY, REDACTED)
 }
 
 function safeHeaders(headers: [string, unknown][]) {
     return headers.map(([name, value]) => {
         if (!['authorization', 'x-api-key', 'api-key', 'proxy-authorization'].includes(name.toLowerCase())) return [name, value]
-        return [name, value === undefined ? { missing: true } : typeof value === 'string' && value.length ? REDACTED : value]
+        // A bare `Bearer` carries no key and stays visible.
+        return [name, value === undefined ? { missing: true } : typeof value === 'string' && value.length && !/^Bearer\s*$/.test(value)
+            ? REDACTED : value]
     })
 }
 
@@ -103,6 +114,9 @@ function captureNetwork(fixture: Fixture, elapsed: () => number) {
         const parsed = new URL(url)
         if (parsed.origin === API_ORIGIN && parsed.pathname === MESSAGES_PATH && !parsed.search) {
             return fixture.origin + MESSAGES_PATH
+        }
+        if (parsed.origin === CLOUD_ORIGIN && (parsed.pathname === MESSAGES_PATH || parsed.pathname === CHAT_PATH) && !parsed.search) {
+            return fixture.origin + parsed.pathname
         }
         if (parsed.origin === fixture.origin) return url
         blocked++
@@ -147,7 +161,7 @@ function defaultBody(text: string) {
 
 function safeStored(database: Awaited<ReturnType<typeof storedRecords>>, shipped: boolean) {
     for (const record of [database.root, database.preset]) {
-        for (const field of ['claudeAPIKey', 'proxyKey']) {
+        for (const field of ['claudeAPIKey', 'proxyKey', 'ollamaApiKey']) {
             if (typeof record[field] === 'string' && record[field]) record[field] = REDACTED
         }
         if (shipped && record.promptTemplate) record.promptTemplate = digest(JSON.stringify(record.promptTemplate))
@@ -232,7 +246,10 @@ async function driveKeepAlive(fixture: Fixture, interval: { tick?: () => void },
         const wire = fixture.requests[received + index]
         expect(wire.path, entry.id).toBe(entry.expectPath ?? MESSAGES_PATH)
         expect(wire.text, entry.id).toBe(call.body)
-        expect(wire.headers['x-api-key'] === configured, entry.id + ' exact synthetic key').toBe(true)
+        if (entry.preset?.aiModel === 'ollama-cloud') {
+            expect(wire.headers['x-api-key'], entry.id).toBeUndefined()
+            expect(wire.headers.authorization === 'Bearer ' + OLLAMA_KEY, entry.id + ' exact synthetic Ollama key').toBe(true)
+        } else expect(wire.headers['x-api-key'] === configured, entry.id + ' exact synthetic key').toBe(true)
         const named = call.headers.map(([header]) => header.toLowerCase())
         return {
             url: call.url, adapter: exchange.adapters[index], method: call.method, headers: safeHeaders(call.headers), body: call.body,
@@ -259,7 +276,7 @@ function caseMessages(entry: Case) {
     ]
 }
 
-export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'keepalive') {
+export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'keepalive' | 'cloud-send') {
     for (const level of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {})
     const storeSet = readOracleCases<Case>('native-generation/anthropic', name)
     const base = readBase(storeSet)
@@ -279,7 +296,8 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             const input = databaseFor(withOrigins(profile, fixture), withOrigins({
                 ...entry, messages: caseMessages(entry),
                 root: { ...entry.root, ...(entry.credential === 'missing' ? {} : { claudeAPIKey: entry.credential === 'null' ? null
-                    : entry.credential === 'empty' ? '' : CLAUDE_KEY }) },
+                    : entry.credential === 'empty' ? '' : CLAUDE_KEY }),
+                ...(entry.preset?.aiModel === 'ollama-cloud' ? { ollamaApiKey: entry.ollamaKey === 'empty' ? '' : OLLAMA_KEY } : {}) },
                 preset: { ...entry.preset, ...(entry.preset?.aiModel === 'reverse_proxy' ? { proxyKey: PROXY_KEY } : {}) },
             }, fixture))
             const runtime = await installCase(input, 'anthropic-' + entry.id, activateRoots)
@@ -385,7 +403,11 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
                 expect(received.body.equals(Buffer.from(call.body ?? '')), entry.id).toBe(true)
                 const actualKey = received.headers['x-api-key']
                 const configured = entry.preset?.aiModel === 'reverse_proxy' ? PROXY_KEY : CLAUDE_KEY
-                if (!entry.credential) expect(actualKey === configured, entry.id + ' exact synthetic key').toBe(true)
+                if (entry.preset?.aiModel === 'ollama-cloud') {
+                    expect(actualKey, entry.id).toBeUndefined()
+                    const authorization = entry.ollamaKey === 'empty' ? 'Bearer' : 'Bearer ' + OLLAMA_KEY
+                    expect(received.headers.authorization === authorization, entry.id + ' exact synthetic Ollama key').toBe(true)
+                } else if (!entry.credential) expect(actualKey === configured, entry.id + ' exact synthetic key').toBe(true)
                 const named = call.headers.map(([header]) => header.toLowerCase())
                 return {
                     url: call.url, adapter: exchange.adapters[index], method: call.method, headers: safeHeaders(call.headers),
@@ -440,16 +462,44 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
         restoreAsset?.()
         await dispose()
     }
-    for (const secret of [CLAUDE_KEY, PROXY_KEY]) expect(secretPaths(results, secret)).toEqual([])
+    for (const secret of [CLAUDE_KEY, PROXY_KEY, OLLAMA_KEY]) expect(secretPaths(results, secret)).toEqual([])
     const compact = compactRoots(results)
     const variable = { send: 'RISUNEST_ANTHROPIC_SEND_ORACLE', 'owner-response': 'RISUNEST_ANTHROPIC_OWNER_RESPONSE_ORACLE',
-        keepalive: 'RISUNEST_ANTHROPIC_KEEPALIVE_ORACLE' }[name]
+        keepalive: 'RISUNEST_ANTHROPIC_KEEPALIVE_ORACLE', 'cloud-send': 'RISUNEST_ANTHROPIC_CLOUD_SEND_ORACLE' }[name]
     writeFreshCapture(variable, { schema: storeSet.schema, cases: storeSet.cases.map((entry, index) => ({ id: entry.id, result: compact[index] })) })
     return settleOracle(storeSet, compact, {
         generator: 'benchmarks/generation-send/anthropic-' + (name === 'owner-response' ? 'owner-response-' : '') + 'oracle.test.ts',
-        tsSources: [...tsSources.filter(source => !source.includes('/openAI/')), 'src/ts/process/request/anthropic.ts',
+        tsSources: [...tsSources.filter(source => name === 'cloud-send' || !source.includes('/openAI/')), 'src/ts/process/request/anthropic.ts',
             'src/ts/model/providers/anthropic.ts', 'src/ts/tokenizer.ts', 'src/ts/cbs.ts', 'src/ts/conversationMutations.ts',
             'src/ts/storage/persistentDataRuntime.svelte.ts', 'src/ts/process/templates/templates.ts',
             ...(name === 'keepalive' ? ['src/ts/observer.svelte.ts'] : [])],
+    })
+}
+
+export async function recordAnthropicBodyIntercepters() {
+    const storeSet = readOracleCases<Case>('native-generation/anthropic', 'send')
+    // Only the warmed WASM is kept: the family serves the tokenizer model itself.
+    const restoreAsset = await installTokenizerAsset(storeSet.root)
+    restoreAsset()
+    const text = 'Synthetic intercepted reply 한글 🦊.'
+    const ev = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`
+    return recordBodyIntercepters({
+        set: 'anthropic', base: readBase(storeSet), key: CLAUDE_KEY, requestLabels: ['anthropic_http', 'anthropic_streaming'],
+        url: () => API_ORIGIN + MESSAGES_PATH,
+        overrides: streaming => ({
+            root: { claudeAPIKey: CLAUDE_KEY, usePlainFetch: true, useStreaming: streaming, removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off' },
+            preset: { mainPrompt: 'Synthetic intercepted main 한글 🦊.', temperature: 37 },
+        }),
+        replies: {
+            message: { status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'msg_synthetic', type: 'message', role: 'assistant',
+                model: 'claude-sonnet-4-6', content: [{ type: 'text', text }], stop_reason: 'end_turn', usage: { input_tokens: 9, output_tokens: 4 } }) },
+            stream: { status: 200, contentType: 'text/event-stream', body: ev({ type: 'message_start', message: { id: 'msg_synthetic', role: 'assistant',
+                content: [], usage: { input_tokens: 9 } } }) + ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
+                + ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }) + ev({ type: 'content_block_stop', index: 0 })
+                + ev({ type: 'message_stop' }) },
+        },
+        assets: { [TOKENIZER_PATH]: resolve(storeSet.root, 'public/token/claude/claude.json') },
+        activateRoots, generator: 'benchmarks/generation-send/anthropic-oracle.test.ts',
+        tsSources: ['src/ts/process/request/anthropic.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
     })
 }

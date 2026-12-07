@@ -5,24 +5,15 @@ use super::runtime::{BodyItem, Boxed, Ctx, Delivery, Head, IdKey, State};
 use super::{oauth, Call};
 use crate::exchange::{HttpNeed, ServiceError, Transport};
 use crate::js::{self, lossy, read, starts_with, thrown, to_string, trim, utf16, Fault, Js, Units};
-use crate::url::{href, Href, Unmodeled};
 use risunest_ir::budget::Charge;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::{json, Budget, Error, OwnedVec, Text, Utf8Decoder, Value};
+use risunest_url::{FetchTarget, Url};
 
 pub(super) const LATEST: &str = "2025-03-26";
 const LEGACY: &str = "2024-11-05";
 
 fn protocol() -> Fault { ServiceError::Protocol("mcp-delivery").into() }
-
-/// What a call ends with when it needs a URL whose serialization the URL model does not cover.
-const URL_FORM: &str = "Error: mcp-url-form";
-
-/// A URL the URL model does not cover, met after the client's first request: it travels as a stop to the call that
-/// needs it, which [`operation`] ends with [`URL_FORM`] instead of stopping the client.
-pub(super) fn url_form() -> Fault { ServiceError::Unsupported("mcp-url-form").into() }
-
-fn is_url_form(fault: &Fault) -> bool { matches!(fault, Fault::Stop(ServiceError::Unsupported("mcp-url-form"))) }
 
 pub(super) fn text(value: &str, budget: &Budget) -> Result<Value, Error> { Ok(Value::Text(Text::from_str(value, budget)?)) }
 
@@ -83,24 +74,24 @@ impl Response {
 fn header_value(value: &[u16]) -> Option<String> { crate::translation::header_value(value) }
 
 /// `fetchNative(url, { method, headers, body })` on the native client. `String(url)` is the URL; `new Request`
-/// rejects a URL it cannot parse, one with credentials and a header value `fetch` refuses before anything is sent.
+/// rejects a URL it cannot parse, one with credentials and a header value `fetch` refuses, and `fetch` a scheme the
+/// HTTP plugin refuses, before anything is sent. A `data:` URL goes to the transport as it is.
 pub(super) async fn fetch(ctx: &Ctx, url: &[u16], method: HttpMethod, headers: &[(&str, Units)], body: Option<Vec<u8>>, kind: ResponseKind) -> Result<Response, Fault> {
     let source = lossy(url);
-    let url = match href(&source) {
-        Err(Unmodeled) => return Err(url_form()),
-        Ok(Href::Invalid) => return Err(thrown(&format!("TypeError: Failed to parse URL from {source}"))),
-        Ok(Href::Credentials) => return Err(thrown(&format!("TypeError: Request cannot be constructed from a URL that includes credentials: {source}"))),
-        Ok(Href::Scheme) => return Err(thrown("TypeError: Unsupported URL scheme")),
-        Ok(Href::Valid(url)) => url,
+    let (url, refused) = match Url::parse_in(&source, None, &ctx.budget())? {
+        Err(_) => return Err(thrown(&format!("TypeError: Failed to parse URL from {source}"))),
+        Ok(url) if url.has_credentials() => return Err(thrown(&format!("TypeError: Request cannot be constructed from a URL that includes credentials: {source}"))),
+        Ok(url) => (url.href().to_owned(), url.fetch_target() == FetchTarget::Refused),
     };
     let mut wire = Vec::with_capacity(headers.len());
     for (name, value) in headers {
         let Some(value) = header_value(value) else { return Err(thrown("TypeError: Invalid header value")) };
         wire.push(((*name).to_owned(), value));
     }
+    if refused { return Err(thrown("TypeError: Unsupported URL scheme")); }
     let body = body.unwrap_or_default();
     ctx.budget().work(url.len() + body.len() + 1)?;
-    let need = HttpNeed { request: HttpRequestSpec { method, url, headers: wire, body, response: kind }, transport: Transport::Native, max_response_bytes: u64::MAX, read_body: crate::exchange::ReadBody::Always };
+    let need = HttpNeed { request: HttpRequestSpec { method, url, headers: wire, body, response: kind }, transport: Transport::Native, max_response_bytes: u64::MAX, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: Some(crate::exchange::FETCH_NATIVE_IDLE_TIMEOUT_MS) };
     let (request, cell) = ctx.with(|state| state.send(need));
     match ctx.wait(cell).await {
         Delivery::Head(head) => Ok(Response { request, status: head.headers.status, head }),
@@ -140,10 +131,6 @@ fn connect_sse(ctx: &Ctx, request: u64, abortable: bool) -> Result<(), Fault> {
         state.client.sses.push(abortable.then_some(request));
         state.spawn(Box::pin(async move {
             let result = read_stream(&reader, request).await;
-            let result = match result {
-                Err(fault) if is_url_form(&fault) => Err(thrown(URL_FORM)),
-                other => other,
-            };
             reader.with(|state| match result {
                 Ok(()) => {}
                 Err(Fault::Thrown(error)) => if let Err(error) = state.unhandled(&error) { state.fail(error.into()) },
@@ -233,13 +220,7 @@ async fn handle_event(ctx: &Ctx, part: Units) -> Result<(), Fault> {
     if ping {
         let id = owned(read(Js::Value(&parsed), "id", &budget)?, &budget)?;
         let result = object(Vec::new(), &budget)?;
-        match request(ctx.clone(), "response", result, Options { notifications: true, init: false }, Some(id)).await {
-            Ok(_) => {}
-            // As the `try` around the reply catches a throw: no reply, the ping is not marked done, and the stream
-            // goes on.
-            Err(fault) if is_url_form(&fault) => return Ok(()),
-            Err(fault) => return Err(fault),
-        }
+        request(ctx.clone(), "response", result, Options { notifications: true, init: false }, Some(id)).await?;
         ctx.with(|state| state.done(key))?;
         return Ok(());
     }
@@ -420,7 +401,12 @@ fn initialize_params(ctx: &Ctx, budget: &Budget) -> Result<Value, Error> {
 }
 
 /// `new URL(url).origin`.
-pub(super) fn origin(url: &[u16]) -> Result<String, Fault> { Ok(oauth::UrlParts::parse(url)?.origin) }
+pub(super) fn origin(url: &[u16], budget: &Budget) -> Result<String, Fault> {
+    match Url::parse_in(&lossy(url), None, budget)? {
+        Ok(url) => Ok(url.origin()),
+        Err(_) => Err(thrown("TypeError: Invalid URL")),
+    }
+}
 
 /// `checkHandshake()`: the server info, after a handshake unless the client is initialized.
 pub(super) fn check_handshake(ctx: &Ctx) -> Boxed<Result<Value, Fault>> {
@@ -466,7 +452,7 @@ fn handshake(ctx: Ctx) -> Boxed<Result<Value, Fault>> {
             let budget = ctx.budget();
             let endpoint = read(read(Js::Value(&connected), "result", &budget)?, "endpoint", &budget)?;
             if !endpoint.truthy() { return Err(thrown("Error: Failed to get endpoint from MCP server")); }
-            let mut endpoint_url = utf16(&origin(&url)?);
+            let mut endpoint_url = utf16(&origin(&url, &budget)?);
             endpoint_url.extend(to_string(endpoint, &budget)?);
             budget.work(endpoint_url.len() + 1)?;
             ctx.with(|state| state.client.sse_endpoint = Some(endpoint_url));
@@ -646,10 +632,6 @@ pub(super) fn operation(ctx: Ctx, op: u64, call: Call) -> Boxed<()> {
                 ctx.with(destroy);
                 Ok(Value::Undefined)
             }
-        };
-        let result = match result {
-            Err(fault) if is_url_form(&fault) => Err(thrown(URL_FORM)),
-            other => other,
         };
         ctx.with(|state| state.settle(op, result));
     })

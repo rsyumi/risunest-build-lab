@@ -178,3 +178,125 @@ afterAll(() => {
     writeFileSync(artifactPath, JSON.stringify({ schema: 1, sdkVersion: sdk.version, authority: 'application-transform; Fetch diagnostics are boundary-controlled',
         expectedCases: fixture.cases.length, records }, null, 2) + '\n', { flag: 'wx' })
 })
+
+// The summary request of each wired compatible family, as requestChatData sends it in the memory mode.
+type CompatibleReply = { status: number; reason: string; contentType: string; body: string }
+type CompatibleOutcome = { kind: 'resolved'; type: unknown; result: unknown } | { kind: 'thrown'; name: string; message: string }
+type CompatibleRequest = { url: string; body: unknown }
+type KeepAlive = { fires: { tick: number; requests: number }[]; requests: CompatibleRequest[] }
+type CompatibleObservation = { requests: CompatibleRequest[]; outcome: CompatibleOutcome; keepAlive?: KeepAlive }
+type CompatibleCase = { id: string; settings?: Record<string, unknown>; lifecycle?: 'caller-cancel-inflight'; replies: CompatibleReply[]
+    keepAliveTicks?: number; expected: CompatibleObservation }
+type CompatibleFixture = { schema: number; family: string; settings: Record<string, unknown>; messages: ChatMessage[]; cases: CompatibleCase[] }
+const writeCompatibleFixtures = process.env.RISUNEST_AUX_MEMORY_WRITE_FIXTURE === '1'
+const providerOrigins = ['https://api.openai.com/', 'https://api.anthropic.com/', 'https://generativelanguage.googleapis.com/', 'https://api.mistral.ai/']
+const compatibleFixtures = ['openai', 'anthropic', 'gemini', 'mistral'].map(family => {
+    const path = resolve(`tests/fixtures/native-generation/aux-memory-${family}.json`)
+    return { path, fixture: JSON.parse(readFileSync(path, 'utf8')) as CompatibleFixture }
+})
+const compatibleCaptures = new Map<CompatibleCase, CompatibleObservation>()
+
+for (const { fixture: family } of compatibleFixtures) for (const row of family.cases) it(`compatible memory request: ${family.family} ${row.id}`, async () => {
+    expect(family.schema).toBe(1)
+    const database = normalizeDatabaseDefaults({
+        selectedPersona: 0, personas: [{ id: 'selected', name: 'Synthetic User', personaPrompt: '', note: '', icon: '' }],
+        characters: [{ type: 'character', chaId: 'synthetic-character', name: 'Synthetic Character', chatPage: 0,
+            chats: [{ id: 'synthetic-chat', name: 'Synthetic chat', message: [] }], customscript: [], triggerscript: [], globalLore: [], bias: [] }],
+        botPresets: [], plugins: [], modules: [], enabledModules: [], ...family.settings, ...row.settings,
+    } as unknown as Database)
+    deriveEffectivePersonaMirrors(database)
+    setDatabaseLite(database)
+    selectedCharID.set(0)
+    const requests: CompatibleObservation['requests'] = []
+    const caller = new AbortController()
+    const aborted = new Promise<void>(resolve => caller.signal.addEventListener('abort', () => resolve(), { once: true }))
+    let requestSeen!: () => void
+    const seen = new Promise<void>(resolve => { requestSeen = resolve })
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const inflight: Promise<unknown>[] = []
+    const answer = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (!providerOrigins.some(origin => url.startsWith(origin))) { testNetwork.check(input); throw Error('Unexpected process boundary') }
+        const text = typeof init?.body === 'string' ? init.body : init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : undefined
+        if (text === undefined) throw Error('Expected a JSON request body')
+        requests.push({ url, body: JSON.parse(text) })
+        const signal = init?.signal
+        requestSeen()
+        if (row.lifecycle === 'caller-cancel-inflight') {
+            await aborted
+            // A fetch given the caller's signal rejects; a request sent without one completes.
+            if (signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError')
+        }
+        const spec = row.replies[requests.length - 1]
+        if (!spec) throw Error('Missing synthetic response')
+        return new Response(spec.body, { status: spec.status, statusText: spec.reason, headers: { 'Content-Type': spec.contentType } })
+    }
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const response = answer(input, init)
+        inflight.push(response.catch(() => {}))
+        return response
+    })
+    // Retrieval caching starts one 20-second interval on its first registration; the callback is captured and driven.
+    const originalSetInterval = globalThis.setInterval
+    let keepAliveTick: (() => void) | undefined
+    if (row.keepAliveTicks) globalThis.setInterval = ((callback: (...args: unknown[]) => void, _ms?: number, ...args: unknown[]) => {
+        if (keepAliveTick) throw Error('Retrieval caching started a second interval')
+        keepAliveTick = () => callback(...args)
+        return 0
+    }) as unknown as typeof globalThis.setInterval
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const guard = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(Error('EXTERNAL COMPLETION GUARD EXPIRED')), 8000) })
+    try {
+        const pending = requestChatData({ formated: family.messages.map(entry => ({ ...entry })), bias: {}, tools: [], useStreaming: false,
+            noMultiGen: true }, 'memory', caller.signal)
+        if (row.lifecycle === 'caller-cancel-inflight') {
+            await Promise.race([seen, pending.then(() => { throw Error('Settled before cancellation') }), guard])
+            caller.abort()
+        }
+        let outcome: CompatibleOutcome
+        try {
+            const value = await Promise.race([pending, guard])
+            outcome = { kind: 'resolved', type: value.type, result: value.result }
+        } catch (caught) {
+            const error = caught as Error
+            if (error.message === 'EXTERNAL COMPLETION GUARD EXPIRED') throw error
+            outcome = { kind: 'thrown', name: error.name, message: error.message }
+        }
+        const observed: CompatibleObservation = { requests, outcome }
+        if (row.keepAliveTicks) {
+            // The observer sends the registered request again once 4.5 minutes have passed, on the ticks of its interval.
+            if (!keepAliveTick) throw Error('Retrieval caching did not start its interval')
+            const sent = requests.length
+            const from = Date.now()
+            const now = vi.spyOn(Date, 'now')
+            const fires: KeepAlive['fires'] = []
+            for (let tick = 1; tick <= row.keepAliveTicks; tick++) {
+                now.mockReturnValue(from + tick * 20_000)
+                const before = requests.length
+                inflight.length = 0
+                keepAliveTick()
+                await new Promise(resolve => setImmediate(resolve))
+                while (inflight.length) await inflight.shift()
+                await new Promise(resolve => setImmediate(resolve))
+                if (requests.length > before) fires.push({ tick, requests: requests.length - before })
+            }
+            observed.keepAlive = { fires, requests: requests.splice(sent) }
+        }
+        if (writeCompatibleFixtures) compatibleCaptures.set(row, observed)
+        else expect(observed).toEqual(row.expected)
+    } finally { globalThis.setInterval = originalSetInterval; clearTimeout(timer); caller.abort(); vi.restoreAllMocks() }
+}, 12000)
+
+afterAll(() => {
+    if (!writeCompatibleFixtures) return
+    for (const { path, fixture: family } of compatibleFixtures) {
+        for (const row of family.cases) {
+            const captured = compatibleCaptures.get(row)
+            if (!captured) throw Error('Refusing to write a partial compatible memory fixture capture')
+            row.expected = captured
+        }
+        writeFileSync(path, JSON.stringify(family, null, 2) + '\n')
+    }
+})

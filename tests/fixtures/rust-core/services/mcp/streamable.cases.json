@@ -4263,6 +4263,98 @@
           }
         }
       ]
+    },
+    {
+      "id": "url-ipv6",
+      "client": {
+        "url": "https://[::1]:8443/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 1,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 1
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "url-dot-segments-and-numeric-host",
+      "client": {
+        "url": "http://0x7f.1:8808/a/../mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 1,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 1
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
     }
   ]
 }

@@ -367,8 +367,7 @@ fn a_reference_image_that_does_not_load_is_sent_as_stored() {
     assert!(body.contains("\"director_reference_images\":[\"bm90IGFuIGltYWdl\"]"), "{body}");
 }
 
-// One need at a time: a reply of another kind is a protocol error, and the host's cancellation ends the call. A URL
-// form the URL model does not cover is declined before the first need.
+// One need at a time: a reply of another kind is a protocol error, and the host's cancellation ends the call.
 #[test]
 fn novelai_replies_answer_the_outstanding_need() {
     let b = budget();
@@ -393,8 +392,6 @@ fn novelai_replies_answer_the_outstanding_need() {
     let mut cancelled = machine(own_image);
     assert!(matches!(cancelled.start(&mut session, &b), Ok(Step::Need(Need::ReadAsset(_)))));
     assert_eq!(cancelled.resume(&mut session, Reply::Cancelled, &b).unwrap_err(), ServiceError::Cancelled);
-    let mut declined = Generation::new(novelai_settings("http://[::1]:7860/old?q#f", own_image, &b), novelai_call(&b), &b).unwrap();
-    assert_eq!(declined.start(&mut novelai_session(), &b).unwrap_err(), ServiceError::Unsupported("image-url-form"));
 }
 
 // The base64 copy of an asset and the data URL of an archive entry close to the owned-byte limit end on that limit

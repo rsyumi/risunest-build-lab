@@ -23,6 +23,8 @@ pub(super) struct OpenAiConfig {
     streaming: bool,
     local_idle: Option<Duration>,
     tool_records: ToolRecords,
+    mode: &'static str,
+    no_multi_gen: bool,
     #[cfg(test)]
     direct_test_url: Option<String>,
 }
@@ -35,7 +37,14 @@ impl std::fmt::Debug for OpenAiConfig {
 
 impl OpenAiConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(), #[cfg(test)] direct_test_url: None }
+        Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(), mode: "model",
+            no_multi_gen: false, #[cfg(test)] direct_test_url: None }
+    }
+
+    pub(super) fn with_mode(mut self, mode: &'static str, no_multi_gen: bool) -> Self {
+        self.mode = mode;
+        self.no_multi_gen = no_multi_gen;
+        self
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool, idle_timeout: Option<Duration>) -> Self {
@@ -85,6 +94,15 @@ impl OpenAiConfig {
     }
 
     #[cfg(test)]
+    pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
+        let url = self.projected.custom_url.as_mut().expect("an Ollama Cloud request URL");
+        assert_eq!(url.as_unicode(), Some("https://ollama.com/v1/chat/completions"));
+        assert!(origin.starts_with("http://127.0.0.1:"));
+        let budget = Budget::new(super::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
+        *url = Text::from_str(&format!("{origin}/v1/chat/completions"), &budget).unwrap();
+    }
+
+    #[cfg(test)]
     fn direct_test_destination(&self) -> (&'static str, &'static str) {
         if self.is_nanogpt() {
             let path = if self.projected.settings.nanogpt_use_subscription_endpoint { "/api/subscription/v1/chat/completions" }
@@ -131,15 +149,15 @@ impl OpenAiConfig {
     }
 }
 
-fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
-    if !config.is_responses() && projected.provider_is_openai && projected.multi_gen(false, false) {
+    if !config.is_responses() && projected.provider_is_openai && projected.multi_gen(false, config.no_multi_gen) {
         return Err(BuildError::Unsupported("multiGen"));
     }
     let messages = reformat(messages, &projected.model.flags, &projected.settings, budget)?;
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
-        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
+        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str(config.mode, budget)?,
     };
     let records = &config.tool_records;
     let built = if config.is_responses() {
@@ -163,6 +181,8 @@ fn wire_request(built: BuiltRequest, _config: &OpenAiConfig) -> HttpRequestSpec 
         request.url = url.clone();
         return request;
     }
+    #[cfg(test)]
+    assert!(!built.spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
     built.spec
 }
 
@@ -184,7 +204,10 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: Tr
     let built = build(messages, config, budget).map_err(build_failure)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
-    let opened = http::exchange(wire_request(built, config), limits, context, "native-generation-openai").await?;
+    let mut wire = wire_request(built, config);
+    let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
+    http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
+    let opened = http::exchange(wire, limits, context, "native-generation-openai").await?;
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),
         BufferedResponse::NotJson { status, body } => return Err(secrets.invalid_json(status, &body, budget)?),
@@ -297,7 +320,10 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, l
     let built = build(messages, config, budget).map_err(build_failure)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
-    let opened = http::exchange_streamed(wire_request(built, config), limits, context, "native-generation-openai", config.local_idle).await?;
+    let mut wire = wire_request(built, config);
+    let label = if config.is_responses() { "openai_response_api_streaming" } else { "openai_streaming" };
+    http::intercept(&mut wire, label, http::BodyForm::Text, context).await?;
+    let opened = http::exchange_streamed(wire, limits, context, "native-generation-openai", config.local_idle).await?;
     let status = opened.status;
     let content_type = opened.content_type(budget)?;
     let decision = if config.is_responses() && content_type.is_none() { StreamStart::Reject } else {
@@ -320,9 +346,9 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, l
         let part = {
             let pull = body.pull(&context.cancel);
             tokio::pin!(pull);
-            if let Some(ready_at) = delivery.stream_ready_at().filter(|_| pending) {
+            if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
                 tokio::select! { biased;
-                    _ = tokio::time::sleep_until(ready_at) => {
+                    _ = ready => {
                         publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?;
                         pending = false;
                         pull.await

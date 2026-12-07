@@ -74,6 +74,8 @@
     { "id": "gemini-simplified", "route": "gemini", "root": { "simplifiedToolUse": true } },
     { "id": "deepinfra", "route": "deepinfra" },
     { "id": "mistral", "route": "mistral" },
-    { "id": "mistral-custom", "route": "mistral-custom" }
+    { "id": "mistral-custom", "route": "mistral-custom" },
+    { "id": "gemini-legacy", "route": "gemini-legacy" },
+    { "id": "gemini-custom", "route": "gemini-custom" }
   ]
 }

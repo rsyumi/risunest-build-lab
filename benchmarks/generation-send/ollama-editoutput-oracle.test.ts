@@ -57,13 +57,30 @@ const handlers = {
         stopSend()
         return `${input} [late]`
     },
+    // CBS that the script pass parses after the chain and that native output processing keeps unevaluated.
+    screen: (input: unknown) => `${input} {{screenwidth}}`,
+    // The streamed rows' second snapshot: Stop arrives while its chain runs, or the chain throws.
+    'stop-second': (input: unknown) => {
+        if (String(input).includes(' streamed')) stopSend()
+        return `${input} [edited]`
+    },
+    'throw-second-snapshot': (input: unknown) => {
+        if (String(input).includes(' streamed')) throw new Error(thrown)
+        return `${input} [edited]`
+    },
+    'throw-last-snapshot': (input: unknown) => {
+        if (String(input).includes(' reply.')) throw new Error(thrown)
+        return `${input} [edited]`
+    },
 } satisfies Record<string, (input: unknown) => unknown>
 const afterHandlers = {
     append: (input: unknown) => `${input} [after]`,
     number: () => 42,
 } satisfies Record<string, (input: unknown) => unknown>
+// `stream` holds the reply's chunks: the last one ends the stream unless `cut` ends the body without it, and each is
+// released after the chain of the one before it ran, so the display mode `off` processes every snapshot.
 type Case = { id: string; handlers: (keyof typeof handlers)[]; afterRequest?: keyof typeof afterHandlers
-    continue?: boolean; outputRule?: boolean }
+    continue?: boolean; outputRule?: boolean; stream?: string[]; cut?: boolean }
 type Invocation = { handler: string; input: unknown; output?: unknown; thrown?: string }
 const oracle = readOracleCases<Case>('provider', 'ollama-editoutput')
 const base = JSON.parse(readFileSync('tests/fixtures/native-generation/ollama-text.json', 'utf8')) as {
@@ -79,8 +96,9 @@ async function prepare(row: Case, origin: string) {
     } : base.character
     const messages = structuredClone(base.messages)
     if (row.continue) messages.push({ ...structuredClone(base.messages[1]), chatId: 'message-d', data: continuedBase })
+    const streaming = row.stream ? { useStreaming: true, streamingDisplayOptimizationMode: 'off' } : {}
     const database = normalizeDatabaseDefaults(structuredClone({
-        ...base.root, ollamaURL: origin, botPresets: [base.preset],
+        ...base.root, ...streaming, ollamaURL: origin, botPresets: [{ ...base.preset, ...(row.stream && { useStreaming: true }) }],
         characters: [{ ...character, chats: [{ ...base.conversation, message: messages }] }],
     }) as unknown as Database)
     characterFormatUpdate(database.characters[0])
@@ -138,6 +156,8 @@ it('captures real Ollama sends through the editoutput script handler chains', as
     try {
         for (const row of oracle.cases) {
             server.setReply({ content: replyText, body: undefined, headers: {} })
+            if (row.stream) server.setStream(row.stream.map((content, index) => ({ hold: true,
+                lines: [{ message: { role: 'assistant', content }, done: !row.cut && index === row.stream!.length - 1 }] })))
             const state = await prepare(row, server.origin)
             await executePluginV3(plugin)
             const { host } = getV3PluginInstance(plugin.name)!
@@ -172,7 +192,21 @@ it('captures real Ollama sends through the editoutput script handler chains', as
             expect(reservation, row.id).not.toBeNull()
             let error: string | null = null
             let completed = false
-            try { completed = await sendChat({ historyLimit: false, continue: row.continue === true, signal: controller.signal }, reservation!) }
+            let settled = false
+            try {
+                const sending = sendChat({ historyLimit: false, continue: row.continue === true, signal: controller.signal }, reservation!)
+                    .finally(() => { settled = true })
+                for (const index of row.stream?.keys() ?? []) {
+                    await vi.waitFor(() => {
+                        if (settled) return
+                        expect(server.heldStreamSteps, row.id).toEqual([index])
+                        expect(invocations, row.id).toHaveLength(index * row.handlers.length)
+                    }, { timeout: 10_000 })
+                    if (settled) break
+                    server.releaseStep(index)
+                }
+                completed = await sending
+            }
             catch (failure) { error = failure instanceof Error ? failure.message : String(failure) }
             finally {
                 reservation!.release()
@@ -189,12 +223,12 @@ it('captures real Ollama sends through the editoutput script handler chains', as
                 .toEqual(row.id === 'after-non-text' ? [] : row.handlers)
             expect(data.slice(0, state.original.length - Number(row.continue === true)), row.id)
                 .toEqual(state.original.slice(0, state.original.length - Number(row.continue === true)))
-            if (['no-handler', 'observe', 'edit', 'chain', 'null', 'order', 'continue'].includes(row.id)) {
+            if (['no-handler', 'observe', 'edit', 'chain', 'null', 'order', 'continue', 'deferred-cbs', 'stream'].includes(row.id)) {
                 expect(completed, `${row.id}: ${error ?? 'no error'}`).toBe(true)
             }
-            if (['throw', 'continue-throw'].includes(row.id)) expect(error, row.id).toBe(thrown)
+            if (['throw', 'continue-throw', 'stream-throw', 'stream-throw-last'].includes(row.id)) expect(error, row.id).toBe(thrown)
             results.push(canonical({
-                ...(row.id === 'no-handler' || row.continue || row.outputRule ? { database: state.database } : {}),
+                ...(row.id === 'no-handler' || row.continue || row.outputRule || row.stream ? { database: state.database } : {}),
                 invocations, entries: row.handlers.length ? chains(invocations, row.handlers.length) : [],
                 after: after.map(call => ({ input: call.input, output: call.output })),
                 requests: requests.map(({ text }) => text),

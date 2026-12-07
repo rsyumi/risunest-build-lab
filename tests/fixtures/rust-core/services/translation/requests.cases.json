@@ -1799,6 +1799,162 @@
           }
         }
       ]
+    },
+    {
+      "id": "deeplx-url-ipv6",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://[::1]:1188",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "IPv6",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "주소",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-url-dot-segments",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://deeplx.example.test/a/../api/./v2",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Dots",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "점",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-url-numeric-host",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://0x7F.1:1188",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Numeric",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "숫자",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-url-missing-slashes",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http:deeplx.example.test:1188",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Slashes",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "빗금",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-url-empty-user-info",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://:@deeplx.example.test:1188",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "User info",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "빈칸",
+            "alternatives": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "deeplx-url-data",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "data:application/json,{\"code\":200,\"data\":\"데이터\",\"alternatives\":[]}#/translate",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Data",
+          "reverse": false
+        }
+      ],
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "data": "데이터",
+            "alternatives": []
+          }
+        }
+      ]
     }
   ]
 }

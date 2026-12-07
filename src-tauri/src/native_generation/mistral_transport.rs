@@ -14,14 +14,17 @@ pub(super) struct MistralConfig {
     projected: Projected,
     retry_count: u32,
     tool_records: ToolRecords,
+    mode: &'static str,
     #[cfg(test)]
     test_origin: Option<String>,
 }
 
 impl MistralConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, tool_records: ToolRecords::default(), #[cfg(test)] test_origin: None }
+        Self { projected, retry_count, tool_records: ToolRecords::default(), mode: "model", #[cfg(test)] test_origin: None }
     }
+
+    pub(super) fn with_mode(mut self, mode: &'static str) -> Self { self.mode = mode; self }
 
     pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self {
         self.tool_records = records;
@@ -47,7 +50,7 @@ impl MistralConfig {
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let call = ProviderCall {
             model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
-            schema: None, stream: false, mode: Text::from_str("model", budget)?,
+            schema: None, stream: false, mode: Text::from_str(self.mode, budget)?,
         };
         let records = &self.tool_records;
         let built = build_request(&call, &projected.inputs(), &mut |marker| records.chat(marker, budget), budget)?;
@@ -59,7 +62,7 @@ impl MistralConfig {
         self.built(messages, budget).and_then(|built| built.preview(budget)).map_err(build_failure)
     }
 
-    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
+    pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
         let spec = self.built(messages, budget)?.spec;
         #[cfg(test)]
         let spec = if let Some(origin) = &self.test_origin {
@@ -81,9 +84,10 @@ fn build_failure(error: BuildError) -> Failure {
 
 async fn execute(messages: Vec<PromptMessage>, config: &MistralConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let spec = config.build(messages, budget).map_err(build_failure)?;
+    let mut spec = config.build(messages, budget).map_err(build_failure)?;
     let credential = config.projected.credential().and_then(Text::as_unicode);
     let secrets = DiagnosticSecrets::for_credential(credential, budget)?;
+    http::intercept(&mut spec, "mistral", http::BodyForm::Object, context).await?;
     let opened = http::exchange(spec, limits, context, "native-generation-mistral").await?;
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),

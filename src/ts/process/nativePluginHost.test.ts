@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import 'fake-indexeddb/auto'
-import { loadedStore } from '../stores.svelte'
+import { get } from 'svelte/store'
+import { alertStore, loadedStore } from '../stores.svelte'
 import { language } from 'src/lang'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../plugins/plugins.svelte'
@@ -8,8 +9,8 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { localforageInstance } from '../plugins/localforage.testSupport'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import { deferred } from '../storage/saveCoordinator.testSupport'
-import type { NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
-import { handoffNativePluginHost, startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
+import type { NativeHostAnswerPart, NativeHostCall, NativeHostExchange } from '../storage/nativeGeneration'
+import { handoffNativePluginHost, startNativeEmbeddingHost, startNativeInputHost, startNativePluginHost } from './nativePluginHost'
 
 const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
@@ -167,6 +168,41 @@ describe('native plugin host exchange', () => {
             oversize: { ok: false, message: language.risuNest.plugins.generationFailure },
         }
         expect(JSON.parse(answers[0].text)).toEqual(outcomes[result])
+    })
+
+    it.each([
+        { label: 'openai_basic', body: { model: 'synthetic', stream: false }, edit: true, outcome: { ok: true, value: { model: 'synthetic', stream: false, first: 'openai_basic' } } },
+        { label: 'gemini_base', body: '{"contents":[]}', edit: true, outcome: { ok: true, value: '{"contents":[]} [first gemini_base]' } },
+        { label: 'gemini_base', body: '{"contents":[]}', edit: false, outcome: { ok: true } },
+        { label: 'meta_gemini', body: { usageMetadata: { totalTokenCount: 3 } }, edit: true, outcome: { ok: true } },
+    ])('runs the registered v3 body interceptors for $label (edit=$edit)', async ({ label, body, edit, outcome }) => {
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        onTestFinished(() => logged.mockRestore())
+        const seen: unknown[] = []
+        if (edit) {
+            await api.registerBodyIntercepter((value: unknown, type: string) => {
+                seen.push(value)
+                return typeof value === 'string' ? `${value} [first ${type}]` : { ...value as object, first: type }
+            })
+        }
+        await api.registerBodyIntercepter(() => { throw new Error('Synthetic interceptor failure') })
+        await api.registerBodyIntercepter((value: unknown) => {
+            seen.push(value)
+            return undefined
+        })
+        const call = { state: 'call', id: '9007199254740996', call: { kind: 'bodyIntercepter', label, body } } satisfies NativeHostExchange
+        const answers: NativeHostAnswerPart[] = []
+        await serve(args => {
+            if (!args.serve) return observation.promise
+            if (!args.answer) return call
+            answers.push(args.answer)
+            return closed
+        }).finished
+        expect(answers).toMatchObject([{ id: call.id, index: 0, last: true }])
+        expect(JSON.parse(answers[0].text)).toEqual(outcome)
+        // Every metadata observer receives the response's own value, with all three fields.
+        const meta = { usageMetadata: { totalTokenCount: 3 }, modelStatus: undefined, promptFeedback: undefined }
+        expect(seen).toStrictEqual(label === 'meta_gemini' ? [meta, meta] : edit ? [body, outcome.value] : [body])
     })
 
     it.each([undefined, null])('lets a later v3 replacer recover an intermediate %s', async intermediate => {
@@ -343,7 +379,7 @@ describe('native plugin host exchange', () => {
 
     // Script handlers are not removed when a plugin unloads, so each test removes its own.
     async function withScriptHandlers(handlers: ((text: unknown) => unknown)[], run: () => Promise<void>,
-        mode: 'editprocess' | 'editoutput' = 'editprocess') {
+        mode: 'editprocess' | 'editoutput' | 'editinput' = 'editprocess') {
         for (const handler of handlers) await api.addRisuScriptHandler(mode, handler as never)
         try { await run() }
         finally { for (const handler of handlers) await api.removeRisuScriptHandler(mode, handler as never) }
@@ -378,6 +414,34 @@ describe('native plugin host exchange', () => {
             expect(JSON.parse(answers[0].text)).toEqual(outcome)
             expect(seen).toEqual(inputs)
         })
+    })
+
+    const input = { state: 'call', id: '9007199254740998',
+        call: { kind: 'script', mode: 'editinput', text: 'Synthetic composer.' } } satisfies NativeHostExchange
+
+    it.each<[string, ((value: unknown) => unknown)[], unknown[], object]>([
+        ['two handlers in registration order', [text => `${text} one`, text => `${text} two`],
+            ['Synthetic composer.', 'Synthetic composer. one'], { ok: true, value: 'Synthetic composer. one two' }],
+        ['nullish results', [() => undefined, () => null], ['Synthetic composer.', 'Synthetic composer.'], { ok: true }],
+        ['a throw', [() => { throw new Error('Synthetic handler failure') }, () => 'unreached'], ['Synthetic composer.'],
+            { ok: false, message: 'Synthetic handler failure' }],
+    ])('answers the editinput call of a native input submit with %s', async (_name, handlers, inputs, outcome) => {
+        const seen: unknown[] = []
+        const traced = handlers.map(handler => (value: unknown) => { seen.push(value); return handler(value) })
+        await withScriptHandlers(traced, async () => {
+            const answers: NativeHostAnswerPart[] = []
+            boundary.invoke.mockImplementation(async (command: string, args: Omit<ExchangeArgs, 'ticket'> & { operation: string }) => {
+                expect([command, args.operation]).toEqual(['native_script_input_host_exchange', 'synthetic-operation'])
+                if (!args.serve) return observation.promise
+                if (!args.answer) return input
+                answers.push(args.answer)
+                return closed
+            })
+            await (host = startNativeInputHost('synthetic-operation')).finished
+            expect(answers).toMatchObject([{ id: input.id, index: 0, last: true }])
+            expect(JSON.parse(answers[0].text)).toEqual(outcome)
+            expect(seen).toEqual(inputs)
+        }, 'editinput')
     })
 
     const output = { state: 'call', id: '9007199254740997',
@@ -440,5 +504,77 @@ describe('native plugin host exchange', () => {
         expect(boundary.invoke.mock.calls).toEqual([['native_generation_host_exchange', {
             ticket, consumer: expect.any(String), serve: false, holding: null, answer: null, waitMs: 0,
         }]])
+    })
+})
+
+describe('native trigger dialogs', () => {
+    const dialog = (id: string, call: Extract<NativeHostCall, { kind: 'dialog' }>) => ({ state: 'call', id, call }) satisfies NativeHostExchange
+
+    // Serves the calls in order and records each answer.
+    function serveCalls(calls: NativeHostExchange[], answers: NativeHostAnswerPart[]) {
+        return serve(args => {
+            if (!args.serve) return observation.promise
+            if (args.answer) answers.push(args.answer)
+            return calls.shift() ?? closed
+        })
+    }
+
+    it.each<[string, Extract<NativeHostCall, { kind: 'dialog' }>, object, string, object]>([
+        ['an input', { kind: 'dialog', type: 'input', msg: 'Synthetic name?' }, { type: 'input', msg: 'Synthetic name?' },
+            'Typed name', { ok: true, value: 'Typed name' }],
+        ['a select with a display', { kind: 'dialog', type: 'select', msg: ['a', 'b'], display: 'Pick one' },
+            { type: 'select', msg: '__DISPLAY__Pick one||a||b' }, '1', { ok: true, value: '1' }],
+        ['a select', { kind: 'dialog', type: 'select', msg: ['a', 'b'] }, { type: 'select', msg: 'a||b' }, '0', { ok: true, value: '0' }],
+        ['an accepted confirm', { kind: 'dialog', type: 'confirm', msg: 'Sure?' }, { type: 'ask', msg: 'Sure?' }, 'yes', { ok: true, value: true }],
+        ['a declined confirm', { kind: 'dialog', type: 'confirm', msg: 'Sure?' }, { type: 'ask', msg: 'Sure?' }, 'no', { ok: true, value: false }],
+    ])('answers %s with what the closed dialog returns', async (_name, call, shown, closedWith, answer) => {
+        const answers: NativeHostAnswerPart[] = []
+        const active = serveCalls([dialog('9007199254740997', call)], answers)
+        await vi.waitFor(() => expect(get(alertStore)).toMatchObject(shown))
+        expect(answers).toEqual([])
+        alertStore.set({ type: 'none', msg: closedWith })
+        await active.finished
+        expect(answers.map(part => JSON.parse(part.text))).toEqual([answer])
+    })
+
+    it.each(['normal', 'error'] as const)('answers a %s notice once it is shown, before it is closed', async type => {
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const answers: NativeHostAnswerPart[] = []
+        try {
+            await serveCalls([dialog('9007199254740997', { kind: 'dialog', type, msg: 'Synthetic notice.' })], answers).finished
+            expect(get(alertStore)).toMatchObject({ type, msg: 'Synthetic notice.' })
+            expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
+        } finally {
+            alertStore.set({ type: 'none', msg: '' })
+            errors.mockRestore()
+        }
+    })
+
+    it('queues the dialog that follows a notice behind it, as TS does', async () => {
+        const answers: NativeHostAnswerPart[] = []
+        const shown: string[] = []
+        const input = dialog('9007199254740998', { kind: 'dialog', type: 'input', msg: 'Synthetic name?' })
+        const calls: NativeHostExchange[] = [dialog('9007199254740997', { kind: 'dialog', type: 'normal', msg: 'Synthetic notice.' }), input]
+        const delivered = deferred<void>()
+        const unsubscribe = alertStore.subscribe(value => { if (value.type !== 'none') shown.push(value.type) })
+        try {
+            const active = serve(args => {
+                if (!args.serve) return observation.promise
+                if (args.answer) answers.push(args.answer)
+                const next = calls.shift()
+                if (next === input) delivered.resolve()
+                return next ?? closed
+            })
+            await delivered.promise
+            await new Promise(resolve => setTimeout(resolve, 0))
+            expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
+            expect(get(alertStore)).toMatchObject({ type: 'normal', msg: 'Synthetic notice.' })
+            alertStore.set({ type: 'none', msg: '' })
+            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Synthetic name?' }))
+            alertStore.set({ type: 'none', msg: 'Typed name' })
+            await active.finished
+            expect(shown).toEqual(['normal', 'input'])
+            expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }, { ok: true, value: 'Typed name' }])
+        } finally { unsubscribe() }
     })
 })
