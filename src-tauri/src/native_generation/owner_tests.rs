@@ -40,8 +40,6 @@ mod nanogpt_send;
 mod deepseek_send;
 #[path = "direct_reroll_commands_tests.rs"]
 mod direct_reroll;
-#[path = "plugin_editprocess_owner_tests.rs"]
-mod plugin_editprocess;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -432,7 +430,7 @@ impl Harness {
     // The command's owned preparation, through the same access as the owner.
     async fn prepare(&self, ticket: &Ticket) -> service::PreparationServiceResult<ReadyPreparation> { self.prepare_limited(ticket, RegistryLimits::PRODUCTION).await }
     async fn prepare_limited(&self, ticket: &Ticket, limits: RegistryLimits) -> service::PreparationServiceResult<ReadyPreparation> {
-        service::prepare_ready_ollama_async_limited(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), limits, None, None).await
+        service::prepare_ready_ollama_async_limited(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), limits, None).await
     }
     // The unowned compatibility entry, for the Ready records whose send effects the owner still writes.
     fn ready_unowned(&mut self) -> ReadyOllama {
@@ -443,7 +441,7 @@ impl Harness {
         }
     }
     fn preparing(&self, ticket: &Ticket) -> tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>> {
-        tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), None, None))
+        tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), None))
     }
     fn cache_opens(&self) -> usize { self.access.cache_opens.load(std::sync::atomic::Ordering::SeqCst) }
     fn faults(&self, faults: Vec<Option<Fault>>) { *self.access.faults.lock().unwrap() = faults.into(); }

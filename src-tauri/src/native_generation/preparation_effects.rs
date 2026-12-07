@@ -269,3 +269,13 @@ pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effect
     }
     Ok(plan)
 }
+
+/// Admission's dry run of the same conversion: an effect this route cannot store declines as `effect`, so TS runs the
+/// send instead. The probe runs no Lua, so every chat variable here is a trigger or CBS write.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn preparation_plan(snapshot: &PreparationSnapshot, effects: &[Effect])
+    -> (PreparedVariablePlan, Result<(), PreparationError>)
+{
+    let (plan, result) = preparation_variables(snapshot, effects);
+    (plan, result.map_err(|_| PreparationError::Unsupported("effect".into())))
+}
