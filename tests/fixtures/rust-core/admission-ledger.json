@@ -113,7 +113,7 @@
     "tools.remote": { "lane": "BR34 T5", "reason": "A selected module MCP entry with an HTTP or HTTPS URL, given directly or as the url of stdio: JSON." },
     "tools.risuai": { "lane": "BR34 T4", "reason": "A selected module MCP entry internal:risuai." },
     "tools.stdio": { "lane": "BR34 T6", "reason": "A selected module MCP entry stdio: with a command, which Android and iOS keep declining, or with JSON that fails the TypeScript send." },
-    "triggers": { "lane": "L10/L11", "reason": "Request triggers, streamed output triggers, a trigger led by triggercode, Lua with other effects, a lorebook, character description, persona prompt or global note write the native route cannot save yet, or another start or buffered output trigger action the native route cannot run or save, including a buffered output trigger similarity search." },
+    "triggers": { "lane": "L10/L11", "reason": "Request triggers, streamed output triggers, a trigger led by triggercode, Lua with other effects, a lorebook, character description, persona prompt or global note write the native route cannot save yet, an output trigger dialog or wait, a start trigger dialog the reserving page does not answer, or another start or buffered output trigger action the native route cannot run or save, including a buffered output trigger similarity search." },
     "ttsAutoSpeech": { "lane": "L21", "reason": "Automatic speech of the response." },
     "unicode_sets": { "lane": "L04/L05", "reason": "A consumed lore regular expression uses the v flag, whose Unicode sets the native engine does not support." },
     "url-form": { "lane": "L06", "reason": "The buffered Custom API request URL falls outside the native URL builder's supported forms." },

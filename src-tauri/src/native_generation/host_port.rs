@@ -1,5 +1,5 @@
 use super::{ollama_decode::Cancellation, owner::MAX_REQUEST_BYTES};
-use risunest_ir::{json, Budget, Charge, Error, OwnedVec, Text, Value};
+use risunest_ir::{json, stage::PageCall, Budget, Charge, Error, OwnedVec, Text, Value};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -20,6 +20,19 @@ pub(crate) enum HostCall {
     /// One call site's chain of script handlers, `pluginV2[mode]`, on one text.
     Script { mode: Text, text: Text },
     BodyIntercepter { label: Text, body: Value },
+    /// One `alert*` call of the page, answered with what that function returned.
+    Dialog(PageCall),
+}
+
+fn dialog_type(call: &PageCall) -> Option<&'static str> {
+    match call {
+        PageCall::Normal(_) => Some("normal"),
+        PageCall::Error(_) => Some("error"),
+        PageCall::Input(_) => Some("input"),
+        PageCall::Select { .. } => Some("select"),
+        PageCall::Confirm(_) => Some("confirm"),
+        _ => None,
+    }
 }
 
 impl fmt::Debug for HostCall {
@@ -33,6 +46,7 @@ impl fmt::Debug for HostCall {
             Self::Script { mode, text } => f.debug_struct("Script")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
             Self::BodyIntercepter { label, .. } => f.debug_struct("BodyIntercepter").field("label_units", &label.len_units()).finish(),
+            Self::Dialog(call) => f.debug_struct("Dialog").field("type", &dialog_type(call)).finish(),
         }
     }
 }
@@ -162,6 +176,8 @@ struct Call {
     reply: oneshot::Sender<Result<AnswerParts, HostAnswer>>,
     // Only a delivered call can have an answer in progress.
     parts: Option<AnswerParts>,
+    // A dialog belongs to the document that showed the send; another document never takes it.
+    bound: bool,
 }
 
 #[derive(Default)]
@@ -182,8 +198,8 @@ impl State {
         if let Some(previous) = self.consumer {
             if self.retired.len() == MAX_CONSUMERS - 1 { return Err(ConsumerLimit); }
             self.retired.push(previous);
-            if self.call.as_ref().is_some_and(|call| call.parts.is_some()) {
-                self.call = None; // The old document received the call. Dropping the sender reports Lost.
+            if self.call.as_ref().is_some_and(|call| call.parts.is_some() || call.bound) {
+                self.call = None; // The old document received the call or owns the dialog. Dropping the sender reports Lost.
             }
             self.answered = None;
             self.cancelled = None;
@@ -268,6 +284,8 @@ impl HostPort {
 
     fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
         let mut finish_on_stop = false;
+        let mut display = None;
+        let bound = matches!(call, HostCall::Dialog(_));
         let (kind, label, selection, name, value) = match call {
             HostCall::ReplacerBefore { mode, messages } => ("replacerBeforeRequest", "mode", mode, "messages", messages),
             HostCall::ReplacerAfter { mode, text } => ("replacerAfterRequest", "mode", mode, "text", Value::Text(text)),
@@ -279,11 +297,26 @@ impl HostPort {
             }
             HostCall::Script { mode, text } => ("script", "mode", mode, "text", Value::Text(text)),
             HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
+            HostCall::Dialog(call) => {
+                let alert = Text::from_str(dialog_type(&call).ok_or(HostAnswer::Invalid)?, budget)?;
+                let message = match call {
+                    PageCall::Normal(message) | PageCall::Error(message) | PageCall::Input(message) | PageCall::Confirm(message) => message,
+                    PageCall::Select { options, display: shown } => {
+                        let mut items = OwnedVec::new(budget)?;
+                        for option in options { items.push(option)?; }
+                        display = Some(shown); // An undefined display is left out, as `JSON.stringify` leaves it.
+                        Value::Array(items)
+                    }
+                    _ => return Err(HostAnswer::Invalid),
+                };
+                ("dialog", "type", alert, "msg", message)
+            }
         };
         let mut payload = Value::Object(OwnedVec::new(budget)?);
         payload.define(Text::from_str("kind", budget)?, Value::Text(Text::from_str(kind, budget)?), budget)?;
         payload.define(Text::from_str(label, budget)?, Value::Text(selection), budget)?;
         payload.define(Text::from_str(name, budget)?, value, budget)?;
+        if let Some(display) = display { payload.define(Text::from_str("display", budget)?, display, budget)?; }
         if finish_on_stop { payload.define(Text::from_str("finishOnStop", budget)?, Value::Bool(true), budget)?; }
         let payload = json::stringify(&payload, budget)?.ok_or(HostAnswer::Invalid)?;
         if payload.as_unicode().is_none_or(|json| json.len() > MAX_REQUEST_BYTES) { return Err(HostAnswer::Limit); }
@@ -293,7 +326,7 @@ impl HostPort {
         state.last_id = state.last_id.checked_add(1).ok_or(HostAnswer::Limit)?;
         let id = DecimalU64(state.last_id);
         let (reply, receive) = oneshot::channel();
-        state.call = Some(Call { id, payload: Arc::new(WireCall(payload)), budget: budget.clone(), cancel: cancel.clone(), reply, parts: None });
+        state.call = Some(Call { id, payload: Arc::new(WireCall(payload)), budget: budget.clone(), cancel: cancel.clone(), reply, parts: None, bound });
         self.changed.notify_waiters();
         Ok((id, receive))
     }
@@ -605,5 +638,45 @@ mod tests {
         port.close();
         assert!(matches!(timeout(TEST_DEADLINE, waiting).await.unwrap().unwrap(), HostExchange::Closed));
         assert!(matches!(step(&port, DOCUMENT, true, None, None).await, HostExchange::Closed));
+    }
+
+    #[tokio::test]
+    async fn dialogs_carry_the_alert_type_the_message_and_only_a_defined_display() {
+        let port = HostPort::default();
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let text = |text: &str| Value::Text(Text::from_str(text, &budget).unwrap());
+        let calls = [
+            (PageCall::Normal(Value::Number(5.0)), json!({ "kind": "dialog", "type": "normal", "msg": 5 })),
+            (PageCall::Input(text("name?")), json!({ "kind": "dialog", "type": "input", "msg": "name?" })),
+            (PageCall::Select { options: vec![text("a"), text("")], display: Value::Undefined },
+                json!({ "kind": "dialog", "type": "select", "msg": ["a", ""] })),
+            (PageCall::Select { options: vec![text("a")], display: text("Pick") },
+                json!({ "kind": "dialog", "type": "select", "msg": ["a"], "display": "Pick" })),
+        ];
+        for (call, expected) in calls {
+            let owner = port.call(HostCall::Dialog(call), &cancel, &budget);
+            tokio::pin!(owner);
+            started(owner.as_mut());
+            let (id, delivery) = take(&port, DOCUMENT).await;
+            assert_eq!(delivery["call"], expected);
+            let answer = part(id, 0, true, r#"{"ok":true,"value":"1"}"#);
+            assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(answer)).await, HostExchange::Idle));
+            assert!(matches!(owner.await, HostAnswer::Value(Value::Text(value)) if value.as_unicode() == Some("1")));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_document_loses_a_dialog_even_before_the_old_one_takes_it() {
+        let port = HostPort::default();
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        assert!(matches!(step(&port, DOCUMENT, false, None, None).await, HostExchange::Idle));
+        let message = Value::Text(Text::from_str("name?", &budget).unwrap());
+        let owner = port.call(HostCall::Dialog(PageCall::Input(message)), &cancel, &budget);
+        tokio::pin!(owner);
+        started(owner.as_mut());
+        assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));
+        assert!(matches!(owner.await, HostAnswer::Lost));
     }
 }

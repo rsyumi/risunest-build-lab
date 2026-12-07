@@ -154,6 +154,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         // Runs while the native preparation is in progress, before its commit.
         onPreparation: undefined as undefined | (() => Promise<void>),
         finishLocalEmbeddingOnStop: false,
+        pageCalls: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
         /** The `@@emo` names a terminal status with a committed reply carries. */
@@ -223,7 +224,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     effectsCommitted = outputCommitted = rerollOutputCommitted = executionFinished = false
                 }
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
-                    ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }) }
+                    ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }),
+                    ...(options.pageCalls && { pageCalls: true }) }
             case 'native_generation_preview':
                 previewRequests.push(args.request)
                 if (options.unsupported) return { unsupported: options.unsupported }
@@ -1825,6 +1827,38 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('keeps a start trigger dialog open through Stop and sends its answer, as TS keeps awaiting it', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        h.options.pageCalls = true
+        const answers: NativeHostAnswerPart[] = []
+        const answered = deferred<void>()
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'dialog', type: 'input', msg: 'Synthetic name?' } }
+            answers.push(answer)
+            answered.resolve()
+            return { state: 'closed' }
+        }
+        h.options.onPreparation = () => answered.promise
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Synthetic name?' }))
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            alertStore.set({ type: 'none', msg: 'Typed name' })
+            await vi.waitFor(() => expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true, value: 'Typed name' }]))
+            await expect(sending).resolves.toBe(false)
+            expect(h.reserveRequests[0].host.pageCalls).toBe(true)
+        } finally {
+            controller.abort()
+            answered.resolve()
+            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
+            await sending.catch(() => {})
+        }
+    })
+
     it('stores an unrelated write flushed while the native preparation runs', async () => {
         const h = await fixture({ messageCount: 2 })
         // The write completes before the native commit, while the preparation still runs.
@@ -2011,6 +2045,7 @@ describe('ordinary native Send', () => {
             regexExcluded: false,
             hanuraiContextLimitError,
             localMiniLM: true,
+            pageCalls: true,
             plugins: {
                 settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,

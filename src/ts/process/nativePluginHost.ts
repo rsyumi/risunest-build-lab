@@ -1,6 +1,7 @@
 import { get } from 'svelte/store'
 import { Buffer } from 'buffer'
 import { language } from 'src/lang'
+import { alertConfirm, alertError, alertInput, alertNormal, alertSelect } from '../alert'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { bodyIntercepterStore, loadedStore } from '../stores.svelte'
 import {
@@ -166,10 +167,35 @@ export async function runBodyIntercepters(label: string, body: unknown, signal?:
     return typeof original === 'string' && body === original ? '{"ok":true}' : replacerAnswer(body)
 }
 
+// The `alert*` call of a native trigger, answered with what that function returns. A notice answers once it is queued,
+// as TS goes on without waiting for it.
+async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }>): Promise<string> {
+    try {
+        switch (call.type) {
+            case 'normal':
+                alertNormal(call.msg as string)
+                return '{"ok":true}'
+            case 'error':
+                alertError(call.msg as string)
+                return '{"ok":true}'
+            case 'input': return replacerAnswer(await alertInput(call.msg as string))
+            case 'select': return replacerAnswer(await alertSelect(call.msg as string[], call.display as string | undefined))
+            case 'confirm': return replacerAnswer(await alertConfirm(call.msg as string))
+        }
+    } catch (error) {
+        // The trigger throws what the function threw.
+        let message: string
+        try { message = error instanceof Error ? error.message : String(error) }
+        catch { message = language.risuNest.plugins.generationFailure }
+        return failureAnswer(message)
+    }
+}
+
 function runPluginCall(call: NativeHostCall, signal: AbortSignal): Promise<string> {
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal)
     if (call.kind === 'bodyIntercepter') return runBodyIntercepters(call.label, call.body, signal)
+    if (call.kind === 'dialog') return runDialog(call)
     return call.kind === 'replacerBeforeRequest'
         ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer)
         : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)
@@ -218,7 +244,7 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 }
 
 interface NativePluginHostOptions {
-    /** Settles when calls other than `editprocess` may run; until then such a call waits after it is taken. */
+    /** Settles when calls other than `editprocess` and `dialog` may run; until then such a call waits after it is taken. */
     requestPhase?: Promise<void>
     /** Stops the host during or before a call native does not mark `finishOnStop`. */
     callStop?: AbortSignal
@@ -271,7 +297,7 @@ async function pumpHost(ticket: NativeGenerationTicket, controller: AbortControl
             holding = reply.id
             void watchCancellation()
             preparation?.assertCurrent()
-            const preparing = reply.call.kind === 'script' && reply.call.mode === 'editprocess'
+            const preparing = (reply.call.kind === 'script' && reply.call.mode === 'editprocess') || reply.call.kind === 'dialog'
             if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
             // A call native marks `finishOnStop` (a trigger's similarity search) finishes after Stop; any other stops the host.
             const { callStop } = options
