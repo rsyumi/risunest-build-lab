@@ -537,16 +537,21 @@ fn preparation_failure(error: &PreparationError, live: Option<&LiveDiagnostic>) 
         PreparationError::Tokenizer(field) => ("tokenizer", Some(field.clone())),
         PreparationError::ContextLimit => ("context-limit", None),
         PreparationError::Memory(_) | PreparationError::MemoryFailed => ("memory", None),
+        PreparationError::Plugin { cause, .. } | PreparationError::PluginFailed(cause) => ("plugin", Some(cause.clone())),
     };
-    let sdk_message = live.filter(|live| category == "memory" && live.failure.category == category)
+    let sdk_message = live.filter(|live| matches!(category, "memory" | "plugin") && live.failure.category == category)
         .and_then(|live| live.sdk_message.clone());
     RouteFailure { field, stage: Some("preparation".into()), sdk_message, ..simple(category) }
 }
 
 fn preparation_live_diagnostic(error: Option<PreparationError>) -> Option<LiveDiagnostic> {
-    let PreparationError::Memory(message) = error? else { return None };
+    let (category, detail, message) = match error? {
+        PreparationError::Memory(message) => ("memory", None, message),
+        PreparationError::Plugin { cause, message: Some(message) } => ("plugin", Some(cause), message),
+        _ => return None,
+    };
     Some(LiveDiagnostic {
-        failure: FailureDescriptor { category: "memory".into(), detail: None, stage: Some("preparation".into()), http_status: None },
+        failure: FailureDescriptor { category: category.into(), detail, stage: Some("preparation".into()), http_status: None },
         sdk_message: Some(message),
         prefix: None,
     })
@@ -683,6 +688,7 @@ fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
         GenerationError::Preparation(PreparationError::Tokenizer(field)) => Err(invalid(&format!("tokenizer:{field}"))),
         GenerationError::Preparation(PreparationError::ContextLimit) => Err(invalid("context-limit")),
         GenerationError::Preparation(PreparationError::Memory(_) | PreparationError::MemoryFailed) => Err(invalid("memory")),
+        GenerationError::Preparation(PreparationError::Plugin { .. } | PreparationError::PluginFailed(_)) => Err(invalid("plugin")),
         GenerationError::Store(error) => Err(error),
     }
 }
@@ -1178,10 +1184,10 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
         listener_notice(|notices| &mut notices.output),
         listener_notice(|notices| &mut notices.output_trigger),
     );
-    let embedding = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
-        .and_then(|operation| operation.preparation_host_port.clone());
+    let (embedding, plugins) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
+        .map(|operation| (operation.preparation_host_port.clone(), operation.host_port.clone())).unwrap_or_default();
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
-    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port));
+    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port, plugins));
     let mut updates = handoff.subscribe();
     let mut stop = Stop::default();
     let joined = loop {

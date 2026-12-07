@@ -58,8 +58,6 @@ pub(crate) struct PreparationSnapshot {
     pub defer_streaming_display: Option<bool>,
     /// The revision-scoped GUI selection, separate from the send's captured preset override.
     pub selected_preset_id: Option<String>,
-    /// The clock reading and random draws the reservation's admission recorded, which every later run replays.
-    pub entropy: Option<super::cbs::Entropy>,
     /// The WebView's host capture the reservation carried, which every run reads.
     pub host: Option<super::cbs::HostCapture>,
 }
@@ -81,6 +79,22 @@ pub(crate) enum PreparationError {
     #[serde(rename = "memory")]
     MemoryFailed,
     ContextLimit,
+    /// A plugin call that ended the preparation: why, and the message shown while the app runs.
+    #[serde(skip)]
+    Plugin { cause: String, message: Option<String> },
+    /// What the record keeps of [`PreparationError::Plugin`]: the cause only.
+    #[serde(rename = "plugin")]
+    PluginFailed(String),
+}
+
+impl PreparationError {
+    /// The form the generation record stores; a plugin's message never reaches it.
+    pub(crate) fn recorded(&self) -> Self {
+        match self {
+            Self::Plugin { cause, .. } => Self::PluginFailed(cause.clone()),
+            error => error.clone(),
+        }
+    }
 }
 
 pub(super) fn unsupported(field: &str) -> PreparationError {

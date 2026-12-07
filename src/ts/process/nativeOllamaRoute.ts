@@ -44,7 +44,8 @@ function failureMessage(status: NativeGenerationStatus): string {
             if (status.failure.stage === 'replacer-before' && status.failure.field === 'result') {
                 return language.risuNest.plugins.generationPromptResult
             }
-            if (status.failure.stage === 'replacer-after' && status.failure.field === 'result') {
+            if ((status.failure.stage === 'replacer-after' || status.failure.stage === 'preparation' || status.failure.stage === 'output')
+                && status.failure.field === 'result') {
                 return language.risuNest.plugins.generationTextResult
             }
             return language.risuNest.plugins.generationFailure
@@ -97,6 +98,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let cancellation: Promise<NativeGenerationStatus> | undefined
     let serveBeforeRequest = false
     let serveAfterRequest = false
+    let serveEditProcess = false
+    let serveEditOutput = false
+    let executing: Promise<NativeGenerationStatus> | undefined
+    let openRequestPhase: (() => void) | undefined
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
@@ -184,7 +189,9 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
+            serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
+            serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
                 bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
@@ -214,8 +221,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (signal?.aborted) {
                 status = await cancel('user')!
             } else {
-                // A lost execute reply is recovered by status, never by executing again.
-                const executing = nativeGenerationExecute(ticket)
+                // A lost execute reply is recovered by status, never by executing again. The preparation runs after
+                // the pause ends, so a plugin it calls can read and write through the save queue.
+                executing = nativeGenerationExecute(ticket)
+                void executing.catch(() => {})
                 if (startEmbedding) {
                     const ownedTicket = ticket
                     // Native still receives Stop. Hanurai keeps serving preparation until memory finishes.
@@ -237,35 +246,57 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                         if (embeddingHost === preparationHost) loseEmbedding()
                     })
                 }
-                try { status = receiveStatus(await executing) }
-                catch (error) {
-                    status = await readStatus()
-                    if (status.phase === 'reserved') throw error
-                }
             }
-            while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
-            stopEmbedding()
-            await runtime.adoptNativeGenerationCommitInQueue(token, await proof())
-            options.onProgress?.(1)
         })
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
+        if (executing) {
+            if (serveEditProcess && !signal?.aborted) {
+                const { startNativePluginHost } = await import('./nativePluginHost')
+                // Request-phase calls wait until the preparation's commit is adopted, as they run after it in TS.
+                const requestPhase = new Promise<void>(resolve => { openRequestPhase = resolve })
+                pluginHost = startNativePluginHost(ticket, signal, { requestPhase })
+                void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
+            }
+            // TS holds the conversation's compatibility pin while `editprocess` handlers build the prompt.
+            const session = serveEditProcess ? runtime.getActiveConversationSession() : null
+            const pin = session?.isActive && session.characterId === target.characterId
+                && session.conversationId === target.conversationId ? session.acquirePin('compatibility') : null
+            try { status = receiveStatus(await executing) }
+            catch (error) {
+                status = await readStatus()
+                if (status.phase === 'reserved') throw error
+            }
+            finally { pin?.release() }
+        }
         if (!status) status = await readStatus()
+        while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
+        stopEmbedding()
+        await runtime.adoptNativeGenerationCommit(await proof())
+        openRequestPhase?.()
+        options.onProgress?.(1)
         runtime.followNativeGenerationStream(status)
-        if ((serveBeforeRequest || (serveAfterRequest && !status.streaming)) && !terminal(status) && !signal?.aborted) {
+        const outputHandlers = serveEditOutput && !status.streaming
+        if (!pluginHost && (serveBeforeRequest || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.
             void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
         }
         prepared = options.onPrepared?.(ticket, status)
-        while (!terminal(status)) {
-            status = await readStatus()
-            runtime.followNativeGenerationStream(status)
-            if (status.phase !== 'running' || status.dispatch !== 'issued' || status.pendingCommit || status.cancelDecision !== null) {
-                prepared?.releaseMessageEdit()
+        // TS holds the conversation's compatibility pin while `editoutput` handlers read the reply.
+        const session = outputHandlers && !terminal(status) ? runtime.getActiveConversationSession() : null
+        const outputPin = session?.isActive && session.characterId === target.characterId
+            && session.conversationId === target.conversationId ? session.acquirePin('compatibility') : null
+        try {
+            while (!terminal(status)) {
+                status = await readStatus()
+                runtime.followNativeGenerationStream(status)
+                if (status.phase !== 'running' || status.dispatch !== 'issued' || status.pendingCommit || status.cancelDecision !== null) {
+                    prepared?.releaseMessageEdit()
+                }
             }
-        }
+        } finally { outputPin?.release() }
         prepared?.releaseMessageEdit()
         assertAuthority()
         const settlement = await settle(status)
