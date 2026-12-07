@@ -5,7 +5,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::PreparedVariablePlan;
-use crate::native_generation::{cbs::{Entropy, HostCapture}, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -318,11 +318,8 @@ fn pin_preparation_end(record: &mut Record, end: PreparationEnd) -> StoreResult<
     }
     match end {
         PreparationEnd::Failed(_) => preparation.error = error,
-        // Only the stop the reservation's admission reached ends a send this way.
-        PreparationEnd::Stopped if !preparation.admitted_stop => return Err(invalid("stop-unadmitted")),
         PreparationEnd::Stopped => preparation.stopped = true,
     }
-    preparation.entropy = None;
     preparation.host = None;
     Ok(())
 }
@@ -435,10 +432,6 @@ struct Preparation {
     normalized_at: Option<u64>,
     #[serde(default)]
     ready_at: Option<u64>,
-    // The clock reading and random draws of the reservation's admission, which later admissions and the preparation
-    // replay; a record without them draws afresh.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    entropy: Option<Entropy>,
     // The WebView's host capture of the reservation, which the preparation reads; a record without it declines what
     // reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -454,10 +447,6 @@ struct Preparation {
     hypa_v2_written: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     hypa_v3_written: bool,
-    // The reservation's admission stopped at a start trigger's `stopSending`, where the owned run must stop as well; a
-    // record without it was admitted to send.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    admitted_stop: bool,
     // The owned run stopped there: the Variables write keeps the trigger's writes and the record ends Cancelled with no
     // request, as a pinned `error` ends it Failed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -872,8 +861,8 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 || record.attempt.as_ref().is_some_and(|attempt| !matches!(attempt.kind, AttemptKind::Effect { effect: SendEffect::Variables }))) {
                 return Err(invalid("protection-preparation"));
             }
-            // A stop ends only a send whose admission stopped, and never with an error as well.
-            if preparation.stopped && (preparation.error.is_some() || !preparation.admitted_stop) { return Err(invalid("protection-preparation")); }
+            // A stop never ends a send with an error as well.
+            if preparation.stopped && preparation.error.is_some() { return Err(invalid("protection-preparation")); }
             if record.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_some())
                 && [SendEffect::Interaction, SendEffect::Variables, SendEffect::Memory].into_iter().any(|effect| !effect_settled(record, effect)) {
                 return Err(invalid("protection-effects"));
@@ -982,20 +971,15 @@ fn read_owned_journal(db: &Connection, max_bytes: usize) -> StoreResult<Option<J
 // Stores `next` at `sequence` with the terminal cleanup, then the pruned journal.
 fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Record) -> StoreResult<()> {
     let mut stored = next.clone();
-    let ended = stored.phase.terminal() && stored.attempt.is_none();
-    if ended {
+    if stored.phase.terminal() && stored.attempt.is_none() {
         if let Some(Preparation { normalization: Normalization::Pending { assignments }, .. }) = &mut stored.preparation {
             *assignments = None;
         }
+        tx.execute("DELETE FROM device_settings WHERE key=?1", [format!("{STREAM_PARTIAL_PREFIX}{}:{sequence}", journal.epoch)])?;
     }
     journal.records.insert(sequence, stored);
     journal.prune();
-    // The journal validates first, so a refused write deletes nothing.
-    write_journal(tx, journal)?;
-    if ended {
-        tx.execute("DELETE FROM device_settings WHERE key=?1", [format!("{STREAM_PARTIAL_PREFIX}{}:{sequence}", journal.epoch)])?;
-    }
-    Ok(())
+    write_journal(tx, journal)
 }
 
 fn replace_record_in(tx: &Connection, ticket: &Ticket, previous: &Record, next: &Record, external_hard: Option<&AtomicBool>) -> StoreResult<()> {
@@ -1770,8 +1754,8 @@ impl PersistentStore {
     {
         let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
-        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, entropy: None, host: intent.host.clone(),
-            admitted_stop: false, hypa_v3_window: None }, fence))
+        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
+            hypa_v3_window: None }, fence))
     }
 
     fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
@@ -1870,12 +1854,12 @@ impl PersistentStore {
             hypa_v3_window, streaming: admission.streaming,
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
-            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: Some(admission.entropy),
+            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None,
             host: intent.host.clone().map(|mut host| {
                 host.local_mini_lm = admission.local_embedding.is_some();
                 host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
                 host
-            }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, admitted_stop: admission.stops, stopped: false,
+            }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, stopped: false,
         }), parent_ticket)?;
         Ok((ticket, admission.streaming, admission.local_embedding))
     }
@@ -2055,7 +2039,6 @@ impl PersistentStore {
         if !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         preparation.ready = true;
         preparation.ready_at = Some(now_millis()?);
-        preparation.entropy = None;
         preparation.host = None;
         next.preparing = None;
         next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None });
@@ -2124,7 +2107,6 @@ impl PersistentStore {
         let mut next = previous.clone();
         next.phase = phase;
         if let Some(preparation) = next.preparation.as_mut() {
-            preparation.entropy = None;
             preparation.host = None;
         }
         self.generation_replace_record(ticket, previous, &next)?;
@@ -2195,7 +2177,7 @@ impl PersistentStore {
                 snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: memos.into_effective_memos() });
             }
             Ok((PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
-                entropy: preparation.entropy.clone(), admitted_stop: preparation.admitted_stop, ..snapshot }, fence))
+                ..snapshot }, fence))
         })();
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
@@ -2212,7 +2194,9 @@ impl PersistentStore {
         Ok(next)
     }
 
-    // The current preparation view under the record's fence, admitted for this route; a changed target ends Stale.
+    // The current preparation view under the record's fence, with a history the store can read back whole; a changed
+    // target ends Stale. Admission ran at the reservation: the Interaction commit after it writes only root `statics`
+    // and the character's `lastInteraction`, which admission does not read.
     fn generation_admitted_snapshot(&mut self, ticket: &Ticket, previous: &Record) -> Result<Result<PreparationSnapshot, Status>, GenerationError> {
         let (snapshot, fence) = match self.generation_preparation_for_record(previous) {
             Ok(value) => value,
@@ -2220,7 +2204,6 @@ impl PersistentStore {
             Err(error) => return Err(error.into()),
         };
         if fence != previous.fence { return Ok(Err(self.generation_stale(ticket, previous)?)); }
-        admit_ollama(&snapshot)?;
         normalized_history_fits(&snapshot.history.messages, MAX_HISTORY_BYTES)?;
         Ok(Ok(snapshot))
     }
@@ -2514,17 +2497,14 @@ impl PersistentStore {
             intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false };
         let mut issued = previous.clone();
         issued.attempt = Some(attempt.clone());
+        self.generation_replace_record_checked(&owner.ticket, &previous, &issued, external_hard)?;
         let hold = |store: &Self| store.generation_barrier(owner, &attempt);
-        // The attempt is stored with its intent, so a refusal before the reservation leaves neither.
-        let journal = |tx: &Connection| replace_record_in(tx, &owner.ticket, &previous, &issued, external_hard);
-        let check = || require_preparing_admission(external_hard);
-        let result = self.commit_holding_inner(&commit, external_hard.is_some().then_some(&check as &dyn Fn() -> StoreResult<()>),
-            Some(&journal), hold);
-        let current = self.generation_record(&owner.ticket)?;
-        let resolved = if current.attempt.as_ref() == Some(&attempt) {
-            self.generation_resolve_attempt_after(&owner.ticket, &current,
-                matches!(&result, Err(StoreError::RevisionConflict { .. } | StoreError::Validation { .. })))?
-        } else { current };
+        let result = match external_hard {
+            Some(flag) => self.commit_holding_checked(&commit, || require_preparing_admission(Some(flag)), hold),
+            None => self.commit_holding(&commit, hold),
+        };
+        let resolved = self.generation_resolve_attempt_after(&owner.ticket, &issued,
+            matches!(&result, Err(StoreError::RevisionConflict { .. } | StoreError::Validation { .. })))?;
         if resolved.preparation.as_ref().is_some_and(|value| matches!(value.normalization, Normalization::Settled { .. })) {
             return Ok(status(&owner.ticket, &resolved));
         }
@@ -2594,9 +2574,7 @@ impl PersistentStore {
         let preparation = next.preparation.as_mut().ok_or_else(|| invalid("preparation-required"))?;
         if end.is_none() && !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         if lifecycle.is_some() && preparation.ready { return Err(invalid("ready-unowned")); }
-        if matches!(end, Some(PreparationEnd::Stopped)) && !preparation.admitted_stop { return Err(invalid("stop-unadmitted")); }
         preparation.ready = end.is_none();
-        preparation.entropy = None;
         preparation.host = None;
         if preparation.ready { preparation.ready_at = Some(now_millis()?); }
         preparation.error = end.and_then(PreparationEnd::durable_error);
@@ -3219,10 +3197,9 @@ impl PersistentStore {
     /// build's journal within the byte cap, and a read that fails in SQLite, stay in place.
     pub(super) fn generation_reset_undecodable_journal(&mut self) -> StoreResult<()> {
         let tx = self.device_store_mut()?.transaction()?;
-        let stored: Option<(i64, i64, bool)> = tx.query_row(
-            "SELECT rowid,length(CAST(value AS BLOB)),typeof(value)='text' FROM device_settings WHERE key=?1",
-            [JOURNAL_KEY], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
-        let Some((rowid, length, text)) = stored else { return Ok(()) };
+        let stored: Option<(i64, i64)> = tx.query_row("SELECT rowid,length(CAST(value AS BLOB)) FROM device_settings WHERE key=?1",
+            [JOURNAL_KEY], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        let Some((rowid, length)) = stored else { return Ok(()) };
         let (failure, digest) = if usize::try_from(length).map_or(true, |length| length > MAX_PROTECTION_JOURNAL_BYTES) {
             // No read of this build takes a body over the cap, whatever its version, so it is hashed in place.
             use sha2::Digest;
@@ -3237,10 +3214,7 @@ impl PersistentStore {
             (invalid("protection-journal-limit"), hex::encode(hash.finalize()))
         } else {
             let body: Vec<u8> = tx.query_row("SELECT CAST(value AS BLOB) FROM device_settings WHERE rowid=?1", [rowid], |row| row.get(0))?;
-            // Every reader takes the value as text, so a value stored as another type cannot be read.
-            let decoded = if text { std::str::from_utf8(&body).map_err(|_| invalid("journal-format")).and_then(decode_journal) }
-                else { Err(invalid("journal-format")) };
-            match decoded {
+            match std::str::from_utf8(&body).map_err(|_| invalid("journal-format")).and_then(decode_journal) {
                 Ok(_) => return Ok(()),
                 Err(error) if error == invalid("journal-newer") => return Ok(()),
                 Err(error @ StoreError::Validation { .. }) => (error, risunest_sync_wire::hash(&body)),
@@ -3250,61 +3224,6 @@ impl PersistentStore {
         tx.execute("DELETE FROM device_settings WHERE key=?1 OR key GLOB ?2", params![JOURNAL_KEY, format!("{STREAM_PARTIAL_PREFIX}*")])?;
         tx.commit()?;
         crate::nlog!("warn", "native generation journal reset: {length} bytes, sha256 {digest}, {failure}");
-        Ok(())
-    }
-
-    /// Drops the attempt of an earlier process's record that can no longer resolve: same library and binding,
-    /// neither an intent nor a receipt for its request, and an Effect attempt or a HistoryIds attempt whose target
-    /// changed or no longer reads. Nothing is settled or reissued and no library row changes; a record that has not
-    /// ended ends Stale. Only the first renderer open of a process calls this, after the reset.
-    pub(super) fn generation_drop_unresolvable_attempts(&mut self) -> StoreResult<()> {
-        let journal = match read_journal(self.device_store()?.connection()) {
-            Ok(Some(journal)) => journal,
-            Ok(None) => return Ok(()),
-            Err(error) if error == invalid("journal-newer") => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let (library_identity, authority) = (self.library_identity()?, self.lww_binding_authority()?);
-        let mut unresolvable = Vec::new();
-        for (sequence, record) in journal.records {
-            let Some(attempt) = &record.attempt else { continue };
-            if record.session.as_deref() == Some(runtime_session_id())
-                || record.target.library_identity != library_identity || record.target.binding_authority != authority {
-                continue;
-            }
-            let changed = match attempt.kind {
-                AttemptKind::Effect { .. } => true,
-                AttemptKind::HistoryIds => match self.generation_snapshot(&record.target, false) {
-                    Ok((_, fence)) => fence != record.fence,
-                    Err(StoreError::Validation { .. }) => true,
-                    Err(error) => return Err(error),
-                },
-                AttemptKind::Output { .. } => false,
-            };
-            if changed { unresolvable.push((sequence, record)); }
-        }
-        if unresolvable.is_empty() { return Ok(()); }
-        let library = &self.connection;
-        let tx = self.device_store.as_mut().map_err(|error| super::unavailable_device_store(error))?.transaction()?;
-        let Some(mut journal) = read_journal(&tx)? else { return Ok(()) };
-        let mut dropped = Vec::new();
-        for (sequence, previous) in unresolvable {
-            let Some(attempt) = &previous.attempt else { continue };
-            let intent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",
-                [&attempt.request_id], |row| row.get(0))?;
-            let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
-                [&attempt.request_id], |row| row.get(0))?;
-            if intent || receipt || journal.records.get(&sequence) != Some(&previous) { continue; }
-            let mut next = previous.clone();
-            next.attempt = None;
-            if !next.phase.terminal() { next.phase = Phase::Stale; }
-            store_record(&tx, &mut journal, sequence, &next)?;
-            dropped.push(risunest_sync_wire::hash(attempt.request_id.as_bytes()));
-        }
-        if dropped.is_empty() { return Ok(()); }
-        tx.commit()?;
-        crate::nlog!("warn", "native generation attempts dropped at the first store open: {}, sha256 of their request ids {}",
-            dropped.len(), dropped.join(","));
         Ok(())
     }
 
@@ -3601,9 +3520,7 @@ impl PersistentStore {
         for ticket in tickets {
             match self.generation_recover(&ticket) {
                 Ok(status) => recovered.push(status),
-                // A record whose attempt cannot resolve stays as it is, protected, and holds back no other run.
-                Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket"
-                    || message == "native-generation:receipt-missing" => {},
+                Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket" => {},
                 Err(error) => if failure.is_none() { failure = Some(error); },
             }
         }

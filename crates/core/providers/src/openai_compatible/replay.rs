@@ -178,6 +178,21 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Prepared {
 }
 
 fn build(prepared: &Prepared, b: &Budget) -> Result<BuiltRequest, BuildError> {
+    let mut decode = |marker: &Text| -> Result<Option<DecodedToolCall>, Error> {
+        let key = lossy(&marker.trim(b)?.units().collect::<Vec<_>>());
+        let Some((_, entry)) = prepared.decodings.iter().find(|(name, _)| *name == key) else { return Ok(None) };
+        let call = entry.need("call");
+        Ok(Some(DecodedToolCall {
+            id: call.need("id").text(b),
+            name: call.need("name").text(b),
+            arguments: to_value(call.need("arg"), b),
+            response_texts: entry.need("response").list().iter().filter(|item| item.need("type").string() == "text").map(|item| item.need("text").text(b)).collect(),
+        }))
+    };
+    build_with(prepared, &mut decode, b)
+}
+
+fn build_with(prepared: &Prepared, decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, b: &Budget) -> Result<BuiltRequest, BuildError> {
     let inputs = RequestInputs {
         ai_model: &prepared.ai_model,
         provider_is_openai: prepared.provider_is_openai,
@@ -190,18 +205,7 @@ fn build(prepared: &Prepared, b: &Budget) -> Result<BuiltRequest, BuildError> {
         main_model_has_image_input: prepared.main_model_has_image_input,
         settings: &prepared.settings,
     };
-    let mut decode = |marker: &Text| -> Result<Option<DecodedToolCall>, Error> {
-        let key = lossy(&marker.trim(b)?.units().collect::<Vec<_>>());
-        let Some((_, entry)) = prepared.decodings.iter().find(|(name, _)| *name == key) else { return Ok(None) };
-        let call = entry.need("call");
-        Ok(Some(DecodedToolCall {
-            id: call.need("id").text(b),
-            name: call.need("name").text(b),
-            arguments: call.need("arg").text(b),
-            response_texts: entry.need("response").list().iter().filter(|item| item.need("type").string() == "text").map(|item| item.need("text").text(b)).collect(),
-        }))
-    };
-    build_request(&prepared.call, &inputs, &mut decode, b)
+    build_request(&prepared.call, &inputs, decode, b)
 }
 
 fn text_of(bytes: &[u8]) -> String { String::from_utf8(bytes.to_vec()).expect("utf-8") }
@@ -750,3 +754,5 @@ fn an_error_response_without_a_body_names_what_it_was() {
         other => panic!("{other:?}"),
     }
 }
+
+mod tool_loop_replay;

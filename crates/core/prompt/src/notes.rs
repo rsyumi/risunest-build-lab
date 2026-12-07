@@ -19,6 +19,14 @@ use risunest_records::settings::Settings;
 /// Refuses the inputs whose TS behavior this stage does not reproduce yet, from the stored records alone.
 pub(crate) fn admit(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>, rows: &[Message<'_>],
     selection: &Selection, modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
+    let module_lua = admit_records(db, character, conversation, modules, budget)?;
+    history::admit(rows, selection, character, budget)?;
+    Ok(module_lua)
+}
+
+/// The part of [`admit`] that reads the settings, the character, the chat and the modules but not the history.
+pub(crate) fn admit_records(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>,
+    modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
     // `sendChat` prepares a group chat through its members.
     if character.is_group(budget)? { return Err(unsupported("groupChat")); }
     // `activatePresetChainForRequest` picks a preset at random before preparation; a falsy chain picks none.
@@ -34,7 +42,6 @@ pub(crate) fn admit(db: &Settings<'_>, character: Character<'_>, conversation: C
     if character.truthy("additionalText", budget)? { return Err(unsupported("additionalText")); }
     // `characterFormatUpdate` moves these into the author note before a send.
     if character.truthy("postHistoryInstructions", budget)? { return Err(unsupported("postHistoryInstructions")); }
-    history::admit(rows, selection, character, budget)?;
     Ok(module_lua)
 }
 

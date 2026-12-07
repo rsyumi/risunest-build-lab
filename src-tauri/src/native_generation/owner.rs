@@ -456,14 +456,6 @@ pub(super) enum CompatibleProvider {
 }
 
 impl CompatibleProvider {
-    pub(super) fn dry_check(&self, messages: Vec<PromptMessage>) -> Result<(), super::inputs::PreparationError> {
-        match self {
-            Self::OpenAiCompatible(config) => openai_transport::dry_check(messages, config),
-            Self::Anthropic(config) => anthropic_transport::dry_check(messages, config),
-            Self::Gemini(config) => gemini_transport::dry_check(messages, config),
-        }
-    }
-
     fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },

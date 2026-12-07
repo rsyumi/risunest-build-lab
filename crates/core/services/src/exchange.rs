@@ -56,12 +56,52 @@ pub enum Need {
     /// `new DOMParser().parseFromString(html, 'text/html').querySelector(selector)?.textContent?.trim()` in the
     /// WebView: answer with [`Reply::SelectedText`], `None` where the expression is `undefined`.
     SelectText { html: Text, selector: &'static str },
-    /// The bytes of a stored asset: answer with [`Reply::Asset`].
+    /// The bytes of a stored asset: answer with [`Reply::Asset`]. A stored asset that cannot be read is answered with
+    /// [`Reply::Failed`], `error` being `String(error)` of what the read threw.
     ReadAsset(AssetRef),
     /// Store `bytes` as a new asset of type `mime`: answer with [`Reply::Stored`].
     StoreAsset { bytes: Vec<u8>, mime: Text },
     /// A callback of the shared host protocol, such as a plugin hook or a model request: answer with [`Reply::Host`].
     Host(HostRequest),
+    /// The first image of a zip archive, as `processZip` takes it from `fflate.unzip(archive)`. The end of central
+    /// directory record is the first signature found scanning back from 22 bytes before the end, at most 65,558 bytes
+    /// from the end, with its zip64 record when the zip64 locator precedes it; an archive without entries has no image. Every entry the central directory lists is
+    /// read in central directory order, stored (method 0) as its bytes and deflated (method 8) inflated; any other
+    /// method, a missing record or an inflate error in any entry fails the whole archive. A name is Latin-1, or UTF-8
+    /// when bit 11 of the entry's flags is set, decoded as `TextDecoder` decodes (a leading byte order mark dropped,
+    /// invalid sequences replaced). The answer is the first entry in that order whose name ends in `.jpg`, `.jpeg` or
+    /// `.png` in any ASCII case; a name that decodes the same as an earlier one keeps the earlier position and takes
+    /// the bytes of the later entry, as the object `fflate` fills does. `fflate` checks no CRC and cuts an inflated
+    /// entry at its declared uncompressed size. It inflates an entry declared at 512 KiB or more that compresses to at
+    /// most 80 % of that in a worker and adds it when the worker ends, after the other entries. Answer with [`Reply::ArchiveImage`], `None` when no name matches (TypeScript then throws `No
+    /// image found in ZIP file`), or with [`Reply::Failed`] holding what the reader threw; that text is the host's
+    /// own. An entry that inflates beyond `max_entry_bytes` fails the need.
+    ArchiveImage { archive: Vec<u8>, max_entry_bytes: u64 },
+    /// The reference image `generateAIImage` draws on a canvas: decode `image` whatever its format (the WebView
+    /// sniffs the bytes of the `data:image/png` URL TypeScript builds), oriented as the WebView orients it, fill a
+    /// square of `side` pixels with black, draw the image at the [`letterbox`] placement for its width and height, and
+    /// answer with [`Reply::Png`] holding the square as PNG, or with [`Reply::Failed`] when the image does not decode.
+    /// Pixels and encoder bytes may differ from the WebView's canvas.
+    Letterbox { image: Vec<u8>, side: u32 },
+}
+
+/// Where a [`Need::Letterbox`] image goes on its square, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The placement TypeScript computes for an image of `width` by `height` pixels (each at least one) on a square of
+/// `side` pixels: scaled by `min(side / width, side / height)`, each scaled dimension floored, and centered, so an
+/// offset may be a half pixel.
+pub fn letterbox(width: u32, height: u32, side: u32) -> Placement {
+    let (width, height, side) = (f64::from(width), f64::from(height), f64::from(side));
+    let scale = (side / width).min(side / height);
+    let (width, height) = ((width * scale).floor(), (height * scale).floor());
+    Placement { x: (side - width) / 2.0, y: (side - height) / 2.0, width, height }
 }
 
 /// A completed response, whatever its status.
@@ -111,12 +151,18 @@ impl std::fmt::Debug for HttpResponse {
 pub enum Reply {
     Http(HttpResponse),
     /// The request did not complete. `error` is `String(error)` of what `fetch` threw, such as `TypeError: fetch failed`.
+    /// For the other needs that can fail, `String(error)` of what the TypeScript operation threw, or the host's own
+    /// diagnostic where the need says so.
     Failed { error: Text },
     Waited,
     SelectedText(Option<Text>),
     Asset(Vec<u8>),
     Stored(AssetRef),
     Host(HostReply),
+    /// The bytes of the archive's first image entry, `None` when it has none.
+    ArchiveImage(Option<Vec<u8>>),
+    /// A PNG image.
+    Png(Vec<u8>),
     /// The host abandoned the need.
     Cancelled,
 }

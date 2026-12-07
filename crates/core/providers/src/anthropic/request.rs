@@ -396,6 +396,16 @@ pub fn requests_tools(request: &BuiltRequest) -> bool {
     matches!(js::get(&request.body, "tools"), Some(J::Arr(tools)) if !tools.is_empty())
 }
 
+/// Whether [`push_tool_round`] can append a round to the body: `body.messages` is a list whose last entry is an object,
+/// and a last assistant message holds its content as a text or a list. A round is checked before its first tool runs.
+pub(crate) fn check_tool_round(request: &BuiltRequest) -> Result<(), BuildError> {
+    let Some(J::Arr(messages)) = js::get(&request.body, "messages") else { return Err(BuildError::Unsupported("body-messages")) };
+    let Some(last @ J::Obj(_)) = messages.last() else { return Err(BuildError::Unsupported("tool-round-message")) };
+    let assistant = matches!(js::get(last, "role"), Some(J::Str(role)) if role.equals_ascii(b"assistant"));
+    if assistant && !matches!(js::get(last, "content"), Some(J::Str(_) | J::Arr(_))) { return Err(BuildError::Unsupported("tool-round-message")); }
+    Ok(())
+}
+
 /// A response whose content holds `tool_use` blocks: the request TS sends next appends the model's blocks to the
 /// assistant message and one `tool_result` per `tool_use` to a new user message, and turns streaming off.
 pub fn push_tool_round(

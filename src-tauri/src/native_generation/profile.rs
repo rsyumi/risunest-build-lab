@@ -2,9 +2,10 @@ use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     anthropic_transport::AnthropicConfig,
     gemini_transport::GeminiConfig,
-    openai_transport::{has_responses_tool_reference, OpenAiConfig},
+    openai_transport::OpenAiConfig,
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
+    tool_records::ToolRecords,
 };
 use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
@@ -74,7 +75,6 @@ impl Profile {
         }
         if self == Self::Gemini {
             if truth(&db["googleClaudeTokenizing"]) { return Err(unsupported("tokenizer")); }
-            if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
             return Ok(());
         }
         if self != Self::OpenAiCompatible { return Ok(()); }
@@ -83,9 +83,6 @@ impl Profile {
         let other_direct_chat = matches!(model, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(model);
         let direct_chat = catalog::is_direct_openai_chat(model);
         let direct_responses = catalog::is_direct_openai_responses(model);
-        if (direct_responses || other_direct_chat) && has_stored_tool_history(snapshot) {
-            return Err(unsupported("toolCallHistory"));
-        }
         if (direct_chat || other_direct_chat) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
         if direct_chat {
             let count = &db["genTime"];
@@ -130,42 +127,25 @@ impl Profile {
             Self::Ollama | Self::OllamaCloud => unreachable!("Ollama has its own transport"),
             Self::OpenAiCompatible => {
                 let id = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
-                let mut config = openai_config(id, &source, &snapshot.root, &budget)?;
+                let config = openai_config(id, &source, &snapshot.root, &budget)?
+                    .with_tool_records(ToolRecords::capture(&snapshot.history.conversation));
                 let other_direct_chat = matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id);
-                if catalog::is_direct_openai_responses(id) || other_direct_chat {
-                    config = config.with_stored_tool_ids(stored_tool_ids(snapshot));
-                }
                 let idle_timeout = if other_direct_chat { None } else { local_stream_timeout(&source) };
                 CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, idle_timeout)))
             },
             Self::Anthropic => {
                 let config = anthropic_config(&source, &budget)?;
-                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming)))
+                let records = ToolRecords::capture(&snapshot.history.conversation);
+                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records)))
             }
             Self::Gemini => {
                 let projected = gemini::project(&source, &budget).map_err(build_error)?;
-                CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_ids(stored_tool_ids(snapshot))))
+                let records = ToolRecords::capture(&snapshot.history.conversation);
+                CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_records(records)))
             }
         };
         Ok(Some(provider))
     }
-}
-
-fn stored_tool_ids(snapshot: &PreparationSnapshot) -> Vec<String> {
-    snapshot.history.conversation["toolCalls"].as_object().into_iter().flatten()
-        .filter(|(_, call)| truth(call)).map(|(id, _)| id.clone()).collect()
-}
-
-fn has_stored_tool_history(snapshot: &PreparationSnapshot) -> bool {
-    let Some(calls) = snapshot.history.conversation["toolCalls"].as_object() else { return false; };
-    let messages = &snapshot.history.messages;
-    let start = messages.iter().rposition(|entry| entry["disabled"] == "allBefore").map_or(0, |index| index + 1);
-    messages[start..].iter().any(|entry| {
-        entry["role"] == "char" && entry["disabled"] != true
-            && entry["data"].as_str().is_some_and(|text| {
-                has_responses_tool_reference(text, |id| calls.get(id).is_some_and(truth))
-            })
-    })
 }
 
 pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<TokenizerId, PreparationError> {
