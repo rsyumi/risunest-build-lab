@@ -77,9 +77,6 @@ pub(crate) enum Reservation {
         local_embedding: bool,
         #[serde(rename = "finishLocalEmbeddingOnStop", skip_serializing_if = "std::ops::Not::not")]
         finish_local_embedding_on_stop: bool,
-        /// The start trigger can show a dialog, so the page serves the send's page calls.
-        #[serde(rename = "pageCalls", skip_serializing_if = "std::ops::Not::not")]
-        page_calls: bool,
     },
     Unsupported { unsupported: String },
 }
@@ -540,21 +537,16 @@ fn preparation_failure(error: &PreparationError, live: Option<&LiveDiagnostic>) 
         PreparationError::Tokenizer(field) => ("tokenizer", Some(field.clone())),
         PreparationError::ContextLimit => ("context-limit", None),
         PreparationError::Memory(_) | PreparationError::MemoryFailed => ("memory", None),
-        PreparationError::Plugin { cause, .. } | PreparationError::PluginFailed(cause) => ("plugin", Some(cause.clone())),
     };
-    let sdk_message = live.filter(|live| matches!(category, "memory" | "plugin") && live.failure.category == category)
+    let sdk_message = live.filter(|live| category == "memory" && live.failure.category == category)
         .and_then(|live| live.sdk_message.clone());
     RouteFailure { field, stage: Some("preparation".into()), sdk_message, ..simple(category) }
 }
 
 fn preparation_live_diagnostic(error: Option<PreparationError>) -> Option<LiveDiagnostic> {
-    let (category, detail, message) = match error? {
-        PreparationError::Memory(message) => ("memory", None, message),
-        PreparationError::Plugin { cause, message: Some(message) } => ("plugin", Some(cause), message),
-        _ => return None,
-    };
+    let PreparationError::Memory(message) = error? else { return None };
     Some(LiveDiagnostic {
-        failure: FailureDescriptor { category: category.into(), detail, stage: Some("preparation".into()), http_status: None },
+        failure: FailureDescriptor { category: "memory".into(), detail: None, stage: Some("preparation".into()), http_status: None },
         sdk_message: Some(message),
         prefix: None,
     })
@@ -691,7 +683,6 @@ fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
         GenerationError::Preparation(PreparationError::Tokenizer(field)) => Err(invalid(&format!("tokenizer:{field}"))),
         GenerationError::Preparation(PreparationError::ContextLimit) => Err(invalid("context-limit")),
         GenerationError::Preparation(PreparationError::Memory(_) | PreparationError::MemoryFailed) => Err(invalid("memory")),
-        GenerationError::Preparation(PreparationError::Plugin { .. } | PreparationError::PluginFailed(_)) => Err(invalid("plugin")),
         GenerationError::Store(error) => Err(error),
     }
 }
@@ -711,21 +702,21 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
         let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-        let (ticket, streaming, local_embedding, page_calls) = match service::reserve_ollama_with_route(store, &intent, parent_ticket.as_ref()) {
+        let (ticket, streaming, local_embedding) = match service::reserve_ollama_with_route(store, &intent, parent_ticket.as_ref()) {
             Ok(reservation) => reservation,
             Err(error) => return reservation_error(error),
         };
         let scope = owner::scope(store)?;
         let mut registry = registry();
         let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
-        if page_calls || intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
+        if intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
             operation.host_port = Some(Arc::default());
         }
         if local_embedding.is_some() {
             operation.preparation_host_port = Some(PreparationPort { port: Arc::default(), renderer_reset });
         }
         Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(),
-            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop), page_calls })
+            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop) })
     }).await
 }
 
@@ -1187,10 +1178,10 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
         listener_notice(|notices| &mut notices.output),
         listener_notice(|notices| &mut notices.output_trigger),
     );
-    let (embedding, plugins) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
-        .map(|operation| (operation.preparation_host_port.clone(), operation.host_port.clone())).unwrap_or_default();
+    let embedding = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
+        .and_then(|operation| operation.preparation_host_port.clone());
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
-    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port, plugins));
+    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port));
     let mut updates = handoff.subscribe();
     let mut stop = Stop::default();
     let joined = loop {

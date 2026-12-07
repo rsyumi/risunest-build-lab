@@ -337,11 +337,6 @@ impl Lifecycle {
     }
     pub(super) fn defer_preparing_hard(self) { self.defer(Pending::PreparingHard); }
     pub(super) fn defer_decision(self, decision: TerminalDecision) { self.defer(Pending::Decision(decision)); }
-    /// Stops this lifecycle hard for `reason` while its driver holds it, as a caller's cancellation does.
-    pub(super) fn hard_stopper(&self, reason: CancelReason) -> impl Fn() + Send + Sync + 'static {
-        let (scope, ticket) = (self.scope.clone(), self.ticket.clone());
-        move || { signal_live(&scope, &ticket, reason); }
-    }
     fn defer(mut self, pending: Pending) {
         if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
             entry.pending = Some(pending);
@@ -1330,8 +1325,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     }
     let data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
-        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
-        prompt_info: data.prepared.prompt_info.clone() };
+        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None };
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let live_output = data.config.is_streaming().then(|| lifecycle.start_stream(info.clone()));
     let (data, claim) = {

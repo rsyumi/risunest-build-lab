@@ -2344,7 +2344,7 @@
     },
     {
       "id": "trigger-decline-similarity",
-      "decline": "triggers",
+      "decline": "memory-local-embedding",
       "observeTriggers": true,
       "character": {
         "lowLevelAccess": true,

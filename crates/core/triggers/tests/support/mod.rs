@@ -274,12 +274,10 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
 
 pub type Run = TriggerRun<Processor<SharedTape>, Counter, JsPatternEngine, SharedTape, CountingIds>;
 
-/// A run whose owner answers every host request the stage makes: plugin tokenizer counts, model requests, searches and
-/// page calls.
+/// A run whose owner answers every host request the stage makes: plugin tokenizer counts, model requests and searches.
 pub fn runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: &Budget) -> Run {
     TriggerRun::new(input, processor(database, tape.clone(), budget), Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
         JsPatternEngine::default(), tape.clone(), CountingIds(0)).with_similarity(Box::new(ReversedSimilarity::default())).with_llm()
-        .with_page_calls()
 }
 
 /// The request the oracle makes for `mode`: the display and request triggers run with `displayMode` and the

@@ -30,7 +30,7 @@ const base = {
 const cases = []
 function add(id, spec) {
     const entry = { id, mode: spec.mode ?? 'start' }
-    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm', 'historyStart', 'dialog']) {
+    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm', 'historyStart']) {
         if (spec[key] !== undefined) entry[key] = spec[key]
     }
     // Case variables add to the base ones, so the shallow chat override keeps them; any other value replaces them.
@@ -868,56 +868,23 @@ add('v2-similarity-parses-source-first', { character: low, random: [0.1, 0.9], t
 add('v1-similarity-input-var-as-written', { character: low, triggers: [S([similar1('q', 'a§b', '{{getvar::name}}sim')])] })
 add('v1-similarity-then-llm', { character: low, triggers: [S([similar1('q', 'a§b'), llm1('{{getvar::sim}}')])], llm: [ok('after search')] })
 
-// Page calls: a dialog resolves with the case's next `dialog` answer, a notice and a wait once made. A v2 dialog parses
-// its output name after the answer, v1 `showAlert` its `inputVar` before.
-add('alert-notice-then-input-in-order', {
-    triggers: [S([set('a', '1'), e('v2ShowAlert', { value: 'hi {{getvar::name}}', valueType: 'value' }),
-        out('v2GetAlertInput', { display: 'name?', displayType: 'value', outputVar: 'in_{{getvar::a}}' }), set('after', '[{{getvar::in_1}}]')])],
-    dialog: ['typed'],
-})
-add('alert-show-and-input-read-variables', {
-    triggers: [S([e('v2ShowAlert', { value: 'name', valueType: 'var' }), out('v2GetAlertInput', { display: 'hp', displayType: 'var' })])],
-    dialog: [''],
-})
-add('alert-select-splits-on-pipes-with-display', {
-    triggers: [S([out('v2GetAlertSelect', { display: 'Pick {{getvar::name}}', displayType: 'value', value: 'x|y||z', valueType: 'value', outputVar: 'pick' }),
-        out('v2GetAlertSelect', { display: 'name', displayType: 'var', value: 'arr', valueType: 'var', outputVar: 'second' })])],
-    dialog: ['2', '0'],
-})
-// A greeting stored as a number reaches the alerts as a number: a notice shows it, and `split` throws on it.
-add('alert-select-of-a-non-string-throws', {
-    character: { alternateGreetings: [5] }, chat: { fmIndex: 0 },
-    triggers: [S([set('a', '1'), out('v2GetFirstMessage'), e('v2ShowAlert', { value: 'out', valueType: 'var' }),
-        out('v2GetAlertSelect', { display: 'd', displayType: 'value', value: 'out', valueType: 'var', outputVar: 'pick' })])],
-})
-add('alert-dialog-that-throws-fails-the-run', { triggers: [S([set('a', '1'), out('v2GetAlertInput', { display: 'q', displayType: 'value' })])] })
-add('v1-show-alert-low-level', {
-    character: low,
-    triggers: [S([v1('showAlert', { alertType: 'normal', value: 'n {{getvar::name}}', inputVar: 'x' }), v1('showAlert', { alertType: 'error', value: 'e', inputVar: 'x' }),
-        v1('showAlert', { alertType: 'input', value: 'ask', inputVar: 'in_{{getvar::hp}}' }), v1('showAlert', { alertType: 'select', value: 'a§b§', inputVar: 'sel' }),
-        v1('showAlert', { alertType: 'other', value: 'o', inputVar: 'x' }), set('after', '{{getvar::in_10}}/{{getvar::sel}}')])],
-    dialog: ['typed', '1'],
-})
-add('wait-sleeps-the-seconds-as-milliseconds', {
-    chat: { scriptstate: { $w: '2' } },
-    triggers: [S([set('a', '1'), e('v2Wait', { value: '0.25', valueType: 'value' }), e('v2Wait', { value: 'w', valueType: 'var' }), set('b', '{{getvar::a}}')])],
-})
-add('update-gui-and-chat-at-refresh-nothing', { triggers: [S([set('a', '1'), e('v2UpdateGUI'), e('v2UpdateChatAt', { index: '1' }), set('b', '2')])] })
-
 // Declines: the native runner refuses before any effect. Unless a case is `admitted`, the refusal is admission's, which
 // an owner can ask for before its own first request.
 add('decline-v1-command', { triggers: [S([v1('command', { value: '/pass x' })])], native: 'unsupported-trigger-effect-command' })
 add('decline-v1-image-low-level', { character: { lowLevelAccess: true }, triggers: [S([v1('runImgGen', { value: 'q', negValue: '', inputVar: 'img' })])], native: 'unsupported-trigger-effect-runImgGen' })
 add('decline-lua', { triggers: [T('lua', 'output', [{ type: 'triggerlua', code: 'x' }])], native: 'unsupported-trigger-effect-triggerlua' })
 add('decline-split-regex', { triggers: [S([split('a1b2c', '/\\d/', 'regex', 'out')])], native: 'unsupported-trigger-split-regex' })
+add('decline-wait', { triggers: [S([e('v2Wait', { value: '0', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Wait' })
+add('decline-update-gui', { triggers: [S([e('v2UpdateGUI')])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
 add('decline-command', { triggers: [S([e('v2Command', { value: '/pass x', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Command' })
+add('decline-show-alert', { triggers: [S([e('v2ShowAlert', { value: 'hi', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2ShowAlert' })
 add('decline-lorebook-count', { triggers: [S([out('v2GetLorebookCountNew')])], native: 'unsupported-trigger-effect-v2GetLorebookCountNew' })
 add('decline-set-character-desc', { triggers: [S([e('v2SetCharacterDesc', { value: 'new', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2SetCharacterDesc' })
 add('decline-get-character-desc', { triggers: [S([out('v2GetCharacterDesc')])], native: 'unsupported-trigger-effect-v2GetCharacterDesc' })
 add('decline-display-state-outside-display', { triggers: [S([set('a', '1'), out('v2GetDisplayState')])], native: 'unsupported-trigger-early-return' })
-add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [e('v2Command', { value: '/pass x', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Command' })
-add('unreachable-unsupported-ignored', { triggers: [S([set('a', '1')]), T('other', 'manual', [e('v2Command', { value: '/pass x', valueType: 'value' })])] })
-add('decline-skipped-branch-still-declines', { triggers: [S([iff('hp', '=', '0'), e('v2Command', { value: '/pass x', valueType: 'value' }, 1), end(1)])], native: 'unsupported-trigger-effect-v2Command' })
+add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [e('v2UpdateGUI')])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
+add('unreachable-unsupported-ignored', { triggers: [S([set('a', '1')]), T('other', 'manual', [e('v2UpdateGUI')])] })
+add('decline-skipped-branch-still-declines', { triggers: [S([iff('hp', '=', '0'), e('v2UpdateGUI', {}, 1), end(1)])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
 // The display trigger writes only its `tempVars`; triggers-display.oracle.test.ts covers what it shows.
 add('display-mode-writes-no-chat-variable', { mode: 'display', triggers: [T('d', 'display', [set('a', '1')])] })
 add('decline-request-mode', { mode: 'request', triggers: [T('r', 'request', [set('a', '1')])], native: 'unsupported-trigger-request-mode' })
@@ -926,7 +893,7 @@ add('ifadv-approx-case', { triggers: [S([adv('value', 'ABC', '≒', 'value', 'ab
 
 // Admission for each `runTrigger` caller's mode: it compiles what that mode reaches, through `v2RunTrigger` and module
 // triggers included, and not the triggers of other modes.
-const declining = (indent = 0) => e('v2Command', { value: '/pass x', valueType: 'value' }, indent)
+const declining = (indent = 0) => e('v2UpdateGUI', {}, indent)
 add('admit-output-skips-a-start-decline', { mode: 'output', triggers: [S([declining()]), T('o', 'output', [set('ran', '1')])] })
 add('admit-input-skips-an-output-decline', { mode: 'input', triggers: [T('o', 'output', [declining()]), T('i', 'input', [set('ran', '1')])] })
 add('admit-manual-skips-a-mode-decline', {
@@ -935,12 +902,12 @@ add('admit-manual-skips-a-mode-decline', {
 add('admit-output-declines-a-module-trigger', {
     mode: 'output', triggers: [T('o', 'output', [set('ran', '1')])],
     root: { modules: [module('m1', [T('mo', 'output', [declining()])])], enabledModules: ['m1'] },
-    native: 'unsupported-trigger-effect-v2Command',
+    native: 'unsupported-trigger-effect-v2UpdateGUI',
 })
 // TS never makes the call, but admission compiles the trigger it names.
 add('admit-output-declines-an-unrun-call', {
     mode: 'output', triggers: [T('o', 'output', [iff('hp', '=', '0'), run('sub', 1), end(1), set('ran', '1')]), T('sub', 'manual', [declining()])],
-    native: 'unsupported-trigger-effect-v2Command',
+    native: 'unsupported-trigger-effect-v2UpdateGUI',
 })
 // The output owner admits before its provider request, so a decline while running comes after that request.
 add('admit-output-then-declines-while-running', {
@@ -1135,3 +1102,66 @@ const routeFile = { schema: 1, base, cases: routeCases }
 const routePath = fileURLToPath(new URL('../../tests/fixtures/rust-core/triggers/route-declines.cases.json', import.meta.url))
 writeFileSync(routePath, `${JSON.stringify(routeFile, null, 1)}\n`)
 console.log(`${routeCases.length} route cases`)
+
+// Searches through the real `HypaProcesser` (similarity.cases.json): MiniLM, as `hypaModel` is unset. `embeddings` are
+// the vectors each `runEmbedding` call returns, in call order, or the message it throws; `seeds` are embedding cache rows
+// stored before the run, as `HypaProcesser` writes them. The native replay answers the same calls from the page.
+const similarityCases = []
+function searchCase(id, spec) {
+    const entry = { id, mode: 'start', character: { ...low, triggerscript: spec.triggers }, embeddings: spec.embeddings }
+    if (spec.seeds) entry.seeds = spec.seeds
+    similarityCases.push(entry)
+}
+const vectors = (...rows) => ({ vectors: rows })
+searchCase('similarity-v2-ranks', {
+    triggers: [S([similar('q {{getvar::name}}', 'alpha§beta§gamma'), set('after', '[{{getvar::sim}}]')])],
+    embeddings: [vectors([1, 0], [0, 1], [0.5, 0.5]), vectors([0, 1])],
+})
+searchCase('similarity-v1-ranks', {
+    triggers: [S([similar1('{{getvar::name}}', 'one§two§three')])],
+    embeddings: [vectors([0.25, 0], [1, 0], [0.5, 0]), vectors([1, 0])],
+})
+// The sort's comparator (`a.similarity > b.similarity ? -1 : 0`) leaves equal scores in the order the vectors hold.
+searchCase('similarity-equal-scores', {
+    triggers: [S([similar('q', 'a§b§c§d§e')])],
+    embeddings: [vectors([1], [3], [2], [3], [1]), vectors([1])],
+})
+// Documents embed in calls of 50, and 70 rows sort as two runs and a merge.
+const many = Array.from({ length: 70 }, (_, index) => `d${index}`)
+searchCase('similarity-many-documents', {
+    triggers: [S([similar('q', many.join('§'))])],
+    embeddings: [vectors(...many.slice(0, 50).map((_, index) => [index % 3])), vectors(...many.slice(50).map((_, index) => [(index + 50) % 3])), vectors([1])],
+})
+searchCase('similarity-empty-value', { triggers: [S([similar('q', ''), set('after', '[{{getvar::sim}}]')])], embeddings: [vectors([1]), vectors([1])] })
+// Empty segments are documents, and a repeated text is embedded and written once per occurrence.
+searchCase('similarity-empty-segments', {
+    triggers: [S([similar('q', '§a§'), set('after', '[{{getvar::sim}}]')])],
+    embeddings: [vectors([2], [1], [3]), vectors([1])],
+})
+// A cached document comes after the fresh ones, so it loses a tie it would win by position.
+searchCase('similarity-cached-ties', {
+    triggers: [S([similar('q', 'b§c§a')])],
+    seeds: [{ text: 'b', vector: [1, 0] }],
+    embeddings: [vectors([1, 0], [0, 1]), vectors([1, 0])],
+})
+// The second search reads what the first wrote.
+searchCase('similarity-second-search-reads-the-first', {
+    triggers: [S([similar('q', 'x§y'), similar('{{getvar::sim}}', 'y§z', { outputVar: 'sim2' })])],
+    embeddings: [vectors([1, 0], [0, 1]), vectors([0, 1]), vectors([1, 1]), vectors([1, 0])],
+})
+// A cached vector whose width differs from the fresh ones is embedded again.
+searchCase('similarity-stale-dimensions', {
+    triggers: [S([similar('q', 'a§b')])],
+    seeds: [{ text: 'a', vector: [1, 1, 1] }],
+    embeddings: [vectors([0, 1]), vectors([1, 0]), vectors([1, 0])],
+})
+// A failed embedding throws out of the trigger after the variables written before the search were flushed.
+searchCase('similarity-embedding-failure', {
+    triggers: [S([set('before', '1'), similar('q', 'a§b'), set('after', '1')])],
+    embeddings: [{ failure: 'Synthetic MiniLM failure.' }],
+})
+
+const similarityFile = { schema: 1, base, cases: similarityCases }
+const similarityPath = fileURLToPath(new URL('../../tests/fixtures/rust-core/triggers/similarity.cases.json', import.meta.url))
+writeFileSync(similarityPath, `${JSON.stringify(similarityFile, null, 1)}\n`)
+console.log(`${similarityCases.length} similarity cases`)

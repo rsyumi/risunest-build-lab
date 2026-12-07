@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
-import { get } from 'svelte/store'
-import { alertStore, loadedStore } from '../stores.svelte'
+import { loadedStore } from '../stores.svelte'
 import { language } from 'src/lang'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../plugins/plugins.svelte'
@@ -9,7 +8,7 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { localforageInstance } from '../plugins/localforage.testSupport'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import { deferred } from '../storage/saveCoordinator.testSupport'
-import type { NativeHostAnswerPart, NativeHostCall, NativeHostExchange } from '../storage/nativeGeneration'
+import type { NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
 import { handoffNativePluginHost, startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
 
 const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
@@ -342,151 +341,11 @@ describe('native plugin host exchange', () => {
         expect(boundary.invoke.mock.calls.map(([, args]) => args.serve)).toEqual([false])
     })
 
-    // Script handlers are not removed when a plugin unloads, so each test removes its own.
-    async function withScriptHandlers(handlers: ((text: unknown) => unknown)[], run: () => Promise<void>) {
-        for (const handler of handlers) await api.addRisuScriptHandler('editprocess', handler as never)
-        try { await run() }
-        finally { for (const handler of handlers) await api.removeRisuScriptHandler('editprocess', handler as never) }
-    }
-
-    const script = { state: 'call', id: '9007199254740996',
-        call: { kind: 'script', mode: 'editprocess', text: 'Synthetic entry.' } } satisfies NativeHostExchange
-
-    it.each<[string, ((value: unknown) => unknown)[], unknown[], object]>([
-        ['no handler', [], [], { ok: true }],
-        ['nullish results', [() => undefined, () => null], ['Synthetic entry.', 'Synthetic entry.'], { ok: true }],
-        ['the same text', [text => `${text}`], ['Synthetic entry.'], { ok: true }],
-        ['a changed text', [text => `${text} one`, () => undefined, text => `${text} two`],
-            ['Synthetic entry.', 'Synthetic entry. one', 'Synthetic entry. one'], { ok: true, value: 'Synthetic entry. one two' }],
-        ['a recovered intermediate value', [() => 42, value => `recovered ${value}`], ['Synthetic entry.', 42],
-            { ok: true, value: 'recovered 42' }],
-        ['a value that is not text', [() => 42], ['Synthetic entry.'], { ok: true, value: false }],
-        ['a throw', [() => { throw new Error('Synthetic handler failure') }, () => 'unreached'], ['Synthetic entry.'],
-            { ok: false, message: 'Synthetic handler failure' }],
-    ])('answers an editprocess chain with %s', async (_name, handlers, inputs, outcome) => {
-        const seen: unknown[] = []
-        const traced = handlers.map(handler => (value: unknown) => { seen.push(value); return handler(value) })
-        await withScriptHandlers(traced, async () => {
-            const answers: NativeHostAnswerPart[] = []
-            await serve(args => {
-                if (!args.serve) return observation.promise
-                if (!args.answer) return script
-                answers.push(args.answer)
-                return closed
-            }).finished
-            expect(answers).toMatchObject([{ id: script.id, index: 0, last: true }])
-            expect(JSON.parse(answers[0].text)).toEqual(outcome)
-            expect(seen).toEqual(inputs)
-        })
-    })
-
-    it('runs editprocess calls during preparation and holds a request call until the request phase opens', async () => {
-        const order: string[] = []
-        const requestPhase = deferred<void>()
-        await api.addRisuReplacer('beforeRequest', (messages: typeof request.call.messages) => {
-            order.push('replacer')
-            return messages
-        })
-        await withScriptHandlers([(text: unknown) => { order.push(`script ${text}`); return undefined }], async () => {
-            const answers: NativeHostAnswerPart[] = []
-            const calls: NativeHostExchange[] = [script, request]
-            const delivered = deferred<void>()
-            boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
-                if (!args.serve) return observation.promise
-                if (args.answer) answers.push(args.answer)
-                const next = calls.shift()
-                if (next === request) delivered.resolve()
-                return next ?? closed
-            })
-            host = startNativePluginHost(ticket, undefined, { requestPhase: requestPhase.promise })
-            await delivered.promise
-            await vi.waitFor(() => expect(answers).toHaveLength(1))
-            await new Promise(resolve => setTimeout(resolve, 0))
-            expect(order).toEqual(['script Synthetic entry.'])
-            requestPhase.resolve()
-            await host.finished
-            expect(order).toEqual(['script Synthetic entry.', 'replacer'])
-            expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true }, { ok: true, value: request.call.messages }])
-        })
-    })
-
     it('hands off a restored ticket once with an empty slot and does not serve it', async () => {
         boundary.invoke.mockResolvedValue(closed)
         await handoffNativePluginHost(ticket, new AbortController().signal)
         expect(boundary.invoke.mock.calls).toEqual([['native_generation_host_exchange', {
             ticket, consumer: expect.any(String), serve: false, holding: null, answer: null, waitMs: 0,
         }]])
-    })
-})
-
-describe('native trigger dialogs', () => {
-    const dialog = (id: string, call: Extract<NativeHostCall, { kind: 'dialog' }>) => ({ state: 'call', id, call }) satisfies NativeHostExchange
-
-    // Serves the calls in order and records each answer.
-    function serveCalls(calls: NativeHostExchange[], answers: NativeHostAnswerPart[]) {
-        return serve(args => {
-            if (!args.serve) return observation.promise
-            if (args.answer) answers.push(args.answer)
-            return calls.shift() ?? closed
-        })
-    }
-
-    it.each<[string, Extract<NativeHostCall, { kind: 'dialog' }>, object, string, object]>([
-        ['an input', { kind: 'dialog', type: 'input', msg: 'Synthetic name?' }, { type: 'input', msg: 'Synthetic name?' },
-            'Typed name', { ok: true, value: 'Typed name' }],
-        ['a select with a display', { kind: 'dialog', type: 'select', msg: ['a', 'b'], display: 'Pick one' },
-            { type: 'select', msg: '__DISPLAY__Pick one||a||b' }, '1', { ok: true, value: '1' }],
-        ['a select', { kind: 'dialog', type: 'select', msg: ['a', 'b'] }, { type: 'select', msg: 'a||b' }, '0', { ok: true, value: '0' }],
-        ['an accepted confirm', { kind: 'dialog', type: 'confirm', msg: 'Sure?' }, { type: 'ask', msg: 'Sure?' }, 'yes', { ok: true, value: true }],
-        ['a declined confirm', { kind: 'dialog', type: 'confirm', msg: 'Sure?' }, { type: 'ask', msg: 'Sure?' }, 'no', { ok: true, value: false }],
-    ])('answers %s with what the closed dialog returns', async (_name, call, shown, closedWith, answer) => {
-        const answers: NativeHostAnswerPart[] = []
-        const active = serveCalls([dialog('9007199254740997', call)], answers)
-        await vi.waitFor(() => expect(get(alertStore)).toMatchObject(shown))
-        expect(answers).toEqual([])
-        alertStore.set({ type: 'none', msg: closedWith })
-        await active.finished
-        expect(answers.map(part => JSON.parse(part.text))).toEqual([answer])
-    })
-
-    it.each(['normal', 'error'] as const)('answers a %s notice once it is shown, before it is closed', async type => {
-        const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
-        const answers: NativeHostAnswerPart[] = []
-        try {
-            await serveCalls([dialog('9007199254740997', { kind: 'dialog', type, msg: 'Synthetic notice.' })], answers).finished
-            expect(get(alertStore)).toMatchObject({ type, msg: 'Synthetic notice.' })
-            expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
-        } finally {
-            alertStore.set({ type: 'none', msg: '' })
-            errors.mockRestore()
-        }
-    })
-
-    it('queues the dialog that follows a notice behind it, as TS does', async () => {
-        const answers: NativeHostAnswerPart[] = []
-        const shown: string[] = []
-        const input = dialog('9007199254740998', { kind: 'dialog', type: 'input', msg: 'Synthetic name?' })
-        const calls: NativeHostExchange[] = [dialog('9007199254740997', { kind: 'dialog', type: 'normal', msg: 'Synthetic notice.' }), input]
-        const delivered = deferred<void>()
-        const unsubscribe = alertStore.subscribe(value => { if (value.type !== 'none') shown.push(value.type) })
-        try {
-            const active = serve(args => {
-                if (!args.serve) return observation.promise
-                if (args.answer) answers.push(args.answer)
-                const next = calls.shift()
-                if (next === input) delivered.resolve()
-                return next ?? closed
-            })
-            await delivered.promise
-            await new Promise(resolve => setTimeout(resolve, 0))
-            expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
-            expect(get(alertStore)).toMatchObject({ type: 'normal', msg: 'Synthetic notice.' })
-            alertStore.set({ type: 'none', msg: '' })
-            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Synthetic name?' }))
-            alertStore.set({ type: 'none', msg: 'Typed name' })
-            await active.finished
-            expect(shown).toEqual(['normal', 'input'])
-            expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }, { ok: true, value: 'Typed name' }])
-        } finally { unsubscribe() }
     })
 })

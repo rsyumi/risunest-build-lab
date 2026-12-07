@@ -40,3 +40,4 @@ mod sub_request_tests;
 pub(crate) mod commands;
 #[cfg(test)]
 mod commands_tests;
+mod trigger_similarity;

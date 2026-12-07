@@ -12,7 +12,7 @@ use risunest_prompt::{machine::PromptInput, response::OutputTriggers};
 use risunest_records::{modules::SelectedModules, preset::Preset, root::{copy, Root}, settings::Settings};
 use risunest_regex::engine::JsPatternEngine;
 use risunest_triggers::input::{RandomIds, TriggerInput};
-use risunest_triggers::runner::{self, Dependencies, TriggerRun};
+use risunest_triggers::runner::{self, Dependencies, SimilaritySearch, TriggerRun};
 use std::borrow::Cow;
 
 // The request the prompt machine runs the start trigger with.
@@ -157,23 +157,30 @@ pub(super) fn reaches_counts(input: &TriggerInput, budget: &Budget) -> Result<bo
 }
 
 /// The declines the machine's admission of the start trigger gives before the run, with the dependencies [`stage`]
-/// wires: Lua, the page's dialogs when `page_calls` says the page answers them, and no search or model host. `Ok(true)`
-/// when the run can reach a dialog.
-pub(super) fn admit_start(input: &TriggerInput, page_calls: bool, budget: &Budget) -> Result<bool, StageError> {
-    runner::admit(input, &start(), Dependencies { lua: true, page: page_calls, ..Dependencies::default() }, budget).map_err(route_error)?;
-    runner::reaches_page_calls(input, &start(), budget).map_err(route_error)
+/// wires: Lua and the similarity search, and no model host.
+pub(super) fn admit_start(input: &TriggerInput, budget: &Budget) -> Result<(), StageError> {
+    runner::admit(input, &start(), Dependencies { lua: true, similarity: true, ..Dependencies::default() }, budget).map_err(route_error)
+}
+
+/// Whether a start trigger that [`admit_start`] admits can reach a `checkSimilarity` or `v2CheckSimilarity` search:
+/// the same admission without a search declines one.
+pub(super) fn reaches_similarity(input: &TriggerInput, budget: &Budget) -> Result<bool, StageError> {
+    match runner::admit(input, &start(), Dependencies { lua: true, ..Dependencies::default() }, budget) {
+        Ok(()) => Ok(false),
+        Err(StageError::Unsupported(name)) => Ok(matches!(&*name, "trigger-effect-checkSimilarity" | "trigger-effect-v2CheckSimilarity")),
+        Err(error) => Err(route_error(error)),
+    }
 }
 
 /// The start trigger stage: CBS through the prompt's snapshot under the trigger's variables, `Math.random()` from the
 /// prompt's draws, the route's token counts, and appended message IDs from operating-system entropy, as TS draws them
-/// with `v4()`. The route answers no model or embedding request, so a run that can reach a low-level model call or a
-/// similarity search declines before it starts. A `triggerlua` effect asks the owner for its Lua call, an alert effect
-/// asks the page for its dialog when `page_calls` is set, and `v2Wait` asks the owner for its timer. A run that sets
-/// `stopSending` ends the send with its writes stored.
+/// with `v4()`. The route answers no model request, so a run that can reach a low-level model call declines before it
+/// starts; a similarity search runs through `search`, which a run that reaches none does not hold. A `triggerlua`
+/// effect asks the owner for its Lua call. A run that sets `stopSending` ends the send with its writes stored.
 pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng,
-    page_calls: bool) -> Box<dyn TriggerRunner + Send> {
+    search: Option<Box<dyn SimilaritySearch + Send>>) -> Box<dyn TriggerRunner + Send> {
     let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua();
-    let run = if page_calls { run.with_page_calls() } else { run };
+    let run = match search { Some(search) => run.with_similarity(search), None => run };
     Box::new(StartTrigger { run })
 }
 

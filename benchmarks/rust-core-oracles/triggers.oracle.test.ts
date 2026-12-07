@@ -16,9 +16,8 @@ vi.mock('svelte/internal/client', async (original) => {
     } }
 })
 // The conversation is held by an active session, so the trigger reaches it through the script access scope. Host
-// boundaries (Lua, slash commands, model and image requests, embeddings, dialogs, waits) are recorded, not executed: the
-// native runner declines every case that reaches one, except the Lua calls of a case that scripts them (`lua`), the
-// dialogs, whose answers a case scripts (`dialog`), and the waits.
+// boundaries (Lua, slash commands, model and image requests, embeddings, dialogs) are recorded, not executed: the native
+// runner declines every case that reaches one, except the Lua calls of a case that scripts them (`lua`).
 const runtime = vi.hoisted(() => ({ session: null as unknown, hosts: [] as unknown[], lua: null as LuaCall[] | null }))
 vi.mock('../../src/ts/storage/persistentDataRuntime.svelte', async (original) => ({
     ...await original<typeof import('../../src/ts/storage/persistentDataRuntime.svelte')>(),
@@ -30,6 +29,23 @@ vi.mock('../../src/ts/process/stableDiff', async () => (await import('../../src/
 vi.mock('../../src/ts/process/files/inlays', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).inlaysModule())
 vi.mock('../../src/ts/process/memory/hypamemory', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).hypamemoryModule())
 vi.mock('../../src/ts/process/command', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).commandModule())
+// The similarity runs build the real `HypaProcesser`: its MiniLM inference and the embedding cache's native commands are
+// the boundaries, answered from each case.
+const searchBoundary = vi.hoisted(() => ({ cache: null as unknown, embed: null as unknown }))
+vi.mock('../../src/ts/storage/hypaEmbeddingCache', async (original) => ({
+    ...await original<typeof import('../../src/ts/storage/hypaEmbeddingCache')>(),
+    getHypaEmbeddingCache: () => {
+        if (!searchBoundary.cache) throw new Error('Unplanned embedding cache')
+        return searchBoundary.cache as import('../../src/ts/storage/hypaEmbeddingCache').HypaEmbeddingCache
+    },
+}))
+vi.mock('../../src/ts/process/transformers', async (original) => ({
+    ...await original<typeof import('../../src/ts/process/transformers')>(),
+    runEmbedding: (async (...args) => {
+        if (!searchBoundary.embed) throw new Error('Unplanned embedding')
+        return (searchBoundary.embed as typeof import('../../src/ts/process/transformers')['runEmbedding'])(...args)
+    }) satisfies typeof import('../../src/ts/process/transformers')['runEmbedding'],
+}))
 vi.mock('../../src/ts/process/scriptings', async (original) => ({
     ...await original<typeof import('../../src/ts/process/scriptings')>(),
     runScripted: vi.fn(async (code: string, options: LuaOptions) => {
@@ -69,7 +85,7 @@ import { attachHistoryWindow, getHistoryMessageAt, toHistorySpliceIndex } from '
 import { processMultiCommand } from '../../src/ts/process/command'
 import { requestChatData } from '../../src/ts/process/request/request'
 import { HypaProcesser } from '../../src/ts/process/memory/hypamemory'
-import { alertError, alertInput, alertNormal, alertSelect } from '../../src/ts/alert'
+import { alertNormal } from '../../src/ts/alert'
 import { runTrigger } from '../../src/ts/process/triggers'
 import { createHistoryWindowController } from '../../src/ts/process/historyWindowController'
 
@@ -96,8 +112,6 @@ type TriggerCase = OracleCase & {
     llm?: LlmReply[]
     // What each `runScripted` call does, in call order.
     lua?: LuaCall[]
-    // What `alertInput` and `alertSelect` resolve with, in call order.
-    dialog?: string[]
 }
 // A call whose code fails at its top level (`init`), or a handler that runs `ops` in order and returns `returns`; an
 // `error` op ends the handler as a Lua error does.
@@ -211,31 +225,6 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         } as never
     })
     vi.mocked(alertNormal).mockImplementation((text: string) => { runtime.hosts.push(['alert', text]) })
-    vi.mocked(alertError).mockImplementation((text) => { runtime.hosts.push(['alertError', text]) })
-    // Each dialog resolves with the case's next scripted answer; a case that runs out throws.
-    const dialog: string[] = []
-    const answer = () => {
-        const next = dialog.shift()
-        if (next === undefined) throw new Error('dialog-script exhausted')
-        return next
-    }
-    vi.mocked(alertInput).mockImplementation(async (text: string) => { runtime.hosts.push(['alertInput', text]); return answer() })
-    vi.mocked(alertSelect).mockImplementation(async (options: string[], display?: string) => {
-        runtime.hosts.push(display === undefined ? ['alertSelect', options.slice()] : ['alertSelect', options.slice(), display])
-        return answer()
-    })
-    // `sleep` (`src/ts/util.ts`) passes a promise's resolve function to `setTimeout`: such a timer is recorded and fires at
-    // once, and any other runs as it would. A mock of that module does not reach `triggers.ts`, which its import cycle
-    // loads before the mock exists.
-    const realSetTimeout = globalThis.setTimeout
-    const sleepTimer = (callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
-        if (typeof callback !== 'function' || callback.name !== '' || !/\[native code\]/.test(Function.prototype.toString.call(callback))) {
-            return realSetTimeout(callback, ms, ...args)
-        }
-        runtime.hosts.push(['sleep', ms])
-        queueMicrotask(() => callback(...args))
-        return 0 as unknown as ReturnType<typeof setTimeout>
-    }
     const tokenizer: string[] = []
     const results: unknown[] = []
     for (const entry of set.cases) {
@@ -291,7 +280,6 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         tokenizer.splice(0)
         llm.splice(0, llm.length, ...structuredClone(entry.llm ?? []))
         runtime.lua = entry.lua ? structuredClone(entry.lua) : null
-        dialog.splice(0, dialog.length, ...(entry.dialog ?? []))
         CurrentTriggerIdStore.set(entry.previousTriggerId ?? null)
         const writes: [string, string | number | boolean | null][] = []
         const setVariable = ScriptConversationAccess.prototype.setVariable
@@ -311,7 +299,6 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         const display = entry.mode === 'display' || entry.mode === 'request'
         let result: Awaited<ReturnType<typeof runTrigger>> | undefined
         let error: { name: string; message: string } | undefined
-        vi.stubGlobal('setTimeout', sleepTimer)
         try {
             result = await runTrigger(char, entry.mode, {
                 chat,
@@ -322,8 +309,6 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
             })
         } catch (thrown) {
             error = { name: (thrown as Error).name, message: (thrown as Error).message }
-        } finally {
-            vi.stubGlobal('setTimeout', realSetTimeout)
         }
         window?.release()
         if (window) {
@@ -341,8 +326,6 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         // Every scripted Lua call ran.
         expect(runtime.lua ?? [], entry.id).toEqual([])
         runtime.lua = null
-        // Every scripted dialog answer was used.
-        expect(dialog, entry.id).toEqual([])
         const messages = rows()?.map(message => {
             const known = originalIds.has(message.chatId)
             if (!known) expect(message.chatId, entry.id).toMatch(uuid)
@@ -388,4 +371,134 @@ it('records the route declines of the native trigger runner', () => {
         ? { contract: 'route', decline: null }
         : { contract: 'route', decline: entry.native.slice('unsupported-'.length), phase: entry.admitted ? 'running' : 'admission' })
     expect(settleOracle(contracts, results, { generator: import.meta.url, tsSources: [] })).toMatch(/^(written|matched)$/)
+})
+
+type SimilarityCase = TriggerCase & {
+    embeddings: ({ vectors: number[][] } | { failure: string })[]
+    seeds?: { text: string; vector: number[] }[]
+}
+type CacheRow = { key: string; producer: string; model: string; endpoint: string | null; preprocessVersion: number; dimensions: number; byteLength: number; metadata: string | null; bytes: Uint8Array }
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+// The frames of `pds_read_hypa_embeddings` and `pds_write_hypa_embeddings`: a little-endian header length, a JSON
+// header, then the vector bytes in header order.
+function readFrame(rows: CacheRow[]): Uint8Array {
+    const header = new TextEncoder().encode(JSON.stringify({ entries: rows.map(({ key, dimensions, byteLength }) => ({ key, dimensions, byteLength })) }))
+    const frame = new Uint8Array(4 + header.length + rows.reduce((count, row) => count + row.bytes.length, 0))
+    new DataView(frame.buffer).setUint32(0, header.length, true)
+    frame.set(header, 4)
+    let offset = 4 + header.length
+    for (const row of rows) { frame.set(row.bytes, offset); offset += row.bytes.length }
+    return frame
+}
+function writtenRows(frame: Uint8Array): CacheRow[] {
+    const size = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, true)
+    const header = JSON.parse(new TextDecoder().decode(frame.subarray(4, 4 + size))) as { entries: Omit<CacheRow, 'bytes'>[] }
+    let offset = 4 + size
+    return header.entries.map(row => {
+        const bytes = frame.slice(offset, offset + row.byteLength)
+        offset += row.byteLength
+        return { ...row, bytes }
+    })
+}
+const shownRows = (rows: CacheRow[]) => rows.map(({ bytes, byteLength: _, ...row }) => ({ ...row, bytes: hex(bytes) }))
+const byKey = (rows: Iterable<CacheRow>) => [...rows].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+
+// `checkSimilarity` and `v2CheckSimilarity` through the real `HypaProcesser`: the cache keys and identity, the documents
+// each MiniLM call embeds, the order of the scored results, and what the run stores and writes to the cache.
+it('records real runTrigger similarity searches through the real HypaProcesser', async () => {
+    vi.stubGlobal('Worker', undefined)
+    const actual = await vi.importActual<typeof import('../../src/ts/process/memory/hypamemory')>('../../src/ts/process/memory/hypamemory')
+    vi.mocked(HypaProcesser).mockImplementation(function () { return new actual.HypaProcesser() } as never)
+    const { HYPA_PREPROCESS_VERSION, hypaCacheKeys, hypaEmbeddingIdentity } = await import('../../src/ts/process/memory/hypaCacheKey')
+    const { createNativeHypaEmbeddingCache, resilientHypaEmbeddingCache } = await import('../../src/ts/storage/hypaEmbeddingCache')
+    const searches = readOracleCases<SimilarityCase>('triggers', 'similarity')
+    expect((JSON.parse(readFileSync(searches.casesPath, 'utf8')) as { base: Base }).base).toEqual(base)
+    const results: unknown[] = []
+    for (const entry of searches.cases) {
+        const database = databaseFor(entry)
+        expect(database.hypaModel, entry.id).toBeUndefined()
+        const provider = String(database.currentPluginProvider)
+        pluginV2.providerOptions.set(provider, { tokenizer: 'custom', tokenizerFunc: (text: string) => new Array<number>(Math.ceil(text.length / 4)).fill(0) })
+        const char = (database.characters as Fields[])[0] as never as Parameters<typeof runTrigger>[0]
+        const chat = char.chats[0]
+        setDatabase(database as unknown as Database)
+        selectedCharID.set(0)
+        if (!startup.ready) {
+            startup.ready = true
+            for (const activate of startup.roots.splice(0)) activate()
+        }
+        await immediate()
+        runtime.session = new ActiveConversationSession({ characterId: char.chaId, conversationId: chat.id!, conversation: chat, storeRevision: 1 })
+        runtime.hosts.splice(0)
+        CurrentTriggerIdStore.set(null)
+        // The cache rows stored before the run, keyed and written as `HypaProcesser` writes its own.
+        const identity = hypaEmbeddingIdentity('MiniLM', '', undefined)
+        const seeds = entry.seeds ?? []
+        const seedKeys = await hypaCacheKeys(seeds.map(seed => ({ producer: 'hypa-v1-text' as const, content: seed.text, identity })))
+        const stored = new Map<string, CacheRow>(seeds.map((seed, index) => {
+            const bytes = new Uint8Array(Float32Array.from(seed.vector).buffer)
+            return [seedKeys[index], { key: seedKeys[index], producer: 'hypa-v1-text', model: identity.model, endpoint: null,
+                preprocessVersion: HYPA_PREPROCESS_VERSION, dimensions: seed.vector.length, byteLength: bytes.length, metadata: null, bytes }]
+        }))
+        const seeded = shownRows(byKey(stored.values()))
+        const cacheWrites: unknown[] = []
+        searchBoundary.cache = resilientHypaEmbeddingCache(createNativeHypaEmbeddingCache(async <T>(command: string, args?: unknown): Promise<T> => {
+            if (command === 'pds_read_hypa_embeddings') {
+                return readFrame((args as { keys: string[] }).keys.flatMap(key => stored.has(key) ? [stored.get(key)!] : [])) as T
+            }
+            if (command !== 'pds_write_hypa_embeddings') throw new Error(`Unplanned cache command: ${command}`)
+            const rows = writtenRows(args as Uint8Array)
+            cacheWrites.push(shownRows(rows))
+            for (const row of rows) stored.set(row.key, row)
+            return undefined as T
+        }, false))
+        const calls: unknown[] = []
+        const tape = structuredClone(entry.embeddings)
+        searchBoundary.embed = (async (texts, model, device) => {
+            calls.push({ texts: [...texts], model, device })
+            const next = tape.shift()
+            if (!next) throw new Error('embedding-tape exhausted')
+            if ('failure' in next) throw new Error(next.failure)
+            return next.vectors.map(row => Float32Array.from(row))
+        }) satisfies typeof import('../../src/ts/process/transformers')['runEmbedding']
+        const writes: [string, string | number | boolean | null][] = []
+        const setVariable = ScriptConversationAccess.prototype.setVariable
+        vi.spyOn(ScriptConversationAccess.prototype, 'setVariable').mockImplementation(function (this: ScriptConversationAccess, key: string, value: string) {
+            const changed = setVariable.call(this, key, value)
+            if (changed) writes.push([key, value === undefined ? null : value])
+            return changed
+        })
+        vi.spyOn(Math, 'random').mockImplementation(() => { throw new Error('rng-tape exhausted') })
+        let result: Awaited<ReturnType<typeof runTrigger>> | undefined
+        let error: { name: string; message: string } | undefined
+        try {
+            result = await runTrigger(char, 'start', { chat })
+        } catch (thrown) {
+            error = { name: (thrown as Error).name, message: (thrown as Error).message }
+        }
+        vi.mocked(Math.random).mockRestore()
+        vi.mocked(ScriptConversationAccess.prototype.setVariable).mockRestore()
+        pluginV2.providerOptions.delete(provider)
+        runtime.session = null
+        searchBoundary.cache = null
+        searchBoundary.embed = null
+        expect(tape, entry.id).toEqual([])
+        expect(runtime.hosts, entry.id).toEqual([])
+        results.push({
+            returned: result === undefined ? 'undefined' : result === null ? 'null' : 'result',
+            writes,
+            scriptstate: Object.entries(chat.scriptstate ?? {}).map(([key, value]) => [key, value === undefined ? null : value]),
+            calls,
+            seeded,
+            cacheWrites,
+            durable: shownRows(byKey(stored.values())),
+            ...(error ? { error } : {}),
+        })
+    }
+    expect(settleOracle(searches, results, {
+        generator: import.meta.url,
+        tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/memory/hypamemory.ts', 'src/ts/process/memory/hypaCacheKey.ts',
+            'src/ts/storage/hypaEmbeddingCache.ts', 'src/ts/process/scriptConversationAccess.ts'],
+    })).toMatch(/^(written|matched)$/)
 })

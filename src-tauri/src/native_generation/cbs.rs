@@ -94,9 +94,6 @@ pub(crate) struct HostCapture {
     pub(crate) finish_local_embedding_on_stop: bool,
     #[serde(default, deserialize_with = "context_limit_error", skip_serializing_if = "Option::is_none")]
     hanurai_context_limit_error: Option<String>,
-    /// The page answers the dialogs a send's triggers reach.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) page_calls: bool,
 }
 
 fn context_limit_error<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
@@ -116,12 +113,8 @@ impl HostCapture {
         !streaming && self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
     }
 
-    pub(super) fn has_edit_process(&self) -> bool {
-        self.plugins.as_ref().is_some_and(|report| report.settled && report.edit_process != 0)
-    }
-
     pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
-        self.has_before_request() || self.has_after_request(streaming) || self.has_edit_process()
+        self.has_before_request() || self.has_after_request(streaming)
     }
 }
 
@@ -151,7 +144,7 @@ impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
         Self { time_zone: Zone { transitions, end }, regex_excluded: false, display_recovery: false, plugins: None,
-            local_mini_lm: false, finish_local_embedding_on_stop: false, hanurai_context_limit_error: None, page_calls: false }
+            local_mini_lm: false, finish_local_embedding_on_stop: false, hanurai_context_limit_error: None }
     }
 
     #[cfg(test)]
