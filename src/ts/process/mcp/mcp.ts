@@ -12,13 +12,14 @@ import { isTauriDesktop } from "src/ts/platform"
 import { sleep } from "src/ts/util";
 import { registeredCustomPluginMCPs } from "./pluginmcp";
 import { spawnMCPProcess, writeMCPMessage } from "./stdio";
+import { type NativeMCPClient, nativeMcpRoute, openRemoteMCP, orderNativeMCPs } from "./nativeMcp";
 
 export type MCPToolWithURL = MCPTool & {
     mcpURL: string;
 };
 
-export const MCPs:Record<string,MCPClient|MCPClientLike> = {};
-export const callOnlyMCPs:Record<string,MCPClient|MCPClientLike> = {};
+export const MCPs:Record<string,MCPClient|MCPClientLike|NativeMCPClient> = {};
+export const callOnlyMCPs:Record<string,MCPClient|MCPClientLike|NativeMCPClient> = {};
 const callOnlyMCPUrls = [
     'internal:risuai',
 ]
@@ -215,9 +216,12 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                     throw new Error('Invalid MCP URL');
                 }
                     
-                const mcpClient = new MCPClient(mcpUrl);
-                mcpClient.registerRefreshToken = registerRefresh;
-                mcpClient.getRefreshToken = getRefresh;
+                const mcpClient = await openRemoteMCP(mcp, mcpUrl, () => {
+                    const client = new MCPClient(mcpUrl);
+                    client.registerRefreshToken = registerRefresh;
+                    client.getRefreshToken = getRefresh;
+                    return client;
+                });
                 await mcpClient.checkHandshake()
                 MCPs[mcp] = mcpClient;
             } catch (error) {
@@ -238,6 +242,10 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
             callOnlyMCPs[mcp] = MCPs[mcp];
             delete MCPs[mcp];
         }
+    }
+
+    if(nativeMcpRoute()) {
+        await orderNativeMCPs(MCPs, mcpUrls, callOnlyMCPUrlsThatIsNotInDefault);
     }
 }
 

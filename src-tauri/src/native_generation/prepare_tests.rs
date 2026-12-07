@@ -1,5 +1,5 @@
-use crate::native_generation::{cbs::{Draws, Entropy, HostCapture}, inputs::{OllamaIntent, PreparationError, PreparationSnapshot},
-    operation::Target, prepare::{prepare_ollama, prepare_ollama_with, PreparedOllamaTurn, PreparedSend}};
+use crate::native_generation::{cbs::{Entropy, HostCapture}, inputs::{OllamaIntent, PreparationError, PreparationSnapshot}, operation::Target,
+    prepare::prepare_ollama};
 use crate::persistent_store::{PersistentStore, WorkingSetCommit, RootMutation, ConversationMutation};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -187,6 +187,7 @@ fn run_failures() -> Vec<(Value, &'static str)> {
         (json!({"preset":{"mainPrompt":"{{screenheight}}"}}), "cbs.screenheight"),
         (json!({"conversation":{"note":"{{metadata::version}}"}}), "cbs.metadata"),
         (json!({"character":{"desc":"{{trigger_id}}"}}), "cbs.trigger_id"),
+        (json!({"preset":{"mainPrompt":"{{dice::4097d6}}"}}), "cbs.random-draws"),
         (json!({"preset":{"globalNote":"{{time}}"}}), "cbs.local-time"),
         (json!({"character":{"firstMessage":"{{date::YYYY}}"}}), "cbs.local-time"),
         (json!({"preset":{"bias":[["{{screenwidth}}",1]]}}), "cbs.screenwidth"),
@@ -207,16 +208,16 @@ fn without_greeting_index(patch: &Value) -> Value {
     database
 }
 
-// The snapshot with the host capture the Send oracle recorded for a case that pins a time zone, and the `Date.now()` and
-// `Math.random()` values the case pins in the TS oracles.
-fn pinned(case: &Value, mut snapshot: PreparationSnapshot) -> (PreparationSnapshot, Draws) {
-    let draws = case["random"].as_array().map(|values| values.iter().map(|value| value.as_f64().unwrap()).collect());
+// The snapshot with the `Date.now()` and `Math.random()` values the case pins in the TS oracles, as a reservation's
+// admission records them, and the host capture the Send oracle recorded for a case that pins a time zone.
+fn pinned(case: &Value, mut snapshot: PreparationSnapshot) -> PreparationSnapshot {
+    use risunest_ir::clock::{Clock, System};
+    let random: Vec<f64> = case["random"].as_array().map_or_else(Vec::new, |values| values.iter().map(|value| value.as_f64().unwrap()).collect());
+    if case["now"].is_number() || !random.is_empty() {
+        snapshot.entropy = Some(Entropy::pinned(case["now"].as_f64().unwrap_or_else(|| System.now_ms()), &random));
+    }
     snapshot.host = recorded_host(case);
-    (snapshot, Draws::Pinned(Entropy { now: case["now"].as_f64(), draws }))
-}
-
-fn prepare_pinned(snapshot: &PreparationSnapshot, draws: &Draws) -> Result<PreparedOllamaTurn, PreparationError> {
-    prepare_ollama_with(snapshot, draws).result.map(PreparedSend::turn)
+    snapshot
 }
 
 // `captureNativeHost()` as the Send oracle (`benchmarks/rust-core-oracles/prompt.oracle.test.ts`) recorded it in the
@@ -230,8 +231,8 @@ pub(crate) fn recorded_host(case: &Value) -> Option<HostCapture> {
 
 fn prepare_case(case: &Value) -> Value {
     let (_directory, mut store, intent) = stored(&database(case));
-    let (snapshot, draws) = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
-    serde_json::to_value(prepare_pinned(&snapshot, &draws).unwrap()).unwrap()
+    let snapshot = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
+    serde_json::to_value(prepare_ollama(&snapshot).unwrap()).unwrap()
 }
 
 #[test]
@@ -495,8 +496,8 @@ fn matches_real_typescript_ollama_oracle() {
     for case in fixture["cases"].as_array().unwrap() {
         let expected = oracle["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == case["id"]).unwrap();
         let (_directory, mut store, intent) = stored(&expected["database"]);
-        let (snapshot, draws) = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
-        let attempt = prepare_ollama_with(&snapshot, &draws);
+        let snapshot = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
+        let attempt = crate::native_generation::prepare::prepare_ollama_owned(&snapshot);
         if case["observeLore"] == true {
             let observation = &expected["loreObservation"];
             let assignments: Vec<_> = attempt.variables.assignments.iter().map(|(name, value)| json!({"name":name,"value":value})).collect();
@@ -1462,18 +1463,22 @@ fn every_reserved_send_prepares() {
 }
 
 // A random branch reaches a declined function in a send's preparation exactly when its draws take it there: pinned
-// draws decide it, and a reserved send, whose admission reads no draw, declines or prepares by its own draw.
+// draws replay, a run past them fails, and a reserved send, whose admission reads no draw, declines or prepares by its
+// own draw.
 #[test]
 fn a_random_branch_declines_in_preparation_by_its_draws() {
     use crate::native_generation::{operation::Phase, service::{self, PreparedGeneration}};
     let gated = json!({"preset":{"mainPrompt":"{{#if {{equal::{{randint::1::2}}::1}}}}{{screenwidth}}{{/if}}Main."}});
     let (_directory, mut store, intent) = stored(&database(&gated));
-    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(admitted(&snapshot), Ok(()));
     for (draw, declined) in [(0.0, true), (0.9, false)] {
+        snapshot.entropy = Some(Entropy::pinned(0.0, &[draw]));
         let refusal = || PreparationError::Unsupported("cbs.screenwidth".into());
-        assert_eq!(prepare_pinned(&snapshot, &Draws::Pinned(Entropy::pinned(0.0, &[draw]))).err(), declined.then(refusal), "{draw}");
+        assert_eq!(prepare_ollama(&snapshot).err(), declined.then(refusal), "{draw}");
     }
+    snapshot.entropy = Some(Entropy::pinned(0.0, &[]));
+    assert_eq!(prepare_ollama(&snapshot).err(), Some(PreparationError::Invalid("limit:rng-tape".into())));
     let (mut prepared, mut failed) = (0, 0);
     for _ in 0..512 {
         if prepared >= 16 && failed >= 1 { break; }
@@ -1733,16 +1738,16 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         root["characters"] = json!([character]);
         root["botPresets"] = json!([view["preset"]]);
         let (_directory, mut store, intent) = stored(&root);
-        let (snapshot, draws) = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
+        let snapshot = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
         if let Some(name) = route_decline(case) {
             let refusal = PreparationError::Unsupported(name.into());
             assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{}", case["id"]);
             // Without that admission the preparation declines as well.
-            assert_eq!(prepare_pinned(&snapshot, &draws).err(), Some(refusal), "{}", case["id"]);
+            assert_eq!(prepare_ollama(&snapshot).err(), Some(refusal), "{}", case["id"]);
             refused += 1;
             continue;
         }
-        let prepared = prepare_pinned(&snapshot, &draws).unwrap_or_else(|error| panic!("{}: {error:?}", case["id"]));
+        let prepared = prepare_ollama(&snapshot).unwrap_or_else(|error| panic!("{}: {error:?}", case["id"]));
         let messages: Vec<Value> = prepared.messages.iter().map(|message| json!({"role": message.role, "content": message.content})).collect();
         let mut expected_turn = result["generation"].clone();
         expected_turn["messages"] = result["messages"].clone();
@@ -1805,6 +1810,7 @@ fn oracle_conversation(start: &Value) -> (Value, Value, Value) {
 // declines refuses with its `decline` and reserves nothing.
 #[test]
 fn start_trigger_rows_run_natively_or_decline_the_reservation() {
+    use crate::native_generation::prepare::{prepare_ollama_owned, PreparedSend};
     use crate::native_generation::{operation::Start, service::{self, GenerationError}};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let lua: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/trigger.expected.json")).unwrap();
@@ -1825,7 +1831,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
         let recorded = case.get("outcome").is_none();
         if recorded { intent.host = recorded_host(case); }
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let (snapshot, draws) = if recorded { pinned(case, snapshot) } else { (snapshot, Draws::Fresh) };
+        let snapshot = if recorded { pinned(case, snapshot) } else { snapshot };
         match route_decline(case) {
             Some(name) => {
                 let refusal = PreparationError::Unsupported(name.into());
@@ -1843,8 +1849,9 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
                 let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
                 let Start::Started { owner, .. } = store.generation_resume_preparation(&ticket).unwrap() else { panic!("{}", case["id"]) };
                 store.generation_ensure_history_ids(&owner).unwrap();
-                let owned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
-                let attempt = prepare_ollama_with(&owned, &draws);
+                let mut owned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+                if recorded { owned.entropy = snapshot.entropy.clone(); }
+                let attempt = prepare_ollama_owned(&owned);
                 let (failure, trigger_error) = (case["outcome"] == "context-failure", case["outcome"] == "trigger-error");
                 assert!(match &attempt.result {
                     Ok(PreparedSend::Turn(_)) => !failure && !stops && !trigger_error,
@@ -1880,7 +1887,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (43, 6));
+    assert_eq!((native, declined), (41, 6));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and
@@ -1917,6 +1924,26 @@ fn the_owned_run_serves_start_trigger_lua() {
     let prepared = prepare_ollama(&lone);
     assert!(prepared.as_ref().is_ok_and(|prepared| prepared.messages.iter()
         .any(|message| message.content == "<\u{FFFD}\u{FFFD}\u{FFFD}>")), "{prepared:?}");
+}
+
+// Once the owned run has run Lua, its draws continue fresh past the pinned ones: its Lua opens the gate for the next start
+// trigger's prompt, which draws with no pinned draw left, as `trigger-random-cbs-order` draws too. (The main prompt is
+// parsed before the start trigger runs.)
+#[test]
+fn draws_continue_fresh_once_the_owned_run_has_run_lua() {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let card = json!({"character":{"triggerscript":[
+        {"comment":"","type":"start","conditions":[],"effect":[
+            {"type":"triggerlua","code":"function onStart(id)\n  setChatVar(id, \"gate\", \"1\")\nend\n"}]},
+        {"comment":"","type":"start","conditions":[],"effect":[{"type":"v2SystemPrompt","location":"historyend",
+            "value":"{{#if {{equal::{{getvar::gate}}::1}}}}{{random::A::B}}{{/if}}Gate.","valueType":"value","indent":0}]}]}});
+    let (_directory, mut store, intent) = stored(&database(&card));
+    let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    snapshot.entropy = Some(Entropy::pinned(0.0, &[]));
+    assert_eq!(crate::native_generation::prepare::admit_ollama(&snapshot).map(|_| ()), Ok(()));
+    let prepared = prepare_ollama(&snapshot);
+    assert!(prepared.as_ref().is_ok_and(|prepared| prepared.messages.iter()
+        .any(|message| ["AGate.", "BGate."].contains(&message.content.as_str()))), "{prepared:?}");
 }
 
 // A card whose start triggers write `before` and then run `body` in `onStart`, over the stored `scriptstate`.
@@ -2189,11 +2216,11 @@ fn the_start_trigger_reads_the_effective_records_and_declines_what_ts_throws_on(
     let text = snapshot_of(&read("\"a\""), None);
     assert_eq!(admit_ollama(&text).map(|_| ()), Ok(()));
     assert!(prepare_ollama(&text).unwrap().messages.iter().any(|message| message.content == "Read a."));
-    // A message the trigger appends takes its ID from operating-system entropy, not `Math.random()`: a send with an empty
-    // tape prepares it.
-    let impersonate = snapshot_of(&row("trigger-impersonate"), None);
+    // A message the trigger appends takes its ID from operating-system entropy: a send that pins no draws prepares it.
+    let mut impersonate = snapshot_of(&row("trigger-impersonate"), None);
+    impersonate.entropy = Some(Entropy::pinned(0.0, &[]));
     assert_eq!(admit_ollama(&impersonate).map(|_| ()), Ok(()));
-    assert!(prepare_ollama_with(&impersonate, &Draws::Pinned(Entropy::pinned(0.0, &[]))).result.is_ok());
+    assert!(prepare_ollama_owned(&impersonate).result.is_ok());
 }
 
 // The IDs of the messages a start trigger appends differ between two owned runs, so no stage the send keeps reads them:
@@ -2201,17 +2228,19 @@ fn the_start_trigger_reads_the_effective_records_and_declines_what_ts_throws_on(
 // the prompt would read them through declines in the run.
 #[test]
 fn appended_message_ids_reach_no_admitted_stage() {
+    use crate::native_generation::prepare::prepare_ollama_owned;
     use crate::native_generation::{operation::Start, service};
     let fixture = cases();
     let case = fixture["cases"].as_array().unwrap().iter().find(|case| case["id"] == "trigger-impersonate").unwrap();
     let (_directory, mut store, mut intent) = stored(&database(case));
     intent.host = recorded_host(case);
-    let (_, draws) = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
+    let snapshot = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
     let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
     let Start::Started { owner, .. } = store.generation_resume_preparation(&ticket).unwrap() else { panic!() };
     store.generation_ensure_history_ids(&owner).unwrap();
-    let owned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
-    let (first, second) = (prepare_ollama_with(&owned, &draws), prepare_ollama_with(&owned, &draws));
+    let mut owned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    owned.entropy = snapshot.entropy.clone();
+    let (first, second) = (prepare_ollama_owned(&owned), prepare_ollama_owned(&owned));
     let request = |attempt: &crate::native_generation::prepare::PreparationAttempt| match attempt.result.as_ref().unwrap() {
         crate::native_generation::prepare::PreparedSend::Turn(turn) => serde_json::to_value(turn).unwrap(),
         stopped => panic!("{stopped:?}"),
@@ -2227,9 +2256,9 @@ fn appended_message_ids_reach_no_admitted_stage() {
     reads["character"]["depth_prompt"] = json!({"depth":1,"prompt":"Recap {{history}}"});
     let (_directory, mut store, mut intent) = stored(&database(&reads));
     intent.host = recorded_host(&reads);
-    let (snapshot, draws) = pinned(&reads, store.generation_preparation_snapshot(&intent).unwrap());
+    let snapshot = pinned(&reads, store.generation_preparation_snapshot(&intent).unwrap());
     assert_eq!(admitted(&snapshot), Ok(()));
-    assert_eq!(prepare_ollama_with(&snapshot, &draws).result.map(|_| ()), Err(PreparationError::Unsupported("cbs".into())));
+    assert_eq!(prepare_ollama_owned(&snapshot).result.map(|_| ()), Err(PreparationError::Unsupported("cbs".into())));
 }
 
 // TS sends one request whatever `requestRetrys` holds (the `retry-*` effects of `ollama-oracle.test.ts`), so the route
@@ -2318,7 +2347,7 @@ fn lore_variable(name: &str, budget: &risunest_ir::Budget) -> risunest_ir::stage
 
 #[test]
 fn variable_plan_keeps_assignment_order_and_original_presence() {
-    use crate::native_generation::preparation_effects::preparation_variables;
+    use crate::native_generation::preparation_effects::{preparation_plan, preparation_variables};
     let (_directory, mut store, intent) = stored(&database(&json!({"conversation":{"scriptstate":{
         "$__internal_ka_null":null,"$__internal_da_value":{"nested":[1,false]},"unrelated":"preserved"}}})));
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -2350,6 +2379,7 @@ fn variable_plan_keeps_assignment_order_and_original_presence() {
         assert_eq!(plan.assignments, names.map(|name| (name.to_owned(), json!("true"))));
         assert!(plan.original.values().all(Option::is_none));
         assert_eq!(plan.malformed_scriptstate.as_ref(), snapshot.history.conversation.get("scriptstate"));
+        assert_eq!(preparation_plan(&snapshot, &effects), (plan, Ok(())));
     }
 }
 
@@ -2706,22 +2736,27 @@ fn captured_nonempty_lore_keeps_exact_counts_when_selection_has_no_fragments() {
 
 #[test]
 fn preparation_shares_one_tape_between_cbs_lore_probability_and_later_prompt() {
-    use crate::native_generation::prepare::admit_ollama;
+    use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
     let case = json!({"preset":{"mainPrompt":"{{random::MZERO::MONE}}"},"character":{
         "globalLore":[lore_entry("chance", "@@probability 50\n@@keep_activate_after_match\nnot selected.")],
         "depth_prompt":{"depth":0,"prompt":"{{random::DZERO::DONE}}"}}});
     let (_directory, mut store, mut intent) = stored(&lore_database(&case));
     intent.host = Some(lore_host());
-    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    snapshot.entropy = Some(Entropy::pinned(1_700_000_000_000.0, &[0.0, 0.9, 0.9]));
     assert!(admit_ollama(&snapshot).is_ok());
-    // The second draw decides the lore probability and the third the later prompt.
-    for (lore_draw, selected) in [(0.9, false), (0.0, true)] {
-        let attempt = prepare_ollama_with(&snapshot, &Draws::Pinned(Entropy::pinned(1_700_000_000_000.0, &[0.0, lore_draw, 0.9])));
-        if !selected { assert!(attempt.variables.assignments.is_empty()); }
-        let messages = attempt.result.unwrap().turn().messages.into_iter().map(|message| message.content).collect::<Vec<_>>().join("\n");
-        assert!(messages.contains("MZERO") && messages.contains("DONE"), "{messages}");
-        assert_eq!(messages.contains("not selected."), selected, "{messages}");
-    }
+    let attempt = prepare_ollama_owned(&snapshot);
+    assert!(attempt.variables.assignments.is_empty());
+    let messages = attempt.result.unwrap().turn().messages.into_iter().map(|message| message.content).collect::<Vec<_>>().join("\n");
+    assert!(messages.contains("MZERO") && messages.contains("DONE"), "{messages}");
+    assert!(!messages.contains("not selected."), "{messages}");
+    snapshot.entropy = Some(Entropy::pinned(1_700_000_000_000.0, &[0.0, 0.9]));
+    assert_eq!(prepare_ollama_owned(&snapshot).result.unwrap_err(), PreparationError::Invalid("limit:rng-tape".into()));
+    // The probability draw shares the same draw ceiling as the preceding CBS draws.
+    snapshot.preset["mainPrompt"] = json!("{{dice::4096d1}}");
+    snapshot.history.character["globalLore"] = json!([lore_entry("chance", "@@probability 100\nnot reached.")]);
+    snapshot.entropy = Some(Entropy::pinned(1_700_000_000_000.0, &vec![0.0; 4097]));
+    assert_eq!(prepare_ollama_owned(&snapshot).result.unwrap_err(), PreparationError::Unsupported("cbs.random-draws".into()));
 }
 
 #[test]

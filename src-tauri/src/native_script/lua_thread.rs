@@ -1,14 +1,14 @@
 //! The one long-lived thread that runs every `HostRequest::Lua`. It owns the engine cache, so engines never cross
 //! threads; requests and replies cross it as owned, `Send` values.
 use super::lua_edit::{answer_with_notice, Context, EditFailure, LuaHost, Records, PANICKED};
-pub(crate) use super::lua_edit::{Deadlines, HostAnswer, HostCall, HostCalls, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
+pub(crate) use super::lua_edit::{Deadlines, RequestListenerNotice, RequestListenerNoticeSink};
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
-pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, PROCESSOR_API, WRAPPER};
+pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, PROCESSOR_API, WRAPPER};
 #[cfg(test)]
 pub(crate) use super::lua_edit::{test_hold, TEST_HOLD};
-pub(crate) use super::lua_view::{history_projection, ConversationSnapshot};
+pub(crate) use super::lua_view::{history_projection, most_escapes, ConversationSnapshot};
 use risunest_ir::stage::{Effect, HostReply, HostRequest};
 use risunest_ir::Budget;
 use risunest_native_lua_experimental::{Cancellation, Limits};
@@ -42,9 +42,6 @@ pub(crate) struct LuaJob {
     pub processor: Option<Box<dyn risunest_ir::stage::ScopedTextProcessor + Send>>,
     pub budget: Budget,
     pub request_listener_notice: Option<RequestListenerNoticeSink>,
-    /// Where the request's [`OWNER_API`] calls go while the thread waits for each answer. The thread drops it when the
-    /// request ends, before its response is sent.
-    pub calls: Option<HostCalls>,
 }
 
 /// A native failure: the request ended without a reply. `effects` are the writes the request made before it, which TS
@@ -151,17 +148,14 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, job: LuaJob, shu
         Some(host) => host,
         None => host.insert(LuaHost::new(config.limits, config.deadlines, config.capacity).map_err(LuaFailure::plain)?),
     };
-    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, calls } = job;
+    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice } = job;
     let processor = processor.map(|processor| Rc::new(RefCell::new(processor)));
     let records = match &processor {
         Some(processor) => Records::ProcessedSnapshot(&snapshot, processor),
         None => Records::Snapshot(&snapshot),
     };
     let context = Context { owner: &owner, triggers: &triggers, records, cancellation: shutdown, budget: &budget };
-    host.calls = calls;
-    let response = answer_with_notice(host, request, context, request_listener_notice.as_ref()).map_err(LuaFailure::from_edit);
-    host.calls = None;
-    response
+    answer_with_notice(host, request, context, request_listener_notice.as_ref()).map_err(LuaFailure::from_edit)
 }
 
 /// Pins the calling thread's C locale to "C". Lua formats and parses numbers through the C library (`tostring`,
@@ -224,7 +218,7 @@ mod tests {
 
     fn job(code: &str, deadline: LuaDeadline, budget: &Budget) -> LuaJob {
         LuaJob { request: request(code, deadline, budget), owner: "char-b".into(), triggers: Vec::new(),
-            snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(), request_listener_notice: None, calls: None }
+            snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(), request_listener_notice: None }
     }
 
     fn config() -> LuaThreadConfig { LuaThreadConfig { limits: Limits::default(), deadlines: Deadlines::default(), capacity: 4 } }
@@ -286,7 +280,7 @@ mod tests {
                         payload: Value::Text(Text::from_str("original", &budget).unwrap()), view: LuaView::default() },
                     owner: "listener-notice".into(), triggers: vec![code, continuation.clone()],
                     snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(),
-                    request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))), calls: None,
+                    request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))),
                 };
                 let reply = response_once(thread.submit(job).ok().unwrap());
                 assert_eq!(text(&reply), Some(expected), "{registration}: {reply:?}");
