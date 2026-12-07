@@ -157,6 +157,15 @@ function streamable() {
             ],
         },
         {
+            id: 'list-tools-number-and-object-cursors', client: { url: URL_ },
+            steps: [
+                ...connected(), start('l', 'listTools'),
+                ...answerJson(3, result(4, { tools: [echo], nextCursor: 2 })),
+                ...answerJson(4, result(5, { tools: [shout], nextCursor: { page: 3 } })),
+                ...answerJson(5, result(6, { tools: [] })),
+            ],
+        },
+        {
             id: 'list-tools-cached-after-first-list', client: { url: URL_ },
             steps: [...connected(), start('l', 'listTools'), ...answerJson(3, result(4, { tools: [echo] })), start('again', 'listTools')],
         },
@@ -270,6 +279,11 @@ function streamable() {
             steps: [...connected(), call('a'), sseHead(3), chunk(3, ': working\n\n'), end(3)],
         },
         {
+            // A status without a body cannot carry the event stream its head names.
+            id: 'call-tool-event-stream-without-body', client: { url: URL_ },
+            steps: [...connected(), call('t'), head(3, 204, 'No Content', [['Content-Type', 'text/event-stream']])],
+        },
+        {
             id: 'event-data-on-several-lines', client: { url: URL_ },
             steps: [...connected(), call('a'), sseHead(3), chunk(3, `event: message\ndata: {"jsonrpc":"2.0",\ndata: "id":"${uuid(4)}",\ndata:  "result":{"content":[{"type":"text","text":"joined"}]}}\n\n`)],
         },
@@ -325,6 +339,14 @@ function streamable() {
                 ...connected(), call('a'), sseHead(3), chunk(3, event({ jsonrpc: '2.0', id: 9, method: 'ping' })), accepted(4),
                 chunk(3, event({ jsonrpc: '2.0', id: 9, method: 'ping' })), chunk(3, event({ jsonrpc: '2.0', id: '9', method: 'ping' })), accepted(5),
                 chunk(3, event(result(4, content('done')))),
+            ],
+        },
+        {
+            // `-0` is the id `0` already answered.
+            id: 'ping-negative-zero-id-is-zero', client: { url: URL_ },
+            steps: [
+                ...connected(), call('a'), sseHead(3), chunk(3, event({ jsonrpc: '2.0', id: 0, method: 'ping' })), accepted(4),
+                chunk(3, 'data: {"jsonrpc":"2.0","id":-0,"method":"ping"}\n\n'), chunk(3, event(result(4, content('done')))),
             ],
         },
         {
@@ -532,6 +554,16 @@ function oauth() {
             ],
         },
         {
+            // A 401 to a call while a token is set ends the session and sends the call again without the token.
+            id: 'oauth-call-401-retries-without-token', client: { url: URL_ },
+            steps: [
+                start('c', 'connect'), unauthorized(1), ...toPrompt(), { answer: { prompt: 1, text: 'synthetic-code' } },
+                ...helper(4), ...answerJson(5, { access_token: 'token-1', refresh_token: 'refresh-1', token_type: 'Bearer' }),
+                ...answerJson(6, result(6, serverInfo)), accepted(7),
+                start('t', 'callTool', { name: 'echo', args: { text: 'hello' } }), unauthorized(8), ...answerJson(9, result(9, content('retried'))),
+            ],
+        },
+        {
             id: 'oauth-token-outside-latin1-fails-requests', client: { url: URL_ },
             steps: [
                 start('c', 'connect'), unauthorized(1), ...toPrompt(), { answer: { prompt: 1, text: 'code' } },
@@ -559,6 +591,8 @@ function stdio() {
     const call = (op, args = { text: 'hello' }, name = 'echo') => start(op, 'callTool', { name, args })
     return [
         { id: 'stdio-connect-after-notification', client: { stdio: STDIO }, steps: stdioConnected() },
+        // The start runs once per spawned server; a later connect finds the client and reads its server info.
+        { id: 'stdio-connect-twice-handshakes-only', client: { stdio: STDIO }, steps: [...stdioConnected(), start('again', 'connect')] },
         {
             id: 'stdio-quiet-server-leaves-connect-pending', client: { stdio: STDIO },
             steps: [start('c', 'connect'), pong(2), { timer: 1 }, { stdout: line(result(3, serverInfo)) }],

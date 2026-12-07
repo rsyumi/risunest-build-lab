@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+mod polling;
+
 macro_rules! set {
     ($name:literal) => {
         (
@@ -50,6 +52,18 @@ fn number(value: &Value) -> f64 { match value { Value::Number(number) => *number
 fn session(fixture: &Value, b: &Budget) -> Session {
     let tape = list(need(fixture, "boundaryTape", b)).iter().map(number).collect();
     Session::new(Box::new(Fixed(number(need(fixture, "now", b)))), Box::new(Tape::new(tape)))
+}
+
+/// The case's call without `options`, on the case's `character`: its stored image is empty without one and `undefined`
+/// for one without an `image`.
+fn call_of(entry: &Value, b: &Budget) -> Call {
+    let call = need(entry, "call", b);
+    let character_image = match get(entry, "character", b) {
+        None => Some(Text::from_str("", b).unwrap()),
+        Some(character) => get(character, "image", b).map(|image| text(image, b)),
+    };
+    let returned = text(need(call, "returnSdData", b), b);
+    Call { prompt: text(need(call, "prompt", b), b), negative: text(need(call, "neg", b), b), return_sd_data: returned, orientation: None, character_image }
 }
 
 fn decode_base64(source: &[u16]) -> Vec<u8> {
@@ -119,7 +133,6 @@ fn check_requests(id: &str, requests: &[HttpNeed], sent: &[Value], b: &Budget) {
 fn check_result(id: &str, entry: &Value, expected: &Value, generated: Generated, b: &Budget) {
     let engine = get(entry, "engine", b).map(string);
     let alerts = list(need(expected, "alerts", b));
-    assert!(alerts.len() <= 1, "{id}: TS alerted more than once");
     let wanted = need(expected, "outcome", b);
     match generated.outcome {
         Outcome::Resolved(returned) => {
@@ -136,17 +149,20 @@ fn check_result(id: &str, entry: &Value, expected: &Value, generated: Generated,
             same_message(id, &string(rejected), &units(&message), engine);
         }
     }
-    match (generated.alert, alerts.first()) {
-        (None, None) => {}
-        (Some(Alert::Message(message)), Some(alert)) => {
-            let wanted = get(alert, "message", b).unwrap_or_else(|| panic!("{id}: alerted a message where TS alerted an error"));
-            same_message(id, &string(wanted), &units(&message), engine.as_deref());
+    assert_eq!(generated.alerts.len(), alerts.len(), "{id}: alerted {:?} where TS alerted {alerts:?}", generated.alerts);
+    // The engine text the cases mark is in the first alert.
+    for (index, (alert, wanted)) in generated.alerts.into_iter().zip(alerts).enumerate() {
+        let engine = if index == 0 { engine.as_deref() } else { None };
+        match alert {
+            Alert::Message(message) => {
+                let wanted = get(wanted, "message", b).unwrap_or_else(|| panic!("{id}: alerted a message where TS alerted an error"));
+                same_message(id, &string(wanted), &units(&message), engine);
+            }
+            Alert::Error(error) => {
+                let wanted = get(wanted, "error", b).unwrap_or_else(|| panic!("{id}: alerted an error where TS alerted a message"));
+                same_message(id, &string(wanted), &units(&error), engine);
+            }
         }
-        (Some(Alert::Error(error)), Some(alert)) => {
-            let wanted = get(alert, "error", b).unwrap_or_else(|| panic!("{id}: alerted an error where TS alerted a message"));
-            same_message(id, &string(wanted), &units(&error), engine.as_deref());
-        }
-        (alert, wanted) => panic!("{id}: alert {alert:?} where TS alerted {wanted:?}"),
     }
     match (generated.emotion, need(expected, "emotion", b)) {
         (None, Value::Null) => {}
@@ -178,8 +194,7 @@ fn replay((cases, expected): (&[u8], &[u8])) {
         assert_eq!(lossy(&string(need(result, "id", &b))), id);
         let result = need(result, "result", &b);
         let settings = Settings::from_database(need(result, "db", &b), &b).unwrap();
-        let call = need(entry, "call", &b);
-        let call = Call { prompt: text(need(call, "prompt", &b), &b), negative: text(need(call, "neg", &b), &b), return_sd_data: text(need(call, "returnSdData", &b), &b) };
+        let call = call_of(entry, &b);
         let mut session = session(&fixture, &b);
         let mut machine = Generation::new(settings, call, &b).unwrap_or_else(|error| panic!("{id}: {error:?}"));
         let mut replies = list(need(entry, "replies", &b)).iter();
@@ -234,26 +249,15 @@ fn stored(changes: &[(&str, &str)], b: &Budget) -> Settings {
 }
 
 fn first_step(settings: Settings, b: &Budget) -> Result<Step<Generated>, ServiceError> {
-    let call = Call { prompt: Text::from_str("a castle", b).unwrap(), negative: Text::from_str("", b).unwrap(), return_sd_data: Text::from_str("inlay", b).unwrap() };
+    let call = Call { prompt: Text::from_str("a castle", b).unwrap(), negative: Text::from_str("", b).unwrap(), return_sd_data: Text::from_str("inlay", b).unwrap(), orientation: None, character_image: None };
     let fixture = parse(WEBUI.0, b);
     Generation::new(settings, call, b)?.start(&mut session(&fixture, b), b)
 }
 
-// The providers of the later unit decline before any request; every other stored value is a provider TS runs or none.
+// A stored value that names no provider TS runs resolves without a request.
 #[test]
-fn later_providers_decline_before_the_first_need() {
+fn other_provider_values_run_no_provider() {
     let b = budget();
-    for provider in ["novelai", "comfy", "comfyui", "kei", "wavespeed"] {
-        let settings = stored(&[("sdProvider", &format!("\"{provider}\""))], &b);
-        let error = first_step(settings, &b).unwrap_err();
-        assert_eq!(error, ServiceError::Unsupported(match provider {
-            "novelai" => "image-novelai",
-            "comfy" => "image-comfy",
-            "comfyui" => "image-comfyui",
-            "kei" => "image-kei",
-            _ => "image-wavespeed",
-        }), "{provider}");
-    }
     for provider in ["\"NovelAI\"", "\"comfy \"", "null", "[\"kei\"]"] {
         let settings = stored(&[("sdProvider", provider)], &b);
         assert!(matches!(first_step(settings, &b), Ok(Step::Done(Generated { outcome: Outcome::Resolved(Returned::Text(_)), .. }))), "{provider}");
@@ -299,7 +303,7 @@ fn unmodeled_url_forms_decline_before_the_first_need() {
 fn replies_answer_the_outstanding_need() {
     let b = budget();
     let fixture = parse(WEBUI.0, &b);
-    let call = || Call { prompt: Text::from_str("a", &b).unwrap(), negative: Text::from_str("", &b).unwrap(), return_sd_data: Text::from_str("inlay", &b).unwrap() };
+    let call = || Call { prompt: Text::from_str("a", &b).unwrap(), negative: Text::from_str("", &b).unwrap(), return_sd_data: Text::from_str("inlay", &b).unwrap(), orientation: None, character_image: None };
     let mut session = session(&fixture, &b);
     let mut machine = Generation::new(stored(&[], &b), call(), &b).unwrap();
     assert_eq!(machine.resume(&mut session, Reply::Waited, &b).unwrap_err(), ServiceError::Protocol("image-step-order"));
@@ -322,7 +326,7 @@ fn response_copies_are_charged_before_they_are_built() {
     let outcome = |provider: &str, body: Vec<u8>| {
         let small = Budget::new(Limits { max_owned_bytes: 650_000, max_json_bytes: 1 << 28, max_text_units: 1 << 28, max_values: 1 << 26, max_depth: 100, max_work: 1 << 40 },
             Arc::new(AtomicBool::new(false))).unwrap();
-        let call = Call { prompt: Text::from_str("a", &small).unwrap(), negative: Text::from_str("", &small).unwrap(), return_sd_data: Text::from_str("inlay", &small).unwrap() };
+        let call = Call { prompt: Text::from_str("a", &small).unwrap(), negative: Text::from_str("", &small).unwrap(), return_sd_data: Text::from_str("inlay", &small).unwrap(), orientation: None, character_image: None };
         let mut machine = Generation::new(stored(&[("sdProvider", provider)], &b), call, &small).unwrap();
         let mut session = session(&fixture, &b);
         assert!(matches!(machine.start(&mut session, &small), Ok(Step::Need(Need::Http(_)))), "{provider}");

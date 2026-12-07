@@ -17,7 +17,6 @@ mod triggers;
 pub(crate) mod service;
 pub(crate) mod owner;
 mod owner_response;
-mod output_count;
 mod live_output;
 #[cfg(test)]
 mod owner_tests;

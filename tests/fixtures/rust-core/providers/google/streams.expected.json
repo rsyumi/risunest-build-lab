@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-google.oracle.test.ts",
-  "fixtureSha256": "815733c31e4a9ab88ef74f65876bc6745949bdfbd883cfc1cf013ea91ee4e922",
+  "fixtureSha256": "64c6a823a369e6b04f4108a8b2bf18af1cee6d4ae3e3a8f1ca2cfe0b1fc86100",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
@@ -10,8 +10,7 @@
     "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
-    "src/ts/process/templates/jsonSchema.ts": "3306d98d052e2972e0d38344c8174e3e5ff83798a2f6694496240d9a958abef7",
-    "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311"
+    "src/ts/process/templates/jsonSchema.ts": "3306d98d052e2972e0d38344c8174e3e5ff83798a2f6694496240d9a958abef7"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -116,108 +115,6 @@
             },
             {
               "0": "Hello world"
-            }
-          ]
-        },
-        "toolCalls": []
-      }
-    },
-    {
-      "id": "exp-1206-text",
-      "result": {
-        "model": {
-          "id": "gemini-exp-1206",
-          "internalID": "gemini-exp-1206",
-          "format": 5,
-          "flags": [
-            "hasImageInput",
-            "hasFirstSystemPrompt",
-            "poolSupported",
-            "hasStreaming",
-            "requiresAlternateRole"
-          ],
-          "parameters": [
-            "temperature",
-            "top_k",
-            "top_p"
-          ],
-          "provider": 2
-        },
-        "requests": [
-          {
-            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-exp-1206:streamGenerateContent?key=AIza-synthetic_key&alt=sse",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hello\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}}"
-          }
-        ],
-        "outcome": {
-          "type": "streaming",
-          "snapshots": [
-            {
-              "0": "Exp"
-            },
-            {
-              "0": "Exp answer"
-            }
-          ]
-        },
-        "toolCalls": []
-      }
-    },
-    {
-      "id": "reverse-proxy-thought-and-text",
-      "result": {
-        "model": {
-          "id": "reverse_proxy",
-          "internalID": "gemini-2.5-pro",
-          "format": 5,
-          "flags": [
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "provider": 4
-        },
-        "requests": [
-          {
-            "url": "https://proxy.example.test/gemini/models/gemini-2.5-pro:streamGenerateContent?key=proxy-key-synthetic&alt=sse",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hello\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}}"
-          }
-        ],
-        "outcome": {
-          "type": "streaming",
-          "snapshots": [
-            {
-              "0": "<Thoughts>\n\nProxied thought.\n\n</Thoughts>\n\n"
-            },
-            {
-              "0": "<Thoughts>\n\nProxied thought.\n\n</Thoughts>\n\nProxied"
-            },
-            {
-              "0": "<Thoughts>\n\nProxied thought.\n\n</Thoughts>\n\nProxied answer"
             }
           ]
         },

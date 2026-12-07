@@ -2046,7 +2046,9 @@ export class SaveCoordinator {
                 owner: { kind: 'root-module-assets', moduleId: input.module.id },
                 ...input.ownerHead,
             } as AssetOwnerHead
-            const liveBeforeCommit = this.capture(true)
+            // A projected commit never reads the live root, so its captures keep no root texts.
+            const publishesRoot = !this.dependencies.onRoutineUnitsCommitted
+            const liveBeforeCommit = this.capture(publishesRoot)
             signal?.throwIfAborted()
             commitStarted = true
             let committed: { revision: DataRevision }
@@ -2067,18 +2069,18 @@ export class SaveCoordinator {
                 }
                 throw error
             }
-            const liveAfterCommit = this.capture(true)
-            const publishedRoot = rebaseRootMutation(
-                liveBeforeCommit.root,
-                liveAfterCommit.root,
-                snapshot.root,
-            )
+            const liveAfterCommit = this.capture(publishesRoot)
             this.currentRevision = committed.revision
             this.dirtyGeneration++
             if (this.dependencies.onRoutineUnitsCommitted) {
                 try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
                 catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             } else {
+                const publishedRoot = rebaseRootMutation(
+                    liveBeforeCommit.root,
+                    liveAfterCommit.root,
+                    snapshot.root,
+                )
                 this.rootBaseline = PersistentRootBaseline.fromRoot(snapshot.root, [liveAfterCommit.rootCapture, liveBeforeCommit.rootCapture])
                 this.dependencies.publishRootWorkingSet?.(publishedRoot)
             }
@@ -3501,6 +3503,8 @@ export class SaveCoordinator {
                 commit.unitMutations = [...(commit.unitMutations ?? []), ...diffFields(['preset', id], previous, next, new Set(['id']))]
                 presetRecords.set(id, next)
             }
+            // The capture kept texts only for the fields that differed from the baseline it was taken against.
+            if (captured.rootAgainst !== this.rootBaseline) continue
             if (!this.rootBaseline?.matches(captured.rootCapture.digests)) {
                 if (this.rootBaseline === null) commit.root = captured.root
                 else commit.rootMutations = diffRootCapture(this.rootBaseline, captured.rootCapture)

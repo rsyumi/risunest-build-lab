@@ -1,16 +1,20 @@
-//! Image generation: `generateAIImage` (`src/ts/process/stableDiff.ts`) for the providers webui, dalle, stability, fal,
-//! Imagen and openai-compat, as one [`Generation`] machine per call over a [`Session`] that holds the clock and the
-//! random source.
+//! Image generation: `generateAIImage` (`src/ts/process/stableDiff.ts`) for the providers webui, NovelAI, dalle,
+//! stability, fal, Imagen and openai-compat, as one [`Generation`] machine per call over a [`Session`] that holds the
+//! clock and the random source.
 //!
 //! The machine reads the stored settings as TS reads `getDatabase()`: a value goes into a JSON body as stored, and where
 //! TS makes a string of it (a URL, a header, a form field) a primitive is its string form and an array or object is
-//! empty text. It returns what `generateAIImage` resolved to or the error it rejected with, the message `alertError`
+//! empty text. It returns what `generateAIImage` resolved to or the error it rejected with, the messages `alertError`
 //! received, and the emotion image it set for the character. It stores nothing: the callers that keep the image write
-//! the inlay themselves. NovelAI, ComfyUI in both modes, kei and wavespeed are declined (`image-<provider>`), and so is a
-//! request URL in a form the URL model does not cover (`image-url-form`), before any request.
+//! the inlay themselves, and the host applies the `account` write kei makes. A request URL in a form the URL model does
+//! not cover is declined (`image-url-form`) before any request.
 
+mod comfy;
+mod kei;
+mod novelai;
 #[cfg(test)]
 mod replay;
+mod wavespeed;
 mod wire;
 
 use crate::exchange::{Machine, Need, Reply, ServiceError, Step};
@@ -23,10 +27,12 @@ use risunest_ir::{Budget, Error, Text, Value};
 use wire::{base64, buffer_text, bytes_text, form_fetch, global_fetch, json_text, Body, Fetched, Request};
 
 /// The stored database fields image generation reads.
-pub const DATABASE_KEYS: [&str; 21] = [
+pub const DATABASE_KEYS: [&str; 31] = [
     "sdProvider", "usePlainFetch", "webUiUrl", "sdSteps", "sdCFG", "sdConfig", "openAIKey", "dallEQuality", "stabilityModel",
     "stabilityKey", "stabllityStyle", "falModel", "falToken", "falLora", "falLoraScale", "ImagenModel", "ImagenImageSize",
     "ImagenAspectRatio", "ImagenPersonGeneration", "google", "openaiCompatImage",
+    "NAIImgUrl", "NAIApiKey", "NAIImgModel", "NAII2I", "NAIImgConfig",
+    "comfyUiUrl", "comfyConfig", "wavespeedImage", "keiServerURL", "account",
 ];
 
 /// The decline for a request URL the URL model does not cover: TypeScript sends it, or rejects it with its own text.
@@ -35,6 +41,15 @@ const URL_FORM: &str = "image-url-form";
 /// The fields of [`DATABASE_KEYS`] the stored database holds, as stored.
 pub struct Settings {
     database: Value,
+    device: Option<Device>,
+}
+
+/// What kei reads beside the database. The provider fails with `Protocol("image-kei-device")` without it.
+pub struct Device {
+    /// `hubURL`, the account server the app selected at start.
+    pub hub_url: Text,
+    /// `localStorage.getItem('fallbackRisuToken')`, `None` when the item is absent.
+    pub fallback_token: Option<Text>,
 }
 
 impl Settings {
@@ -47,7 +62,12 @@ impl Settings {
                 picked.define(Text::from_str(key, budget)?, copy(value, budget)?, budget)?;
             }
         }
-        Ok(Self { database: picked })
+        Ok(Self { database: picked, device: None })
+    }
+
+    pub fn with_device(mut self, device: Device) -> Self {
+        self.device = Some(device);
+        self
     }
 
     fn get(&self, key: &str, budget: &Budget) -> Result<Js<'_>, Error> {
@@ -82,10 +102,20 @@ pub struct Call {
     pub negative: Text,
     /// `inlay` returns the image; any other value sets the character's emotion image and is what most providers return.
     pub return_sd_data: Text,
+    /// `options.orientation`.
+    pub orientation: Option<Orientation>,
+    /// `currentChar.image`, `None` where it is `undefined`; NovelAI and the wavespeed character reference read it
+    /// through `readImage`.
+    pub character_image: Option<Text>,
 }
 
-/// What the TS module reaches outside the call: `Date.now()` for the emotion entry and the WebView's randomness for a
-/// multipart boundary.
+/// `ImageOrientation`: which edge of the configured size becomes the width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Orientation { Landscape, Portrait }
+
+/// What the TS module reaches outside the call: `Date.now()` for the emotion entry and the polling timeouts, and the
+/// WebView's randomness for a multipart boundary or `Math.random` for the NovelAI and ComfyUI seeds (one call never
+/// needs both).
 pub struct Session {
     clock: Box<dyn Clock + Send>,
     rng: Box<dyn Rng + Send>,
@@ -126,20 +156,33 @@ pub struct Emotion {
     pub time: f64,
 }
 
+/// `db.account = JSON.parse(localStorage.getItem('fallbackRisuToken'))`, which kei runs when the stored account has no
+/// token: the host stores `0` as the database's `account` field. The parsed value may be `null`.
+pub struct AccountWrite(pub Value);
+
+impl std::fmt::Debug for AccountWrite {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("AccountWrite(<redacted>)") }
+}
+
 #[derive(Debug)]
 pub struct Generated {
     pub outcome: Outcome,
-    pub alert: Option<Alert>,
+    /// Every argument `alertError` received, in order.
+    pub alerts: Vec<Alert>,
     pub emotion: Option<Emotion>,
+    pub account: Option<AccountWrite>,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Provider { Webui, Dalle, Fal, Imagen, OpenaiCompat }
+enum Provider { Webui, Dalle, Fal, Imagen, OpenaiCompat, Kei }
 
 enum Waiting {
     Nothing,
     Fetch(Provider),
     Form,
+    NovelAi(Box<novelai::Progress>),
+    Comfy(Box<comfy::Comfy>),
+    Wavespeed(Box<wavespeed::Wavespeed>),
     Finished,
 }
 
@@ -221,7 +264,12 @@ pub struct Generation {
     negative: Units,
     return_sd_data: Units,
     inlay: bool,
+    orientation: Option<Orientation>,
+    character_image: Option<Units>,
     waiting: Waiting,
+    /// The alerts raised before the one the call ends with, as `(error, text)`.
+    alerts: Vec<(bool, Units)>,
+    account: Option<Value>,
     #[allow(dead_code)]
     held: Held,
 }
@@ -234,8 +282,12 @@ impl Generation {
             negative: held.text(&call.negative, budget)?,
             inlay: call.return_sd_data.equals_ascii(b"inlay"),
             return_sd_data: held.text(&call.return_sd_data, budget)?,
+            orientation: call.orientation,
+            character_image: call.character_image.as_ref().map(|image| held.text(image, budget)).transpose()?,
             settings,
             waiting: Waiting::Nothing,
+            alerts: Vec::new(),
+            account: None,
             held,
         })
     }
@@ -245,16 +297,16 @@ impl Generation {
         let name = match provider { Js::Value(Value::Text(text)) => Some(lossy(&units(text))), _ => None };
         match name.as_deref() {
             Some("webui") => self.webui(session, budget),
-            Some("novelai") => Err(ServiceError::Unsupported("image-novelai").into()),
+            Some("novelai") => self.novelai(session, budget),
             Some("dalle") => self.dalle(session, budget),
             Some("stability") => self.stability(session, budget),
-            Some("comfy") => Err(ServiceError::Unsupported("image-comfy").into()),
-            Some("comfyui") => Err(ServiceError::Unsupported("image-comfyui").into()),
-            Some("kei") => Err(ServiceError::Unsupported("image-kei").into()),
+            Some("comfy") => self.comfy(session, true, budget),
+            Some("comfyui") => self.comfy(session, false, budget),
+            Some("kei") => self.kei(session, budget),
             Some("fal") => self.fal(session, budget),
             Some("Imagen") => self.imagen(session, budget),
             Some("openai-compat") => self.openai_compat(session, budget),
-            Some("wavespeed") => Err(ServiceError::Unsupported("image-wavespeed").into()),
+            Some("wavespeed") => self.wavespeed(session, budget),
             _ => Ok(Flow::Done(Finish::returned(Vec::new()))),
         }
     }
@@ -288,6 +340,7 @@ impl Generation {
             Provider::OpenaiCompat => self.b64_fetched(session, &fetched, false, budget),
             Provider::Fal => self.fal_fetched(session, &fetched, budget),
             Provider::Imagen => self.imagen_fetched(&fetched, budget),
+            Provider::Kei => self.kei_fetched(session, &fetched, budget),
         }
     }
 
@@ -513,6 +566,16 @@ impl Generation {
     }
 
     fn settle(&mut self, flow: Result<Flow, Fault>, budget: &Budget) -> Result<Step<Generated>, ServiceError> {
+        let mut alerts = Vec::new();
+        let mut account = None;
+        if !matches!(flow, Ok(Flow::Need(_))) {
+            let last = match &flow { Ok(Flow::Done(finish)) => finish.alert.clone(), _ => None };
+            for (error, text) in std::mem::take(&mut self.alerts).into_iter().chain(last) {
+                let text = js::text(&text, budget)?;
+                alerts.push(if error { Alert::Error(text) } else { Alert::Message(text) });
+            }
+            account = self.account.take().map(AccountWrite);
+        }
         let generated = match flow {
             Ok(Flow::Need(need)) => return Ok(Step::Need(need)),
             Ok(Flow::Done(finish)) => Generated {
@@ -520,17 +583,14 @@ impl Generation {
                     Some(value) => Returned::Text(js::text(&value, budget)?),
                     None => Returned::False,
                 }),
-                alert: match finish.alert {
-                    Some((true, error)) => Some(Alert::Error(js::text(&error, budget)?)),
-                    Some((false, message)) => Some(Alert::Message(js::text(&message, budget)?)),
-                    None => None,
-                },
+                alerts,
                 emotion: match finish.emotion {
                     Some((image, time)) => Some(Emotion { image: js::text(&image, budget)?, time }),
                     None => None,
                 },
+                account,
             },
-            Err(Fault::Thrown(error)) => Generated { outcome: Outcome::Rejected(js::text(&error, budget)?), alert: None, emotion: None },
+            Err(Fault::Thrown(error)) => Generated { outcome: Outcome::Rejected(js::text(&error, budget)?), alerts, emotion: None, account },
             Err(Fault::Stop(error)) => {
                 self.waiting = Waiting::Finished;
                 return Err(error);
@@ -564,6 +624,18 @@ impl Machine for Generation {
             Waiting::Form => {
                 budget.check()?;
                 self.form_replied(session, reply, budget)
+            }
+            Waiting::NovelAi(progress) => {
+                budget.check()?;
+                self.novelai_resumed(session, *progress, reply, budget)
+            }
+            Waiting::Comfy(state) => {
+                budget.check()?;
+                self.comfy_replied(session, *state, reply, budget)
+            }
+            Waiting::Wavespeed(state) => {
+                budget.check()?;
+                self.wavespeed_replied(session, *state, reply, budget)
             }
         };
         self.settle(flow, budget)
