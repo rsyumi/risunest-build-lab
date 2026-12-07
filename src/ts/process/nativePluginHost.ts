@@ -1,4 +1,5 @@
 import { get } from 'svelte/store'
+import { invoke } from '@tauri-apps/api/core'
 import { Buffer } from 'buffer'
 import { language } from 'src/lang'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
@@ -6,7 +7,7 @@ import { loadedStore } from '../stores.svelte'
 import {
     isUnknownNativeGenerationTicket, nativeGenerationCancel, nativeGenerationHostExchange, NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
     retryNativeGenerationRead, type NativeGenerationDecimal, type NativeGenerationTicket,
-    type NativeHostAnswerPart, type NativeHostCall,
+    type NativeHostAnswerPart, type NativeHostCall, type NativeHostExchange,
 } from '../storage/nativeGeneration'
 
 const PART_UNITS = 262_144
@@ -187,18 +188,21 @@ interface NativePluginHostOptions {
     requestPhase?: Promise<void>
 }
 
-async function pumpHost(ticket: NativeGenerationTicket, controller: AbortController, preparation?: NativeEmbeddingPreparation,
+/** One exchange with a native host port. */
+type HostSend = (request: { consumer: string; serve: boolean; holding?: NativeGenerationDecimal; answer?: NativeHostAnswerPart;
+    waitMs: number }) => Promise<NativeHostExchange>
+
+async function pumpHost(send: HostSend, controller: AbortController, preparation?: NativeEmbeddingPreparation,
     options: NativePluginHostOptions = {}): Promise<void> {
     const { signal } = controller
     let holding: NativeGenerationDecimal | undefined
     let watching = false
     let watchFailure: { error: unknown } | undefined
     const exchange = (serve: boolean, answer?: NativeHostAnswerPart) => {
-        const request = { ticket, consumer: documentConsumer(), serve, holding, answer, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
-            ...(preparation && { preparation: true as const }) }
+        const request = { consumer: documentConsumer(), serve, holding, answer, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS }
         return waitWhileLive(retryNativeGenerationRead(() => {
             if (serve) preparation?.assertCurrent()
-            return nativeGenerationHostExchange(request)
+            return send(request)
         }, signal), signal)
     }
     const watchCancellation = async () => {
@@ -301,7 +305,17 @@ function startHost(
     preparation?: NativeEmbeddingPreparation,
     options?: NativePluginHostOptions,
 ): NativePluginHost {
-    const key = JSON.stringify([ticket.epoch, ticket.sequence, !!preparation])
+    const send: HostSend = request => nativeGenerationHostExchange({ ticket, ...request, ...(preparation && { preparation: true as const }) })
+    return startPump(JSON.stringify([ticket.epoch, ticket.sequence, !!preparation]), send, signal, preparation, options)
+}
+
+function startPump(
+    key: string,
+    send: HostSend,
+    signal: AbortSignal | undefined,
+    preparation?: NativeEmbeddingPreparation,
+    options?: NativePluginHostOptions,
+): NativePluginHost {
     const active = pumps.get(key)
     if (active) return active
     const controller = new AbortController()
@@ -309,7 +323,7 @@ function startHost(
     if (signal?.aborted) stop()
     else signal?.addEventListener('abort', stop, { once: true })
     const finished = Promise.resolve().then(() => {
-        if (!controller.signal.aborted) return pumpHost(ticket, controller, preparation, options)
+        if (!controller.signal.aborted) return pumpHost(send, controller, preparation, options)
     }).finally(() => {
         stop()
         signal?.removeEventListener('abort', stop)
@@ -318,4 +332,24 @@ function startHost(
     const host = { stop, finished }
     pumps.set(key, host)
     return host
+}
+
+function inputHostExchange(operation: string, request: Parameters<HostSend>[0], end?: 'withdraw' | 'close'): Promise<NativeHostExchange> {
+    const { consumer, serve, holding, answer, waitMs } = request
+    return invoke<NativeHostExchange>('native_script_input_host_exchange', {
+        operation, consumer, serve, holding: holding ?? null, answer: answer ?? null, waitMs, ...(end && { end }),
+    })
+}
+
+/** Serves the `editinput` plugin handlers for the native input submit `operation`. */
+export function startNativeInputHost(operation: string): NativePluginHost {
+    return startPump(JSON.stringify(['input', operation]), request => inputHostExchange(operation, request), undefined)
+}
+
+/**
+ * Ends the handlers call of `operation`: `withdraw` unless a handler has received it, which then runs to its answer,
+ * and `close` in any case, which ends it lost.
+ */
+export async function endNativeInputHost(operation: string, end: 'withdraw' | 'close'): Promise<void> {
+    await inputHostExchange(operation, { consumer: documentConsumer(), serve: false, waitMs: 0 }, end)
 }

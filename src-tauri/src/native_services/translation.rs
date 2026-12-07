@@ -7,7 +7,7 @@
 //! and a runtime performance profile change, which the page reports as a new cache generation, replaces the cache. The
 //! page reads its own session cache, which it fills with the same live translations.
 
-use super::{http::NativeHttp, Caps, Driver, Pool, ServiceResponse, Shared, WireReply, WireText};
+use super::{http::NativeHttp, Caps, Driver, Pool, ServiceResponse, WireReply, WireText};
 use risunest_ir::budget::Budget;
 use risunest_services::translation::{ByteBudgetCache, Call, Entry, ErrorMode, Outcome, Session, Settings, Translation, TranslationCache};
 use serde::{Deserialize, Serialize};
@@ -178,17 +178,10 @@ impl TranslationState {
         Self { driver, cache }
     }
 
-    /// Ends every session over the translation context, the sessions of a family that shares it included, and drops
-    /// the cache and the remembered Google client, for a page that starts again.
+    /// Ends every session and drops the cache and the remembered Google client, for a page that starts again.
     pub(crate) fn reset(&self) {
         self.cache.reset();
         self.driver.reset(Session::new(Box::new(self.cache.view())));
-    }
-
-    /// The context translations run over, for the driver of a family that shares it.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn context(&self) -> &Arc<Shared<Session>> {
-        self.driver.shared()
     }
 
     pub(crate) async fn start(&self, request: TranslationRequest) -> TranslationResponse {

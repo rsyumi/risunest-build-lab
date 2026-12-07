@@ -39,8 +39,10 @@ import { runTrigger } from '../../src/ts/process/triggers'
 import { captureConversationMutationTarget, isConversationMutationTargetCurrent } from '../../src/ts/conversationMutations'
 import { appendDefaultChatInput } from '../../src/lib/ChatScreens/defaultChatInput'
 import { createSelectedConversationOperations } from '../../src/ts/selectedConversationOperations'
+import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 
 type RecordValue = Record<string, unknown>
+type Handler = { name: string; append?: string; throws?: string; result?: 'null' | 'undefined' }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
 type Case = {
     id: string
@@ -50,6 +52,9 @@ type Case = {
     // The history window of a send with the loading limit on; without it the stage reads the complete conversation.
     window?: { multiplier: number }
     decline?: string
+    // `editinput` plugin handlers registered before the submit, and once the stage has started.
+    plugins?: Handler[]
+    latePlugins?: Handler[]
 }
 
 // The case file comes from input-stage.cases.mjs.
@@ -106,9 +111,19 @@ const selectedConversation = () => {
     return character && conversation ? { character, conversation } : null
 }
 
+// A registered handler records its call in `calls`.
+function handler(spec: Handler, calls: string[]) {
+    return async (text: string) => {
+        calls.push(spec.name)
+        if (spec.throws !== undefined) throw new Error(spec.throws)
+        if (spec.append !== undefined) return text + spec.append
+        return spec.result === 'null' ? null : undefined
+    }
+}
+
 // What `sendMainComplete` does for a nonblank input over the complete conversation the chat screen acquires: the input
-// trigger, `processScript` in `editinput` mode, then the append.
-async function completeStage(runtime: ReturnType<typeof getPersistentDataRuntime>, text: string) {
+// trigger, `processScript` in `editinput` mode, then the append. `started` runs once the stage has started.
+async function completeStage(runtime: ReturnType<typeof getPersistentDataRuntime>, text: string, started = () => {}) {
     const operations = createSelectedConversationOperations({
         captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
         acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
@@ -127,7 +142,10 @@ async function completeStage(runtime: ReturnType<typeof getPersistentDataRuntime
         return appendDefaultChatInput({
             target,
             recaptureTarget: require,
-            runInputTrigger: (onConversationCommit) => runTrigger(target.character as never, 'input', { chat: target.conversation, onConversationCommit }),
+            runInputTrigger: (onConversationCommit) => {
+                started()
+                return runTrigger(target.character as never, 'input', { chat: target.conversation, onConversationCommit })
+            },
             processInput: (onConversationCommit) => processScript(target.character as never, text, 'editinput', {}, { onConversationCommit }),
             isTargetCurrent: (current) => {
                 context.requireCurrent()
@@ -210,10 +228,23 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
         if (entry.window) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: entry.window.multiplier })
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
         let start: number | null = null
+        const calls: string[] = []
+        let rejected: string | undefined
+        for (const spec of entry.plugins ?? []) pluginV2.editinput.add(handler(spec, calls))
+        const late = () => { for (const spec of entry.latePlugins ?? []) pluginV2.editinput.add(handler(spec, calls)) }
         try {
             if (entry.window) start = await windowedStage(entry.text, view.conversation.message.length)
-            else expect(await completeStage(runtime, entry.text), entry.id).toBe(true)
+            else {
+                const appended = await completeStage(runtime, entry.text, late).catch((error: unknown) => {
+                    rejected = error instanceof Error ? error.message : String(error)
+                    return null
+                })
+                // Only a throwing handler rejects the stage.
+                expect(rejected === undefined ? appended : rejected, entry.id)
+                    .toBe(entry.plugins?.find(spec => spec.throws !== undefined)?.throws ?? true)
+            }
         } finally {
+            pluginV2.editinput.clear()
             clock.mockRestore()
             updateStartupExclusions([])
             updateDeviceSettings({ generationHistoryLimitEnabled: previous.generationHistoryLimitEnabled,
@@ -227,6 +258,8 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             scriptstate: saved.scriptstate ?? null,
             emotions: (get(CharEmotion).character ?? []).map(([name, image]) => [name, image]),
             errors: [...errors],
+            ...(entry.plugins || entry.latePlugins ? { calls } : {}),
+            ...(rejected === undefined ? {} : { rejected }),
         }))
     }
     expect(settleOracle(set, compactRoots(results), {
@@ -235,6 +268,7 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             'src/lib/ChatScreens/defaultChatInput.ts', 'src/ts/conversationMutations.ts', 'src/ts/process/scripts.ts',
             'src/ts/process/regexExecutionPlan.ts', 'src/ts/process/triggers.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts',
             'src/ts/process/index.svelte.ts', 'src/ts/process/historyWindowSelection.ts', 'src/ts/storage/database.svelte.ts',
+            'src/ts/plugins/plugins.svelte.ts',
         ],
     })).toMatch(/written|matched/)
 }, 600_000)

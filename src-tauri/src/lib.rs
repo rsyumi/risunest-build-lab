@@ -373,6 +373,7 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(owner) = app.try_state::<native_mcp::McpOwner>() {
         owner.reset();
     }
+    native_script::input_host::reset();
     let reset = match persistent_reset {
         // The earlier start's reset clears these sessions once its document's operations end.
         Some(RendererReset::Pending) => return,
@@ -1200,6 +1201,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_mcp::native_mcp_order,
         native_mcp::native_mcp_page_next,
         native_mcp::native_mcp_page_answer,
+        native_script::input_host::native_script_input_host_exchange,
     ]);
     #[cfg(all(test, target_os = "windows"))]
     let verification_handler = ollama_ui_verification::controller::handler();

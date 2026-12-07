@@ -36,7 +36,7 @@ fn request(store: &PersistentStore, text: &str) -> InputRequest {
     InputRequest { request_id: uuid::Uuid::new_v4().to_string(), character_id: "char-b".into(), conversation_id: "conv-beta".into(),
         expected_revision: store.revision().unwrap(), library_identity: store.library_identity().unwrap(),
         binding_authority: store.lww_binding_authority().unwrap(), effective_preset_id: "preset-beta".into(), text: text.into(),
-        history_window: None, host: host() }
+        history_window: None, host: host(), phase: InputPhase::Whole }
 }
 
 fn run(store: &mut PersistentStore, request: &InputRequest) -> StoreResult<InputReply> {
@@ -219,8 +219,119 @@ fn a_failed_run_names_its_cause_and_writes_nothing() {
     let (_directory, mut store) = fixture();
     let revision = store.revision().unwrap();
     let request = request(&store, "{{lorebook}}");
-    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Failed { name: "cbs.lorebook".into() });
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Failed { name: "cbs.lorebook".into(), message: None });
     assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+}
+
+fn with_handlers(store: &PersistentStore, text: &str, phase: InputPhase) -> InputRequest {
+    let mut request = request(store, text);
+    request.host.plugins.edit_input = 1;
+    request.phase = phase;
+    request
+}
+
+// The `handlers` call's admission, which `input_host` runs before the handlers.
+fn admit(store: &mut PersistentStore, request: &InputRequest) -> InputReply {
+    match run_request(store, request, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "id".into()).unwrap() {
+        Outcome::Reply(reply) => reply,
+        Outcome::Unresolved { .. } => panic!("unresolved"),
+    }
+}
+
+#[test]
+fn the_handlers_call_decides_the_declines_and_writes_nothing() {
+    let (_directory, mut store) = fixture();
+    let revision = store.revision().unwrap();
+    let request = with_handlers(&store, "hello {{user}}", InputPhase::Handlers);
+    assert_eq!(admit(&mut store, &request), InputReply::Chained { text: "hello {{user}}".into() });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+    let mut starting = with_handlers(&store, "hello", InputPhase::Handlers);
+    starting.host.plugins.settled = false;
+    assert_eq!(admit(&mut store, &starting), InputReply::Declined { name: Cow::Borrowed("plugins-starting") });
+    // Handlers run only through the `handlers` call, and only for an input that is not blank.
+    for (text, phase, reply) in [("hello", InputPhase::Whole, failed("invalid.phase")), ("", InputPhase::Handlers, failed("invalid.phase")),
+        ("", InputPhase::Whole, InputReply::Unchanged { revision })] {
+        let request = with_handlers(&store, text, phase);
+        assert_eq!(admit(&mut store, &request), reply, "{text:?} {phase:?}");
+    }
+
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["triggerscript"] = json!([{"comment": "", "type": "input", "conditions": [], "effect": []}]);
+    });
+    let request = with_handlers(&store, "hello", InputPhase::Handlers);
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed("trigger") });
+}
+
+#[test]
+fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["customscript"] = json!([editinput("plugin", "regex")]);
+    });
+    // Neither a returned `/` nor an empty text is a command or a blank input, and the starting state was already decided.
+    for (text, data) in [("/hello [plugin]", "/hello [regex]"), ("", "")] {
+        let mut request = with_handlers(&store, text, InputPhase::Chained);
+        request.host.plugins.settled = false;
+        let InputReply::Committed { revision, .. } = run(&mut store, &request).unwrap() else { panic!("{text:?} not committed") };
+        assert_eq!(revision, request.expected_revision + 1);
+        let row = rows(&store).pop().unwrap();
+        assert_eq!((row["role"].as_str(), row["data"].as_str(), row["time"].as_f64()), (Some("user"), Some(data), Some(NOW)), "{text:?}");
+    }
+}
+
+#[test]
+fn a_stopped_send_returns_the_emotions_and_writes_nothing() {
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["emotionImages"] = json!([["calm", "calm.png"], ["happy", "happy.png"]]);
+        database["characters"][0]["customscript"] = json!([editinput("smile", "@@emo happy")]);
+    });
+    let revision = store.revision().unwrap();
+    let request = with_handlers(&store, "smile", InputPhase::Stopped);
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Cancelled { emotions: vec![("happy".into(), "happy.png".into())] });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+}
+
+// What the WebView answers for an oracle case's `editinput` handlers (`runScripts`): their text in registration order,
+// keeping it for a nullish result, or the first throw's message.
+fn page_answer(handlers: &[Value], text: &str) -> String {
+    let mut data = text.to_owned();
+    for handler in handlers {
+        if let Some(message) = handler["throws"].as_str() { return json!({ "ok": false, "message": message }).to_string(); }
+        if let Some(append) = handler["append"].as_str() { data.push_str(append); }
+    }
+    if data == text { r#"{"ok":true}"#.into() } else { json!({ "ok": true, "value": data }).to_string() }
+}
+
+// A submit with `handlers`: the `handlers` call with a document serving `answer`, then the call over their text.
+fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, handlers: usize, answer: &str) -> InputReply {
+    use super::super::input_host::{exchange, Operations};
+    use crate::native_generation::host_port::HostExchange;
+    const DOCUMENT: &str = "00000000-0000-0000-0000-000000000001";
+    let mut first = request.clone();
+    (first.phase, first.host.plugins.edit_input) = (InputPhase::Handlers, handlers as u32);
+    let operations = Mutex::new(Operations::default());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let reply = runtime.block_on(async {
+        let id = first.request_id.clone();
+        let page = async {
+            loop {
+                match exchange(&operations, &id, DOCUMENT, true, None, None, Some(1000), None).await.unwrap() {
+                    HostExchange::Call { id: call, .. } => {
+                        let part = serde_json::from_value(json!({ "id": call, "index": 0, "last": true, "text": answer })).unwrap();
+                        exchange(&operations, &id, DOCUMENT, true, Some(call), Some(part), Some(0), None).await.unwrap();
+                    }
+                    HostExchange::Closed => return,
+                    _ => {}
+                }
+            }
+        };
+        let admit = || std::future::ready(run_request(store, &first, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)),
+            &mut || String::from("id")));
+        tokio::join!(super::super::input_host::handlers(&operations, &id, admit), page).0.unwrap()
+    });
+    let InputReply::Chained { text } = reply else { return reply };
+    let mut rest = request.clone();
+    (rest.request_id, rest.phase, rest.text) = (uuid::Uuid::new_v4().to_string(), InputPhase::Chained, text);
+    run(store, &rest).unwrap()
 }
 
 // The committed input stage oracle (`benchmarks/rust-core-oracles/input-stage.oracle.test.ts`): over the records TS stored for
@@ -260,13 +371,35 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         (request.character_id, request.conversation_id, request.effective_preset_id) = ("character".into(), "conversation".into(), "preset-a".into());
         request.history_window = case.get("window").map(|window| HistoryWindowRequest { multiplier: window["multiplier"].as_f64().unwrap() });
         request.host.regex_excluded = case["startupExclusions"].as_array().is_some_and(|list| list.contains(&json!("regex")));
-        let reply = run(&mut store, &request).unwrap();
+        let mut expected_rows = result["rows"].clone();
+        let handlers = case["plugins"].as_array().map_or(&[][..], Vec::as_slice);
+        let late = case["latePlugins"].as_array().map_or(&[][..], Vec::as_slice);
+        if !handlers.is_empty() || !late.is_empty() {
+            // TypeScript called the handlers in registration order, up to the first that threw.
+            let thrown = handlers.iter().position(|handler| handler.get("throws").is_some()).map_or(handlers.len(), |index| index + 1);
+            let called: Vec<&Value> = handlers[..thrown].iter().chain(late).map(|handler| &handler["name"]).collect();
+            assert_eq!(result["calls"], json!(called), "{id}");
+        }
+        if !late.is_empty() {
+            // Accepted difference: a handler registered after the command started is not called.
+            let suffix: String = late.iter().map(|handler| handler["append"].as_str().unwrap()).collect();
+            let row = expected_rows.as_array_mut().unwrap().last_mut().unwrap();
+            row["data"] = json!(row["data"].as_str().unwrap().strip_suffix(suffix.as_str()).expect("TypeScript called the late handler"));
+        }
+        let reply = if handlers.is_empty() { run(&mut store, &request).unwrap() } else {
+            submit_with_handlers(&mut store, &request, handlers.len(), &page_answer(handlers, &request.text))
+        };
         if let Some(name) = case["decline"].as_str() {
             assert_eq!(reply, InputReply::Declined { name: Cow::Owned(name.to_owned()) }, "{id}");
             declined += 1;
             continue;
         }
-        let InputReply::Committed { emotions, .. } = reply else { panic!("{id}: {reply:?}") };
+        let emotions = match (reply, result["rejected"].as_str()) {
+            (InputReply::Committed { emotions, .. }, None) => emotions,
+            // A throwing handler ends the submit with its text, and nothing is written.
+            (InputReply::Failed { name, message: Some(message) }, Some(rejected)) if name == "plugin" && message == rejected => Vec::new(),
+            (reply, rejected) => panic!("{id}: {reply:?}, TypeScript rejected {rejected:?}"),
+        };
         let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
         let rows: Vec<Value> = conversation["message"].as_array().unwrap().iter().map(|row| {
             let mut row = row.clone();
@@ -275,7 +408,7 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             }
             row
         }).collect();
-        assert_eq!(Value::Array(rows), result["rows"], "{id}");
+        assert_eq!(Value::Array(rows), expected_rows, "{id}");
         assert_eq!(conversation.get("scriptstate").cloned().unwrap_or(Value::Null), result["scriptstate"], "{id}");
         assert_eq!(json!(emotions), result["emotions"], "{id}");
         assert_eq!(result["errors"], json!([]), "{id}");
@@ -295,7 +428,6 @@ fn every_decline_is_decided_before_any_effect() {
     let cases: Vec<Case> = vec![
         ("command", none(), Box::new(|request| request.text = "/echo hi".into())),
         ("plugins-starting", none(), Box::new(|request| request.host.plugins.settled = false)),
-        ("plugin-editinput", none(), Box::new(|request| request.host.plugins.edit_input = 1)),
         ("lua", trigger(json!({"comment": "", "type": "manual", "conditions": [], "effect": [{"type": "triggerlua", "code": ""}]})), keep()),
         ("trigger", trigger(json!({"comment": "", "type": "input", "conditions": [], "effect": []})), keep()),
         ("trigger", trigger(json!({"comment": "", "type": "manual", "conditions": [], "effect": [{"type": "triggercode", "code": ""}]})), keep()),
