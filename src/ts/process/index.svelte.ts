@@ -116,7 +116,7 @@ import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
-import type { NativeGenerationTicket } from '../storage/nativeGeneration'
+import type { NativeGenerationStatus, NativeGenerationTicket } from '../storage/nativeGeneration'
 import { runNativeOllamaPreview, runNativeOllamaRoute } from './nativeOllamaRoute'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import {
@@ -853,8 +853,11 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             throw error
         }
     }
-    const isTargetCurrent = () => {
-        if (!isAuthorityCurrent() || (arg.autoContinueTarget && !arg.autoContinueTarget.isCurrent())) return false
+    const isTargetCurrent = () =>
+        isAuthorityCurrent() && (!arg.autoContinueTarget || arg.autoContinueTarget.isCurrent()) && isChatCurrent()
+    // The send's chat is still the selected one: what TS checks before it speaks, as its own automatic Continue rounds carry
+    // no chain to check.
+    const isChatCurrent = () => {
         const currentCharacter = DBState.db.characters[get(selectedCharID)]
         const currentConversation = currentCharacter?.chats[currentCharacter.chatPage]
         return currentCharacter?.chaId === characterId &&
@@ -966,6 +969,23 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 lifecycle.releaseGeneration = releaseGeneration = registerGeneratingConversation(lifecycle.generationTarget)
                 generationSignal = joinGenerationSignal(arg.signal, background?.signal)
                 if (background) lifecycle.onProgress = completed => background.progress(completed)
+                const speechTarget = lifecycle.generationTarget
+                // As the TS route speaks: a buffered reply before the chat output listeners or a later failure, a stream
+                // after the listeners, and a reroll shows a speech failure without failing the send. Like TS, it reads Auto
+                // Speech when it speaks, speaks only while the send's chat is selected, and a stream only while its row
+                // outlasts the listeners.
+                const speak = async (speech: NativeGenerationStatus['speech'], streamed: boolean, messageId?: string) => {
+                    if (!speech || speech.streamed !== streamed || !DBState.db.ttsAutoSpeech || !isAuthorityCurrent() || !isChatCurrent()) return
+                    if (streamed && !(messageId && (await runtime.store.readConversationWindow({
+                        ...speechTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
+                    }).catch(() => null))?.value.messages.some(row => row.chatId === messageId))) return
+                    try {
+                        await sayTTS(DBState.db.characters.find(value => value.chaId === speechTarget.characterId) ?? initialCharacter, speech.text)
+                    } catch (error) {
+                        if (!lifecycle.reroll) throw error
+                        alertError(error)
+                    }
+                }
                 const result = await runNativeOllamaRoute({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue
@@ -1005,6 +1025,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         })
                         return { releaseMessageEdit, releaseNavigation }
                     },
+                    speakFailedOutput: speech => speak(speech, false),
                 })
                 if ('refused' in result) {
                     // The refusal came before any native effect, so this send takes the TS route as if it never tried.
@@ -1029,6 +1050,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     if (result.completed) {
                         runtime.assertPersistentMutationAllowed(authorityEpoch)
                         noteGenerationMessage(lifecycle.generationTarget, result.messageId)
+                        await speak(result.speech, false)
                         if (result.chatOutputSampled && result.messageId && pluginV2.chatOutput.size > 0 && !generationSignal.signal?.aborted) {
                             const { characterId, conversationId } = lifecycle.generationTarget
                             // The target can be offscreen and hold only a metadata shell after adoption.
@@ -1048,6 +1070,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             }
                             runtime.assertPersistentMutationAllowed(authorityEpoch)
                         }
+                        await speak(result.speech, true, result.messageId)
                         lifecycle.onProgress?.(3)
                         const followUp = result.followUp
                         if (followUp && (generationSignal.signal?.aborted || !canAutoContinue())) {

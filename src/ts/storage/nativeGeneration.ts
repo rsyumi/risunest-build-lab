@@ -130,6 +130,8 @@ export interface NativeGenerationStatus {
     luaOutputNotice?: { kind: 'error' | 'timeout' }
     /** A transient onOutput notice for the Send that processed the reply. */
     luaOutputTriggerNotice?: { kind: 'error' | 'timeout' }
+    /** The text the Send speaks if Auto Speech is on, once the reply is committed, and whether it was streamed. */
+    speech?: { text: string; streamed: boolean }
 }
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,

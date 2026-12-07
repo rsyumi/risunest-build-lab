@@ -8,6 +8,10 @@ use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::{inputs::SendMode, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
 use super::host_port::{HostAnswer, HostCall, HostPort};
 use risunest_ir::stage::PluginHookKind;
+use std::sync::Arc;
+
+// Receives the text TS speaks for a reply with Auto Speech on, and whether the reply was streamed.
+pub(super) type SpeechSink = Arc<dyn Fn(String, bool) + Send + Sync>;
 
 // Text admitted for storage. A failure means output application wrote this fallback and then rethrew.
 pub(super) struct StorageText {
@@ -65,18 +69,21 @@ pub(super) struct Response {
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     #[cfg(test)]
     entropy: Option<super::cbs::Entropy>,
+    speech: Option<SpeechSink>,
 }
 
 impl Response {
     pub(super) fn new(snapshot: PreparationSnapshot, message_id: String) -> Self {
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            #[cfg(test)] entropy: None }
+            #[cfg(test)] entropy: None, speech: None }
     }
 
     pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
         self.output_listener_notice = listener;
         self.output_trigger_notice = trigger;
     }
+
+    pub(super) fn set_speech(&mut self, speech: Option<SpeechSink>) { self.speech = speech; }
 
     fn refresh_host(&self, current: &mut PreparationSnapshot) -> Result<(), Refusal> {
         let previous = &self.snapshot;
@@ -239,7 +246,7 @@ impl Response {
                 }
                 request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } if previous.is_none() => {
                     let (reply, _) = super::lua_admission::answer(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                        self.output_listener_notice.clone(), &mut super::lua_admission::serve_timers)
+                        self.output_listener_notice.clone())
                         .map_err(stage_error)?;
                     stage.resume_buffered_edit(reply, budget)
                 }
@@ -247,8 +254,7 @@ impl Response {
                     drop(std::mem::take(&mut records));
                     let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
                     let response = output_records.prepare_output(snapshot, stage.conversation(), view, budget).and_then(|_| {
-                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(),
-                            &mut super::lua_admission::serve_timers)
+                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone())
                     });
                     match response {
                         Ok((reply, _)) => stage.resume(reply, budget),
@@ -260,12 +266,20 @@ impl Response {
             };
         }
         let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
+        // TS speaks this text, not the stored row: a buffered reply before its current-chat pass and output trigger, a
+        // stream's raw final snapshot. The page reads Auto Speech when it would speak.
+        let speak = |result: &Text| if let Some(speech) = self.speech.as_ref() {
+            if result.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes) {
+                speech(preparation_effects::saved_text(result), previous.is_some());
+            }
+        };
         let mut message = None;
         let (output, effects, failure, follow_up) = match step {
             Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
                     return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
                 }
+                speak(&applied.result);
                 let (follow_up, failure) = match if previous.is_none() {
                     // TS counts its semantic result, even if a later parser or output trigger edited the stored row.
                     follow_up(snapshot, &applied.result, budget)
@@ -281,6 +295,8 @@ impl Response {
             Err(error) => match stage_error(error) {
                 Refusal::Cancelled => return Err(Refusal::Cancelled),
                 Refusal::Failed(failure) => {
+                    // A failure after the output's commit comes after TS spoke it.
+                    if let Some(result) = stage.result() { speak(result); }
                     let failure = match plugin_failure {
                         Some(PluginFailure { cause, message: shown }) => {
                             message = shown;

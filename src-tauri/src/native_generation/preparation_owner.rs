@@ -514,8 +514,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let module_lua = core.module_lua.clone();
                         let handle = tokio::task::spawn_blocking(move || {
-                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
-                                &mut lua_admission::serve_timers);
+                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice);
                             (snapshot, names, records, answer)
                         });
                         let Ok((snapshot, names, records, answer)) = handle.await else {

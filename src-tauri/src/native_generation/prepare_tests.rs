@@ -145,10 +145,8 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"preset":{"enableCustomFlags":true}}), "customFlags"),
         (json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         (json!({"preset":{"fallbackModels":{"model":["fallback"]}}}), "fallbackModels"),
-        (json!({"root":{"ttsAutoSpeech":true}}), "ttsAutoSpeech"),
         (json!({"root":{"removeIncompleteResponse":true}}), "removeIncompleteResponse"),
         (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
-        (json!({"root":{"autoTranslate":true}}), "autoTranslate"),
         (json!({"root":{"inlayErrorResponse":true}}), "inlayErrorResponse"),
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
@@ -444,6 +442,8 @@ fn response_features_decline_before_the_reservation() {
     for patch in [
         json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
         json!({"root":{"autoContinueMinTokens":-1,"igpPrompt":["ignored"]},"conversation":{"escapeOutput":true}}),
+        // The WebView speaks and translates the adopted reply.
+        json!({"root":{"ttsAutoSpeech":true,"autoTranslate":true}}),
     ] {
         let (_directory, mut store, intent) = stored(&database(&patch));
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
@@ -607,7 +607,7 @@ fn matches_real_typescript_ollama_oracle() {
             // The start trigger's writes belong to the owner, which stores them with the request or the failure.
             let prepared = service::prepare_ready_ollama(&mut store, &ticket, &owner_host).unwrap();
             match (case["outcome"].as_str().unwrap(), &prepared) {
-                ("success" | "provider-failure", ReadyPreparation::Ready(_)) | ("context-failure", ReadyPreparation::Failed { error: PreparationError::ContextLimit, .. }) => {}
+                ("provider-failure", ReadyPreparation::Ready(_)) | ("context-failure", ReadyPreparation::Failed { error: PreparationError::ContextLimit, .. }) => {}
                 // A stopping start trigger ends the send before the request, Cancelled and without an error.
                 ("stop", ReadyPreparation::Existing(status)) => assert_eq!((&status.phase, &status.preparation_error),
                     (&crate::native_generation::operation::Phase::Cancelled, &None), "{}", case["id"]),
@@ -1346,7 +1346,7 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 18] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse",
+    const BUILT: [&str; 16] = ["removeIncompleteResponse", "inlayErrorResponse",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding", "google-key-form"];
@@ -1929,7 +1929,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (43, 6));
+    assert_eq!((native, declined), (41, 6));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and

@@ -95,7 +95,8 @@ describe('live row translation around a generation', () => {
         expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
     })
 
-    function mountLiveRow(message: string, settings: Partial<ReturnType<typeof liveDatabase>> = {}) {
+    function mountLiveRow(message: string, settings: Partial<ReturnType<typeof liveDatabase>> = {},
+        live?: { streamingThoughtMode: 'recent', rawStreamingText: string }) {
         const database = { ...liveDatabase(), ...settings }
         DBState.db = database as unknown as typeof DBState.db
         const props = $state({
@@ -109,23 +110,35 @@ describe('live row translation around a generation', () => {
             retranslate: false,
             modelShortName: '',
             parserProjection: liveProjection(database) as never,
+            ...live,
         })
         mounted = mount(ChatBody, { target, props })
         return props
     }
 
-    test('translates a streamed reply once, after the generation ends', async () => {
+    // A native reply streams in its own live body, which the stored row replaces before the generation ends. Each
+    // route streams its own text, since a live row shows a translation made earlier this session.
+    test.each(['TypeScript', 'native'] as const)('translates a streamed %s reply once, after the generation ends', async (route) => {
         doingChat.set(true)
-        const row = mountLiveRow('A')
+        const native = route === 'native'
+        const final = `A ${route} reply that streams`
+        const row = mountLiveRow('A', {}, native ? { streamingThoughtMode: 'recent', rawStreamingText: 'A' } : undefined)
         await vi.waitFor(() => expect(target.textContent).toBe('A'))
-        for (const snapshot of ['A reply', 'A reply that streams']) {
+        for (const snapshot of [`A ${route} reply`, final]) {
             row.msgDisplay = snapshot
+            if (native) row.rawStreamingText = snapshot
             await vi.waitFor(() => expect(target.textContent).toBe(snapshot))
         }
         expect(f.fetch).not.toHaveBeenCalled()
+        if (native) {
+            await unmount(mounted!)
+            mountLiveRow(final)
+            await vi.waitFor(() => expect(target.textContent).toBe(final))
+            expect(f.fetch).not.toHaveBeenCalled()
+        }
 
         doingChat.set(false)
-        await vi.waitFor(() => expect(target.textContent).toBe('KO(A reply that streams)'))
+        await vi.waitFor(() => expect(target.textContent).toBe(`KO(${final})`))
         expect(f.fetch).toHaveBeenCalledOnce()
     })
 
