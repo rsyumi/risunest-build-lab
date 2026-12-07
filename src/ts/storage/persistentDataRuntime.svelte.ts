@@ -158,9 +158,6 @@ export function createProductionStateAdapter(options: {
         afterDisplayedDataChange() {
             requestScriptDisplayRefresh({ data: true })
         },
-        afterChatVariablesChange(keys) {
-            requestScriptDisplayRefresh({ keys })
-        },
         captureCharacterIndex: () => characterIndex,
         captureCharacters() {
             return residentCharacters()
@@ -558,16 +555,15 @@ export const acknowledgeGenerationCompletion = async (expectedAuthorityEpoch?: n
 }
 /**
  * Publishes what a native generation committed as a TypeScript send publishes its own commits: the
- * Issued writes and a native script command's commit as an edit, and a settled ticket's writes once
- * its conversation is no longer generating, after draining the receives deferred for it, as a
- * completed generation when it kept a reply.
+ * Issued writes as an edit, and a settled ticket's writes once its conversation is no longer
+ * generating, after draining the receives deferred for it, as a completed generation when it kept a reply.
  */
 export function announceNativeGenerationSettlement(
     runtime: Pick<PersistentDataRuntime, 'drainLwwDeferred' | 'revision'>,
     event: NativeGenerationSettledEvent,
     onError?: (error: unknown) => void,
 ): void {
-    if (event.at !== 'terminal') {
+    if (event.at === 'issued') {
         notifyLocalPersistentRevision(event.revision)
         return
     }

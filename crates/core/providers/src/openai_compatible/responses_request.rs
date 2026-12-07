@@ -217,17 +217,6 @@ pub(crate) fn sanitize_continuation(item: &J, budget: &Budget) -> Result<Option<
     Ok(None)
 }
 
-/// Appends `items` to `body.input`, as `appendResponsesToolOutputs` does, and serializes the body the follow-up sends:
-/// `toExternalResponsesBody(body)`, with `stream: true` for a streamed request.
-pub(crate) fn push_tool_outputs(request: &mut BuiltRequest, items: Vec<J>, stream: bool, budget: &Budget) -> Result<(), BuildError> {
-    let Some(J::Arr(input)) = js::get_mut(&mut request.body, "input") else { return Err(BuildError::Unsupported("body-input")) };
-    input.extend(items);
-    if stream { js::set_str(&mut request.body, "stream", J::Bool(true), budget)?; }
-    let body = external_body(&request.body, budget)?;
-    request.spec.body = wire::stringify(&body, budget)?.ok_or(BuildError::Unsupported("undefined-body"))?;
-    Ok(())
-}
-
 /// `toExternalResponsesBody(body)`.
 fn external_body(body: &J, budget: &Budget) -> Result<J, BuildError> {
     let mut copy = js::clone_j(body, budget)?;

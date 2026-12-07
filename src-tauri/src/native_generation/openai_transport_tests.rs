@@ -398,7 +398,7 @@ fn direct_chat_preparation_declines_advanced_additional_parameters_only_for_dire
         ("response_format.type", "json_object", "jsonSchema"),
         ("logit_bias", r#"json::{"1":10}"#, "logitBias"),
     ] {
-        for model in ["gpt41-mini", "deepinfra_deepseek-ai/DeepSeek-V3", "reverse_proxy"] {
+        for model in ["gpt41-mini", "reverse_proxy"] {
             let cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":model,
                 "applyAdditionalParamsToAll":true,"additionalParams":[[parameter,value]]}), budget);
             let result = build(messages(budget), &cfg, budget);

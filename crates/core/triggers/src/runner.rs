@@ -14,10 +14,6 @@
 //! makes at the end of every invocation. The model request, the search's embeddings and the Lua call commit
 //! (`HostKind::commits`).
 //!
-//! The lorebook, character, persona and global-note effects read and write each invocation's copy of the character,
-//! as `runTrigger` clones it. Their writes leave as [`Effect::CharacterValue`] and [`Effect::PersonaPrompt`] for an
-//! owner that stores them ([`TriggerRun::with_records`]); without one, admission declines them.
-//!
 //! [`admit`] is that admission alone, for an owner that has to know before its own first request: the output trigger
 //! runs after the provider request, so its owner admits it over the records it holds before sending. `run` repeats
 //! every check over the records it runs on.
@@ -95,13 +91,10 @@ pub struct Dependencies {
     pub stop_sending: bool,
     /// Without it a low-level `v2SendAIprompt` or v1 `sendAIprompt` declines (`trigger-send-ai-prompt`).
     pub send_ai_prompt: bool,
-    /// The owner stores the [`Effect::CharacterValue`] and [`Effect::PersonaPrompt`] writes. Without it each of the nine
-    /// lorebook, character, persona and global-note writes declines as `trigger-effect-<type>`.
-    pub records: bool,
 }
 
 impl Default for Dependencies {
-    fn default() -> Self { Self { tokenizer: None, similarity: false, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, records: false } }
+    fn default() -> Self { Self { tokenizer: None, similarity: false, llm: false, lua: false, stop_sending: true, send_ai_prompt: true } }
 }
 
 /// One `runTrigger` call over a [`TriggerInput`]: build it per run, call [`TriggerRunner::run`] once and drive it
@@ -131,7 +124,6 @@ pub struct TriggerRun<P, C, E, R, I> {
     /// From the start of the effects to their end.
     running: Option<Running>,
     tokens: Option<Tokens>,
-    records: bool,
 }
 
 /// A run between its start and the end of its effects, kept by the runner while an effect waits for the host.
@@ -145,7 +137,6 @@ struct Running {
     /// Out of the runner while the interpreter holds it.
     state: Option<State>,
     waiting: Option<Waiting>,
-    stored: Stored,
 }
 
 /// What a waiting run does with the host's answer.
@@ -208,7 +199,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
         Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
             committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
-            tokens: None, records: false }
+            tokens: None }
     }
 
     /// The search `v2CheckSimilarity` runs.
@@ -254,15 +245,9 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         self
     }
 
-    /// The owner stores the record writes ([`Dependencies::records`]).
-    pub fn with_records(mut self) -> Self {
-        self.records = true;
-        self
-    }
-
     fn dependencies(&self) -> Dependencies {
         Dependencies { tokenizer: self.counter.decline(), similarity: self.similarity.is_some(), llm: self.llm, lua: self.lua,
-            stop_sending: self.stop_sending, send_ai_prompt: self.send_ai_prompt, records: self.records }
+            stop_sending: self.stop_sending, send_ai_prompt: self.send_ai_prompt }
     }
 
     /// The values `v2ConsoleLog` passes to `console.log`, in order. The stage IR has no log channel, so the owner prints
@@ -323,18 +308,17 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             Some(text) => Var::text(text),
             None => Var { value: Value::Undefined, id: 0 },
         });
-        let own = Records::new(&self.input, reachable(&program, records), budget)?;
-        let state = State { stack: vec![Invocation::new(Target::Top, 0, false, own)], chat, vars, system: [empty()?, empty()?, empty()?],
+        let state = State { stack: vec![Invocation::new(Target::Top, 0, false)], chat, vars, system: [empty()?, empty()?, empty()?],
             current_id, queue: Vec::new(), shown };
         self.running = Some(Running { mode, manual_name: request.manual_name, program, top, temp_vars: request.temp_vars,
-            state: Some(state), waiting: None, stored: Stored::new(&self.input, budget)? });
+            state: Some(state), waiting: None });
         self.interpret(None, budget)
     }
 
     /// Runs the effects on from where the run stands, first storing `answer` for the effect that waited for it.
     fn interpret(&mut self, answer: Option<Answer>, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
         let running = self.running.as_mut().ok_or_else(|| invalid("trigger-run"))?;
-        let Running { mode, manual_name, program, top, state, waiting, stored, .. } = running;
+        let Running { mode, manual_name, program, top, state, waiting, .. } = running;
         let State { mut stack, chat, vars, system, current_id, queue, shown } = state.take().ok_or_else(|| invalid("trigger-run"))?;
         // Every effect the runner still holds has reached the processor.
         let applied = self.effects.len();
@@ -343,7 +327,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             effects: &mut self.effects, applied, processor: &mut self.processor, counter: &mut self.counter,
             similarity: self.similarity.as_deref_mut(), patterns: &mut self.patterns, rng: &mut self.rng, ids: &mut self.ids,
             console: &mut self.console, current_id, queue, budget, called: false, site: None, waiting: None,
-            buffered_output: self.buffered_output, shown, returned: false, stored,
+            buffered_output: self.buffered_output, shown, returned: false,
         };
         if let Some(answer) = answer {
             let waited = waiting.take().ok_or_else(|| invalid("trigger-waiting"))?;
@@ -457,25 +441,12 @@ fn reachable(program: &Program, matches: fn(&Op) -> bool) -> bool {
 // `v2Tokenize` counts with the counter, and so do the system prompts at the end of every invocation that sets one.
 fn counts(op: &Op) -> bool { matches!(op, Op::Tokenize { .. } | Op::SystemPrompt { .. }) }
 
-// The lorebook, character, persona and global-note effects.
-fn records(op: &Op) -> bool {
-    matches!(op, Op::ModifyLore { .. } | Op::GetLore { .. } | Op::LoreCount { .. } | Op::LoreEntry { .. } | Op::SetLoreActivation { .. }
-        | Op::LoreIndexOf { .. } | Op::AllLore { .. } | Op::LoreByName { .. } | Op::LoreByIndex { .. } | Op::CreateLore { .. }
-        | Op::ModifyLoreAt { .. } | Op::DeleteLoreAt { .. } | Op::SetLoreAlwaysActive { .. } | Op::GetDesc { .. } | Op::SetDesc { .. }
-        | Op::GetPersona { .. } | Op::SetPersona { .. } | Op::GetGlobalNote { .. } | Op::SetGlobalNote { .. })
-}
-
 // Every decline the records and the run's dependencies decide before the first effect; `None` when no trigger is
 // stored, where `runTrigger` returns null.
 fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Dependencies, buffered_output: bool, budget: &Budget)
     -> Result<Option<Admitted>, StageError> {
     let Some(Compiled { mode, display, program, top }) = compile(input, request, budget)? else { return Ok(None) };
     let reaches = |matches: fn(&Op) -> bool| reachable(&program, matches);
-    if !dependencies.records {
-        let write = program.triggers.iter().filter_map(|trigger| trigger.body.as_ref())
-            .flat_map(|body| &body.effects).find_map(|effect| effect.op.record_write());
-        if let Some(name) = write { return Err(StageError::Unsupported(Cow::Borrowed(name))); }
-    }
     if buffered_output {
         // Legacy variable conditions parse the variable's value as CBS and exists can also compile a dynamic regex.
         let dynamic_condition = program.triggers.iter().filter_map(|trigger| trigger.body.as_ref())
@@ -738,54 +709,7 @@ impl Chat {
 
 // Interpretation.
 
-struct Frame { locals: Locals, indent: u32, recursive: u32, stop: bool, send_ai: bool, records: Records }
-
-/// An invocation's `char`, the structured clone `runTrigger` makes of its caller's (`cloneTriggerCharacter`,
-/// `src/ts/process/triggers.ts:1089-1098`, `:1197-1199`): the fields the record effects read and write. A run that
-/// reaches no record effect copies none of them.
-struct Records {
-    lore: Value,
-    desc: Value,
-    note: Value,
-    /// Tells the invocations apart for [`Stored::lore_owner`].
-    id: u64,
-    /// The invocation wrote `desc` or `globalLore`, which its CBS read from then on.
-    wrote: bool,
-}
-
-impl Records {
-    fn new(input: &TriggerInput, copy: bool, budget: &Budget) -> Result<Self, StageError> {
-        if !copy { return Ok(Self { lore: Value::Undefined, desc: Value::Undefined, note: Value::Undefined, id: 0, wrote: false }); }
-        Ok(Self { lore: copy_value(&input.global_lore, budget)?, desc: copy_value(&input.desc, budget)?,
-            note: copy_value(&input.replace_global_note, budget)?, id: 0, wrote: false })
-    }
-
-    /// The copy a called trigger starts from.
-    fn called(&self, id: u64, budget: &Budget) -> Result<Self, StageError> {
-        Ok(Self { lore: copy_value(&self.lore, budget)?, desc: copy_value(&self.desc, budget)?, note: copy_value(&self.note, budget)?,
-            id, wrote: false })
-    }
-}
-
-/// What the record effects read and write outside the invocations' copies: `db.personaPrompt`, the selected persona's
-/// prompt and which invocation's `globalLore` array the stored character holds.
-struct Stored {
-    persona: Value,
-    selected: Option<Value>,
-    bound_elsewhere: bool,
-    /// The stored character holds the array of this invocation's last lorebook write itself, so a later change of that
-    /// array in place reaches it without a write, as a `v2ModifyLorebookByIndex` that throws partway does.
-    lore_owner: Option<u64>,
-    invocations: u64,
-}
-
-impl Stored {
-    fn new(input: &TriggerInput, budget: &Budget) -> Result<Self, StageError> {
-        let selected = match &input.selected_persona { Some(prompt) => Some(copy_value(prompt, budget)?), None => None };
-        Ok(Self { persona: copy_value(&input.persona_prompt, budget)?, selected, bound_elsewhere: input.persona_bound_elsewhere,
-            lore_owner: None, invocations: 0 })
-    }
-}
+struct Frame { locals: Locals, indent: u32, recursive: u32, stop: bool, send_ai: bool }
 
 struct Invoked { stop: bool, send_ai: bool }
 
@@ -810,8 +734,8 @@ fn selector<'a>(program: &'a Program, top: &'a Selector, target: Target) -> Resu
 struct Invocation { target: Target, frame: Frame, trigger: usize, active: Option<Active> }
 
 impl Invocation {
-    fn new(target: Target, recursive: u32, stop: bool, records: Records) -> Self {
-        Self { target, frame: Frame { locals: Locals::default(), indent: 0, recursive, stop, send_ai: false, records }, trigger: 0, active: None }
+    fn new(target: Target, recursive: u32, stop: bool) -> Self {
+        Self { target, frame: Frame { locals: Locals::default(), indent: 0, recursive, stop, send_ai: false }, trigger: 0, active: None }
     }
 }
 
@@ -854,7 +778,6 @@ struct Interp<'a, P, C, E, R, I> {
     shown: Option<Var>,
     /// The display run returned from `runTrigger` before its end.
     returned: bool,
-    stored: &'a mut Stored,
 }
 
 /// `getVar(key)`: a local of the invocation, else the access read.
@@ -1004,265 +927,6 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         self.processor.apply(&effect, self.budget)?;
         self.effects.push(effect);
         self.applied += 1;
-        Ok(())
-    }
-
-    /// Feeds the processor `desc` and `globalLore` of `records`, which its CBS reads, without recording a write.
-    fn read_records(&mut self, records: &Records) -> Result<(), StageError> {
-        self.sync()?;
-        let budget = self.budget;
-        for (field, value) in [("desc", &records.desc), ("globalLore", &records.lore)] {
-            let effect = Effect::CharacterValue { field: literal(field, budget)?, value: copy_value(value, budget)? };
-            self.processor.apply(&effect, budget)?;
-        }
-        Ok(())
-    }
-
-    /// `owner.character.globalLore = char.globalLore` and `setCharacterByIndex`: the stored character holds the
-    /// invocation's array from then on.
-    fn store_lore(&mut self, frame: &mut Frame) -> Result<(), StageError> {
-        let value = copy_value(&frame.records.lore, self.budget)?;
-        frame.records.wrote = true;
-        self.stored.lore_owner = Some(frame.records.id);
-        self.emit(Effect::CharacterValue { field: literal("globalLore", self.budget)?, value })
-    }
-
-    /// The lorebook, character, persona and global-note effects over the invocation's copy of the character
-    /// (`src/ts/process/triggers.ts:2208-2262`, `:2344-2382`, `:2698-2837`). The lorebook effects first set
-    /// `char.globalLore ?? []`, read `[0]`, `[1]` and `[2]` of an entry whatever its shape, and throw where TS does; a
-    /// `globalLore` that is no array throws in every one of them. A write is an [`Effect::CharacterValue`] of the whole
-    /// field or an [`Effect::PersonaPrompt`].
-    fn record(&mut self, frame: &mut Frame, op: &Op) -> Result<(), StageError> {
-        let budget = self.budget;
-        let one = [u16::from(b'1')];
-        match op {
-            Op::ModifyLore { target, value } => {
-                let target = self.src(frame, target)?;
-                let value = self.src(frame, value)?;
-                let lore = lore(&mut frame.records, budget)?;
-                if let Some(at) = find_lore(lore.as_slice(), &target.value, budget)? {
-                    set_entry(&mut lore.as_mut_slice()[at], "1", value.value, budget)?;
-                }
-                self.store_lore(frame)?;
-            }
-            Op::GetLore { target, output } => {
-                let target = self.src(frame, target)?;
-                let lore = lore(&mut frame.records, budget)?;
-                let value = match find_lore(lore.as_slice(), &target.value, budget)? {
-                    // `char.globalLore[index][1]` as it is, `undefined` included.
-                    Some(at) => match property(&lore.as_slice()[at], &one, budget)? {
-                        Property::Value(value) => self.vars.fresh(copy_value(value, budget)?),
-                        Property::Unit(unit) => Var::text(text(&[unit], budget)?),
-                        _ => Var { value: Value::Undefined, id: 0 },
-                    },
-                    None => Var::text(literal("null", budget)?),
-                };
-                self.output(frame, output, value)?;
-            }
-            Op::LoreCount { output } => {
-                let count = count_text(lore(&mut frame.records, budget)?.as_slice().len(), budget)?;
-                self.output_text(frame, output, count)?;
-            }
-            Op::LoreEntry { index, output } => {
-                let mut at = self.number(frame, index)?;
-                if at.is_nan() { at = 0.0; }
-                let lore = lore(&mut frame.records, budget)?;
-                // `char.globalLore[index]?.[1] ?? 'null'`.
-                let value = match number_index(at).and_then(|at| lore.as_slice().get(at)) {
-                    Some(entry) if !matches!(entry, Value::Null | Value::Undefined) => match self.property_value(property(entry, &one, budget)?)? {
-                        Tried::Value(value) => value,
-                        _ => return Err(invalid("trigger-lorebook-entry")),
-                    },
-                    _ => Var::text(literal("null", budget)?),
-                };
-                self.output(frame, output, value)?;
-            }
-            Op::SetLoreActivation { index, value } => {
-                let at = self.number(frame, index)?;
-                let lore = lore(&mut frame.records, budget)?;
-                // `char.globalLore[index][2] = effect.value`: a missing entry throws.
-                let entry = number_index(at).and_then(|at| lore.as_mut_slice().get_mut(at)).ok_or_else(|| type_error("trigger-lorebook-entry"))?;
-                set_entry(entry, "2", copy_value(value, budget)?, budget)?;
-                self.store_lore(frame)?;
-            }
-            Op::LoreIndexOf { name, output } => {
-                let name = self.src(frame, name)?;
-                let index = match find_lore(lore(&mut frame.records, budget)?.as_slice(), &name.value, budget)? {
-                    Some(at) => count_text(at, budget)?,
-                    None => literal("-1", budget)?,
-                };
-                self.output_text(frame, output, index)?;
-            }
-            Op::AllLore { output } => {
-                let mut contents = Vec::new();
-                for entry in lore(&mut frame.records, budget)?.as_slice() {
-                    if let Some(content) = member(entry, "content", budget)? { contents.push(copy_value(content, budget)?); }
-                }
-                let json = stringify(&array(contents, budget)?, budget)?;
-                self.output_text(frame, output, json)?;
-            }
-            Op::LoreByName { name, output } => {
-                let name = self.src(frame, name)?;
-                let mut comments = Vec::new();
-                for (at, entry) in lore(&mut frame.records, budget)?.as_slice().iter().enumerate() {
-                    if let Some(comment) = member(entry, "comment", budget)? { comments.push((at, copy_value(comment, budget)?)); }
-                }
-                // `testEach(name, 'i', comments)` compiles `new RegExp(name, 'i')` only for a batch with comments, and
-                // tests each comment's string.
-                let mut found = Vec::new();
-                if !comments.is_empty() {
-                    let source = match name.value {
-                        Value::Undefined => literal("", budget)?,
-                        value => string_of(Var { value, id: 0 }, budget)?,
-                    };
-                    let pattern = self.patterns.compile(&source, &literal("i", budget)?, budget)?;
-                    for (at, comment) in comments {
-                        let input = string_of(Var { value: comment, id: 0 }, budget)?;
-                        if pattern.exec(&input, 0, budget)?.is_some() { found.push(Value::Number(at as f64)); }
-                    }
-                }
-                let json = stringify(&array(found, budget)?, budget)?;
-                self.output_text(frame, output, json)?;
-            }
-            Op::LoreByIndex { index, output } => {
-                let at = self.number(frame, index)?;
-                let lore = lore(&mut frame.records, budget)?;
-                // An entry within the length whose `content` is not `undefined` gives that content as it is.
-                let content = match number_index(at).and_then(|at| lore.as_slice().get(at)) {
-                    Some(entry) => member(entry, "content", budget)?.map(|content| copy_value(content, budget)).transpose()?,
-                    None => None,
-                };
-                let value = match content { Some(content) => self.vars.fresh(content), None => Var::text(literal("null", budget)?) };
-                self.output(frame, output, value)?;
-            }
-            Op::CreateLore { name, key, content, order } => {
-                let name = self.src(frame, name)?;
-                let key = self.src(frame, key)?;
-                let content = self.src(frame, content)?;
-                let order = self.number(frame, order)?;
-                let lore = lore(&mut frame.records, budget)?;
-                let mut entry = Value::Object(OwnedVec::new(budget)?);
-                let fields = [("key", key.value), ("comment", name.value), ("content", content.value), ("mode", Value::Text(literal("normal", budget)?)),
-                    ("insertorder", Value::Number(if order.is_nan() { 100.0 } else { order })), ("alwaysActive", Value::Bool(false)),
-                    ("secondkey", Value::Text(literal("", budget)?)), ("selective", Value::Bool(false))];
-                for (field, value) in fields { entry.define(literal(field, budget)?, value, budget)?; }
-                lore.push(entry)?;
-                self.store_lore(frame)?;
-            }
-            Op::ModifyLoreAt { index, name, key, content, order } => {
-                let at = self.number(frame, index)?;
-                let lore = lore(&mut frame.records, budget)?;
-                // A missing or falsy entry ends the effect without a write.
-                let Some(at) = number_index(at).filter(|&at| lore.as_slice().get(at).is_some_and(Value::truthy)) else { return Ok(()) };
-                let mut changed = false;
-                let result = self.modify_lore_at(frame, at, [name, key, content, order], &mut changed);
-                // The stored character holds the array a write of this invocation stored, which the fields set before
-                // the throw changed in place.
-                if result.is_err() && changed && self.stored.lore_owner == Some(frame.records.id) { self.store_lore(frame)?; }
-                result?;
-                self.store_lore(frame)?;
-            }
-            Op::DeleteLoreAt { index } => {
-                let at = self.number(frame, index)?;
-                let lore = lore(&mut frame.records, budget)?;
-                let Some(at) = number_index(at).filter(|&at| lore.as_slice().get(at).is_some_and(Value::truthy)) else { return Ok(()) };
-                let mut values = into_elements(std::mem::replace(&mut frame.records.lore, Value::Undefined));
-                values.remove(at);
-                frame.records.lore = array(values, budget)?;
-                self.store_lore(frame)?;
-            }
-            Op::SetLoreAlwaysActive { index, value } => {
-                let at = self.number(frame, index)?;
-                let lore = lore(&mut frame.records, budget)?;
-                let Some(entry) = number_index(at).and_then(|at| lore.as_mut_slice().get_mut(at)).filter(|entry| entry.truthy()) else { return Ok(()) };
-                set_entry(entry, "alwaysActive", copy_value(value, budget)?, budget)?;
-                self.store_lore(frame)?;
-            }
-            Op::GetDesc { output } => {
-                let desc = self.vars.fresh(copy_value(&frame.records.desc, budget)?);
-                self.output(frame, output, desc)?;
-            }
-            Op::SetDesc { value } => {
-                let value = self.src(frame, value)?.value;
-                frame.records.desc = copy_value(&value, budget)?;
-                frame.records.wrote = true;
-                self.emit(Effect::CharacterValue { field: literal("desc", budget)?, value })?;
-            }
-            Op::GetPersona { output } => {
-                // `(db.personaPrompt ?? '') || (db.personas[db.selectedPersona]?.personaPrompt ?? '')`.
-                let saved = self.stored.selected.as_ref().filter(|prompt| !matches!(prompt, Value::Null | Value::Undefined));
-                let prompt = match (&self.stored.persona, saved) {
-                    (current, _) if current.truthy() => copy_value(current, budget)?,
-                    (_, Some(saved)) => copy_value(saved, budget)?,
-                    _ => Value::Text(literal("", budget)?),
-                };
-                let prompt = self.vars.fresh(prompt);
-                self.output(frame, output, prompt)?;
-            }
-            Op::SetPersona { value } => {
-                let value = self.src(frame, value)?.value;
-                // TS writes only when the selected persona exists.
-                let Some(selected) = self.stored.selected.as_mut() else { return Ok(()) };
-                *selected = copy_value(&value, budget)?;
-                self.stored.persona = copy_value(&value, budget)?;
-                let effect = Effect::PersonaPrompt { value };
-                self.sync()?;
-                // `{{persona}}` reads the persona the conversation binds, else the root's prompt.
-                if !self.stored.bound_elsewhere { self.processor.apply(&effect, budget)?; }
-                self.effects.push(effect);
-                self.applied += 1;
-            }
-            Op::GetGlobalNote { output } => {
-                let note = match &frame.records.note {
-                    Value::Null | Value::Undefined => Var::text(literal("", budget)?),
-                    note => {
-                        let note = copy_value(note, budget)?;
-                        self.vars.fresh(note)
-                    }
-                };
-                self.output(frame, output, note)?;
-            }
-            Op::SetGlobalNote { value } => {
-                let value = self.src(frame, value)?.value;
-                frame.records.note = copy_value(&value, budget)?;
-                self.emit(Effect::CharacterValue { field: literal("replaceGlobalNote", budget)?, value })?;
-            }
-            _ => return Err(invalid("trigger-record")),
-        }
-        Ok(())
-    }
-
-    /// The fields `v2ModifyLorebookByIndex` sets in turn on the entry at `at`, each `{{slot}}` of the new value replaced by
-    /// the entry's current field (`|| ''`, and `insertorder || 100`); an insert order that is not a number leaves it.
-    /// `changed` is set once a field is set.
-    fn modify_lore_at(&mut self, frame: &mut Frame, at: usize, sources: [&Src; 4], changed: &mut bool) -> Result<(), StageError> {
-        let budget = self.budget;
-        for (field, source) in ["comment", "key", "content", "insertorder"].into_iter().zip(sources) {
-            let value = self.src(frame, source)?;
-            let value = receiver(value)?;
-            let lore = lore(&mut frame.records, budget)?;
-            let entry = lore.as_mut_slice().get_mut(at).ok_or_else(|| invalid("trigger-lorebook-entry"))?;
-            let key: Vec<u16> = field.encode_utf16().collect();
-            let current = match property(entry, &key, budget)? {
-                Property::Value(value) if value.truthy() => Some(copy_value(value, budget)?),
-                _ => None,
-            };
-            let order = field == "insertorder";
-            let current = match current {
-                Some(current) => string_of(Var { value: current, id: 0 }, budget)?,
-                None => literal(if order { "100" } else { "" }, budget)?,
-            };
-            let replaced = slot(&value, &current, budget)?;
-            let replaced = if order {
-                let number = to_number(&replaced, budget)?;
-                if number.is_nan() { continue; }
-                Value::Number(number)
-            } else {
-                Value::Text(replaced)
-            };
-            set_entry(entry, field, replaced, budget)?;
-            *changed = true;
-        }
         Ok(())
     }
 
@@ -1670,10 +1334,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                         // A nested run sets `CurrentTriggerIdStore` to null and, being manual, leaves it there
                         // (`:1216-1220`, `:3062`).
                         self.current_id = None;
-                        self.stored.invocations += 1;
-                        let caller = stack.last().ok_or_else(|| invalid("trigger-stack"))?;
-                        let records = caller.frame.records.called(self.stored.invocations, self.budget)?;
-                        stack.push(Invocation::new(target, recursive, stop, records));
+                        stack.push(Invocation::new(target, recursive, stop));
                     }
                     continue;
                 }
@@ -1707,8 +1368,6 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 if text.len_units() != 0 { self.queue.push(text.copy(self.budget)?); }
             }
             parent.frame.stop = done.frame.stop;
-            // The caller's CBS reads its own copy again.
-            if done.frame.records.wrote { self.read_records(&parent.frame.records)?; }
         }
     }
 
@@ -2293,10 +1952,6 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                     None => self.output_literal(frame, output, "[]")?,
                 }
             }
-            op @ (Op::ModifyLore { .. } | Op::GetLore { .. } | Op::LoreCount { .. } | Op::LoreEntry { .. } | Op::SetLoreActivation { .. }
-                | Op::LoreIndexOf { .. } | Op::AllLore { .. } | Op::LoreByName { .. } | Op::LoreByIndex { .. } | Op::CreateLore { .. }
-                | Op::ModifyLoreAt { .. } | Op::DeleteLoreAt { .. } | Op::SetLoreAlwaysActive { .. } | Op::GetDesc { .. } | Op::SetDesc { .. }
-                | Op::GetPersona { .. } | Op::SetPersona { .. } | Op::GetGlobalNote { .. } | Op::SetGlobalNote { .. }) => self.record(frame, op)?,
         }
         Ok(here)
     }
@@ -2791,79 +2446,6 @@ fn substitute(template: &[u16], matched: &[u16], string: &[u16], position: usize
         }
     }
     Ok(output)
-}
-
-/// `char.globalLore = char.globalLore ?? []`, the array the lorebook effects read; a `globalLore` that is no array throws.
-fn lore<'r>(records: &'r mut Records, budget: &Budget) -> Result<&'r mut OwnedVec<Value>, StageError> {
-    if matches!(records.lore, Value::Null | Value::Undefined) { records.lore = Value::Array(OwnedVec::new(budget)?); }
-    match &mut records.lore {
-        Value::Array(values) => Ok(values),
-        _ => Err(type_error("trigger-lorebook")),
-    }
-}
-
-/// `char.globalLore.findIndex((v) => v[0] === target)`: a nullish entry throws.
-fn find_lore(lore: &[Value], target: &Value, budget: &Budget) -> Result<Option<usize>, StageError> {
-    for (at, entry) in lore.iter().enumerate() {
-        let found = match property(entry, &[u16::from(b'0')], budget)? {
-            Property::Throws => return Err(type_error("trigger-lorebook-entry")),
-            Property::Value(value) => strict(value, target),
-            Property::Unit(unit) => matches!(target, Value::Text(target) if target.len_units() == 1 && target.units().next() == Some(unit)),
-            Property::Missing | Property::Length(_) | Property::Other => matches!(target, Value::Undefined),
-        };
-        if found { return Ok(Some(at)); }
-    }
-    Ok(None)
-}
-
-/// `entry && entry[key] !== undefined`: the property when it holds.
-fn member<'v>(entry: &'v Value, key: &str, budget: &Budget) -> Result<Option<&'v Value>, StageError> {
-    if !entry.truthy() { return Ok(None); }
-    let key: Vec<u16> = key.encode_utf16().collect();
-    Ok(match property(entry, &key, budget)? {
-        Property::Value(Value::Undefined) => None,
-        Property::Value(value) => Some(value),
-        _ => None,
-    })
-}
-
-/// `entry[key] = value` in strict mode: an array takes an index, holes before it, an object any key, and any other value
-/// throws. A named property of an array is not kept, as `JSON.stringify` would drop it.
-fn set_entry(entry: &mut Value, key: &str, value: Value, budget: &Budget) -> Result<(), StageError> {
-    budget.work(1)?;
-    match entry {
-        Value::Array(values) => {
-            let units: Vec<u16> = key.encode_utf16().collect();
-            let Some(index) = crate::js::key_index(&units) else { return Ok(()) };
-            if let Some(slot) = values.as_mut_slice().get_mut(index) {
-                *slot = value;
-                return Ok(());
-            }
-            budget.work(index - values.as_slice().len())?;
-            while values.as_slice().len() < index { values.push(Value::Undefined)?; }
-            values.push(value)?;
-        }
-        Value::Object(_) => entry.define(literal(key, budget)?, value, budget)?,
-        _ => return Err(type_error("trigger-lorebook-entry")),
-    }
-    Ok(())
-}
-
-/// `value.replace(/{{slot}}/g, replacement)`: every `{{slot}}`, the replacement's `$` patterns expanded.
-fn slot(value: &Text, replacement: &Text, budget: &Budget) -> Result<Text, StageError> {
-    let source = units(value);
-    let replacement = units(replacement);
-    let pattern: Vec<u16> = "{{slot}}".encode_utf16().collect();
-    budget.work(source.len())?;
-    let (mut output, mut end) = (Vec::new(), 0);
-    while let Some(found) = index_of(&source[end..], &pattern) {
-        let position = end + found;
-        output.extend_from_slice(&source[end..position]);
-        output.extend(substitute(&replacement, &pattern, &source, position, budget)?);
-        end = position + pattern.len();
-    }
-    output.extend_from_slice(&source[end..]);
-    Ok(text(&output, budget)?)
 }
 
 /// `AdvanceStringIndex`: one code unit, or a whole surrogate pair under the `u` and `v` flags.

@@ -115,9 +115,8 @@ impl Segment {
 #[cfg(test)]
 pub(crate) struct CacheOpened(pub(crate) Arc<dyn Fn(&mut PersistentStore) + Send + Sync>);
 
-#[derive(Clone)]
 pub(crate) struct NativeCache {
-    open: Arc<dyn Fn(&Budget) -> Result<Segment, Failure> + Send + Sync>,
+    open: Box<dyn Fn(&Budget) -> Result<Segment, Failure> + Send + Sync>,
     notify: Arc<dyn Fn() + Send + Sync>,
     frame_limit: usize,
 }
@@ -125,7 +124,7 @@ impl NativeCache {
     pub(crate) fn for_app<R: Runtime>(app: AppHandle<R>) -> Self {
         let notify_app = app.clone();
         Self {
-            open: Arc::new(move |budget| {
+            open: Box::new(move |budget| {
                 let segment = Segment::open(&app.state::<PersistentStoreState>(), budget)?;
                 #[cfg(test)]
                 let mut segment = segment;
@@ -143,12 +142,12 @@ impl NativeCache {
     }
     #[cfg(test)]
     pub(crate) fn with_frame_limit(state: Arc<PersistentStoreState>, notify: Arc<dyn Fn() + Send + Sync>, frame_limit: usize) -> Self {
-        Self { open: Arc::new(move |budget| Segment::open(&state, budget)), notify, frame_limit }
+        Self { open: Box::new(move |budget| Segment::open(&state, budget)), notify, frame_limit }
     }
     #[cfg(test)]
     pub(crate) fn observe_opens(mut self, opened: CacheOpened) -> Self {
         let open = self.open;
-        self.open = Arc::new(move |budget| {
+        self.open = Box::new(move |budget| {
             let mut segment = open(budget)?;
             (opened.0)(&mut segment.store);
             Ok(segment)

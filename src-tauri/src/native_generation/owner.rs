@@ -3,7 +3,6 @@ use super::{
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
-    mistral_transport::{self, MistralConfig},
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
@@ -132,7 +131,6 @@ impl ReadyOllamaConfig {
     pub(crate) fn captured(&self) -> CapturedOllamaConfig<'_> {
         CapturedOllamaConfig { host: &self.host, model: &self.model, streaming: self.streaming, think: self.think, browser_user_agent: &self.user_agent }
     }
-    pub(super) fn cloud(&self) -> Option<&CloudRequest> { self.cloud.as_ref() }
 }
 
 // The admitted store access. Each call runs on a blocking thread and holds nothing across HTTP.
@@ -455,14 +453,20 @@ pub(super) enum CompatibleProvider {
     OpenAiCompatible(Box<OpenAiConfig>),
     Anthropic(Box<AnthropicConfig>),
     Gemini(Box<GeminiConfig>),
-    Mistral(Box<MistralConfig>),
 }
 
 impl CompatibleProvider {
+    pub(super) fn dry_check(&self, messages: Vec<PromptMessage>) -> Result<(), super::inputs::PreparationError> {
+        match self {
+            Self::OpenAiCompatible(config) => openai_transport::dry_check(messages, config),
+            Self::Anthropic(config) => anthropic_transport::dry_check(messages, config),
+            Self::Gemini(config) => gemini_transport::dry_check(messages, config),
+        }
+    }
+
     fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
-            Self::Mistral(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
         }
@@ -483,7 +487,6 @@ impl CompatibleProvider {
                 let (outcome, overloaded) = Box::pin(anthropic_transport::generate(prompt, config, limits, context, sink)).await;
                 (outcome, overloaded, true)
             }
-            Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
         }
     }
 }
@@ -526,7 +529,6 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
-            Self::Compatible { provider: CompatibleProvider::Mistral(_), .. } => false,
         }
     }
 
@@ -540,7 +542,6 @@ impl ReadyConfig {
                 CompatibleProvider::OpenAiCompatible(config) => config.model_label(),
                 CompatibleProvider::Anthropic(config) => config.model_label(),
                 CompatibleProvider::Gemini(config) => config.model_label(),
-                CompatibleProvider::Mistral(config) => config.model_label(),
             },
         }
     }
@@ -628,11 +629,6 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
-    pub(super) fn set_deepinfra_test_origin(&mut self, origin: &str) {
-        self.set_openai_direct_test_url(format!("{origin}/v1/openai/chat/completions"));
-    }
-
-    #[cfg(test)]
     pub(super) fn set_anthropic_test_url(&mut self, url: String) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Anthropic");
@@ -644,14 +640,6 @@ impl ReadyOllama {
     pub(super) fn set_gemini_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Gemini");
-        };
-        config.set_test_origin(origin);
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_mistral_test_origin(&mut self, origin: &str) {
-        let ReadyConfig::Compatible { provider: CompatibleProvider::Mistral(config), .. } = &mut self.config else {
-            panic!("expected the stored preset to select Mistral");
         };
         config.set_test_origin(origin);
     }
@@ -731,7 +719,7 @@ fn decode_detail(error: &DecodeError) -> &'static str {
 fn units(text: &Text) -> Vec<u16> { text.units().take(MAX_DIAGNOSTIC_UNITS).collect() }
 
 // The journal keeps the typed class; the live message stays in this result only.
-pub(super) fn transport_failure(failure: &Failure) -> Diagnostic {
+fn transport_failure(failure: &Failure) -> Diagnostic {
     let classified = |category: &str, detail: Option<&str>, stage: Option<Stage>| FailureDescriptor {
         category: category.into(), detail: detail.and_then(token), stage: stage.map(|stage| stage_token(stage).into()), http_status: None };
     if let Failure::Provider { category, stage, detail, status, message, prefix } = failure {
@@ -1345,8 +1333,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     }
     let data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
-        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
-        prompt_info: data.prepared.prompt_info.clone() };
+        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None };
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let live_output = data.config.is_streaming().then(|| lifecycle.start_stream(info.clone()));
     let (data, claim) = {

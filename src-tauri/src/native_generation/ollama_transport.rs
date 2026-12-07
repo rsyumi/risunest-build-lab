@@ -403,57 +403,6 @@ fn ir_request_body(value: &Value, limits: TransportLimits, budget: &Budget) -> R
     Ok((data, charge, extra))
 }
 
-// The `previewBody` of `requestOllama`, `JSON.stringify({url, model, source, stream, think, headers, body})`, around the
-// body this transport sends. The URL is the stored host as TS joins it, before any normalization. `stream` is TS's
-// `arg.useStreaming`, which the preview shows in place of the boolean this transport sends and omits when undefined.
-pub(super) fn preview(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
-    source: &serde_json::Value, stream: Option<&serde_json::Value>, limits: TransportLimits, budget: &Budget) -> Result<String, Failure> {
-    use serde_json::value::RawValue;
-    #[derive(Serialize)]
-    struct Headers<'a> { #[serde(rename = "Authorization")] authorization: &'a str }
-    #[derive(serde::Deserialize)]
-    struct Sent<'a> {
-        #[serde(borrow)]
-        model: &'a RawValue,
-        #[serde(borrow)]
-        messages: &'a RawValue,
-        #[serde(borrow, default)]
-        think: Option<&'a RawValue>,
-    }
-    #[derive(Serialize)]
-    struct Body<'a> {
-        model: &'a RawValue, messages: &'a RawValue,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        stream: Option<&'a serde_json::Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        think: Option<&'a RawValue>,
-    }
-    #[derive(Serialize)]
-    struct Preview<'a> {
-        url: String, model: &'a str,
-        #[serde(skip_serializing_if = "serde_json::Value::is_null")]
-        source: &'a serde_json::Value,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        stream: Option<&'a serde_json::Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        think: Option<Think>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        headers: Option<Headers<'a>>,
-        body: Body<'a>,
-    }
-    let (body, _charge, _extra) = request_body(prepared, config, limits, budget)?;
-    let invalid = || Failure::Type { stage: Stage::Request, operation: "serialize-request" };
-    let authorization = match cloud.and_then(|cloud| cloud.authorization.as_ref()) {
-        Some(value) => Some(Headers { authorization: value.to_str().map_err(|_| invalid())? }),
-        None => None,
-    };
-    let url = if cloud.is_some() { format!("{CLOUD_HOST}/api/chat") } else { format!("{}/api/chat", config.host) };
-    let sent: Sent<'_> = serde_json::from_slice(&body).map_err(|_| invalid())?;
-    let preview = Preview { url, model: config.model, source, stream, think: config.think, headers: authorization,
-        body: Body { model: sent.model, messages: sent.messages, stream, think: sent.think } };
-    serde_json::to_string(&preview).map_err(|_| invalid())
-}
-
 #[cfg(test)]
 pub(crate) fn request_bytes(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, limits: TransportLimits, compat: ir::Limits) -> Vec<u8> {
     let budget = Budget::new(compat, Arc::new(std::sync::atomic::AtomicBool::new(false))).expect("request budget");
@@ -1111,7 +1060,7 @@ mod tests {
     }
     fn prepared() -> PreparedOllamaTurn {
         PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
-            character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None }
+            character_name: "Synthetic".into(), user_name: "Earlier".into() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }
     fn string(value: &Value) -> Option<&str> { match value { Value::Text(value) => value.as_unicode(), _ => None } }
