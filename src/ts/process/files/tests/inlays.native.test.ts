@@ -6,8 +6,15 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
 import { alertToast } from 'src/ts/alert'
 import { language } from 'src/lang'
 vi.mock('src/ts/alert', () => ({ alertToast: vi.fn() }))
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { BlobMetadata, BlobStore, InlayBlobMetadata } from 'src/ts/storage/blobStore'
+import { getImageType } from 'src/ts/media'
+
+const tauri = vi.hoisted(() => ({ invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/core', async (original) => ({
+    ...await original<typeof import('@tauri-apps/api/core')>(),
+    invoke: tauri.invoke,
+}))
 
 const legacy = vi.hoisted(() => ({
     reads: 0,
@@ -113,6 +120,7 @@ import {
     listInlayAssets,
     listInlayAssetMetadata,
     postInlayAsset,
+    reencodeImage,
     removeInlayAsset,
     setInlayAsset,
     writeInlayImage,
@@ -362,4 +370,59 @@ test('preserves a tagged original without claiming animation preservation', asyn
     await writeInlayImage({ src: 'synthetic:tagged' } as HTMLImageElement, { id: 'profile', data: bytes })
     expect(native.payloads.get('profile')).toEqual(bytes)
     expect(alertToast).not.toHaveBeenCalled()
+})
+
+describe('reencodeImage on Tauri', () => {
+    const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9)
+    const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    const nativePng = Uint8Array.of(...pngSignature, 1)
+    const canvasPng = Uint8Array.of(...pngSignature, 2)
+    const output = (data: Uint8Array) => ({
+        data: Array.from(data), outputId: null, outputSize: data.length, sourceKept: false,
+        metadata: { mime: 'image/png', size: data.length, width: 2, height: 1 },
+    })
+
+    beforeEach(() => {
+        vi.mocked(getImageType).mockReturnValue('JPEG')
+        vi.stubGlobal('Image', class {
+            width = 2
+            height = 1
+            src = ''
+            async decode() {}
+        })
+        vi.stubGlobal('document', {
+            createElement: vi.fn(() => ({
+                width: 0, height: 0,
+                getContext: () => ({ drawImage: vi.fn() }),
+                toDataURL: () => `data:image/png;base64,${Buffer.from(canvasPng).toString('base64')}`,
+            })),
+        })
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:reencode')
+        vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    })
+
+    afterEach(() => {
+        vi.mocked(getImageType).mockReset()
+        tauri.invoke.mockReset()
+        vi.unstubAllGlobals()
+        vi.restoreAllMocks()
+    })
+
+    test('writes the PNG of a picture natively', async () => {
+        tauri.invoke.mockImplementation(async (command: string, args: { data?: number[] }) => {
+            if (command !== 'native_media_reencode_png') throw new Error(`Unexpected command: ${command}`)
+            if (args.data?.join() !== Array.from(jpeg).join()) throw 'native-png-declined'
+            return output(nativePng)
+        })
+
+        expect(Array.from(await reencodeImage(jpeg))).toEqual(Array.from(nativePng))
+    })
+
+    test('leaves a declined picture and output that is not a PNG to the canvas', async () => {
+        tauri.invoke.mockRejectedValue('native-png-declined')
+        expect(Array.from(await reencodeImage(jpeg))).toEqual(Array.from(canvasPng))
+
+        tauri.invoke.mockResolvedValue(output(jpeg))
+        expect(Array.from(await reencodeImage(jpeg))).toEqual(Array.from(canvasPng))
+    })
 })
