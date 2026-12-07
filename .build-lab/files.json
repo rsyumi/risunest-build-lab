@@ -14055,8 +14055,8 @@
     {
       "path": "src-tauri/src/native_script/store_tests.rs",
       "mode": "100644",
-      "bytes": 73600,
-      "sha256": "7623127240b151c5dd43b624613a3c00be3ecf9ab6e82587a0a01a02e35a59f6"
+      "bytes": 73139,
+      "sha256": "cbce17fedb091a53a6479907782a442d4adfdb9c701ca83a378678eb1cd8b40e"
     },
     {
       "path": "src-tauri/src/native_services/http.rs",
@@ -14775,8 +14775,8 @@
     {
       "path": "src-tauri/src/persistent_store/script_access.rs",
       "mode": "100644",
-      "bytes": 21948,
-      "sha256": "ef8a418f13e176b43c596482f9033c32f56132bdc143c1ed9eaf2b4b9d304045"
+      "bytes": 21942,
+      "sha256": "d25d514e5857e728ad9094e72119754c30a04cbab35e409477147a936c24a2a5"
     },
     {
       "path": "src-tauri/src/persistent_store/server_sync_journal.rs",

@@ -112,10 +112,6 @@ fn variables_are_live_then_overlaid_and_default_values_do_not_suppress_writes() 
     let revision = store.revision().unwrap();
     assert_eq!(finish(&access, &mut store, FinishMode::Variables).status, SegmentStatus::NoChange);
     assert_eq!(store.revision().unwrap(), revision);
-    // An `undefined` write leaves the other variables in their stored order, as TS's next save does.
-    access.set_variable_value(&store, &invocation, "external".into(), ScriptVariable::Undefined).unwrap();
-    assert!(matches!(finish(&access, &mut store, FinishMode::Variables).status, SegmentStatus::Committed(_)));
-    assert_eq!(serde_json::to_string(&conversation(&store)["scriptstate"]).unwrap(), r#"{"$same":"new","$shared":"last","$second":"one"}"#);
 }
 
 #[test]

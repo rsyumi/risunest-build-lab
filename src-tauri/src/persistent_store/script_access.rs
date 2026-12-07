@@ -247,7 +247,7 @@ impl PersistentStore {
                 (None, None) => true, (Some(left), Some(right)) => same_script_value(left, right), _ => false,
             };
             if !unchanged {
-                match value { Some(value) => { scriptstate.insert(stored_key, value.clone()); } None => { scriptstate.shift_remove(&stored_key); } }
+                match value { Some(value) => { scriptstate.insert(stored_key, value.clone()); } None => { scriptstate.remove(&stored_key); } }
                 changed_keys.push(key.clone());
             }
         }
