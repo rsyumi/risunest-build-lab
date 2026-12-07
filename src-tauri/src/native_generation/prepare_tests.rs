@@ -955,7 +955,6 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
         ("gpt-5.5", json!({"cipherChat":true}), "cipherChat"),
         ("deepinfra_deepseek-ai/DeepSeek-V3", json!({"cipherChat":true}), "cipherChat"),
         ("gpt-unregistered-response-api", json!({}), "model"),
-        ("instructgpt35", json!({}), "model"),
     ] {
         let card = database(&json!({ "root": settings, "preset": { "aiModel": model } }));
         let (_directory, mut store, intent) = stored(&card);

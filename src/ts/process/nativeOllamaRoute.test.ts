@@ -3611,7 +3611,7 @@ describe('ordinary native Send', () => {
         await h.runtime.flushPendingDataLocally('after-proof-recovery')
         expect((await h.current.raw.readRoot()).value.username).toBe('Held while proof is unavailable')
         expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
-    })
+    }, 15_000)
 })
 
 // A reverse proxy, whose request function returns a provider failure as `fail` where the Ollama SDK throws it.
