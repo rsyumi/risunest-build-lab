@@ -101,7 +101,7 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Result<Prepared,
     };
     let messages = reformat(messages, &descriptor.flags, &SystemReplacement { content: replacement.as_ref(), role }, b)?;
     let tools: Vec<ToolSpec> = entry.get("tools").map(|items| items.list().iter().map(|tool| ToolSpec {
-        name: risunest_ir::Value::Text(tool.need("name").text(b)), description: risunest_ir::Value::Text(tool.need("description").text(b)), input_schema: to_value(tool.need("inputSchema"), b),
+        name: tool.need("name").text(b), description: tool.need("description").text(b), input_schema: to_value(tool.need("inputSchema"), b),
     }).collect()).unwrap_or_default();
     let schema = entry.get("schema").map(|value| to_value(value, b));
     let decodings = entry.get("decodings").map(|table| table.entries().to_vec()).unwrap_or_default();

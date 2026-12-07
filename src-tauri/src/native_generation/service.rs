@@ -138,7 +138,7 @@ impl CapturedOllama {
 
 fn capture_snapshot_ollama(snapshot: &PreparationSnapshot) -> Result<CapturedOllama, PreparationError> {
     let profile = Profile::select(&snapshot.preset)?;
-    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
+    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
     capture_ollama(&snapshot.root, streaming, profile)
 }
 
@@ -260,9 +260,7 @@ pub(crate) fn history_window_row(
 
 pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode) -> Result<(), GenerationError> {
     let profile = Profile::select(preset)?;
-    // The character, whose `escapeOutput` turns streaming off, is read after this check, so the streamed Continue
-    // refusal waits for the admission.
-    let streaming = profile.check_streaming(mode, root, false)?;
+    let streaming = profile.check_streaming(mode, root, None)?;
     if profile.is_ollama() { capture_ollama(root, streaming, profile)?; }
     Ok(())
 }

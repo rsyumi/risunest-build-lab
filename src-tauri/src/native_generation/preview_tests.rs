@@ -87,7 +87,7 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         "openai-compatible-reverse-proxy", "openai-direct-stream", "openai-responses", "openrouter", "nanogpt", "deepseek",
         "anthropic-direct", "anthropic-reverse-proxy", "gemini-flash", "ollama-hosted", "ollama-cloud", "mistral-direct",
         "mistral-reverse-proxy", "ollama-cloud-messages", "ollama-cloud-chat", "gemini-legacy", "gemini-reverse-proxy",
-        "gemini-count-api", "ollama-hosted-escape-stream", "openai-direct-escape-stream",
+        "gemini-count-api",
     ]);
     let first = &cases[0]["result"];
     for case in cases {
@@ -117,18 +117,8 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
             Ok(_) => panic!("{id}: body preview did not return a body"),
             Err(error) => panic!("{id}: body preview failed: {error:?}"),
         };
-        if let Some(escaped) = result["body"].as_str() {
-            // An escaping character's body preview is escaped text; unescaped, it is the buffered request.
-            assert_eq!(body, escaped, "{id}: escaped body text");
-            let unescaped: String = body.chars().map(|unit| match unit {
-                '\u{e9b8}' => '{', '\u{e9b9}' => '}', '\u{e9ba}' => '(', '\u{e9bb}' => ')', unit => unit }).collect();
-            let request: Value = serde_json::from_str(&unescaped).unwrap();
-            let stream = if preset["aiModel"] == "ollama-hosted" { &request["stream"] } else { &request["body"]["stream"] };
-            assert_eq!(stream, &json!(false), "{id}: buffered request");
-        } else {
-            assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), result["body"], "{id}: body");
-            assert_eq!(body, serde_json::to_string(&result["body"]).unwrap(), "{id}: body text");
-        }
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), result["body"], "{id}: body");
+        assert_eq!(body, serde_json::to_string(&result["body"]).unwrap(), "{id}: body text");
         let asked = count_server.requests();
         assert_eq!(asked.len(), counts.len(), "{id}: count requests");
         for (request, count) in asked.iter().zip(&counts) {

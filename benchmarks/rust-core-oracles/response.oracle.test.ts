@@ -30,7 +30,7 @@ vi.mock('../../src/ts/alert', async (original) => {
 })
 // The stage boundary, observed without changing it: what applyGenerationResponse receives and what it leaves in the
 // conversation when it returns or throws.
-const boundary = vi.hoisted(() => ({ record: null as null | { entry?: unknown; exit?: unknown; stream?: unknown } }))
+const boundary = vi.hoisted(() => ({ record: null as null | { entry?: unknown; exit?: unknown } }))
 vi.mock('../../src/ts/process/generationResponseApplication', async (original) => {
     type Module = typeof import('../../src/ts/process/generationResponseApplication')
     const actual = await original<Module>()
@@ -40,35 +40,8 @@ vi.mock('../../src/ts/process/generationResponseApplication', async (original) =
         const chat = options.operation.getTargetChat()
         return chat ? json(chat) : null
     }
-    // A stream also records each snapshot the provider yielded and each text its pass published from it.
-    const observeStream = (options: Options, record: { stream?: unknown }): Options => {
-        const { response } = options
-        if (response.type !== 'streaming') return options
-        const stream = { raw: [] as string[], published: [] as { index: number; output: string }[] }
-        record.stream = stream
-        const result = response.result.pipeThrough(new TransformStream<Record<string, string>, Record<string, string>>({
-            transform(value, controller) {
-                stream.raw.push(value[Object.keys(value)[0]] || '')
-                controller.enqueue(value)
-            },
-        }))
-        const { processOutput } = options.callbacks
-        return {
-            ...options,
-            response: { ...response, result },
-            callbacks: {
-                ...options.callbacks,
-                processOutput: async (data, index, processing) => {
-                    const processed = await processOutput(data, index, processing)
-                    stream.published.push({ index, output: processed.data })
-                    return processed
-                },
-            },
-        }
-    }
-    const applyGenerationResponse: Module['applyGenerationResponse'] = async (received) => {
+    const applyGenerationResponse: Module['applyGenerationResponse'] = async (options) => {
         const record = boundary.record
-        const options = record ? observeStream(received, record) : received
         if (record) {
             // What the stage reads besides its arguments: the character the callbacks close over, the preset scripts,
             // the settings getters and the registered plugin callbacks.
@@ -128,7 +101,7 @@ type Case = {
     id: string
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: unknown[]
     continue?: boolean
-    reply: { content: unknown; thinking?: string } | { multiline: string[] } | { stream: string[] }
+    reply: { content: unknown; thinking?: string } | { multiline: string[] }
     hooks?: number
     replies?: Reply[]
     listeners?: number
@@ -225,14 +198,6 @@ function ollamaReply(content: unknown, thinking?: string) {
     })
 }
 
-// One NDJSON line per chunk; the last one ends the stream.
-function ollamaStream(chunks: string[]) {
-    const lines = chunks.map((content, index) => JSON.stringify({
-        model: 'synthetic-model', done: index === chunks.length - 1, message: { role: 'assistant', content },
-    }) + '\n')
-    return new Response(lines.join(''), { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } })
-}
-
 function openAIReply(contents: string[]) {
     return new Response(JSON.stringify({
         choices: contents.map((content, index) => ({ index, message: { role: 'assistant', content }, finish_reason: 'stop' })),
@@ -299,11 +264,10 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
                 return openAIReply(reply.multiline)
             }
             expect(url).toBe('http://synthetic-ollama.invalid:80/api/chat')
-            if ('stream' in reply) return ollamaStream(reply.stream)
             return ollamaReply(reply.content, reply.thinking)
         }
         alerts.errors.length = 0
-        const record: { entry?: unknown; exit?: unknown; stream?: unknown } = {}
+        const record: { entry?: unknown; exit?: unknown } = {}
         boundary.record = record
         // Each case owns its reservation, as the chat screen does, so a thrown send cannot leave the next case refused.
         const reservation = reserveGeneration()
@@ -324,8 +288,7 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
         pluginV2.editoutput.clear()
         pluginV2.chatOutput.clear()
         return json({
-            entry: record.entry ?? null, exit: record.exit ?? null, ...(record.stream ? { stream: record.stream } : {}),
-            hooks, listenerCalls, emotions: emotions ?? null, send,
+            entry: record.entry ?? null, exit: record.exit ?? null, hooks, listenerCalls, emotions: emotions ?? null, send,
             alerts: [...alerts.errors], requests,
         })
     }
@@ -336,9 +299,7 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
         const multiline = 'multiline' in reply
         const settings: Partial<Case> = multiline
             ? { ...entry, root: { genTime: 2, usePlainFetch: true, ...entry.root }, preset: { aiModel: 'gpt-5.4', ...entry.preset } }
-            : 'stream' in reply
-                ? { ...entry, root: { useStreaming: true, streamingDisplayOptimizationMode: 'off', ...entry.root }, preset: { useStreaming: true, ...entry.preset } }
-                : entry
+            : entry
         applications.push(await run(entry.id, settings, entry.messages ?? base.messages, reply))
     }
     expect(settleOracle(applicationSet, applications, { generator: import.meta.url, tsSources, write: writeOllamaOnly ? false : undefined })).toMatch(/written|matched/)

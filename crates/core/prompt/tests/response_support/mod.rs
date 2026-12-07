@@ -151,8 +151,6 @@ pub fn inputs(entry: &Value, budget: &Budget) -> Inputs {
                 let Value::Text(data) = &pair[1] else { panic!("multiline text") };
                 (role, data.copy(budget).unwrap())
             }).collect()),
-        // The replay sets the stream's texts from the snapshots the oracle recorded.
-        "streaming" => risunest_prompt::response::Reply::Streamed { cumulative: text("", budget), previous: text("", budget) },
         other => panic!("unexpected response {other}"),
     };
     let flag = |value: Option<&Value>| matches!(value, Some(Value::Bool(true)));

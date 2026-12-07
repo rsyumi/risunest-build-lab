@@ -128,10 +128,9 @@ const cases = [
     { id: 'plugin-order', text: 'Hello', plugins: [handler('first', { append: ' [first]' }), handler('second', { append: ' [second]' })] },
     // TS calls a handler registered before `processScript` runs; the native stage calls only those registered at submit.
     { id: 'plugin-late', text: 'Hello', latePlugins: [handler('late', { append: ' [late]' })] },
-    // The `input` trigger's writes reach the CBS over the handler's text, and are stored with the row. TS runs the
-    // trigger before the handlers, so the native stage declines a submit with both.
+    // The `input` trigger's writes reach the CBS over the handler's text, and are stored with the row.
     { id: 'plugin-after-trigger', text: 'Hello', plugins: [handler('first', { append: ' [{{getvar::a}}]' })],
-        character: { triggerscript: [trigger('input', [setvar('a', '1')])] }, decline: 'trigger-with-handlers' },
+        character: { triggerscript: [trigger('input', [setvar('a', '1')])] } },
 ]
 
 writeFileSync(`${out}/stage.cases.json`, JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
