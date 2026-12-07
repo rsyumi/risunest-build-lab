@@ -92,6 +92,7 @@ pub(crate) struct OwnerHost {
     request_listener_notice: Option<RequestListenerNoticeSink>,
     output_listener_notice: Option<RequestListenerNoticeSink>,
     output_trigger_notice: Option<RequestListenerNoticeSink>,
+    speech: Option<owner_response::SpeechSink>,
 }
 
 impl OwnerHost {
@@ -105,11 +106,17 @@ impl OwnerHost {
         self
     }
 
+    pub(super) fn with_speech(mut self, speech: owner_response::SpeechSink) -> Self {
+        self.speech = Some(speech);
+        self
+    }
+
     pub(crate) fn new(user_agent: &str) -> StoreResult<Self> {
         if user_agent.len() > MAX_USER_AGENT_BYTES || reqwest::header::HeaderValue::from_str(user_agent).is_err() {
             return Err(invalid("user-agent"));
         }
-        Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None })
+        Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
+            speech: None })
     }
 }
 
@@ -561,6 +568,7 @@ impl std::fmt::Debug for ReadyOllama {
 impl ReadyOllama {
     pub(super) fn set_output_notice(&mut self, host: &OwnerHost) {
         self.response.set_output_notices(host.output_listener_notice.clone(), host.output_trigger_notice.clone());
+        self.response.set_speech(host.speech.clone());
     }
 
     pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyConfig, status: Status,
@@ -676,8 +684,6 @@ pub(crate) struct OwnerExecution {
     pub(crate) dispatch_id: Option<String>,
     pub(crate) output: Option<OutputReceipt>,
     pub(crate) diagnostic: Option<Diagnostic>,
-    // The `@@emo` names of the committed reply, for the WebView's `CharEmotion`; never journaled.
-    pub(crate) emotions: Vec<String>,
 }
 
 fn token(value: &str) -> Option<String> {
@@ -801,7 +807,6 @@ struct CheckpointSink {
     // The row's generation metadata; stage 3 runs from the dispatch claim to each offer.
     info: OutputInfo,
     dispatched: Instant,
-    emotions: Vec<String>,
 }
 
 struct StreamingOutput {
@@ -975,14 +980,8 @@ impl OutputSink for CheckpointSink {
             };
         }
         let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };
-        let escaped = if snapshot.buffered {
-            match response.escape_reply(&snapshot.value, &self.budget) {
-                Ok(escaped) => escaped,
-                Err(error) => return self.refuse(error),
-            }
-        } else { None };
         let replacement = if snapshot.buffered && self.after_request {
-            match replace_after_request(escaped.as_ref().unwrap_or(&snapshot.value), self.host_port.as_deref(), &self.cancel, &self.budget).await {
+            match replace_after_request(&snapshot.value, self.host_port.as_deref(), &self.cancel, &self.budget).await {
                 Ok(replacement) => replacement,
                 Err(ReplacerFailure::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
                 Err(ReplacerFailure::Failed { detail, message }) => {
@@ -1005,7 +1004,7 @@ impl OutputSink for CheckpointSink {
                 return response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum);
             }
             match replacement {
-                AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel, maximum),
+                AfterRequest::Unchanged => response.apply(current, time, &snapshot.value, &budget, &cancel, maximum),
                 AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum),
                 AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
             }
@@ -1015,7 +1014,6 @@ impl OutputSink for CheckpointSink {
             Err(error) => return self.refuse(error),
         };
         self.follow_up = storage.follow_up;
-        self.emotions = storage.emotions;
         if self.stream.is_some() && self.cancel.is_cancelled() {
             return OfferResult::Rejected(ConsumerStop::Cancelled);
         }
@@ -1310,7 +1308,7 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
     let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, .. } = ready;
     let data = PreparedData { variables, prepared, config, response, retention: preparation_retention };
-    let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None, emotions: Vec::new() };
+    let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None };
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
     let checked = preflight(&limits, &data.config, &lifecycle.cancel);
     let can_dispatch = checked.is_ok();
@@ -1394,7 +1392,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, follow_up: None, refusal: None, after_request,
-        host_port: if after_request { host_port.clone() } else { None }, info, dispatched, emotions: Vec::new() };
+        host_port: if after_request { host_port.clone() } else { None }, info, dispatched };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
             if let Some(messages) = prepared.before_request.take() {
@@ -1520,7 +1518,6 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let decision = match std::mem::replace(&mut sink.state, OfferState::Idle) {
         OfferState::Committed { sequence, output_hash, receipt, failure } => {
             execution.output = Some(receipt);
-            execution.emotions = std::mem::take(&mut sink.emotions);
             match failure {
                 // Policy A: the fallback row is retained and the operation still fails.
                 Some(failure) => fail(Diagnostic { failure, message: None, prefix: None }),

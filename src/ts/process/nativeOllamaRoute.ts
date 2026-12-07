@@ -1,7 +1,5 @@
-import { get } from 'svelte/store'
 import { language } from 'src/lang'
 import { alertStore } from '../alert'
-import { CharEmotion } from '../stores.svelte'
 import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
@@ -37,6 +35,7 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
 function failureMessage(status: NativeGenerationStatus): string {
+    if (status.phase === 'stale') return language.generationConversationChanged
     if (status.failure) {
         if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
         const message = nativeGenerationFailureMessage(status.failure)
@@ -53,28 +52,6 @@ function failureMessage(status: NativeGenerationStatus): string {
         return `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
     }
     return `Native generation ${status.preparationError?.kind ?? status.phase}`
-}
-
-/** Records the reply's `@@emo` names in `CharEmotion` as the TS output scripts do, from the stored character. */
-async function recordEmotions(runtime: PersistentDataRuntime, characterId: string, names: readonly string[]) {
-    let character: { type?: string; emotionImages?: [string, string][] } | undefined
-    try { character = (await runtime.store.readCharacter(characterId))?.value }
-    catch (error) {
-        console.error(error)
-        return
-    }
-    if (!character || character.type === 'simple') return
-    const emotions = get(CharEmotion)
-    let changed = false
-    for (const name of names) {
-        const image = character.emotionImages?.find(entry => entry[0] === name)
-        if (!image) continue
-        const history = emotions[characterId] ??= []
-        if (history.length > 4) history.shift()
-        history.push([image[0], image[1], Date.now()])
-        changed = true
-    }
-    if (changed) CharEmotion.set(emotions)
 }
 
 export interface NativeOllamaRouteOptions {
@@ -104,7 +81,8 @@ export interface NativeOllamaRouteOptions {
  */
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
     | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean;
-        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket } }
+        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket };
+        speech?: NonNullable<NativeGenerationStatus['speech']> }
     | { completed: false; stopped?: boolean }
     | { refused: string }
 > {
@@ -293,8 +271,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         assertAuthority()
         const settlement = await settle(status)
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
-        // The names belong to the adopted reply, even when the send then fails or stops.
-        if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
         options.onProgress?.(2)
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
@@ -302,7 +278,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)
         return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled,
-            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }) }
+            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
+            ...(status.speech && { speech: status.speech }) }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {

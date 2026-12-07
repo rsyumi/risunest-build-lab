@@ -27,8 +27,8 @@
 //! For a streamed script failure the owner retains its last processed publication.
 //!
 //! Declines, checked over the stored data before the first host request and the first effect: `multilineEmpty` (zero
-//! outputs, where TS keeps the tail message as the output target), `groupChat`, `ttsAutoSpeech` (TS speaks each output
-//! through `sayTTS`), `chatOutput` (registered `pluginV2.chatOutput` listeners, which run after the output trigger),
+//! outputs, where TS keeps the tail message as the output target), `groupChat`, `chatOutput` (registered
+//! `pluginV2.chatOutput` listeners, which run after the output trigger),
 //! `inlayImageGeneration` (`viewScreen: 'imggen'` starts image generation and commits its result later) and
 //! `outputTrigger` (a character or module trigger that runs in output mode, without [`OutputTriggers`]), plus the
 //! declines of [`OutputScripts`] runs and of [`OutputTriggers::admit`].
@@ -73,7 +73,6 @@ pub enum Reply {
 #[derive(Debug, Default)]
 pub struct ResponseSettings {
     pub remove_incomplete_response: bool,
-    pub tts_auto_speech: bool,
     /// `pluginV2.chatOutput.size`.
     pub output_listeners: usize,
     /// The send's chatroom is a group (`nowChatroom.type === 'group'`), whose speaking member CBS cannot name.
@@ -359,7 +358,6 @@ impl ResponseStage {
         let length = messages(&self.conversation, budget)?.len();
         if self.multiline && self.outputs.is_empty() { return Err(unsupported("multilineEmpty")); }
         if self.settings.group_chat { return Err(unsupported("groupChat")); }
-        if self.settings.tts_auto_speech { return Err(unsupported("ttsAutoSpeech")); }
         if self.settings.output_listeners > 0 { return Err(unsupported("chatOutput")); }
         if self.inlay(budget)? == Some(false) { return Err(unsupported("inlayImageGeneration")); }
         if self.output_trigger(budget)? {

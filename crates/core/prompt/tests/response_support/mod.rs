@@ -183,7 +183,6 @@ pub fn inputs(entry: &Value, budget: &Budget) -> Inputs {
         prompt_info: copy(field(entry, "promptInfo", budget).unwrap(), budget),
         settings: ResponseSettings {
             remove_incomplete_response: flag(field(settings, "removeIncompleteResponse", budget)),
-            tts_auto_speech: flag(field(settings, "ttsAutoSpeech", budget)),
             output_listeners: count("chatOutput"), group_chat: false,
         },
     };

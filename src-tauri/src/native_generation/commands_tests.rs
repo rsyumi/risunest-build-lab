@@ -722,6 +722,7 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
         let harness = if compatible {
             let mut root = seed["root"].clone();
             root["customTokenizer"] = json!("tik");
+            root["ttsAutoSpeech"] = json!(true);
             let mut preset = seed["preset"].clone();
             preset["aiModel"] = json!("reverse_proxy");
             preset["proxyRequestModel"] = json!("custom");
@@ -732,7 +733,7 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
             let mut character = seed["character"].clone();
             character["chats"] = json!([conversation]);
             setup_database(root, preset, character)
-        } else { setup(&server.origin, json!({}), Some(messages)) };
+        } else { setup(&server.origin, json!({"ttsAutoSpeech":true}), Some(messages)) };
         let before = harness.messages();
         let original = before.last().unwrap();
         let mut request = harness.reserve_request();
@@ -791,6 +792,8 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
             assert_eq!(rows[..rows.len() - 1], before[..before.len() - 1]);
             let saved = rows.last().unwrap();
             assert_eq!(saved["data"], output);
+            // TS speaks the continued message's whole text, not the reply alone.
+            assert_eq!(serde_json::to_value(&settled).unwrap()["speech"], json!({"text": output, "streamed": false}));
             assert_eq!(saved["chatId"], settled.message_id);
             assert_eq!(saved["generationInfo"]["generationId"], settled.message_id);
             assert_eq!(saved["futureMessage"], original["futureMessage"]);
@@ -933,25 +936,34 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
     assert_eq!(server.requests(), 1);
 }
 
+// TS speaks the stage's result, not the stored row: a buffered reply after its scripts and before its output trigger,
+// a stream's raw final snapshot. The status carries it only with Auto Speech on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_terminal_status_of_a_committed_reply_names_its_output_emotions() {
-    let server = serve("200 OK", &reply(json!("I smile, then I cry.")), true).await;
-    let harness = setup_character(&server.origin, json!({}), None, json!({
-        "emotionImages":[["Happy","assets/happy.png"],["Sad","assets/sad.png"]],
-        "customscript":[{"type":"editoutput","in":"cry","out":"@@emo Sad"},{"type":"editoutput","in":"smile","out":"@@emo Happy"}]
-    }));
-    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
-    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("the send should reserve") };
-    harness.execute(&ticket).await;
-    server.requested(1).await;
-    assert_eq!(serde_json::to_value(harness.issued(&ticket).await).unwrap().get("emotions"), None);
-    server.release();
-    let settled = harness.settled(&ticket).await;
-    assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed));
-    assert_eq!(serde_json::to_value(&settled).unwrap()["emotions"], json!(["Sad", "Happy"]));
-    assert_eq!(harness.execute(&ticket).await.emotions, settled.emotions);
-    assert_eq!(harness.messages().last().unwrap()["data"], "I smile, then I cry.");
-    assert_eq!(server.requests(), 1);
+async fn auto_speech_reports_the_text_typescript_speaks_with_the_committed_reply() {
+    let script = json!([{"type":"editoutput","in":"Raw","out":"Scripted","flag":"g","ableFlag":true}]);
+    let trigger = json!([{"type":"output","conditions":[],"effect":[{
+        "type":"v2ModifyChat","index":"3","indexType":"value","value":"Stored by the trigger.","valueType":"value","indent":0
+    }]}]);
+    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
+        "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
+            "replacerBeforeRequest": 0, "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 } });
+    for (streamed, speech, stored, spoken) in [
+        (false, true, "Stored by the trigger.", Some("Scripted reply.")),
+        (true, true, "Scripted reply.", Some("Raw reply.")),
+        (false, false, "Stored by the trigger.", None),
+    ] {
+        let server = serve("200 OK", &(reply(json!("Raw reply.")) + "\n"), false).await;
+        let character = if streamed { json!({"customscript":script}) } else { json!({"customscript":script,"triggerscript":trigger}) };
+        let root = json!({"useStreaming":streamed,"ttsAutoSpeech":speech,"autoTranslate":true});
+        let harness = setup_character(&server.origin, root, None, character);
+        let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host.clone()).await else { panic!("{streamed}: not reserved") };
+        harness.execute(&ticket).await;
+        let settled = harness.settled(&ticket).await;
+        assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed), "{streamed}");
+        assert_eq!(harness.messages().last().unwrap()["data"], stored, "{streamed}");
+        assert_eq!(serde_json::to_value(&settled).unwrap().get("speech"),
+            spoken.map(|text| json!({"text":text,"streamed":streamed})).as_ref(), "{streamed}, {speech}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
