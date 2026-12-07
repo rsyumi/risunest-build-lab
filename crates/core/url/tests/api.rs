@@ -1,5 +1,6 @@
-//! The parts of the URL API the Node oracle (`oracle_url.rs`) does not record: the budget, the scheme classes of the
-//! app's HTTP plugin, `encodeURIComponent` and the string constructor of `URLSearchParams`.
+//! The parts of the URL API the Node oracle (`oracle_url.rs`) does not record: the budget, the pathname setter on a
+//! hostless URL whose path loses its leading empty segment, the scheme classes of the app's HTTP plugin,
+//! `encodeURIComponent` and the string constructor of `URLSearchParams`.
 
 use risunest_ir::{Budget, Error, Limits};
 use risunest_url::{encode_uri_component, form_encode, form_parse, form_serialize, FetchTarget, Invalid, MalformedUri, SearchParams, Url};
@@ -41,6 +42,16 @@ fn a_budgeted_parse_reserves_before_it_parses_and_holds_the_reservation() {
     // The work for the input's length is charged too.
     let idle = budget(1 << 20, 16);
     assert_eq!(Url::parse_in("https://auth.example/token", None, &idle).unwrap_err(), Error::Limit("work"));
+}
+
+#[test]
+fn the_pathname_setter_drops_the_prefix_of_a_hostless_path_that_no_longer_needs_it() {
+    // Node and whatwg-url give these; the `url` crate's setter alone leaves `/.` before the new path.
+    for (href, pathname, expected_href, expected_pathname) in [("sc:/.//", "p", "sc:/p", "/p"), ("sc:/.//x?q#f", "/y", "sc:/y?q#f", "/y")] {
+        let mut url = Url::parse(href).unwrap();
+        url.set_pathname(pathname).unwrap();
+        assert_eq!((url.href(), url.pathname()), (expected_href, expected_pathname), "{href}");
+    }
 }
 
 #[test]

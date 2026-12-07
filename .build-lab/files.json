@@ -4971,8 +4971,8 @@
     {
       "path": "crates/core/url/tests/api.rs",
       "mode": "100644",
-      "bytes": 4970,
-      "sha256": "3b5f4e8f11b476a5a04b51176ca1d7330422f43c04012fd32f9a2b2f3ff7d5bf"
+      "bytes": 5594,
+      "sha256": "776ad429bcfb1441ecfbcbaf04e9d7d326b94307b44530859c67622ab8e6a576"
     },
     {
       "path": "crates/core/url/tests/oracle_url.rs",
