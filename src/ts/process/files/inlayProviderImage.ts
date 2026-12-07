@@ -1,6 +1,5 @@
 import { getDatabase, type Database } from "../../storage/database.svelte";
 import { normalizeInlayEncodeOptions } from "../../storage/blobStore";
-import { isTauri } from "../../platform";
 import { ByteBudgetLru } from "../../util/byteBudgetLru";
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from "../../runtimePerformanceProfile";
 import {
@@ -27,8 +26,6 @@ function createStillFrameCache() {
     )
 }
 let stillFrames = createStillFrameCache()
-/** The stored object each recent native conversion came from, by id, quality and type. */
-let convertedObjects = new Map<string, string>()
 subscribeRuntimePerformanceProfile(forgetInlayProviderImages)
 
 function dataUriParts(dataUri: string): { mime: string, base64: string } | null {
@@ -65,56 +62,6 @@ function remember(id: string, image: InlayProviderImage, cache: typeof stillFram
 export function forgetInlayProviderImages(): void {
     stillFrames.clear()
     stillFrames = createStillFrameCache()
-    convertedObjects = new Map()
-}
-
-/** The byte count of padded base64, or null for anything else. */
-function base64ByteLength(value: string): number | null {
-    if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) return null
-    return value.length / 4 * 3 - (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0)
-}
-
-/**
- * The native answer for the image stored under `id`, which reads the stored
- * object itself instead of the bytes in `asset`. It counts only when that object
- * is as long as those bytes; null leaves the image to the canvas path.
- */
-async function nativeProviderImage(
-    id: string,
-    asset: InlayProviderImage,
-    parts: { mime: string, base64: string },
-    settings: ProviderImageSettings,
-    cache: typeof stillFrames,
-    converted: typeof convertedObjects,
-): Promise<InlayProviderImage | null> {
-    const size = base64ByteLength(parts.base64)
-    if (size === null) return null
-    const variant = `${settings.risunestInlayWebpQuality ?? 85}:${parts.mime}`
-    const knownHash = converted.get(`${id}:${variant}`)
-    const known = knownHash === undefined ? undefined : cache.get(`${id}:${knownHash}:${variant}`)
-    try {
-        const { prepareNativeProviderImage } = await import('./inlayProviderImageNative')
-        const result = await prepareNativeProviderImage({
-            key: id,
-            quality: normalizeInlayEncodeOptions({ quality: settings.risunestInlayWebpQuality }).quality,
-            stillFrame: settings.risunestInlayAnimationStillFrame !== false,
-            reuse: known ? knownHash : undefined,
-        })
-        if (result.kind === 'unsupported' || result.size !== size) return null
-        if (result.kind === 'stored') return asset
-        if (result.kind === 'reused') return known && result.contentHash === knownHash ? known : null
-        converted.delete(`${id}:${variant}`)
-        converted.set(`${id}:${variant}`, result.contentHash)
-        if (converted.size > maxRememberedStillFrames) converted.delete(converted.keys().next().value!)
-        return remember(`${id}:${result.contentHash}:${variant}`, {
-            data: `data:${result.mime};base64,${encodeBase64(result.data)}`,
-            width: result.width,
-            height: result.height,
-        }, cache)
-    } catch (error) {
-        void error
-        return null
-    }
 }
 
 /**
@@ -128,26 +75,14 @@ export async function inlayImageForProvider(
 ): Promise<InlayProviderImage> {
     const settings = providerImageSettings()
     const cache = stillFrames
-    const converted = convertedObjects
     const parts = dataUriParts(asset.data)
     if (!parts) return asset
-    let bytes: Uint8Array
-    let animated: boolean
     try {
-        bytes = decodeBase64(parts.base64)
-        animated = isAnimatedInlayImage(bytes)
-    } catch (error) {
-        void error
-        return asset
-    }
-    if (animated && settings.risunestInlayAnimationStillFrame === false) return asset
-    const oversized = (asset.width ?? 0) * (asset.height ?? 0) > providerImagePixelBudget
-    if (providerReadableMimes.has(parts.mime) && !animated && !oversized && asset.width && asset.height) return asset
-    if (isTauri) {
-        const native = await nativeProviderImage(id, asset, parts, settings, cache, converted)
-        if (native) return native
-    }
-    try {
+        const bytes = decodeBase64(parts.base64)
+        const animated = isAnimatedInlayImage(bytes)
+        if (animated && settings.risunestInlayAnimationStillFrame === false) return asset
+        const oversized = (asset.width ?? 0) * (asset.height ?? 0) > providerImagePixelBudget
+        if (providerReadableMimes.has(parts.mime) && !animated && !oversized && asset.width && asset.height) return asset
         const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
         const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
         const cacheKey = `${id}:${hash}:${settings.risunestInlayWebpQuality ?? 85}:${parts.mime}`
