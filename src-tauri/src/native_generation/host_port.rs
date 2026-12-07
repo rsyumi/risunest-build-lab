@@ -15,11 +15,7 @@ const MAX_CONSUMERS: usize = 64;
 pub(crate) enum HostCall {
     ReplacerBefore { mode: Text, messages: Value },
     ReplacerAfter { mode: Text, text: Text },
-    /// `finish_on_stop` asks the page to finish this call after a user Stop that stops its other embedding calls.
-    Embed { model: Text, texts: Vec<Text>, finish_on_stop: bool },
-    /// One call site's chain of script handlers, `pluginV2[mode]`, on one text.
-    Script { mode: Text, text: Text },
-    BodyIntercepter { label: Text, body: Value },
+    Embed { model: Text, texts: Vec<Text> },
 }
 
 impl fmt::Debug for HostCall {
@@ -30,9 +26,6 @@ impl fmt::Debug for HostCall {
             Self::ReplacerAfter { mode, text } => f.debug_struct("ReplacerAfter")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
             Self::Embed { texts, .. } => f.debug_struct("Embed").field("texts", &texts.len()).finish(),
-            Self::Script { mode, text } => f.debug_struct("Script")
-                .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
-            Self::BodyIntercepter { label, .. } => f.debug_struct("BodyIntercepter").field("label_units", &label.len_units()).finish(),
         }
     }
 }
@@ -267,24 +260,19 @@ impl HostPort {
     }
 
     fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
-        let mut finish_on_stop = false;
         let (kind, label, selection, name, value) = match call {
             HostCall::ReplacerBefore { mode, messages } => ("replacerBeforeRequest", "mode", mode, "messages", messages),
             HostCall::ReplacerAfter { mode, text } => ("replacerAfterRequest", "mode", mode, "text", Value::Text(text)),
-            HostCall::Embed { model, texts, finish_on_stop: finish } => {
+            HostCall::Embed { model, texts } => {
                 let mut inputs = OwnedVec::new(budget)?;
                 for text in texts { inputs.push(Value::Text(text))?; }
-                finish_on_stop = finish;
                 ("embed", "model", model, "texts", Value::Array(inputs))
             }
-            HostCall::Script { mode, text } => ("script", "mode", mode, "text", Value::Text(text)),
-            HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
         };
         let mut payload = Value::Object(OwnedVec::new(budget)?);
         payload.define(Text::from_str("kind", budget)?, Value::Text(Text::from_str(kind, budget)?), budget)?;
         payload.define(Text::from_str(label, budget)?, Value::Text(selection), budget)?;
         payload.define(Text::from_str(name, budget)?, value, budget)?;
-        if finish_on_stop { payload.define(Text::from_str("finishOnStop", budget)?, Value::Bool(true), budget)?; }
         let payload = json::stringify(&payload, budget)?.ok_or(HostAnswer::Invalid)?;
         if payload.as_unicode().is_none_or(|json| json.len() > MAX_REQUEST_BYTES) { return Err(HostAnswer::Limit); }
         let mut state = self.state();

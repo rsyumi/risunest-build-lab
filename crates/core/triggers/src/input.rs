@@ -7,9 +7,7 @@ use risunest_ir::stage::{Effect, StageError};
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use risunest_records::edits::edit_window_messages;
-use risunest_records::modules::{bound_persona, select_conversation_modules, ModuleSources, SelectedModules};
-use risunest_records::persona;
-use risunest_records::root::{nullish, Root};
+use risunest_records::modules::{select_conversation_modules, ModuleSources, SelectedModules};
 
 /// One `triggerscript` list and the `lowLevelAccess` `runTrigger` gives each of its triggers.
 #[derive(Debug)]
@@ -43,18 +41,6 @@ pub struct TriggerInput {
     pub previous_trigger_id: Option<Text>,
     /// The run is the display trigger of the live streaming row ([`TriggerInput::detach_display`]).
     pub transient_display: bool,
-    /// The character's `globalLore`, `desc` and `replaceGlobalNote`, which the record effects read and write.
-    pub global_lore: Value,
-    pub desc: Value,
-    pub replace_global_note: Value,
-    /// `db.personaPrompt`, which `v2GetPersonaDesc` reads before the selected persona's.
-    pub persona_prompt: Value,
-    /// `db.personas[db.selectedPersona]?.personaPrompt` of the loaded root; `None` when no persona is selected, where
-    /// `v2SetPersonaDesc` writes nothing. A root without a persona list selects the one its load creates.
-    pub selected_persona: Option<Value>,
-    /// The conversation binds a persona other than the selected one, which `{{persona}}` reads instead
-    /// (`getPersonaPrompt`, `src/ts/util.ts:203-210`), so a persona write leaves what it reads.
-    pub persona_bound_elsewhere: bool,
 }
 
 impl TriggerInput {
@@ -110,22 +96,7 @@ impl TriggerInput {
             template_default_variables: field(root, "templateDefaultVariables")?,
             previous_trigger_id: None,
             transient_display: false,
-            global_lore: field(character, "globalLore")?,
-            desc: field(character, "desc")?,
-            replace_global_note: field(character, "replaceGlobalNote")?,
-            persona_prompt: field(root, "personaPrompt")?,
-            selected_persona: selected_persona(root, budget)?,
-            persona_bound_elsewhere: bound_elsewhere(root, conversation, budget)?,
         })
-    }
-
-    /// Reads the persona fields from `root`, the loaded root with its personas, and `persona_prompt`, the
-    /// `personaPrompt` TS reads from the database, for an owner whose input root holds neither.
-    pub fn read_personas(&mut self, root: &Value, conversation: &Value, persona_prompt: &Value, budget: &Budget) -> Result<(), StageError> {
-        self.persona_prompt = copy_value(persona_prompt, budget)?;
-        self.selected_persona = selected_persona(root, budget)?;
-        self.persona_bound_elsewhere = bound_elsewhere(root, conversation, budget)?;
-        Ok(())
     }
 
     /// Makes this the input of the live streaming row's display trigger, whose reply is not stored yet
@@ -174,46 +145,11 @@ impl TriggerInput {
             }
             Effect::CharacterField { field, value } => {
                 if field.equals_ascii(b"firstMessage") { self.first_message = Value::Text(value.copy(budget)?); }
-                if field.equals_ascii(b"desc") { self.desc = Value::Text(value.copy(budget)?); }
-            }
-            Effect::CharacterValue { field, value } => {
-                let target = if field.equals_ascii(b"globalLore") {
-                    &mut self.global_lore
-                } else if field.equals_ascii(b"desc") {
-                    &mut self.desc
-                } else if field.equals_ascii(b"replaceGlobalNote") {
-                    &mut self.replace_global_note
-                } else {
-                    return Ok(());
-                };
-                *target = copy_value(value, budget)?;
-            }
-            Effect::PersonaPrompt { value } => {
-                self.persona_prompt = copy_value(value, budget)?;
-                if let Some(selected) = self.selected_persona.as_mut() { *selected = copy_value(value, budget)?; }
             }
             _ => return Err(unsupported("trigger-applied-effect")),
         }
         Ok(())
     }
-}
-
-/// The selected persona's `personaPrompt` as the loaded root holds it (`risunest_records::persona::selected`), and the
-/// empty prompt of the persona `personas ??= [...]` creates for a root without a list.
-fn selected_persona(root: &Value, budget: &Budget) -> Result<Option<Value>, StageError> {
-    if root.object().is_none() { return Ok(None); }
-    let root = Root::new(root)?;
-    if let Some(selected) = persona::selected(root, budget)? {
-        return Ok(Some(match selected.get("personaPrompt", budget)? { Some(prompt) => copy_value(prompt, budget)?, None => Value::Undefined }));
-    }
-    let defaulted = nullish(root.fields().get("personas", budget)?) && persona::selects_first(root, budget)?;
-    Ok(defaulted.then(|| Text::from_str("", budget).map(Value::Text)).transpose()?)
-}
-
-fn bound_elsewhere(root: &Value, conversation: &Value, budget: &Budget) -> Result<bool, StageError> {
-    let Some(bound) = bound_persona(root, conversation, budget)? else { return Ok(false) };
-    if root.object().is_none() { return Ok(true); }
-    Ok(!persona::selected(Root::new(root)?, budget)?.is_some_and(|selected| std::ptr::eq(selected.fields().value(), bound)))
 }
 
 /// The `chatId` of each message a trigger appends. TS draws it with `v4()` (`crypto.randomUUID`), not `Math.random`.

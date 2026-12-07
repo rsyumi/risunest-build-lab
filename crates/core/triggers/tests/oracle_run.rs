@@ -16,8 +16,7 @@
 //! Every other case passes admission. A case's `earlier` writes, which the oracle commits through the session, and its
 //! `earlierEdits`, chat edits as an earlier Lua run leaves them in the stored chat, reach the runner through
 //! `TriggerRunner::apply` after admission, as the prompt machine's `absorb` hands over what earlier stages changed:
-//! the runner's CBS processor and its input both take them. The record writes the run delivers, stored in the case's
-//! records, must give the records the oracle read from the database after the run ([`records`]).
+//! the runner's CBS processor and its input both take them.
 //!
 //! The input is built as the route owner builds it ([`owner_input`]): the modules come from the effective
 //! `moduleIntergration` and the template variables from the effective `templateDefaultVariables`, which a case with a
@@ -77,9 +76,6 @@ struct Recorded {
     hosts: Vec<serde_json::Value>,
     #[serde(default)]
     error: Option<Thrown>,
-    /// The records the record effects write, as the database holds them after the run, when the run changed them.
-    #[serde(default)]
-    records: Option<serde_json::Value>,
 }
 
 /// The prompt builder reads these three; a v1 effect's other location lands on a key nothing reads.
@@ -352,8 +348,6 @@ fn apply(chat: &Value, history_start: usize, earlier: &[Effect], effects: &[Effe
             Effect::Message(MessageEdit::Replace { messages: replaced }) => {
                 messages = replaced.array().expect("a replaced array").iter().map(&row).collect();
             }
-            // The stored records, which `records` folds.
-            Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. } => {}
             other => return Err(format!("unexpected effect {other:?}")),
         }
     }
@@ -362,37 +356,6 @@ fn apply(chat: &Value, history_start: usize, earlier: &[Effect], effects: &[Effe
         (role, data, id)
     }).collect();
     Ok(Conversation { messages, note, scriptstate, writes })
-}
-
-/// The records as the oracle's `records()` reads them (`JSON.stringify` of the trigger character's `globalLore`, `desc`
-/// and `replaceGlobalNote`, the root `personaPrompt` and the selected persona's), with the delivered writes stored.
-fn records(database: &Value, effects: &[Effect], budget: &risunest_ir::budget::Budget) -> serde_json::Value {
-    let stored = |value: &Value| risunest_ir::json::stringify(value, budget).unwrap()
-        .map(|text| serde_json::from_str::<serde_json::Value>(&isolated_surrogates(&string(&text))).unwrap());
-    let mut fields = serde_json::Map::new();
-    let set = |fields: &mut serde_json::Map<String, serde_json::Value>, key: &str, value: Option<&Value>| match value.and_then(stored) {
-        Some(value) => { fields.insert(key.into(), value); }
-        None => { fields.remove(key); }
-    };
-    let record = character(database, budget);
-    for key in ["globalLore", "desc", "replaceGlobalNote"] { set(&mut fields, key, field(record, key, budget)); }
-    set(&mut fields, "personaPrompt", field(database, "personaPrompt", budget));
-    let selected = match (field(database, "personas", budget).and_then(Value::array), field(database, "selectedPersona", budget)) {
-        (Some(personas), Some(Value::Number(index))) if index.fract() == 0.0 && *index >= 0.0 => personas.get(*index as usize),
-        _ => None,
-    };
-    set(&mut fields, "persona", selected.and_then(|persona| field(persona, "personaPrompt", budget)));
-    for effect in effects {
-        match effect {
-            Effect::CharacterValue { field, value } => set(&mut fields, &string(field), Some(value)),
-            Effect::PersonaPrompt { value } => {
-                set(&mut fields, "personaPrompt", Some(value));
-                set(&mut fields, "persona", Some(value));
-            }
-            _ => {}
-        }
-    }
-    serde_json::Value::Object(fields)
 }
 
 fn mode(name: &str) -> TriggerMode {
@@ -528,9 +491,6 @@ fn replays_the_typescript_trigger_oracle() {
             }
             Err(error) => differ("effects", error),
         }
-        let stored = records(&database, &driven.effects, &budget);
-        let expected_records = result.records.clone().unwrap_or_else(|| records(&database, &[], &budget));
-        if stored != expected_records { differ("records", format!("ts {expected_records}\n rust {stored}")); }
         match (&driven.result, &result.error) {
             (Ok(output), None) => {
                 let system = SystemPrompt { start: string(&output.system_prompt_start), historyend: string(&output.system_prompt_history_end),

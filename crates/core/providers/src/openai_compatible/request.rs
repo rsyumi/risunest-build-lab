@@ -12,7 +12,7 @@ use super::response::ToolCallEntry;
 use super::BuildError;
 use risunest_ir::chat::{Multimodal, MultimodalData, PromptMessage, Role};
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall};
-use risunest_ir::{Budget, Error, Text, Value};
+use risunest_ir::{Budget, Error, Text};
 
 /// What `requestChatDataMain` and `requestOpenAI` take from `arg` and the database besides the `ProviderCall`.
 pub struct RequestInputs<'a> {
@@ -41,8 +41,7 @@ pub struct RequestInputs<'a> {
 pub struct DecodedToolCall {
     pub id: Text,
     pub name: Text,
-    /// `call.arg` as stored: a JSON text for calls this family made, any value for calls another family made.
-    pub arguments: Value,
+    pub arguments: Text,
     /// The texts of the stored response entries whose type is `text`.
     pub response_texts: Vec<Text>,
 }
@@ -110,7 +109,7 @@ fn tool_call_message(original: &J, call: &DecodedToolCall, content: Text, budget
     js::set_str(&mut message, "content", J::Str(content), budget)?;
     let mut function = js::new_object();
     js::set_str(&mut function, "name", J::Str(call.name.copy(budget)?), budget)?;
-    js::set_str(&mut function, "arguments", js::from_value(&call.arguments, budget)?, budget)?;
+    js::set_str(&mut function, "arguments", J::Str(call.arguments.copy(budget)?), budget)?;
     let mut entry = js::new_object();
     js::set_str(&mut entry, "id", J::Str(call.id.copy(budget)?), budget)?;
     js::set_str(&mut entry, "type", js::str_value("function", budget)?, budget)?;
@@ -489,13 +488,9 @@ pub struct ToolReply {
 }
 
 impl ToolReply {
-    /// `'No tool found with name: ' + toolCall.function.name`, or the failure of that conversion, which the call's
-    /// `catch` reports.
+    /// `'No tool found with name: ' + toolCall.function.name`.
     pub fn no_tool(call: &ToolCallEntry, budget: &Budget) -> Result<Self, BuildError> {
-        Ok(match call.name_label(budget)? {
-            Ok(label) => Self::with(call, js::concat(&js::text("No tool found with name: ", budget)?, &label, budget)?, budget)?,
-            Err(thrown) => Self::failed(call, &thrown, budget)?,
-        })
+        Ok(Self::with(call, js::concat(&js::text("No tool found with name: ", budget)?, &call.name_label(budget)?, budget)?, budget)?)
     }
     /// `'Tool call failed with no text response'`.
     pub fn no_text(call: &ToolCallEntry, budget: &Budget) -> Result<Self, Error> {

@@ -1,14 +1,13 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
-    tool_records::ToolRecords,
 };
 use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall}, Budget, Text, Value};
 use risunest_providers::{
     anthropic::{
         owner::{read_buffered, BufferedReply},
         project::Projected,
-        request::{build_request, requests_streaming, requests_tools, BuiltRequest},
+        request::{build_request, requests_streaming, requests_thinking, requests_tools, BuiltRequest},
         response::{Buffered, ParseContext},
         stream::StreamSession,
         BuildError,
@@ -20,8 +19,6 @@ pub(super) struct AnthropicConfig {
     projected: Projected,
     extract_json: Option<Text>,
     streaming: bool,
-    retrieval_caching: bool,
-    tool_records: ToolRecords,
     #[cfg(test)]
     direct_url: Option<String>,
 }
@@ -35,21 +32,12 @@ impl std::fmt::Debug for AnthropicConfig {
 impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
-        Self { projected, extract_json, streaming: false, retrieval_caching: false, tool_records: ToolRecords::default(), #[cfg(test)] direct_url: None }
+        Self { projected, extract_json, streaming: false, #[cfg(test)] direct_url: None }
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming; self }
 
-    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self { self.tool_records = records; self }
-
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
-
-    pub(super) fn with_retrieval_caching(mut self, enabled: bool) -> Self { self.retrieval_caching = enabled; self }
-
-    // Retrieval caching keeps every attempt's request as built, before it is sent, as `requestClaude` registers it.
-    fn keep_alive(&self, built: &BuiltRequest, limits: TransportLimits) {
-        if self.retrieval_caching { super::anthropic_keepalive::register(&built.spec, limits); }
-    }
 
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
 
@@ -110,6 +98,9 @@ fn raw_and_trimmed(value: &str) -> impl Iterator<Item = &str> {
 }
 
 fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+    if messages.iter().any(|message| message.cache_point == Some(true)) {
+        return Err(BuildError::Unsupported("promptCache"));
+    }
     if messages.iter().any(|message| message.multimodals.as_ref().is_some_and(|items| !items.is_empty())) {
         return Err(BuildError::Unsupported("multimodal-asset-reference"));
     }
@@ -119,8 +110,13 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
         bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
     };
-    let records = &config.tool_records;
-    let request = build_request(&call, &projected.http_inputs(), &mut |marker| records.anthropic(marker, budget), budget)?;
+    let mut tool_call = false;
+    let request = build_request(&call, &projected.http_inputs(), &mut |_| {
+        tool_call = true;
+        Ok(None)
+    }, budget)?;
+    if tool_call { return Err(BuildError::Unsupported("toolCallHistory")); }
+    if !config.is_streaming() && requests_thinking(&request) { return Err(BuildError::Unsupported("thinking")); }
     if requests_streaming(&request) != config.is_streaming() { return Err(BuildError::Unsupported("useStreaming")); }
     if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
     #[cfg(test)]
@@ -131,6 +127,22 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
         request
     } else { request };
     Ok(request)
+}
+
+pub(super) fn dry_check(mut messages: Vec<PromptMessage>, config: &AnthropicConfig) -> Result<(), super::inputs::PreparationError> {
+    use super::profile::build_error;
+    let limits = super::owner::OwnerLimits::production();
+    let budget = Budget::new(limits.compat, std::sync::Arc::default()).map_err(|error| build_error(error.into()))?;
+    super::prepare::unescape_messages(&mut messages, &budget).map_err(|error| build_error(error.into()))?;
+    let request = build(messages, config, &budget).map_err(build_error)?;
+    http::prepare_request(request.spec, limits.transport, &budget).map(|_| ()).map_err(|failure| {
+        let name = match failure {
+            Failure::Limit(_) => "requestBudget",
+            Failure::InvalidHost | Failure::Userinfo => "url-form",
+            _ => "requestBuild",
+        };
+        super::inputs::unsupported(name)
+    })
 }
 
 fn build_failure(error: BuildError, config: &AnthropicConfig, budget: &Budget) -> Failure {
@@ -146,18 +158,11 @@ fn build_failure(error: BuildError, config: &AnthropicConfig, budget: &Budget) -
     }
 }
 
-// The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
-pub(super) fn preview(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<Text, Failure> {
-    build(messages, config, budget).and_then(|built| built.preview(budget)).map_err(|error| build_failure(error, config, budget))
-}
-
 async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits, context: &TransportContext,
     overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
-    config.keep_alive(&built, limits);
+    let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
-    http::intercept(&mut built.spec, "anthropic_http", http::BodyForm::Object, context).await?;
     let opened = http::exchange(built.spec, limits, context, "native-generation-anthropic").await?;
     let stage = Stage::BufferedJson;
     let at = |error| transport::at(stage, error);
@@ -208,10 +213,8 @@ async fn publish_streamed(text: Text, reply_keys: &DiagnosticSecrets, delivery: 
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
-    config.keep_alive(&built, limits);
+    let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
-    http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;
     let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
     let status = opened.status;
     if status != 200 {

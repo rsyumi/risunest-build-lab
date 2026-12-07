@@ -10,7 +10,6 @@ export async function bootChatInteractionApp(options: {
     messageCount?: number
     hypaV3?: boolean
     escapeOutput?: boolean
-    emotionImages?: [string, string][]
     extraCharacters?: readonly { characterId: string; conversationId: string }[]
 } = {}) {
     vi.resetModules()
@@ -44,7 +43,7 @@ export async function bootChatInteractionApp(options: {
     const owner = {
         type: 'character', chaId: interactionCharacterId, name: 'Synthetic interaction owner', image: '',
         firstMessage: '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
-        emotionImages: options.emotionImages ?? [], additionalAssets: [], globalLore: [], customscript: [], triggerscript: [],
+        emotionImages: [], additionalAssets: [], globalLore: [], customscript: [], triggerscript: [],
         ...(options.hypaV3 ? { supaMemory: true } : {}),
         ...(options.escapeOutput ? { escapeOutput: true } : {}),
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],

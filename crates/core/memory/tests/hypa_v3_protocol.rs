@@ -203,6 +203,41 @@ fn advance(stage: &mut Stage, position: usize, budget: &Budget) -> HostRequest {
 }
 
 #[test]
+fn admission_reaches_correction_after_the_cache_free_document_boundary() {
+    let b = budget();
+    for correction in [false, true] {
+        let log: Log = Arc::default();
+        let mut settings = config(&b);
+        settings.enable_similarity_correction = correction;
+        settings.recent_memory_ratio = 0.0;
+        let saved = stored(vec![summary(vec![Value::Text(text("a", &b))], &b)], &b);
+        let mut stage = HypaV3::new(settings, Some(saved), Tokens { log: log.clone(), suspend: false, calls: 0, fail_on: None },
+            Search { log: log.clone(), suspend: false, documents: Vec::new(), preparing: false },
+            Summaries { log: log.clone(), suspend: true, fail: None }, Tape::new(vec![0.25])).with_similarity_probe();
+        let mut input = history(&b);
+        input.max_context_tokens = 100.0;
+        let result = stage.run(input, &b).unwrap();
+        assert!(stage.reached_similarity_dependency());
+        let output = if correction {
+            assert!(matches!(result, Step::NeedsHost(HostRequest::Llm(_))));
+            let Step::Done(output) = stage.probe_at_summary(&b).unwrap() else { panic!("stand-in must finish"); };
+            output
+        } else {
+            let Step::Done(output) = result else { panic!("admission must stop before the first query"); };
+            output
+        };
+        assert!(output.error.is_none());
+        assert!(output.effects.is_empty());
+        assert_eq!(output.chats[0].memo.as_ref().unwrap().as_unicode(), Some("supaMemory"));
+        assert_eq!(output.chats[0].content.as_unicode(), Some("<Past Events Summary>\n\n</Past Events Summary>"));
+        assert_eq!(output.chats[1..].iter().map(|chat| chat.content.as_unicode().unwrap()).collect::<Vec<_>>(), ["b", "c", "d", "e", "f"]);
+        let log = log.lock().unwrap();
+        let dependencies: Vec<_> = log.iter().copied().filter(|call| *call != "token").collect();
+        assert_eq!(dependencies, if correction { vec!["prepare", "summary"] } else { vec!["prepare"] });
+    }
+}
+
+#[test]
 fn stage_is_single_use_and_routes_each_reply_to_the_pending_dependency() {
     let b = budget();
     let log: Log = Arc::default();
@@ -264,7 +299,7 @@ fn caught_failures_return_memory_once_and_other_failures_end_the_run() {
     let log: Log = Arc::default();
     let mut limited_summary = failing(config(&b), None, false, &log, None, Some(StageError::Limit(Cow::Borrowed("probe"))));
     assert!(matches!(limited_summary.run(history(&b), &b), Err(StageError::Limit(name)) if name == "probe"));
-    // A count of newly generated memory can fail on a tokenizer capability that only the run reaches.
+    // A count of newly generated memory can reach a capability that admission could not see.
     let log: Log = Arc::default();
     let mut config_for_owned = config(&b);
     config_for_owned.similar_memory_ratio = 0.0;

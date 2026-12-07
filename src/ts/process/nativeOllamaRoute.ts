@@ -1,7 +1,5 @@
-import { get } from 'svelte/store'
 import { language } from 'src/lang'
 import { alertStore } from '../alert'
-import { CharEmotion } from '../stores.svelte'
 import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
@@ -12,10 +10,8 @@ import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
-    nativeGenerationPreview,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease,
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
-    type NativeGenerationPreview,
 } from '../storage/nativeGeneration'
 import { captureNativeHost } from './nativeHostCapture'
 import type { startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
@@ -38,19 +34,7 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
-// What the user reads when the app cannot generate this send, at reservation or while the send runs.
-function unsupportedMessage(category: string, field: string | null, stage: string | null): string | null {
-    if (category === 'context-limit') return language.errors.toomuchtoken
-    if (category === 'type' && stage === 'request' && (field === 'header-name' || field === 'header-value')) {
-        return language.risuNest.nativeGeneration.requestHeader
-    }
-    if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return language.risuNest.nativeGeneration.unsupported
-    }
-    return null
-}
-function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure' | 'preparationError'>): string {
-    if (status.phase === 'stale') return language.generationConversationChanged
+function failureMessage(status: NativeGenerationStatus): string {
     if (status.failure) {
         if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
         const message = nativeGenerationFailureMessage(status.failure)
@@ -59,45 +43,14 @@ function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure'
             if (status.failure.stage === 'replacer-before' && status.failure.field === 'result') {
                 return language.risuNest.plugins.generationPromptResult
             }
-            if ((status.failure.stage === 'replacer-after' || status.failure.stage === 'preparation' || status.failure.stage === 'output')
-                && status.failure.field === 'result') {
+            if (status.failure.stage === 'replacer-after' && status.failure.field === 'result') {
                 return language.risuNest.plugins.generationTextResult
             }
             return language.risuNest.plugins.generationFailure
         }
-        const unsupported = unsupportedMessage(status.failure.category, status.failure.field, status.failure.stage)
-        if (unsupported !== null) return unsupported
         return `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
     }
     return `Native generation ${status.preparationError?.kind ?? status.phase}`
-}
-// A reservation that cannot prepare this send answers with a validation code instead of a ticket.
-function reservationFailureMessage(code: string): string | null {
-    const [category, field] = code.split(/:(.*)/s)
-    if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
-    return unsupportedMessage(category, field ?? null, 'preparation')
-}
-
-/** Records the reply's `@@emo` names in `CharEmotion` as the TS output scripts do, from the stored character. */
-async function recordEmotions(runtime: PersistentDataRuntime, characterId: string, names: readonly string[]) {
-    let character: { type?: string; emotionImages?: [string, string][] } | undefined
-    try { character = (await runtime.store.readCharacter(characterId))?.value }
-    catch (error) {
-        console.error(error)
-        return
-    }
-    if (!character || character.type === 'simple') return
-    const emotions = get(CharEmotion)
-    let changed = false
-    for (const name of names) {
-        const image = character.emotionImages?.find(entry => entry[0] === name)
-        if (!image) continue
-        const history = emotions[characterId] ??= []
-        if (history.length > 4) history.shift()
-        history.push([image[0], image[1], Date.now()])
-        changed = true
-    }
-    if (changed) CharEmotion.set(emotions)
 }
 
 export interface NativeOllamaRouteOptions {
@@ -143,11 +96,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let cancellation: Promise<NativeGenerationStatus> | undefined
     let serveBeforeRequest = false
     let serveAfterRequest = false
-    let serveEditProcess = false
-    let serveEditOutput = false
-    let executing: Promise<NativeGenerationStatus> | undefined
-    let openRequestPhase: (() => void) | undefined
-    let serveBodyIntercepters = false
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
@@ -235,10 +183,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
-            serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
-            serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
-            serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
                 bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
@@ -268,10 +213,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (signal?.aborted) {
                 status = await cancel('user')!
             } else {
-                // A lost execute reply is recovered by status, never by executing again. The preparation runs after
-                // the pause ends, so a plugin it calls can read and write through the save queue.
-                executing = nativeGenerationExecute(ticket)
-                void executing.catch(() => {})
+                // A lost execute reply is recovered by status, never by executing again.
+                const executing = nativeGenerationExecute(ticket)
                 if (startEmbedding) {
                     const ownedTicket = ticket
                     // Native still receives Stop. Hanurai keeps serving preparation until memory finishes.
@@ -293,63 +236,39 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                         if (embeddingHost === preparationHost) loseEmbedding()
                     })
                 }
+                try { status = receiveStatus(await executing) }
+                catch (error) {
+                    status = await readStatus()
+                    if (status.phase === 'reserved') throw error
+                }
             }
+            while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
+            stopEmbedding()
+            await runtime.adoptNativeGenerationCommitInQueue(token, await proof())
+            options.onProgress?.(1)
         })
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
-        if (executing) {
-            if (serveEditProcess && !signal?.aborted) {
-                const { startNativePluginHost } = await import('./nativePluginHost')
-                // Request-phase calls wait until the preparation's commit is adopted, as they run after it in TS.
-                const requestPhase = new Promise<void>(resolve => { openRequestPhase = resolve })
-                pluginHost = startNativePluginHost(ticket, signal, { requestPhase })
-                void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
-            }
-            // TS holds the conversation's compatibility pin while `editprocess` handlers build the prompt.
-            const session = serveEditProcess ? runtime.getActiveConversationSession() : null
-            const pin = session?.isActive && session.characterId === target.characterId
-                && session.conversationId === target.conversationId ? session.acquirePin('compatibility') : null
-            try { status = receiveStatus(await executing) }
-            catch (error) {
-                status = await readStatus()
-                if (status.phase === 'reserved') throw error
-            }
-            finally { pin?.release() }
-        }
         if (!status) status = await readStatus()
-        while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
-        stopEmbedding()
-        await runtime.adoptNativeGenerationCommit(await proof())
-        openRequestPhase?.()
-        options.onProgress?.(1)
         runtime.followNativeGenerationStream(status)
-        const outputHandlers = serveEditOutput && !status.streaming
-        if (!pluginHost && (serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
+        if ((serveBeforeRequest || (serveAfterRequest && !status.streaming)) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.
             void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
         }
         prepared = options.onPrepared?.(ticket, status)
-        // TS holds the conversation's compatibility pin while `editoutput` handlers read the reply.
-        const session = outputHandlers && !terminal(status) ? runtime.getActiveConversationSession() : null
-        const outputPin = session?.isActive && session.characterId === target.characterId
-            && session.conversationId === target.conversationId ? session.acquirePin('compatibility') : null
-        try {
-            while (!terminal(status)) {
-                status = await readStatus()
-                runtime.followNativeGenerationStream(status)
-                if (status.phase !== 'running' || status.dispatch !== 'issued' || status.pendingCommit || status.cancelDecision !== null) {
-                    prepared?.releaseMessageEdit()
-                }
+        while (!terminal(status)) {
+            status = await readStatus()
+            runtime.followNativeGenerationStream(status)
+            if (status.phase !== 'running' || status.dispatch !== 'issued' || status.pendingCommit || status.cancelDecision !== null) {
+                prepared?.releaseMessageEdit()
             }
-        } finally { outputPin?.release() }
+        }
         prepared?.releaseMessageEdit()
         assertAuthority()
         const settlement = await settle(status)
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
-        // The names belong to the adopted reply, even when the send then fails or stops.
-        if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
         options.onProgress?.(2)
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
@@ -377,10 +296,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!ticket && options.intent.kind === 'continue' && options.intent.parentTicket
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
             if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
-            if (!ticket && typeof error.message === 'string' && error.message.startsWith('native-generation:')) {
-                const message = reservationFailureMessage(error.message.slice('native-generation:'.length))
-                if (message !== null) throw new Error(message)
-            }
         }
         throw error
     } finally {
@@ -391,55 +306,4 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         signal?.removeEventListener('abort', abort)
         if (original) await releasePersistentRevisionLease(original)
     }
-}
-
-export interface NativeOllamaPreviewOptions {
-    runtime: PersistentDataRuntime
-    target: { characterId: string; conversationId: string }
-    effectivePresetId: string
-    intent: NativeSendIntent
-    kind: 'prompt' | 'body'
-    authorityEpoch: number
-    isPreparationTargetCurrent(): boolean
-}
-
-/**
- * Prepares the send the native route would make and returns its formatted prompt or request body; nothing is stored.
- * A refusal returns `refused`, so the preview takes the JS route. `stopped` marks a preview its start trigger stopped.
- */
-export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions): Promise<
-    Exclude<NativeGenerationPreview, { failure: unknown } | { unsupported: string }> | { refused: string }
-> {
-    const { runtime, target } = options
-    const store = runtime.store
-    let reply: NativeGenerationPreview
-    try {
-        reply = await runtime.withPausedPersistentWrites('native-ollama-preview', async token => {
-            runtime.assertPersistentMutationAllowed(options.authorityEpoch)
-            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
-            const libraryIdentity = await store.readLibraryIdentity()
-            const binding = await store.lwwBindingState()
-            await initializeHost()
-            runtime.assertNativeGenerationPreparationCurrent(token)
-            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            return nativeGenerationPreview({
-                ...target, expectedRevision: token.revision, libraryIdentity,
-                bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
-                intent: options.intent, kind: options.kind,
-                host: {
-                    ...captureNativeHost(),
-                    displayRecovery: isDisplayRecoveryMarked(target) || undefined,
-                    hanuraiContextLimitError: language.errors.toomuchtoken,
-                },
-            })
-        })
-    } catch (error) {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'validation' && 'message' in error
-            && error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
-        throw error
-    }
-    if ('unsupported' in reply) return { refused: reply.unsupported }
-    if ('failure' in reply) throw new Error(failureMessage({ phase: 'failed', failure: reply.failure, preparationError: null }))
-    return reply
 }

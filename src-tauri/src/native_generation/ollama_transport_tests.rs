@@ -122,7 +122,7 @@ pub(super) mod generation {
     }
     fn turn(character: &str, user: &str) -> PreparedOllamaTurn {
         PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
-            character_name: character.into(), user_name: user.into(), prompt_info: None }
+            character_name: character.into(), user_name: user.into() }
     }
     fn json_value(value: &Value) -> Json {
         match value {
@@ -350,9 +350,9 @@ pub(super) mod generation {
         let text: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-text.json")).unwrap();
         let prepared = prepare_ollama(&PreparationSnapshot { history: StoredHistory { window: None, revision: 1, character: text["character"].clone(),
             conversation: text["conversation"].clone(), messages: text["messages"].as_array().unwrap().clone() },
-            root: text["root"].clone(), preset: text["preset"].clone(), selected_preset_id: Some("preset-a".into()), host: None,
+            root: text["root"].clone(), preset: text["preset"].clone(), selected_preset_id: Some("preset-a".into()), entropy: None, host: None,
             hypa_v3_window: None,
-            mode: Default::default(), streaming: None, defer_streaming_display: None }).unwrap();
+            mode: Default::default(), streaming: None, defer_streaming_display: None, admitted_stop: false }).unwrap();
         assert!(!prepared.messages.is_empty());
         let server = serve(|_, _| vec![buffered_reply(r#"{"message":{"content":"reply"}}"#)]).await;
         let result = run(&prepared, &server.origin, false, None, Stop::Never).await;

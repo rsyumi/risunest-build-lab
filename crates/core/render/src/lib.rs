@@ -7,10 +7,9 @@
 //! Around it sit the string steps of the app's display path: [`render_display_markdown`] (`renderMarkdown`),
 //! [`locate_highlights`] and [`splice_highlights`] (`renderHighlightableMarkdown`), the stages before Markdown in
 //! [`parse_additional_assets`], [`parse_inlay_assets`], [`parse_thoughts_and_tools`] and [`encode_style`],
-//! [`post_translation_lines`] (`postTranslationParse`), and the string steps after DOMPurify: the `<risu-style>` swap
-//! in [`decode_style_hex`], [`scope_style`], [`escape_style_close`] and the per-payload [`style_table`], and the asset
-//! image hints in [`asset_image_hints`]. [`DisplaySession`] runs one display render through the steps before
-//! DOMPurify in the app's order, asking the host for what they read, and [`render_display`] is its stateless form.
+//! [`post_translation_lines`] (`postTranslationParse`), and the string steps of the `<risu-style>` swap after
+//! DOMPurify in [`decode_style_hex`] and [`escape_style_close`]. [`DisplaySession`] runs one display render through
+//! them in the app's order, asking the host for what they read, and [`render_display`] is its stateless form.
 //!
 //! Reference labels and the streaming thought preview depend on the Unicode tables of the WebView's JavaScript
 //! engine, which the host describes with a [`JsEngine`].
@@ -18,13 +17,11 @@
 mod assets;
 mod block;
 mod core_rules;
-mod css;
 mod display;
 mod entities;
 mod error;
 mod highlight;
 mod html;
-mod image_hints;
 mod inline;
 mod js_engine;
 mod links;
@@ -32,7 +29,6 @@ mod meter;
 mod pipeline;
 mod punycode;
 mod renderer;
-mod selector;
 mod stages;
 mod style;
 mod tables;
@@ -45,7 +41,6 @@ pub use assets::{parse_additional_assets, AssetAnswers, AssetCharacter, AssetInp
 pub use display::{find_math, post_translation_lines, render_display_markdown, QuoteMode, QuoteSettings};
 pub use error::RenderError;
 pub use highlight::{locate_highlights, splice_highlights, Highlight, HighlightKind};
-pub use image_hints::{asset_image_hints, AssetImage, ImageHint, ImageReservation};
 pub use js_engine::{JsEngine, UnicodeVersion};
 pub use pipeline::{
     render_display, DisplayAnswers, DisplayCharacter, DisplayInput, DisplayLabels, DisplayMode, DisplayOutput, DisplayReply, DisplayRequest, DisplaySession,
@@ -55,7 +50,7 @@ pub use stages::{
     encode_style, find_inlays, parse_inlay_assets, parse_thoughts_and_tools, InlayEntry, InlayInputs, InlayKind, InlayRegistration, InlayResult,
     InlaySource, ThoughtLabels, ThoughtMode,
 };
-pub use style::{decode_style_hex, escape_style_close, has_cbs_syntax, has_risu_style, scope_style, style_table, StyleEntry, StyleOutcome};
+pub use style::{decode_style_hex, escape_style_close, has_cbs_syntax, has_risu_style};
 
 use meter::Meter;
 use risunest_ir::{Budget, Text};

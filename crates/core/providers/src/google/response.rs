@@ -1,7 +1,6 @@
 //! The responses of `requestGoogle` (`google.ts:584-962`): the buffered reply, the failure of a stream that did not start,
-//! and the retry of an overloaded model. A reply that asks for tools is a round for the tool loop
-//! ([`read_buffered_round`]) and is declined by [`read_buffered`]. One that carries a thought signature to save or
-//! holds inline media is declined; the owner runs those through the TS path.
+//! and the retry of an overloaded model. A reply that asks for tools, carries a thought signature to save or holds
+//! inline media is declined; the owner runs those through the TS path.
 
 use super::BuildError;
 use crate::common::js::{self, J};
@@ -78,54 +77,14 @@ pub fn read_buffered(status: u16, body: &[u8], ctx: &ReplyContext, budget: &Budg
 }
 
 pub fn read_buffered_text(status: u16, text: Text, ctx: &ReplyContext, budget: &Budget) -> Result<Buffered, BuildError> {
-    read_buffered_reporting(status, text, ctx, budget, &mut Vec::new())
-}
-
-/// [`read_buffered_text`] that leaves in `meta` the `meta_gemini` events TS sends for a reply it does not return as a
-/// success: every item of an empty or tool reply, and the items read before the one that throws.
-pub fn read_buffered_reporting(status: u16, text: Text, ctx: &ReplyContext, budget: &Budget, meta: &mut Vec<Meta>) -> Result<Buffered, BuildError> {
-    match read_text(status, text, ctx, false, budget, meta)? {
-        GoogleRead::Done(buffered) => Ok(buffered),
-        GoogleRead::Round(round) => {
-            meta.extend(round.meta);
-            Err(BuildError::Unsupported("tool-round"))
-        }
-    }
-}
-
-/// A reply that asks for tools (`google.ts:797-937`).
-#[derive(Debug)]
-pub struct GoogleRound {
-    /// `parts.filter((p) => p)`: every part of every reply item, in order.
-    pub(crate) parts: Vec<J>,
-    /// The `functionCall` of each part that has one.
-    pub(crate) calls: Vec<J>,
-    /// `processTextResponse(rDatas)`.
-    pub text: Text,
-    pub meta: Vec<Meta>,
-}
-
-#[derive(Debug)]
-pub enum GoogleRead {
-    Done(Buffered),
-    Round(GoogleRound),
-}
-
-/// [`read_buffered`] for the tool loop: a reply that asks for tools is a round instead of a decline.
-pub fn read_buffered_round(status: u16, body: &[u8], ctx: &ReplyContext, budget: &Budget) -> Result<GoogleRead, BuildError> {
-    read_text(status, response_text(body, budget)?, ctx, true, budget, &mut Vec::new())
-}
-
-fn read_text(status: u16, text: Text, ctx: &ReplyContext, rounds: bool, budget: &Budget, meta: &mut Vec<Meta>) -> Result<GoogleRead, BuildError> {
-    let done = |buffered: Buffered| Ok(GoogleRead::Done(buffered));
     if !(200..300).contains(&status) {
         // `JSON.stringify(await res.text())`.
         let quoted = string_of(&J::Str(text.copy(budget)?), budget)?;
-        if contains(&quoted, "RESOURCE_EXHAUSTED") { return done(fall_back(quoted, ctx, status, budget)?); }
+        if contains(&quoted, "RESOURCE_EXHAUSTED") { return fall_back(quoted, ctx, status, budget); }
         let mut result = quoted;
         result.append(&js::text(&format!(" (status: {status})"), budget)?)?;
         let failure = buffered_failure(FailureCategory::Http, Some(status), Some(bound_message(&result, budget)?));
-        return done(Buffered::Fail { text: result, server_error: false, failure });
+        return Ok(Buffered::Fail { text: result, server_error: false, failure });
     }
     let source = String::from_utf16_lossy(&js::units(&text));
     let parsed = match json::parse(&source, budget) {
@@ -138,16 +97,9 @@ fn read_text(status: u16, text: Text, ctx: &ReplyContext, rounds: bool, budget: 
 
     let mut parts: Vec<(Text, bool)> = Vec::new();
     let mut calls = false;
-    let mut every_part: Vec<J> = Vec::new();
+    let mut meta = Vec::new();
     for item in items {
         let parts_value = item_parts(item).map_err(|Thrown| BuildError::Unsupported("thrown"))?;
-        if rounds {
-            match parts_value {
-                Some(J::Arr(list)) => for part in list.iter().filter(|part| js::truthy(part)) { every_part.push(js::clone_j(part, budget)?); },
-                Some(value) if js::truthy(value) => every_part.push(js::clone_j(value, budget)?),
-                _ => {}
-            }
-        }
         if truthy(parts_value) {
             let list: &[J] = match parts_value {
                 Some(J::Arr(list)) => list,
@@ -180,7 +132,7 @@ fn read_text(status: u16, text: Text, ctx: &ReplyContext, rounds: bool, budget: 
             meta.push(Meta { usage_metadata: field("usageMetadata")?, model_status: field("modelStatus")?, prompt_feedback: field("promptFeedback")? });
         }
     }
-    if calls && !rounds { return Ok(GoogleRead::Round(GoogleRound { parts: Vec::new(), calls: Vec::new(), text: js::text("", budget)?, meta: std::mem::take(meta) })); }
+    if calls { return Err(BuildError::Unsupported("tool-round")); }
 
     let (mut thoughts, mut content) = (Vec::<&Text>::new(), Vec::<&Text>::new());
     for (shown, thought) in &parts { if *thought { thoughts.push(shown); } else { content.push(shown); } }
@@ -193,18 +145,13 @@ fn read_text(status: u16, text: Text, ctx: &ReplyContext, rounds: bool, budget: 
         result.append(&js::text("\n\n</Thoughts>\n\n", budget)?)?;
     }
     result.append(&joined_content)?;
-    if calls {
-        let calls = every_part.iter().filter_map(|part| read(Some(part), "functionCall").ok().flatten().filter(|call| js::truthy(call)))
-            .map(|call| js::clone_j(call, budget)).collect::<Result<_, _>>()?;
-        return Ok(GoogleRead::Round(GoogleRound { parts: every_part, calls, text: result, meta: std::mem::take(meta) }));
-    }
     if result.len_units() == 0 {
         let mut shown = js::text("Got empty response: ", budget)?;
         shown.append(&stringify(&data, budget)?)?;
         let failure = buffered_failure(FailureCategory::Decode, Some(status), Some(bound_message(&shown, budget)?));
-        return done(Buffered::Fail { text: shown, server_error: false, failure });
+        return Ok(Buffered::Fail { text: shown, server_error: false, failure });
     }
-    done(Buffered::Success { text: result, meta: std::mem::take(meta) })
+    Ok(Buffered::Success { text: result, meta })
 }
 
 /// `data?.candidates?.[0]?.content?.parts`.

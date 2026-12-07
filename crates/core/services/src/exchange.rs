@@ -22,7 +22,6 @@ use risunest_ir::chat::AssetRef;
 use risunest_ir::provider::HttpRequestSpec;
 use risunest_ir::stage::{HostReply, HostRequest};
 use risunest_ir::{Budget, Error, Text};
-use risunest_ir::Value;
 
 /// The client that sends a request. TypeScript sends some requests with the WebView's `fetch` and others with the
 /// native HTTP client, and a server can answer the two differently, so the machine names the one TS uses.
@@ -44,16 +43,6 @@ pub struct HttpNeed {
     pub transport: Transport,
     /// The largest response body the machine accepts. The host answers a longer body with [`Reply::Failed`].
     pub max_response_bytes: u64,
-    pub read_body: ReadBody,
-}
-
-/// The responses whose body a machine reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadBody {
-    Always,
-    /// Only a response with a status from 200 to 299. The host answers any other response with an empty body and
-    /// leaves its body unread, as TypeScript cancels it.
-    WhenOk,
 }
 
 /// What a machine asks of its host.
@@ -67,73 +56,12 @@ pub enum Need {
     /// `new DOMParser().parseFromString(html, 'text/html').querySelector(selector)?.textContent?.trim()` in the
     /// WebView: answer with [`Reply::SelectedText`], `None` where the expression is `undefined`.
     SelectText { html: Text, selector: &'static str },
-    /// The bytes of a stored asset: answer with [`Reply::Asset`]. A stored asset that cannot be read is answered with
-    /// [`Reply::Failed`], `error` being `String(error)` of what the read threw.
+    /// The bytes of a stored asset: answer with [`Reply::Asset`].
     ReadAsset(AssetRef),
     /// Store `bytes` as a new asset of type `mime`: answer with [`Reply::Stored`].
     StoreAsset { bytes: Vec<u8>, mime: Text },
     /// A callback of the shared host protocol, such as a plugin hook or a model request: answer with [`Reply::Host`].
     Host(HostRequest),
-    /// The first image of a zip archive, as `processZip` takes it from `fflate.unzip(archive)`. The end of central
-    /// directory record is the first signature found scanning back from 22 bytes before the end, at most 65,558 bytes
-    /// from the end, with its zip64 record when the zip64 locator precedes it; an archive without entries has no image. Every entry the central directory lists is
-    /// read in central directory order, stored (method 0) as its bytes and deflated (method 8) inflated; any other
-    /// method, a missing record or an inflate error in any entry fails the whole archive. A name is Latin-1, or UTF-8
-    /// when bit 11 of the entry's flags is set, decoded as `TextDecoder` decodes (a leading byte order mark dropped,
-    /// invalid sequences replaced). The answer is the first entry in that order whose name ends in `.jpg`, `.jpeg` or
-    /// `.png` in any ASCII case; a name that decodes the same as an earlier one keeps the earlier position and takes
-    /// the bytes of the later entry, as the object `fflate` fills does. `fflate` checks no CRC and cuts an inflated
-    /// entry at its declared uncompressed size. It inflates an entry declared at 512 KiB or more that compresses to at
-    /// most 80 % of that in a worker and adds it when the worker ends, after the other entries. Answer with [`Reply::ArchiveImage`], `None` when no name matches (TypeScript then throws `No
-    /// image found in ZIP file`), or with [`Reply::Failed`] holding what the reader threw; that text is the host's
-    /// own. An entry that inflates beyond `max_entry_bytes` fails the need.
-    ArchiveImage { archive: Vec<u8>, max_entry_bytes: u64 },
-    /// The reference image `generateAIImage` draws on a canvas: decode `image` whatever its format (the WebView
-    /// sniffs the bytes of the `data:image/png` URL TypeScript builds), oriented as the WebView orients it, fill a
-    /// square of `side` pixels with black, draw the image at the [`letterbox`] placement for its width and height, and
-    /// answer with [`Reply::Png`] holding the square as PNG, or with [`Reply::Failed`] when the image does not decode.
-    /// Pixels and encoder bytes may differ from the WebView's canvas.
-    Letterbox { image: Vec<u8>, side: u32 },
-    /// `alertInput(message)`: show the page's text prompt and answer with [`Reply::Answer`] holding the text it resolves
-    /// with.
-    Prompt { message: &'static str },
-    /// The root setting of the database (`getDatabase()[setting.key()]`) as it stands: answer with [`Reply::Setting`],
-    /// [`Value::Undefined`] where the root has none.
-    ReadSetting(Setting),
-    /// Assign `value` to the root setting, as TypeScript assigns it on `getDatabase()`, and answer with
-    /// [`Reply::Written`].
-    WriteSetting { setting: Setting, value: Text },
-    /// `getChatVar(key)` for the selected chat: the chat's script state value `$key` as its string, else the
-    /// character's default variable `key`, else the template's, else `null`; `null` too when no character is selected.
-    /// Answer with [`Reply::ChatVariable`].
-    ReadChatVariable { key: &'static str },
-    /// `setSelectedChatVariable(key, value)`: set the selected chat's variable `key`, through the active conversation
-    /// session when it owns the chat, and answer with [`Reply::Written`].
-    WriteChatVariable { key: &'static str, value: Text },
-    /// `new HypaProcesser().getEmbeds(input, purpose)`: embed `input` with the model and settings the database root
-    /// selects (`hypaModel`, `hypaCustomSettings`, the OpenAI key), a request body carrying [`EmbedInput::One`] as a
-    /// string and [`EmbedInput::Batch`] as an array of strings. Answer with [`Reply::Embedded`], or with
-    /// [`Reply::EmbedFailed`] for what `getEmbeds` threw.
-    Embed { purpose: EmbedPurpose, input: EmbedInput },
-}
-
-/// Where a [`Need::Letterbox`] image goes on its square, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Placement {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-/// The placement TypeScript computes for an image of `width` by `height` pixels (each at least one) on a square of
-/// `side` pixels: scaled by `min(side / width, side / height)`, each scaled dimension floored, and centered, so an
-/// offset may be a half pixel.
-pub fn letterbox(width: u32, height: u32, side: u32) -> Placement {
-    let (width, height, side) = (f64::from(width), f64::from(height), f64::from(side));
-    let scale = (side / width).min(side / height);
-    let (width, height) = ((width * scale).floor(), (height * scale).floor());
-    Placement { x: (side - width) / 2.0, y: (side - height) / 2.0, width, height }
 }
 
 /// A completed response, whatever its status.
@@ -183,35 +111,14 @@ impl std::fmt::Debug for HttpResponse {
 pub enum Reply {
     Http(HttpResponse),
     /// The request did not complete. `error` is `String(error)` of what `fetch` threw, such as `TypeError: fetch failed`.
-    /// On a [`Transport::Native`] request it is a transport failure of the native plugin, which TypeScript receives as a
-    /// thrown string rather than an `Error`: `error` is that string, and where TypeScript alerts it, it is alerted whole.
-    /// For the other needs that can fail, `String(error)` of what the TypeScript operation threw, or the host's own
-    /// diagnostic where the need says so.
     Failed { error: Text },
     Waited,
     SelectedText(Option<Text>),
     Asset(Vec<u8>),
     Stored(AssetRef),
     Host(HostReply),
-    /// The bytes of the archive's first image entry, `None` when it has none.
-    ArchiveImage(Option<Vec<u8>>),
-    /// A PNG image.
-    Png(Vec<u8>),
     /// The host abandoned the need.
     Cancelled,
-    /// The text a [`Need::Prompt`] resolved with.
-    Answer(Text),
-    /// The value of a [`Need::ReadSetting`].
-    Setting(Value),
-    /// A [`Need::WriteSetting`] or [`Need::WriteChatVariable`] is done.
-    Written,
-    /// What `getChatVar` gave for a [`Need::ReadChatVariable`].
-    ChatVariable(Text),
-    /// The vectors of a [`Need::Embed`], one per input string.
-    Embedded(Vec<Vec<f64>>),
-    /// `getEmbeds` threw: `Some` with the `message` of an `Error`, `None` for anything that is no `Error`, such as the
-    /// JSON text of a failed response.
-    EmbedFailed(Option<Text>),
 }
 
 /// What the owner does next.
@@ -249,45 +156,7 @@ pub trait Machine {
     /// The first step. Called once.
     fn start(&mut self, context: &mut Self::Context, budget: &Budget) -> Result<Step<Self::Output>, ServiceError>;
     /// The reply to the need the last step returned.
-    ///
-    /// One budget spans a call. A host starts a new interval ([`Budget::restart_interval`]) before every resume that
-    /// delivers an external event (a reply, a timer), so the work and JSON value counters bound one event. Whatever a
-    /// machine keeps from one event to the next is charged as owned bytes, because the value count no longer covers it.
     fn resume(&mut self, context: &mut Self::Context, reply: Reply, budget: &Budget) -> Result<Step<Self::Output>, ServiceError>;
-}
-
-/// A root setting of the database that a machine reads or writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Setting {
-    GoogleSearchApiKey,
-    GoogleSearchEngineId,
-}
-
-impl Setting {
-    /// Its key on the database root.
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::GoogleSearchApiKey => "risunestGoogleSearchApiKey",
-            Self::GoogleSearchEngineId => "risunestGoogleSearchEngineId",
-        }
-    }
-}
-
-/// The `inputType` of `getEmbeds`: `document` for the texts searched through, `query` for the text searched with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EmbedPurpose {
-    Document,
-    Query,
-}
-
-/// The input of a [`Need::Embed`].
-#[derive(Debug)]
-pub enum EmbedInput {
-    /// One string, which gives one vector.
-    One(Text),
-    /// An array of strings, which gives one vector per string in order.
-    Batch(Vec<Text>),
 }
 
 #[cfg(test)]

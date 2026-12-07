@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { loadedStore } from '../stores.svelte'
 import { language } from 'src/lang'
@@ -167,41 +167,6 @@ describe('native plugin host exchange', () => {
             oversize: { ok: false, message: language.risuNest.plugins.generationFailure },
         }
         expect(JSON.parse(answers[0].text)).toEqual(outcomes[result])
-    })
-
-    it.each([
-        { label: 'openai_basic', body: { model: 'synthetic', stream: false }, edit: true, outcome: { ok: true, value: { model: 'synthetic', stream: false, first: 'openai_basic' } } },
-        { label: 'gemini_base', body: '{"contents":[]}', edit: true, outcome: { ok: true, value: '{"contents":[]} [first gemini_base]' } },
-        { label: 'gemini_base', body: '{"contents":[]}', edit: false, outcome: { ok: true } },
-        { label: 'meta_gemini', body: { usageMetadata: { totalTokenCount: 3 } }, edit: true, outcome: { ok: true } },
-    ])('runs the registered v3 body interceptors for $label (edit=$edit)', async ({ label, body, edit, outcome }) => {
-        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-        onTestFinished(() => logged.mockRestore())
-        const seen: unknown[] = []
-        if (edit) {
-            await api.registerBodyIntercepter((value: unknown, type: string) => {
-                seen.push(value)
-                return typeof value === 'string' ? `${value} [first ${type}]` : { ...value as object, first: type }
-            })
-        }
-        await api.registerBodyIntercepter(() => { throw new Error('Synthetic interceptor failure') })
-        await api.registerBodyIntercepter((value: unknown) => {
-            seen.push(value)
-            return undefined
-        })
-        const call = { state: 'call', id: '9007199254740996', call: { kind: 'bodyIntercepter', label, body } } satisfies NativeHostExchange
-        const answers: NativeHostAnswerPart[] = []
-        await serve(args => {
-            if (!args.serve) return observation.promise
-            if (!args.answer) return call
-            answers.push(args.answer)
-            return closed
-        }).finished
-        expect(answers).toMatchObject([{ id: call.id, index: 0, last: true }])
-        expect(JSON.parse(answers[0].text)).toEqual(outcome)
-        // Every metadata observer receives the response's own value, with all three fields.
-        const meta = { usageMetadata: { totalTokenCount: 3 }, modelStatus: undefined, promptFeedback: undefined }
-        expect(seen).toStrictEqual(label === 'meta_gemini' ? [meta, meta] : edit ? [body, outcome.value] : [body])
     })
 
     it.each([undefined, null])('lets a later v3 replacer recover an intermediate %s', async intermediate => {
@@ -374,99 +339,6 @@ describe('native plugin host exchange', () => {
         controller.abort()
         await following
         expect(boundary.invoke.mock.calls.map(([, args]) => args.serve)).toEqual([false])
-    })
-
-    // Script handlers are not removed when a plugin unloads, so each test removes its own.
-    async function withScriptHandlers(handlers: ((text: unknown) => unknown)[], run: () => Promise<void>,
-        mode: 'editprocess' | 'editoutput' = 'editprocess') {
-        for (const handler of handlers) await api.addRisuScriptHandler(mode, handler as never)
-        try { await run() }
-        finally { for (const handler of handlers) await api.removeRisuScriptHandler(mode, handler as never) }
-    }
-
-    const script = { state: 'call', id: '9007199254740996',
-        call: { kind: 'script', mode: 'editprocess', text: 'Synthetic entry.' } } satisfies NativeHostExchange
-
-    it.each<[string, ((value: unknown) => unknown)[], unknown[], object]>([
-        ['no handler', [], [], { ok: true }],
-        ['nullish results', [() => undefined, () => null], ['Synthetic entry.', 'Synthetic entry.'], { ok: true }],
-        ['the same text', [text => `${text}`], ['Synthetic entry.'], { ok: true }],
-        ['a changed text', [text => `${text} one`, () => undefined, text => `${text} two`],
-            ['Synthetic entry.', 'Synthetic entry. one', 'Synthetic entry. one'], { ok: true, value: 'Synthetic entry. one two' }],
-        ['a recovered intermediate value', [() => 42, value => `recovered ${value}`], ['Synthetic entry.', 42],
-            { ok: true, value: 'recovered 42' }],
-        ['a value that is not text', [() => 42], ['Synthetic entry.'], { ok: true, value: false }],
-        ['a throw', [() => { throw new Error('Synthetic handler failure') }, () => 'unreached'], ['Synthetic entry.'],
-            { ok: false, message: 'Synthetic handler failure' }],
-    ])('answers an editprocess chain with %s', async (_name, handlers, inputs, outcome) => {
-        const seen: unknown[] = []
-        const traced = handlers.map(handler => (value: unknown) => { seen.push(value); return handler(value) })
-        await withScriptHandlers(traced, async () => {
-            const answers: NativeHostAnswerPart[] = []
-            await serve(args => {
-                if (!args.serve) return observation.promise
-                if (!args.answer) return script
-                answers.push(args.answer)
-                return closed
-            }).finished
-            expect(answers).toMatchObject([{ id: script.id, index: 0, last: true }])
-            expect(JSON.parse(answers[0].text)).toEqual(outcome)
-            expect(seen).toEqual(inputs)
-        })
-    })
-
-    const output = { state: 'call', id: '9007199254740997',
-        call: { kind: 'script', mode: 'editoutput', text: 'Synthetic reply.' } } satisfies NativeHostExchange
-
-    it.each([
-        ['a request call', request, 'replacer', { ok: true, value: request.call.messages }],
-        ['an editoutput call', output, 'editoutput Synthetic reply.', { ok: true }],
-    ] as const)('runs editprocess calls during preparation and holds %s until the request phase opens', async (_name, held, ran, answered) => {
-        const order: string[] = []
-        const requestPhase = deferred<void>()
-        await api.addRisuReplacer('beforeRequest', (messages: typeof request.call.messages) => {
-            order.push('replacer')
-            return messages
-        })
-        const editOutput = (text: unknown) => { order.push(`editoutput ${text}`); return undefined }
-        await withScriptHandlers([editOutput], () => withScriptHandlers([(text: unknown) => { order.push(`script ${text}`); return undefined }], async () => {
-            const answers: NativeHostAnswerPart[] = []
-            const calls: NativeHostExchange[] = [script, held]
-            const delivered = deferred<void>()
-            boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
-                if (!args.serve) return observation.promise
-                if (args.answer) answers.push(args.answer)
-                const next = calls.shift()
-                if (next === held) delivered.resolve()
-                return next ?? closed
-            })
-            host = startNativePluginHost(ticket, undefined, { requestPhase: requestPhase.promise })
-            await delivered.promise
-            await vi.waitFor(() => expect(answers).toHaveLength(1))
-            await new Promise(resolve => setTimeout(resolve, 0))
-            expect(order).toEqual(['script Synthetic entry.'])
-            requestPhase.resolve()
-            await host.finished
-            expect(order).toEqual(['script Synthetic entry.', ran])
-            expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true }, answered])
-        }), 'editoutput')
-    })
-
-    it('answers an editoutput call with the editoutput chain alone', async () => {
-        const seen: string[] = []
-        await withScriptHandlers([text => { seen.push(`editprocess ${text}`); return 'Unexpected.' }], () =>
-            withScriptHandlers([text => { seen.push(`editoutput ${text}`); return `${text} edited` }], async () => {
-                const answers: NativeHostAnswerPart[] = []
-                await serve(args => {
-                    if (!args.serve) return observation.promise
-                    if (!args.answer) return output
-                    answers.push(args.answer)
-                    return closed
-                }).finished
-                expect(answers).toMatchObject([{ id: output.id, index: 0, last: true }])
-                expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: 'Synthetic reply. edited' })
-                expect(seen).toEqual(['editoutput Synthetic reply.'])
-            }, 'editoutput'))
     })
 
     it('hands off a restored ticket once with an empty slot and does not serve it', async () => {

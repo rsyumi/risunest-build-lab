@@ -89,6 +89,7 @@ struct State {
     max_context: f64,
     idx: usize,
     failures: u32,
+    persist: bool,
     batch: OwnedVec<usize>,
     batch_tokens: f64,
     /// The message being counted when the count must outlive a yield or becomes part of the result.
@@ -218,7 +219,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
         let tokens = input.current_tokens - self.config.max_response + self.config.allocated_tokens;
         let end = resumed.unwrap_or(0);
         Ok(Box::new(State {
-            chats: input.chats, raw_memos, memory, tokens, max_context: input.max_context_tokens, idx: end, failures: 0,
+            chats: input.chats, raw_memos, memory, tokens, max_context: input.max_context_tokens, idx: end, failures: 0, persist: true,
             batch: OwnedVec::new(budget)?, batch_tokens: 0.0, candidate: None,
             main_index: 0, main_prompt: text("", budget)?, main_tokens: 0.0,
             distance: 1, scores: OwnedVec::new(budget)?, score_index: KeyIndex::new(), ranked: OwnedVec::new(budget)?, rank_index: 0,
@@ -284,6 +285,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
                     }
                     state.phase = Phase::Prepare;
                 }
+                Phase::Prepare if !state.persist => { state.phase = Phase::Detail; }
                 Phase::Prepare => {
                     let mut documents = OwnedVec::new(budget)?;
                     let prefix = text(DOCUMENT_PREFIX, budget)?;
@@ -490,7 +492,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
 
     fn finish(&self, state: Box<State>, finish: Finish, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         budget.check()?;
-        let State { chats, raw_memos, memory, tokens, idx, candidate, .. } = *state;
+        let State { chats, raw_memos, memory, tokens, idx, candidate, persist, .. } = *state;
         if let Finish::Error(error) = finish {
             // Errors return the original chats and publish no stored-memory change.
             return Ok(Step::Done(MemoryOutput { chats, current_tokens: tokens, effects: Vec::new(), error: Some(error) }));
@@ -531,8 +533,10 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
             if !present { output.push(chat); appended = Some(position); }
         }
         let mut effects = Vec::new();
-        effects.try_reserve_exact(1).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
-        effects.push(Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value: memory.encode(budget)? });
+        if persist {
+            effects.try_reserve_exact(1).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
+            effects.push(Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value: memory.encode(budget)? });
+        }
         Ok(Step::Done(MemoryOutput { chats: output, current_tokens: tokens - self.config.allocated_tokens, effects, error: None }))
     }
 
@@ -565,6 +569,16 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
                 }
             }
         }
+    }
+
+    /// Finish the admission prompt after the pending summary batch without serving the summary or accessing retrieval.
+    pub fn probe_at_summary(&mut self, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("hypa-v2-not-suspended"))?;
+        if !matches!(dependency, Dependency::Summary) { return Err(invalid("hypa-v2-probe-dependency")); }
+        state.persist = false;
+        state.tokens -= state.batch_tokens;
+        state.phase = Phase::Main;
+        self.drive(state, budget)
     }
 
     fn suspend(&mut self, state: Box<State>, dependency: Dependency, request: HostRequest) -> Step<MemoryOutput> {

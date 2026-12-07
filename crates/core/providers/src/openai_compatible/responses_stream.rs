@@ -1,11 +1,11 @@
 //! The event-stream reader of `requestOpenAIResponseAPI` (`getResponsesTranStream` and the display part of
 //! `wrapResponsesToolStream`, `responses.ts:587-770`). A stream that ends with function calls is declined at its end,
-//! when TS would run the tools; the tool loop runs those calls instead.
+//! when TS would run the tools.
 
 use super::js::{self, J};
-use super::responses_response::{extract_text, function_calls, has_function_calls};
+use super::responses_response::{extract_text, has_function_calls};
 use super::BuildError;
-use crate::common::jsprop::{read_optional, stringify, to_text, truthy, Failed, Prop};
+use crate::common::jsprop::{read_optional, stringify, truthy, Prop};
 use risunest_ir::utf8::Utf8Decoder;
 use risunest_ir::{json, Budget, Error, Text};
 use std::ops::Range;
@@ -69,30 +69,6 @@ pub struct StreamSession {
     extract_json: Option<Text>,
     /// `lastValue` of the display wrapper: whether the last snapshot carried tool calls.
     last_had_calls: bool,
-    /// The `calls` record of `getResponsesTranStream`.
-    calls: J,
-    /// `Object.values(JSON.parse(lastValue.__tool_calls))`.
-    last_calls: Vec<J>,
-}
-
-/// `String(value)` failing: a thrown conversion is swallowed by `applyEvent`'s caller like any other exception.
-fn failed(failed: Failed, budget: &Budget) -> BuildError {
-    match failed {
-        Failed::Decline(name) => BuildError::Unsupported(name),
-        Failed::Budget(error) => BuildError::Budget(error),
-        Failed::Thrown => match js::text("Cannot convert object to primitive value", budget) { Ok(text) => BuildError::Thrown(text), Err(error) => BuildError::Budget(error) },
-    }
-}
-
-fn present(value: Prop<'_>) -> bool { !matches!(value, None | Some(J::Null | J::Undefined)) }
-
-/// `JSON.parse(JSON.stringify(value))` for the values a call record holds.
-fn json_copy(value: &J, budget: &Budget) -> Result<J, Error> {
-    Ok(match value {
-        J::Arr(items) => J::Arr(items.iter().map(|item| match item { J::Undefined => Ok(J::Null), item => json_copy(item, budget) }).collect::<Result<_, _>>()?),
-        J::Obj(entries) => J::Obj(entries.iter().filter(|(_, item)| !matches!(item, J::Undefined)).map(|(key, item)| Ok((key.copy(budget)?, json_copy(item, budget)?))).collect::<Result<_, Error>>()?),
-        other => js::json_round_trip(js::clone_j(other, budget)?),
-    })
 }
 
 fn string_of<'a>(value: Prop<'a>) -> Result<Option<&'a Text>, BuildError> {
@@ -107,64 +83,7 @@ impl StreamSession {
     /// `extract_json` is `arg.extractJson` run through `risuChatParser`, when `arg.extractJson && (db.jsonSchemaEnabled ||
     /// arg.schema)` holds.
     pub fn new(extract_json: Option<Text>) -> Self {
-        Self {
-            decoder: Utf8Decoder::new(), buffer: Vec::new(), text: Vec::new(), reasoning: Vec::new(), error: Vec::new(), has_calls: false, extract_json,
-            last_had_calls: false, calls: js::new_object(), last_calls: Vec::new(),
-        }
-    }
-
-    /// The calls the last snapshot carried, which `wrapResponsesToolStream` runs when the body ends.
-    pub(crate) fn last_calls(&self) -> &[J] { &self.last_calls }
-
-    /// `calls[key] ??= {...}; calls[key].arguments += event.delta ?? ''` for `response.function_call_arguments.delta`.
-    fn track_delta(&mut self, event: &J, budget: &Budget) -> Result<(), BuildError> {
-        let field = |key: &str| read_optional(Some(event), key).unwrap_or(None);
-        let raw = match (field("call_id"), field("item_id"), field("output_index")) {
-            (call_id, _, _) if present(call_id) => js::clone_j(call_id.expect("present"), budget)?,
-            (_, item_id, _) if present(item_id) => js::clone_j(item_id.expect("present"), budget)?,
-            (_, _, index) if present(index) => J::Str(to_text(index.expect("present"), budget).map_err(|error| failed(error, budget))?),
-            _ => J::Str(js::text("0", budget)?),
-        };
-        let key = to_text(&raw, budget).map_err(|error| failed(error, budget))?;
-        let J::Obj(entries) = &mut self.calls else { return Err(BuildError::Unsupported("stream-calls")) };
-        let missing = js::find(entries, &key).is_none_or(|at| matches!(entries[at].1, J::Null | J::Undefined));
-        if missing {
-            let call_id = match field("call_id") { value if present(value) => js::clone_j(value.expect("present"), budget)?, _ => raw };
-            let mut call = js::new_object();
-            js::set_str(&mut call, "type", J::Str(js::text("function_call", budget)?), budget)?;
-            js::set_str(&mut call, "call_id", call_id, budget)?;
-            js::set_str(&mut call, "name", J::Str(js::text("", budget)?), budget)?;
-            js::set_str(&mut call, "arguments", J::Str(js::text("", budget)?), budget)?;
-            js::set(&mut self.calls, key.copy(budget)?, call, budget)?;
-        }
-        let J::Obj(entries) = &mut self.calls else { return Err(BuildError::Unsupported("stream-calls")) };
-        let at = js::find(entries, &key).expect("set above");
-        let call = &mut entries[at].1;
-        let mut arguments = to_text(js::get(call, "arguments").unwrap_or(&J::Undefined), budget).map_err(|error| failed(error, budget))?;
-        if let Some(delta) = field("delta").filter(|value| present(Some(value))) { arguments.append(&to_text(delta, budget).map_err(|error| failed(error, budget))?)?; }
-        if !matches!(call, J::Obj(_)) { return Err(BuildError::Unsupported("stream-calls")); }
-        js::set_str(call, "arguments", J::Str(arguments), budget)?;
-        Ok(())
-    }
-
-    /// `response.output_item.done` for a `function_call` item.
-    fn track_done(&mut self, item: &J, budget: &Budget) -> Result<(), BuildError> {
-        let field = |key: &str| read_optional(Some(item), key).unwrap_or(None).map(|value| js::clone_j(value, budget)).transpose();
-        if truthy(read_optional(Some(item), "id").unwrap_or(None)) {
-            let id = to_text(js::get(item, "id").expect("truthy"), budget).map_err(|error| failed(error, budget))?;
-            js::delete_text(&mut self.calls, &id);
-        }
-        let call_id = field("call_id")?.unwrap_or(J::Undefined);
-        let key = to_text(&call_id, budget).map_err(|error| failed(error, budget))?;
-        let arguments = match field("arguments")? { Some(value) if !matches!(value, J::Null | J::Undefined) => value, _ => J::Str(js::text("", budget)?) };
-        let mut call = js::new_object();
-        js::set_str(&mut call, "type", J::Str(js::text("function_call", budget)?), budget)?;
-        js::set_str(&mut call, "call_id", call_id, budget)?;
-        js::set_str(&mut call, "name", field("name")?.unwrap_or(J::Undefined), budget)?;
-        js::set_str(&mut call, "arguments", arguments, budget)?;
-        js::set_str(&mut call, "status", field("status")?.unwrap_or(J::Undefined), budget)?;
-        js::set(&mut self.calls, key, call, budget)?;
-        Ok(())
+        Self { decoder: Utf8Decoder::new(), buffer: Vec::new(), text: Vec::new(), reasoning: Vec::new(), error: Vec::new(), has_calls: false, extract_json, last_had_calls: false }
     }
 
     fn append_reasoning(&mut self, incoming: Prop<'_>) -> Result<(), BuildError> {
@@ -198,7 +117,6 @@ impl StreamSession {
             || is("response.output_item.done") && matches!(prop("item"), Some(item) if matches!(read_optional(Some(item), "type").unwrap_or(None), Some(J::Str(kind)) if kind.equals_ascii(b"function_call")))
         {
             self.has_calls = true;
-            if is("response.function_call_arguments.delta") { self.track_delta(event, budget)?; } else if let Some(item) = prop("item") { self.track_done(item, budget)?; }
         } else if is("response.failed") || is("response.error") || is("error") {
             let shown = match prop("error") { Some(value) if !matches!(value, J::Null | J::Undefined) => value, _ => event };
             self.error = js::units(&stringify(shown, budget)?);
@@ -210,10 +128,6 @@ impl StreamSession {
                 if js::starts_with(&final_text, "<Thoughts>") { self.reasoning.clear(); }
             }
             if has_function_calls(response)? { self.has_calls = true; }
-            for call in function_calls(response, budget)? {
-                let key = to_text(js::get(&call, "call_id").unwrap_or(&J::Undefined), budget).map_err(|error| failed(error, budget))?;
-                js::set(&mut self.calls, key, call, budget)?;
-            }
         }
         Ok(())
     }
@@ -232,7 +146,6 @@ impl StreamSession {
             result = js::units(&crate::common::schema::extract_json(&js::from_units(&result, budget)?, format, budget)?);
         }
         self.last_had_calls = self.has_calls;
-        self.last_calls = match json_copy(&self.calls, budget)? { J::Obj(entries) => entries.into_iter().map(|(_, call)| call).collect(), _ => Vec::new() };
         let shown = if self.error.is_empty() { result } else { self.error.clone() };
         Ok(js::from_units(&shown, budget)?)
     }
