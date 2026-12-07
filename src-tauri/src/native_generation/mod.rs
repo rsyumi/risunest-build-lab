@@ -30,7 +30,6 @@ pub(crate) mod ollama_transport;
 mod provider_http;
 mod anthropic_transport;
 mod gemini_transport;
-mod mistral_transport;
 mod openai_transport;
 pub(crate) mod sub_request;
 pub(crate) mod memory_http;

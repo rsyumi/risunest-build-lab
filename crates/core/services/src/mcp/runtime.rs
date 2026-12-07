@@ -2,13 +2,13 @@
 //! future that waits for the host only through the cells and body queues here, so a host event fills a cell, wakes the
 //! one task waiting on it, and [`Runtime::run`] polls the woken tasks in wake order until every task waits again.
 
-use super::{client, Action, Event, Outcome};
+use super::{client, Action, Event, Outcome, Stopped};
 use crate::exchange::{HttpNeed, HttpResponse, ServiceError};
 use crate::js::{utf16, Fault, Units};
 use risunest_ir::budget::Charge;
 use risunest_ir::rng::Rng;
-use risunest_ir::{Budget, Error, Text, Value};
-use std::collections::{BTreeMap, VecDeque};
+use risunest_ir::{Budget, Error, OwnedVec, Text, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -67,6 +67,29 @@ impl IdKey {
     }
 
     fn bytes(&self) -> usize { 16 + match self { Self::Text(units) => units.len() * 2, _ => 0 } }
+
+    /// The key `sseIdDone` holds the id under; `None` for an object, which no later id equals.
+    fn done_key(&self) -> Option<DoneKey> {
+        Some(match self {
+            Self::Undefined => DoneKey::Undefined,
+            Self::Null => DoneKey::Null,
+            Self::Bool(flag) => DoneKey::Bool(*flag),
+            // SameValueZero: `-0` is `0`, and JSON gives no `NaN`.
+            Self::Number(number) => DoneKey::Number(if *number == 0.0 { 0 } else { number.to_bits() }),
+            Self::Text(units) => DoneKey::Text(units.clone()),
+            Self::Object => return None,
+        })
+    }
+}
+
+/// A member of `sseIdDone`, hashed as `Set` compares it.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) enum DoneKey {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(u64),
+    Text(Units),
 }
 
 /// A response head as a task reads it. `headers` carries the head's headers and no body.
@@ -141,8 +164,10 @@ pub(super) struct Stdio {
     pub(super) listeners: Vec<Waiter>,
     pub(super) ping_ids: Vec<Units>,
     pub(super) got_pong: bool,
-    line: Vec<u8>,
-    line_charge: Option<Charge>,
+    /// A Connect ran the start; every later one is `checkHandshake()` alone.
+    pub(super) started: bool,
+    /// The output after the last line end, charged before it grows.
+    line: OwnedVec<u8>,
 }
 
 /// The fields of `MCPClient`.
@@ -157,7 +182,7 @@ pub(super) struct ClientState {
     /// `String(this.accessToken)` while the token is truthy.
     pub(super) access_token: Option<Units>,
     /// `this.sseIdDone`, without object ids, which nothing later equals.
-    pub(super) sse_id_done: Vec<(IdKey, Charge)>,
+    pub(super) sse_id_done: HashMap<DoneKey, Charge>,
     pub(super) protocol_version: &'static str,
     /// The request of each stream in `this.sses` that has an abort controller, `None` for the `GET` stream.
     pub(super) sses: Vec<Option<u64>>,
@@ -177,7 +202,9 @@ pub(super) struct State {
     rng: Box<dyn Rng + Send>,
     outbox: Vec<Action>,
     stop: Option<ServiceError>,
-    spawned: Vec<(Option<u64>, Boxed<()>)>,
+    /// The calls started and not yet given their `Settled`.
+    open: BTreeSet<u64>,
+    spawned: Vec<Boxed<()>>,
     counters: Counters,
     cells: BTreeMap<u64, Cell>,
     exchanges: BTreeMap<u64, Exchange>,
@@ -196,7 +223,7 @@ impl State {
         if self.stop.is_none() { self.stop = Some(error); }
     }
 
-    pub(super) fn spawn(&mut self, op: Option<u64>, task: Boxed<()>) { self.spawned.push((op, task)); }
+    pub(super) fn spawn(&mut self, task: Boxed<()>) { self.spawned.push(task); }
 
     fn cell(&mut self) -> u64 {
         self.counters.cell += 1;
@@ -346,11 +373,23 @@ impl State {
         Ok(())
     }
 
+    /// Removes the `mcp-sse` listener waiting on `cell`, whose request never went out.
+    pub(super) fn forget(&mut self, cell: u64) {
+        self.client.waiters.retain(|waiter| waiter.cell != cell);
+        self.cells.remove(&cell);
+    }
+
+    /// `this.sseIdDone.has(id)`.
+    pub(super) fn is_done(&self, key: &IdKey) -> bool {
+        key.done_key().is_some_and(|key| self.client.sse_id_done.contains_key(&key))
+    }
+
     /// `this.sseIdDone.add(id)`.
     pub(super) fn done(&mut self, key: IdKey) -> Result<(), Error> {
-        if key == IdKey::Object || self.client.sse_id_done.iter().any(|(done, _)| done.same(&key)) { return Ok(()); }
+        let Some(done) = key.done_key() else { return Ok(()) };
+        if self.client.sse_id_done.contains_key(&done) { return Ok(()); }
         let charge = self.budget.reserve_owned(key.bytes())?;
-        self.client.sse_id_done.push((key, charge));
+        self.client.sse_id_done.insert(done, charge);
         Ok(())
     }
 
@@ -369,6 +408,7 @@ impl State {
             },
             Err(Fault::Stop(error)) => return self.fail(error),
         };
+        self.open.remove(&op);
         self.act(Action::Settled { op, outcome });
     }
 
@@ -413,22 +453,33 @@ impl State {
         Ok(())
     }
 
+    /// Output of the stdio server, read in one pass: the lines it ends are handled where they lie, and only the bytes
+    /// after the last line end are kept.
     fn stdout(&mut self, bytes: &[u8], closed: bool) -> Result<(), ServiceError> {
         let Some(stdio) = self.client.stdio.as_mut() else { return Err(ServiceError::Protocol("mcp-not-stdio")) };
-        stdio.line.extend_from_slice(bytes);
-        let mut lines = Vec::new();
-        while let Some(end) = stdio.line.iter().position(|&byte| byte == b'\n') {
-            lines.push(stdio.line.drain(..=end).collect::<Vec<u8>>());
-        }
-        if closed && !stdio.line.is_empty() { lines.push(std::mem::take(&mut stdio.line)); }
-        stdio.line_charge = None;
-        let held = stdio.line.len();
-        let charge = self.budget.reserve_owned(held)?;
-        if let Some(stdio) = self.client.stdio.as_mut() { stdio.line_charge = Some(charge); }
-        for line in lines {
-            self.budget.work(line.len() + 1)?;
-            client::stdio_line(self, &line)?;
-        }
+        self.budget.work(bytes.len() + 1)?;
+        let (ended, rest) = match bytes.iter().rposition(|&byte| byte == b'\n') {
+            Some(last) => bytes.split_at(last + 1),
+            None => (&bytes[..0], bytes),
+        };
+        let mut lines = ended.split_inclusive(|&byte| byte == b'\n');
+        // The line kept from earlier output ends at the first line end here.
+        let first = match lines.next() {
+            Some(end) => {
+                stdio.line.extend(end)?;
+                Some(std::mem::replace(&mut stdio.line, OwnedVec::new(&self.budget)?))
+            }
+            None => None,
+        };
+        stdio.line.extend(rest)?;
+        let last = if closed && !stdio.line.as_slice().is_empty() {
+            Some(std::mem::replace(&mut stdio.line, OwnedVec::new(&self.budget)?))
+        } else {
+            None
+        };
+        if let Some(line) = first { client::stdio_line(self, line.as_slice())?; }
+        for line in lines { client::stdio_line(self, line)?; }
+        if let Some(line) = last { client::stdio_line(self, line.as_slice())?; }
         Ok(())
     }
 
@@ -551,7 +602,7 @@ impl Wake for TaskWaker {
     fn wake_by_ref(self: &Arc<Self>) { lock(&self.queue.0).push_back(self.task); }
 }
 
-struct Task { future: Boxed<()>, waker: Waker, op: Option<u64> }
+struct Task { future: Boxed<()>, waker: Waker }
 
 pub(super) struct Runtime {
     ctx: Ctx,
@@ -565,11 +616,11 @@ impl Runtime {
     fn new(url: Units, stdio: Option<Stdio>, rng: Box<dyn Rng + Send>, budget: &Budget) -> Result<Self, ServiceError> {
         budget.check()?;
         let client = ClientState {
-            url, stdio, session_id: None, initialized: false, sse_endpoint: None, access_token: None, sse_id_done: Vec::new(),
+            url, stdio, session_id: None, initialized: false, sse_endpoint: None, access_token: None, sse_id_done: HashMap::new(),
             protocol_version: client::LATEST, sses: Vec::new(), server_info: None, cached_tools: None, waiters: Vec::new(),
         };
         let mut state = State {
-            budget: budget.clone(), rng, outbox: Vec::new(), stop: None, spawned: Vec::new(), counters: Counters::default(),
+            budget: budget.clone(), rng, outbox: Vec::new(), stop: None, open: BTreeSet::new(), spawned: Vec::new(), counters: Counters::default(),
             cells: BTreeMap::new(), exchanges: BTreeMap::new(), timers: BTreeMap::new(), writes: BTreeMap::new(),
             prompts: BTreeMap::new(), loads: BTreeMap::new(), client,
         };
@@ -586,21 +637,26 @@ impl Runtime {
     }
 
     pub(super) fn stdio(rng: Box<dyn Rng + Send>, budget: &Budget) -> Result<Self, ServiceError> {
-        let stdio = Stdio { listeners: Vec::new(), ping_ids: Vec::new(), got_pong: false, line: Vec::new(), line_charge: None };
+        let stdio = Stdio { listeners: Vec::new(), ping_ids: Vec::new(), got_pong: false, started: false, line: OwnedVec::new(budget)? };
         Self::new(Vec::new(), Some(stdio), rng, budget)
     }
 
-    pub(super) fn pending(&self) -> Vec<u64> { self.tasks.values().filter_map(|task| task.op).collect() }
+    pub(super) fn pending(&self) -> Vec<u64> { self.ctx.with(|state| state.open.iter().copied().collect()) }
 
-    pub(super) fn handle(&mut self, event: Event, budget: &Budget) -> Result<Vec<Action>, ServiceError> {
-        if self.stopped { return Err(ServiceError::Protocol("mcp-stopped")); }
+    pub(super) fn server_info(&self, budget: &Budget) -> Result<Value, ServiceError> {
+        self.ctx.with(|state| state.client.server_info.as_ref().map_or(Ok(Value::Undefined), |info| client::copy(info, budget)))
+            .map_err(ServiceError::from)
+    }
+
+    pub(super) fn handle(&mut self, event: Event, budget: &Budget) -> Result<Vec<Action>, Stopped> {
+        if self.stopped { return Err(Stopped { error: ServiceError::Protocol("mcp-stopped"), actions: Vec::new() }); }
         let result = self.step(event, budget);
-        let outbox = self.ctx.with(|state| std::mem::take(&mut state.outbox));
+        let actions = self.ctx.with(|state| std::mem::take(&mut state.outbox));
         match result {
-            Ok(()) => Ok(outbox),
+            Ok(()) => Ok(actions),
             Err(error) => {
                 self.stopped = true;
-                Err(error)
+                Err(Stopped { error, actions })
             }
         }
     }
@@ -612,20 +668,20 @@ impl Runtime {
             state.apply(event)
         })?;
         if let Some((op, call)) = start {
-            if self.tasks.values().any(|task| task.op == Some(op)) { return Err(ServiceError::Protocol("mcp-op-id")); }
+            if !self.ctx.with(|state| state.open.insert(op)) { return Err(ServiceError::Protocol("mcp-op-id")); }
             let task = client::operation(self.ctx.clone(), op, call);
-            self.ctx.with(|state| state.spawn(Some(op), task));
+            self.ctx.with(|state| state.spawn(task));
         }
         self.run()
     }
 
     fn run(&mut self) -> Result<(), ServiceError> {
         loop {
-            for (op, future) in self.ctx.with(|state| std::mem::take(&mut state.spawned)) {
+            for future in self.ctx.with(|state| std::mem::take(&mut state.spawned)) {
                 self.next_task += 1;
                 let task = self.next_task;
                 let waker = Waker::from(Arc::new(TaskWaker { task, queue: self.queue.clone() }));
-                self.tasks.insert(task, Task { future, waker, op });
+                self.tasks.insert(task, Task { future, waker });
                 lock(&self.queue.0).push_back(task);
             }
             let next = lock(&self.queue.0).pop_front();

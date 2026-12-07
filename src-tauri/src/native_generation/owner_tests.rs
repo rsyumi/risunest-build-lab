@@ -38,10 +38,10 @@ mod openai_send_oracle_support;
 mod nanogpt_send;
 #[path = "deepseek_send_commands_tests.rs"]
 mod deepseek_send;
-#[path = "mistral_send_commands_tests.rs"]
-mod mistral_send;
 #[path = "direct_reroll_commands_tests.rs"]
 mod direct_reroll;
+#[path = "sync_bound_send_oracle_tests.rs"]
+mod sync_bound_send_oracle;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -1605,6 +1605,39 @@ async fn streamed_send_stop_uses_the_frozen_preview_after_a_deferred_failure() {
 }
 
 #[tokio::test]
+async fn streamed_send_stopped_while_its_terminal_offer_is_unresolved_keeps_the_committed_reply() {
+    let terminal = Arc::new(Notify::new());
+    let text = "Committed before the stop.";
+    let server = serve(vec![Reply::Stream(vec![
+        (stream_line(&json!({"message":{"content":text},"done":false})), None),
+        (stream_line(&json!({"done":true})), Some(terminal.clone())),
+    ])]).await;
+    let mut harness = setup(&server.origin, json!({}), None);
+    let mut ready = harness.ready().await;
+    ready.set_streaming();
+    let ticket = ready.ticket().clone();
+    let (entered, reached) = oneshot::channel();
+    let (release, wait) = mpsc::channel();
+    // The terminal write commits and loses its acknowledgement, and its first resolution cannot enter the store.
+    harness.output_faults(vec![None, None, Some(Fault::Retained { after: true, fail: true, entered, release: wait }), Some(Fault::Unavailable)]);
+    let task = harness.execute(ready);
+    server.seen().await;
+    let scope = owner::scope(&harness.store).unwrap();
+    let live = owner::stream_output(&scope, &ticket).unwrap();
+    let revision = harness.store.revision().unwrap();
+    assert_eq!(&*live_text(&live).await, text);
+    terminal.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(10), reached).await.unwrap().unwrap();
+    assert_eq!(owner::signal_live(&scope, &ticket, CancelReason::Lifecycle), owner::Presence::Live);
+    release.send(()).unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled, "{:?}", execution.diagnostic);
+    assert_output_row(&harness, &ticket, &execution, text);
+    assert_eq!(harness.store.revision().unwrap(), revision + 1);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn streamed_send_deferred_terminal_does_not_claim_a_matching_closing_receipt() {
     let terminal = Arc::new(Notify::new());
     let text = "Same visible text.";
@@ -3004,37 +3037,46 @@ async fn edit_foreign_target_message_change_ends_stale_and_unrelated_variable_ed
 
 #[tokio::test]
 async fn binding_change_during_the_operation_ends_stale() {
-    let release = Arc::new(Notify::new());
-    let server = serve(vec![gated(&release, reply(r#""Reply after binding change.""#, None))]).await;
-    let mut harness = setup(&server.origin, json!({}), None);
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let selection = harness.store.external_selection().unwrap();
-    harness.store.lww_switch_target(&lww::Header { binding_authority: harness.store.lww_binding_authority().unwrap(), request_id: uuid::Uuid::new_v4().to_string() },
-        &BindingSelectionChange { expected_epoch: selection.epoch, new_epoch: uuid::Uuid::new_v4().to_string(), target: SyncTarget::None,
-            library_id: None, target_id: None, inspection_id: None, initial_publication: false }).unwrap();
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Stale, true));
-    assert_eq!((harness.messages().len(), execution.output.is_none()), (3, true));
-    assert_eq!(harness.evidence(&ticket).output, OutputState::None);
-    assert_eq!(server.requests().len(), 1);
+    for start in [SyncTarget::None, SyncTarget::Server("synthetic-server".into()), SyncTarget::External("synthetic-external".into())] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""Reply after binding change.""#, None))]).await;
+        let mut harness = setup(&server.origin, json!({}), None);
+        if start != SyncTarget::None { bind(&mut harness.store, start.clone()); }
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        switch_binding(&mut harness.store);
+        release.notify_one();
+        let execution = finish(task).await;
+        assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Stale, true), "{start:?}");
+        assert_eq!((harness.messages().len(), execution.output.is_none()), (3, true));
+        assert_eq!(harness.evidence(&ticket).output, OutputState::None);
+        assert_eq!(server.requests().len(), 1);
+    }
 }
 
 #[tokio::test]
-async fn sync_binding_is_refused_before_dispatch() {
-    let server = serve(Vec::new()).await;
-    let mut harness = setup(&server.origin, json!({}), None);
+async fn sync_bound_send_completes_and_queues_its_units_for_the_binding() {
     for target in [SyncTarget::Server("synthetic-server".into()), SyncTarget::External("synthetic-external".into())] {
-        let selection = harness.store.external_selection().unwrap();
-        harness.store.external_select(&selection.epoch, &target).unwrap();
-        assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
-            Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "syncBinding"));
+        let server = serve(vec![reply(r#""Bound reply.""#, None)]).await;
+        let mut harness = setup(&server.origin, json!({}), None);
+        bind(&mut harness.store, target.clone());
+        let authority = harness.store.lww_binding_authority().unwrap();
+        assert!(harness.store.lww_read_outbox(authority, 1000).unwrap().entries.is_empty());
+        harness.intent.target.expected_revision = harness.store.revision().unwrap();
+        harness.intent.target.binding_authority = authority;
+        let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).expect("a sync-bound device reserves a native send");
+        let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{target:?}");
+        assert_output_row(&harness, &ticket, &execution, "Bound reply.");
+        // A push read under the binding's authority, which a run still protecting its conversation would withhold from.
+        let queued = harness.store.lww_read_outbox_generating(authority, 1000, &[]).unwrap().entries;
+        let keys = queued.into_iter().map(|entry| entry.key).collect::<Vec<_>>();
+        assert!(keys.contains(&UnitKey::new(&["messages", "character", "conversation"]).unwrap()), "{target:?} {keys:?}");
+        assert_eq!(server.requests().len(), 1);
     }
-    assert!(service::active_generations(&harness.store).unwrap().is_empty());
-    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]
@@ -3274,11 +3316,15 @@ async fn active_generations_list_reserved_and_running_records_without_writing() 
     assert_eq!(journal(&harness.store), before);
 }
 
-fn switch_binding(store: &mut PersistentStore) {
+fn switch_binding(store: &mut PersistentStore) { bind(store, SyncTarget::None) }
+
+fn bind(store: &mut PersistentStore, target: SyncTarget) {
+    let identity = |id: &str| (target != SyncTarget::None).then(|| id.to_owned());
+    let (library_id, target_id) = (identity("synthetic-library"), identity("synthetic-target"));
     let selection = store.external_selection().unwrap();
     store.lww_switch_target(&lww::Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: uuid::Uuid::new_v4().to_string() },
-        &BindingSelectionChange { expected_epoch: selection.epoch, new_epoch: uuid::Uuid::new_v4().to_string(), target: SyncTarget::None,
-            library_id: None, target_id: None, inspection_id: None, initial_publication: false }).unwrap();
+        &BindingSelectionChange { expected_epoch: selection.epoch, new_epoch: uuid::Uuid::new_v4().to_string(), target,
+            library_id, target_id, inspection_id: None, initial_publication: false }).unwrap();
 }
 
 #[tokio::test]

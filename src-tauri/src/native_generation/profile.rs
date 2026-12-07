@@ -2,7 +2,6 @@ use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     anthropic_transport::AnthropicConfig,
     gemini_transport::GeminiConfig,
-    mistral_transport::MistralConfig,
     openai_transport::{has_responses_tool_reference, OpenAiConfig},
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
@@ -12,7 +11,6 @@ use risunest_providers::{
     anthropic::{project as anthropic, response::supports_literal_json_extraction},
     catalog::{self, Source},
     google::project as gemini,
-    mistral::project as mistral,
     openai_compatible::{project as openai, BuildError},
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
@@ -21,7 +19,7 @@ use serde_json::Value;
 use std::{sync::{atomic::AtomicBool, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral }
+pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
@@ -32,7 +30,6 @@ impl Profile {
             Some("reverse_proxy") => match preset["customAPIFormat"].as_f64() {
                 Some(2.0) => Ok(Self::Anthropic),
                 Some(0.0) => Ok(Self::OpenAiCompatible),
-                Some(4.0) => Ok(Self::Mistral),
                 None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
                 _ => Err(unsupported("model")),
             },
@@ -46,7 +43,6 @@ impl Profile {
                 || catalog::is_direct_deepseek(id) => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
-            Some(id) if catalog::is_direct_mistral(id) => Ok(Self::Mistral),
             _ => Err(unsupported("model")),
         }
     }
@@ -62,8 +58,6 @@ impl Profile {
             if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         }
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
-        // The Mistral branch sends the buffered request whatever `useStreaming` says.
-        if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
         let streaming = reserved.unwrap_or_else(|| truth(&root["useStreaming"]));
         if mode.is_ordinary() || !streaming { Ok(streaming) } else { Err(unsupported("useStreaming")) }
     }
@@ -80,11 +74,6 @@ impl Profile {
         }
         if self == Self::Gemini {
             if truth(&db["googleClaudeTokenizing"]) { return Err(unsupported("tokenizer")); }
-            if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
-            return Ok(());
-        }
-        if self == Self::Mistral {
-            if db["aiModel"] == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
             if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
             return Ok(());
         }
@@ -126,7 +115,6 @@ impl Profile {
                 &provider_fields
             }
             Self::Gemini => gemini::FIELDS,
-            Self::Mistral => mistral::FIELDS,
         };
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -158,11 +146,6 @@ impl Profile {
                 let projected = gemini::project(&source, &budget).map_err(build_error)?;
                 CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_ids(stored_tool_ids(snapshot))))
             }
-            Self::Mistral => {
-                let projected = mistral::project(&source, &budget).map_err(build_error)?;
-                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_stored_tool_ids(stored_tool_ids(snapshot))))
-            }
         };
         Ok(Some(provider))
     }
@@ -189,7 +172,6 @@ pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, bud
     let model = model.as_str().ok_or_else(|| unsupported("model"))?;
     let direct_gemini = catalog::is_direct_gemini(model);
     let direct_deepseek = catalog::is_direct_deepseek(model);
-    let mistral = catalog::is_direct_mistral(model) || model == "reverse_proxy";
     let openrouter = model == "openrouter";
     let invalid = |_| unsupported("requestBudget");
     let model = Text::from_str(model, budget).map_err(invalid)?;
@@ -202,7 +184,6 @@ pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, bud
         Ok(id @ (TokenizerId::Cl100kBase | TokenizerId::O200kBase | TokenizerId::Claude)) => Ok(id),
         Ok(TokenizerId::Gemma) if direct_gemini || openrouter => Ok(TokenizerId::Gemma),
         Ok(id @ (TokenizerId::DeepSeek | TokenizerId::DeepSeekV4)) if direct_deepseek => Ok(id),
-        Ok(TokenizerId::Mistral) if mistral => Ok(TokenizerId::Mistral),
         _ => Err(unsupported("tokenizer")),
     }
 }
@@ -270,54 +251,6 @@ fn deepseek_stock_models_use_shipped_generation_counters() {
             ("deepseek-chat", 27), ("deepseek-reasoner", 27)] {
             let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
             assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap(), tokens, "{model}");
-        }
-    });
-}
-
-#[cfg(test)]
-#[test]
-fn mistral_routes_send_buffered_whatever_the_streaming_setting() {
-    for id in ["mistral-small-latest", "mistral-medium-latest", "mistral-large-2411", "open-mistral-nemo", "mistral-large-latest"] {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(Profile::Mistral)), "{id}");
-    }
-    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":4})), Ok(Profile::Mistral)));
-    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"mistral-tiny"})), Err(_)));
-    let streamed = serde_json::json!({"useStreaming": true});
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, None), Ok(false));
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, Some(true)), Ok(false));
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, None),
-        Err(unsupported("sendMode.continue")));
-}
-
-#[cfg(test)]
-#[test]
-fn mistral_routes_count_with_the_mistral_model() {
-    use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
-
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
-    let direct = ["mistral-small-latest", "mistral-medium-latest", "mistral-large-2411", "open-mistral-nemo", "mistral-large-latest"];
-    let routes: Vec<_> = direct.map(|id| (id, Some("tik"))).into_iter().chain([("reverse_proxy", Some("mistral"))]).collect();
-    for (model, choice) in &routes {
-        assert_eq!(route_tokenizer(&serde_json::json!(model), *choice, &budget), Ok(TokenizerId::Mistral), "{model}");
-    }
-    assert_eq!(route_tokenizer(&serde_json::json!("reverse_proxy"), Some("llama"), &budget), Err(unsupported("tokenizer")));
-
-    // Token counts of the TypeScript `web-tokenizers` Mistral SentencePiece model.
-    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.cases.json")).unwrap();
-    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.expected.json")).unwrap();
-    let counts: Vec<(&str, usize)> = ["mistral:ascii-word", "mistral:korean", "mistral:japanese", "mistral:source-code", "mistral:synthetic-chat-segment"]
-        .into_iter().map(|id| {
-            let input = cases["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["input"].as_str().unwrap();
-            let ids = &expected["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["result"]["ids"];
-            (input, ids.as_array().unwrap().len())
-        }).collect();
-    with_generation_assets(public_asset, || {
-        for (model, choice) in &routes {
-            let counter = route_counter(&serde_json::json!(model), *choice, &budget).unwrap();
-            for (input, tokens) in &counts {
-                let text = Text::from_str(input, &budget).unwrap();
-                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, *tokens, "{model}: {input}");
-            }
         }
     });
 }

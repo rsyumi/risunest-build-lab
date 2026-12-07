@@ -317,7 +317,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         releaseCancellation: () => { for (const release of cancellationWaiters.splice(0)) release() },
         pending: () => vi.waitFor(() => expect(wake.length).toBeGreaterThan(0)),
-        async finish(failed = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp']) {
+        async finish(failed: boolean | 'stale' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp']) {
             if (withOutput) {
                 const metadata = await current.raw.readConversationMetadata(characterId, conversationId)
                 const count = metadata!.value.totalMessages
@@ -339,8 +339,11 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 rerollOutputCommitted = recovery?.phase === 'generating'
                 status = { ...status, output: 'committed', committedRevision: revision }
             }
-            status = { ...status, phase: failed ? 'failed' : 'completed', followUp,
-                failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
+            // The command reports a stale run with the bare `stale` category.
+            status = failed === 'stale'
+                ? { ...status, phase: 'stale', failure: { category: 'stale', stage: null, field: null, httpStatus: null, sdkMessage: null } }
+                : { ...status, phase: failed ? 'failed' : 'completed', followUp,
+                    failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
         async visibleReply() {
@@ -1073,14 +1076,13 @@ describe('ordinary native Send', () => {
         { name: 'native, OpenAI-compatible Custom API', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false, openAi: true },
         { name: 'native, supported binding with different root mirrors', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'openai' },
         { name: 'native, Anthropic Messages Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'anthropic' },
-        { name: 'native, Mistral Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'mistral' },
-        { name: 'TypeScript, unsupported binding with supported root mirrors', complete: false, historyLimit: false, nativeReply: false, triesNative: false, cbs: false, boundFormat: 'nanogpt' },
+        { name: 'TypeScript, unsupported binding with supported root mirrors', complete: false, historyLimit: false, nativeReply: false, triesNative: false, cbs: false, boundFormat: 'mistral' },
     ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, cbs, openAi, claude, boundFormat }) => {
         const messageCount = 96
         const h = await fixture({ messageCount, hypaV3: cbs })
         let bound: string | undefined
         if (claude) h.database.aiModel = 'claude-sonnet-4-6'
-        if (openAi || boundFormat === 'nanogpt') {
+        if (openAi || boundFormat === 'mistral') {
             h.database.aiModel = 'reverse_proxy'
             h.database.customAPIFormat = LLMFormat.OpenAICompatible
         }
@@ -1089,12 +1091,11 @@ describe('ordinary native Send', () => {
             bound = await h.current.database.addPresetFrom(selected.id, preset => {
                 preset.aiModel = 'reverse_proxy'
                 preset.customAPIFormat = boundFormat === 'anthropic' ? LLMFormat.Anthropic
-                    : boundFormat === 'openai' ? LLMFormat.OpenAICompatible
-                    : boundFormat === 'mistral' ? LLMFormat.Mistral : LLMFormat.NanoGPT
+                    : boundFormat === 'openai' ? LLMFormat.OpenAICompatible : LLMFormat.Mistral
                 preset.forceReplaceUrl = 'https://synthetic-openai.invalid/v1/chat/completions'
                 preset.customProxyRequestModel = 'synthetic-model'
             })
-            if (boundFormat !== 'nanogpt') h.database.aiModel = 'gpt4o'
+            if (boundFormat !== 'mistral') h.database.aiModel = 'gpt4o'
             h.current.selected().chats[0].promptPresetId = bound
             expect(h.current.database.getEffectivePresetId()).toBe(selected.id)
             h.database.usePlainFetch = true
@@ -1106,7 +1107,7 @@ describe('ordinary native Send', () => {
             const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
             expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
         }
-        h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'syncBinding'
+        h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'fallbackModels'
         const provider = claude ? stubClaudeProvider() : boundFormat === 'anthropic'
             ? vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ content: [{ type: 'text', text: 'Unexpected TypeScript reply' }] }))
             : boundFormat
@@ -1149,7 +1150,7 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests.map(request => request.historyWindow)).toEqual(triesNative ? [historyLimit ? { multiplier: 1.5 } : undefined] : [])
             expect(windowedAtReserve).toBe(triesNative ? !complete && !cbs : undefined)
             if (bound && triesNative) expect(h.reserveRequests[0].effectivePresetId).toBe(bound)
-            if (boundFormat === 'nanogpt') expect(h.current.fullReads.length).toBeGreaterThan(0)
+            if (boundFormat === 'mistral') expect(h.current.fullReads.length).toBeGreaterThan(0)
             if (nativeReply && !complete && !cbs) {
                 expect(isMetadataOnlySelectedConversation(selectedChat())).toBe(true)
                 expect(h.current.fullReads).toEqual([])
@@ -1755,7 +1756,7 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe('Synthetic native reply')
         expect(records).toEqual([{ characterId, conversationId, reroll: false, status: 'completed', messageIds: [output.chatId] }])
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-        h.options.unsupported = 'syncBinding'
+        h.options.unsupported = 'fallbackModels'
         const provider = h.stubProvider()
         const before = h.commands.length
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
@@ -1791,8 +1792,7 @@ describe('ordinary native Send', () => {
 
     it.each([
         { name: 'default OpenAI format on the bound preset', selectedModel: 'gpt4o', selectedFormat: LLMFormat.Mistral, boundFormat: undefined, native: true },
-        { name: 'Mistral on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.Mistral, native: true },
-        { name: 'NanoGPT format on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.NanoGPT, native: false },
+        { name: 'Mistral on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.Mistral, native: false },
         { name: 'the OpenAI-compatible bound preset on web', selectedModel: 'ollama-hosted', selectedFormat: LLMFormat.Mistral, boundFormat: LLMFormat.OpenAICompatible, native: false, web: true },
     ])('uses $name even when the selected preset points to a different route', async ({ selectedModel, selectedFormat, boundFormat, native, web }) => {
         const h = await fixture({ messageCount: 2 })
@@ -1974,29 +1974,6 @@ describe('ordinary native Send', () => {
     )
 
     it.each([
-        { model: 'mistral-small-latest' }, { model: 'mistral-medium-latest' }, { model: 'mistral-large-2411' },
-        { model: 'open-mistral-nemo' }, { model: 'mistral-large-latest' }, { model: 'reverse_proxy', format: LLMFormat.Mistral },
-    ])('routes ordinary Mistral $model for the bound preset', async ({ model, format }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = model
-            if (format !== undefined) preset.customAPIFormat = format
-        })
-        await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = 'mistral-tiny'
-        })
-        const chat = h.current.selected().chats[0]
-        const intent = { nativeIntent: 'ordinary' as const }
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
-        chat.promptPresetId = bound
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
-        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('unavailable')
-        expect(h.reserveRequests).toEqual([])
-    })
-
-    it.each([
         { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const },
         { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null },
     ])('presents the native HTTP failure for $name without sending again', async ({ model, prefix }) => {
@@ -2032,6 +2009,20 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe(withOutput ? 'Synthetic native reply' : undefined)
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         expect(events).toEqual([])
+    })
+
+    it('reports a native run that ended stale as a changed conversation without sending again', async () => {
+        const h = await fixture()
+        const { language } = await import('../../lang')
+        const provider = h.stubProvider()
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        const failed = expect(sending).rejects.toMatchObject({ message: language.generationConversationChanged })
+        await h.pending()
+        await h.finish('stale', false)
+        await failed
+        expect(provider).not.toHaveBeenCalled()
+        expect(await h.storedReply()).toBeUndefined()
+        expect(h.runtime.getNativeGenerationGuards()).toEqual([])
     })
 
     it.each([true, false])('Stop cancels without fallback (before execute=%s)', async before => {

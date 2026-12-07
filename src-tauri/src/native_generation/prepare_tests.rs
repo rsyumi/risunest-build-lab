@@ -731,7 +731,7 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (directory, store, intent, snapshot)
     };
     let refusals = [
-        (json!({"root":{"customTokenizer":"llama"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
+        (json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
             "tokenizer"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
@@ -852,7 +852,7 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
-        ("tokenizer", json!({"root":{"customTokenizer":"llama"}})),
+        ("tokenizer", json!({"root":{"customTokenizer":"mistral"}})),
         ("plugins", json!({})),
         ("plugins", json!({"root":{"useStreaming":true}})),
     ];
@@ -1017,33 +1017,6 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
     let (_directory, mut store, intent) = stored(&card);
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(admitted(&snapshot), Ok(()));
-}
-
-#[test]
-fn mistral_routes_decline_stored_tool_history_before_dispatch() {
-    use crate::native_generation::service::{self, GenerationError};
-    let card = |preset: &Value, id: &str| database(&json!({
-        "preset": preset,
-        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
-        "messages": [
-            {"role":"char","chatId":"assistant","data":format!("Looked it up.<tool_call>{id}\u{f100}synthetic</tool_call>")},
-            {"role":"user","chatId":"user","data":"Continue the story."}
-        ]
-    }));
-    for preset in [json!({"aiModel":"mistral-small-latest"}),
-        json!({"aiModel":"reverse_proxy","customAPIFormat":4,"forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"})] {
-        let (_directory, mut store, intent) = stored(&card(&preset, "known"));
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported("toolCallHistory".into());
-        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{preset}");
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
-        assert!(service::active_generations(&store).unwrap().is_empty());
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
-        // A marker no stored call answers is dropped from the request, as `decodeToolCall` finds nothing for it.
-        let (_directory, mut store, intent) = stored(&card(&preset, "missing"));
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()), "{preset}");
-    }
 }
 
 #[test]
