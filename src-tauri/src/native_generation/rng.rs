@@ -23,6 +23,7 @@ impl DependencyCut {
     pub(super) fn resumed(&self) { self.0.pending.store(0, Ordering::Release); }
     pub(super) fn pending(&self, dependency: Dependency) -> bool { self.0.pending.load(Ordering::Acquire) == dependency as u8 }
     pub(super) fn started(&self) -> bool { self.0.started.load(Ordering::Acquire) }
+    #[allow(dead_code)]
     pub(super) fn drew(&self) -> bool { self.0.drew.load(Ordering::Acquire) }
 }
 

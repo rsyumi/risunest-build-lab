@@ -211,6 +211,28 @@ fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Res
     Ok(())
 }
 
+// The model HypaV3 summarizes with; only the sub-model runs natively.
+fn hypa_v3_summary_model(preset: &V3Preset<'_>, budget: &Budget) -> Result<Text, StageError> {
+    let model = Text::from_str(preset.text("summarizationModel", "subModel"), budget)?;
+    if !model.equals_ascii(b"subModel") { return Err(decline("memory-local-summary")); }
+    Ok(model)
+}
+
+fn scalar_text(value: &Value, budget: &Budget) -> Result<Text, StageError> {
+    let value = stored_scalar(value, budget)?;
+    Ok(value.stored_text(budget)?.unwrap_or(Text::from_str("", budget)?))
+}
+
+/// The summary policy of an active memory other than HanuraiMemory, from the stored settings, whether or not the send
+/// reaches its summary threshold.
+pub(super) fn admit_summary(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), StageError> {
+    if !active(snapshot, db) || hanurai_active(snapshot) { return Ok(()); }
+    let model = if hypa_v3_active(snapshot, db) {
+        hypa_v3_summary_model(&V3Preset::selected(db).ok_or_else(|| decline("memory"))?, budget)?
+    } else { scalar_text(&db["supaModelType"], budget)? };
+    qualify(snapshot, db, &model)
+}
+
 /// Preparation of an unused summary adapter is allowed to fail without declining a send.
 struct QualifiedSummary(Result<(Summary<SharedText>, Option<Text>), StageError>);
 
@@ -530,8 +552,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
     if hypa_v3_active(snapshot, db) {
         let preset = V3Preset::selected(db).ok_or_else(|| decline("memory"))?;
         let summary = (|| {
-            let model = Text::from_str(preset.text("summarizationModel", "subModel"), budget)?;
-            if !model.equals_ascii(b"subModel") { return Err(decline("memory-local-summary")); }
+            let model = hypa_v3_summary_model(&preset, budget)?;
             qualify(snapshot, db, &model)?;
             let prompt = Text::from_str(preset.prompt(), budget)?;
             Ok((Summary::hypa_v3(&model, &prompt, processor, budget)?, None))
@@ -567,15 +588,11 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         return Ok((Box::new(V3Stage { policy, cut, probe }), pending_refusal));
     }
     let hypa_v2 = hypa_v2_active(snapshot);
-    let scalar_text = |value: &Value| -> Result<Text, StageError> {
-        let value = super::prepare::stored_scalar(value, budget)?;
-        Ok(value.stored_text(budget)?.unwrap_or(Text::from_str("", budget)?))
-    };
-    let model = scalar_text(&db["supaModelType"])?;
+    let model = scalar_text(&db["supaModelType"], budget)?;
     let summary = (|| {
         qualify(snapshot, db, &model)?;
-        let prompt = scalar_text(&db["supaMemoryPrompt"])?;
-        let key = scalar_text(&db["supaMemoryKey"])?;
+        let prompt = scalar_text(&db["supaMemoryPrompt"], budget)?;
+        let key = scalar_text(&db["supaMemoryKey"], budget)?;
         let summary = if hypa_v2 { Summary::hypa_v2(&model, &prompt, Some(&key), processor, budget) }
             else { Summary::supa(&model, &prompt, Some(&key), processor, budget) };
         let summary = summary.map_err(|error| match error {

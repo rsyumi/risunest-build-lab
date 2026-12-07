@@ -62,8 +62,6 @@ pub(crate) struct PreparationSnapshot {
     pub entropy: Option<super::cbs::Entropy>,
     /// The WebView's host capture the reservation carried, which every run reads.
     pub host: Option<super::cbs::HostCapture>,
-    /// Whether the reservation's admission stopped at the start trigger's `stopSending`, where the owned run must stop.
-    pub admitted_stop: bool,
 }
 
 impl PreparationSnapshot {

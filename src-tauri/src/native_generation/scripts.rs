@@ -128,10 +128,45 @@ impl RouteScripts {
                 _ => replacement(&entry.replacement)?,
             }
             Ok(())
-        }).map_err(|error| match &error {
-            StageError::Unsupported(name) if name.starts_with("regex.") => error,
-            _ => script_error(error),
-        })
+        }).map_err(static_error)
+    }
+
+    /// The `editprocess` declines a history message's run meets from the stored rules alone, whether or not a rule
+    /// matches: a pattern the native engine does not compile, `@@inject`, `@@repeat_back`, and `@@emo` naming a stored
+    /// emotion image. `scripts` and `character` are what [`RouteScripts::new`] takes.
+    pub(super) fn admit_process(scripts: &[Ir], character: &Ir, budget: &Budget) -> Result<(), StageError> {
+        let mut screen = Self::new(scripts, character, SharedText::new(Box::new(NoText)), budget)?;
+        let emotions = emotion_images(character, budget)?;
+        screen.0.admit_static(ScriptMode::EditProcess, 0, budget, |entry| {
+            if directives::repeats_back(entry, 0) { return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))); }
+            match directives::on_match(entry, 0) {
+                Directive::Emotion => {
+                    let name = directives::emotion_name(entry, budget)?;
+                    if emotions.iter().flatten().any(|(candidate, _)| candidate.equals(&name)) {
+                        return Err(StageError::Unsupported(Cow::Borrowed("regex.emo")));
+                    }
+                }
+                Directive::Inject => return Err(StageError::Unsupported(Cow::Borrowed("regex.inject"))),
+                _ => {}
+            }
+            Ok(())
+        }).map_err(static_error)
+    }
+}
+
+// `Runner::admit_static` parses no CBS.
+struct NoText;
+impl TextProcessor for NoText {
+    fn process(&mut self, _: &Text, _: &TextContext, _: &Budget) -> Result<TextOutput, StageError> {
+        Err(StageError::Invalid(Cow::Borrowed("script-screen")))
+    }
+    fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
+}
+
+fn static_error(error: StageError) -> StageError {
+    match &error {
+        StageError::Unsupported(name) if name.starts_with("regex.") => error,
+        _ => script_error(error),
     }
 }
 

@@ -197,6 +197,29 @@ pub fn admit_selected_modules(modules: &SelectedModules, budget: &Budget) -> Res
     notes::admit_selected_modules(modules, budget)
 }
 
+// The settings the run reads: the stored root under the preset the send uses.
+fn settings<'a>(input: &'a PromptInput, budget: &Budget) -> Result<Settings<'a>, StageError> {
+    let preset = input.preset.as_ref().filter(|preset| preset.object().is_some()).map(Preset::new).transpose()?;
+    Settings::derive(Root::new(&input.root)?, preset, budget)
+}
+
+/// The declines the run gives from the stored settings, character, chat and modules before it reads the history,
+/// without running it.
+pub fn admit_records(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<(), StageError> {
+    let db = settings(input, budget)?;
+    notes::admit_records(&db, Character::new(&input.character)?, Conversation::new(&input.conversation)?, Some(modules), budget)
+        .map(|_| ())
+}
+
+/// The `prebuiltAssetCommand` decline of the template the run reads, without running it.
+pub fn admit_template(input: &PromptInput, budget: &Budget) -> Result<(), StageError> {
+    let db = settings(input, budget)?;
+    let character = Character::new(&input.character)?;
+    let empty = Value::Object(OwnedVec::new(budget)?);
+    let prompt_settings = db.object("promptSettings", budget)?.unwrap_or(Fields::new(&empty, "promptSettings")?);
+    items::Template::read(&db, character, prompt_settings, budget)?.admit(&db, character, budget)
+}
+
 pub(crate) fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 pub(crate) fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
@@ -560,8 +583,7 @@ fn start_trigger() -> TriggerRequest {
 
 async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModules>) -> Result<PromptOutcome, StageError> {
     let budget = ctx.budget();
-    let preset = input.preset.as_ref().filter(|preset| preset.object().is_some()).map(Preset::new).transpose()?;
-    let db = Settings::derive(Root::new(&input.root)?, preset, &budget)?;
+    let db = settings(input, &budget)?;
     let character = Character::new(&input.character)?;
     let conversation = Conversation::new(&input.conversation)?;
     let rows = conversation.messages(&budget)?;

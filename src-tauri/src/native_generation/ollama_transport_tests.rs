@@ -352,7 +352,7 @@ pub(super) mod generation {
             conversation: text["conversation"].clone(), messages: text["messages"].as_array().unwrap().clone() },
             root: text["root"].clone(), preset: text["preset"].clone(), selected_preset_id: Some("preset-a".into()), entropy: None, host: None,
             hypa_v3_window: None,
-            mode: Default::default(), streaming: None, defer_streaming_display: None, admitted_stop: false }).unwrap();
+            mode: Default::default(), streaming: None, defer_streaming_display: None }).unwrap();
         assert!(!prepared.messages.is_empty());
         let server = serve(|_, _| vec![buffered_reply(r#"{"message":{"content":"reply"}}"#)]).await;
         let result = run(&prepared, &server.origin, false, None, Stop::Never).await;
