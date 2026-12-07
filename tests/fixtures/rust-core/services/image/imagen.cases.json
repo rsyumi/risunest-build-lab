@@ -1,0 +1,499 @@
+{
+  "schema": 1,
+  "now": 1767225600000,
+  "boundaryTape": [
+    0.01,
+    0.12,
+    0.25,
+    0.37,
+    0.5,
+    0.62,
+    0.75,
+    0.87,
+    0.99,
+    0.05,
+    0.3,
+    0.45,
+    0.7,
+    0.8,
+    0.9,
+    0.95
+  ],
+  "baseDb": {
+    "sdProvider": "webui",
+    "usePlainFetch": false,
+    "webUiUrl": "http://127.0.0.1:7860/",
+    "sdSteps": 30,
+    "sdCFG": 7,
+    "sdConfig": {
+      "width": 512,
+      "height": 512,
+      "sampler_name": "Euler a",
+      "script_name": "",
+      "denoising_strength": 0.7,
+      "enable_hr": false,
+      "hr_scale": 1.25,
+      "hr_upscaler": "Latent"
+    },
+    "openAIKey": "synthetic-openai-key",
+    "dallEQuality": "standard",
+    "stabilityModel": "sd3-large",
+    "stabllityStyle": "",
+    "falModel": "fal-ai/flux/dev",
+    "falLoraScale": 1,
+    "ImagenModel": "imagen-4.0-generate-001",
+    "ImagenImageSize": "1K",
+    "ImagenAspectRatio": "1:1",
+    "ImagenPersonGeneration": "allow_all",
+    "google": {
+      "accessToken": "synthetic-google-key",
+      "projectId": ""
+    },
+    "openaiCompatImage": {
+      "url": "https://images.example.test/v1/images/generations",
+      "key": "synthetic-compat-key",
+      "model": "synthetic-image-model",
+      "size": "1024x1024",
+      "quality": "auto"
+    }
+  },
+  "cases": [
+    {
+      "id": "imagen-4-inlay",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-ultra",
+      "db": {
+        "sdProvider": "Imagen",
+        "ImagenModel": "imagen-4.0-ultra-generate-001",
+        "ImagenImageSize": "2K"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-3-without-size",
+      "db": {
+        "sdProvider": "Imagen",
+        "ImagenModel": "imagen-3.0-generate-002"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-fast-without-size",
+      "db": {
+        "sdProvider": "Imagen",
+        "ImagenModel": "imagen-4.0-fast-generate-001"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-emotion-mode-ignored",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-aspect-and-person",
+      "db": {
+        "sdProvider": "Imagen",
+        "ImagenAspectRatio": "16:9",
+        "ImagenPersonGeneration": "dont_allow"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-settings-malformed",
+      "db": {
+        "sdProvider": "Imagen",
+        "ImagenAspectRatio": 3,
+        "ImagenPersonGeneration": null,
+        "ImagenImageSize": [
+          "1K"
+        ]
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-key-encoding",
+      "db": {
+        "sdProvider": "Imagen",
+        "google": {
+          "accessToken": "a b\"c<d>#frag",
+          "projectId": ""
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-key-empty",
+      "db": {
+        "sdProvider": "Imagen",
+        "google": {
+          "accessToken": "",
+          "projectId": ""
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-model-encoding",
+      "db": {
+        "sdProvider": "Imagen",
+        "ImagenModel": "custom model"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-plain-fetch",
+      "db": {
+        "sdProvider": "Imagen",
+        "usePlainFetch": true
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-prompt-json-looking",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "{\"subject\": \"한글 \\\"quoted\\\" \\\\ 😀\", \"n\": 1}\n<tag a=\"b\">",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/jpeg"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-mime-missing",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "QUJD"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-mime-empty",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "QUJD",
+                "mimeType": ""
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-http-error-json",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "error": {
+              "code": 400,
+              "message": "Invalid prompt",
+              "status": "INVALID_ARGUMENT"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-http-error-text",
+      "engine": "\"",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 403,
+          "text": "Forbidden"
+        }
+      ]
+    },
+    {
+      "id": "imagen-missing-predictions",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {}
+        }
+      ]
+    },
+    {
+      "id": "imagen-filtered-prediction",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "predictions": [
+              {
+                "raiFilteredReason": "filtered"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "imagen-transport-error",
+      "db": {
+        "sdProvider": "Imagen"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    }
+  ]
+}

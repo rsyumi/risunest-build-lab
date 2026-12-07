@@ -1,0 +1,263 @@
+import { afterAll, afterEach, beforeAll, describe, it, vi } from 'vitest'
+import 'fake-indexeddb/auto'
+import { readFileSync } from 'node:fs'
+import { Worker } from 'node:worker_threads'
+import { Buffer as AppBuffer } from 'buffer'
+import { get } from 'svelte/store'
+import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
+import type { Database, character } from '../../src/ts/storage/database.svelte'
+
+// No UI is mounted, so application startup effects stay suspended.
+vi.mock('svelte/internal/client', async (original) => {
+    const actual = await original<typeof import('svelte/internal/client')>()
+    return { ...actual, effect_root: (_start: () => void) => () => {} }
+})
+
+// `generateAIImage` runs as it does in the Tauri app. `fetch` (the WebView) and the HTTP plugin's `fetch` (native) are
+// the network boundaries; any other command a run invokes is recorded, the alert is recorded instead of shown, and the
+// inlay writer is recorded so that a run which writes one fails the oracle.
+const tape = vi.hoisted(() => ({ alerts: [] as unknown[], invokes: [] as string[], inlayWrites: 0 }))
+vi.mock('../../src/ts/platform', async () => (await import('../../src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
+vi.mock('@tauri-apps/plugin-http', async () => (await import('../../src/ts/globalApi.testSupport')).tauriHttpModule())
+vi.mock('@tauri-apps/api/webviewWindow', async () => (await import('../../src/ts/globalApi.testSupport')).webviewWindowModule())
+vi.mock('@tauri-apps/api/core', async (original) => ({
+    ...await original<typeof import('@tauri-apps/api/core')>(),
+    ...(await import('../../src/ts/globalApi.testSupport')).tauriCoreModule(),
+    invoke: vi.fn(async (command: string) => { tape.invokes.push(command) }),
+}))
+vi.mock('../../src/ts/alert', async (original) => ({
+    ...await original<typeof import('../../src/ts/alert')>(),
+    alertError: (message: unknown) => { tape.alerts.push(message) },
+}))
+vi.mock('../../src/ts/process/files/inlays', async (original) => ({
+    ...await original<typeof import('../../src/ts/process/files/inlays')>(),
+    writeInlayImage: async () => { tape.inlayWrites++; return 'inlay-id' },
+}))
+
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+type Reply = { status?: number; json?: Json; text?: string; base64?: string; headers?: Record<string, string>; throws?: string }
+type Call = { prompt: string; neg: string; returnSdData: string }
+type Case = OracleCase & { db: Record<string, Json>; unset?: string[]; call: Call; replies: Reply[]; engine?: string }
+type Fixture = { schema: number; now: number; boundaryTape: number[]; baseDb: Record<string, Json>; cases: Case[] }
+type Sent = { transport: 'webview' | 'native'; method: string; url: string; headers: [string, string][]; body: string | null }
+type Alert = { message: string } | { error: string }
+type Result = {
+    // The database fields the run read, after the startup normalization.
+    db: Record<string, Json>
+    requests: Sent[]
+    outcome: { resolved: string | false } | { rejected: string }
+    alerts: Alert[]
+    // `CharEmotion[chaId]` after the run, or null when the run left it unset.
+    emotion: Json
+}
+
+const lane = 'services/image'
+const sources = [
+    'src/ts/process/stableDiff.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/network/providerDiagnostics.ts', 'src/ts/stores.svelte.ts',
+]
+
+// The stored fields image generation reads; the Rust settings carry the same list.
+const databaseKeys = [
+    'sdProvider', 'usePlainFetch', 'webUiUrl', 'sdSteps', 'sdCFG', 'sdConfig', 'openAIKey', 'dallEQuality', 'stabilityModel',
+    'stabilityKey', 'stabllityStyle', 'falModel', 'falToken', 'falLora', 'falLoraScale', 'ImagenModel', 'ImagenImageSize',
+    'ImagenAspectRatio', 'ImagenPersonGeneration', 'google', 'openaiCompatImage',
+]
+const chaId = 'synthetic-character'
+// The characters a multipart boundary of the WebView is drawn from, as Blink draws them.
+const boundaryAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789AB'
+
+// Node's own `Request`, which the happy-dom environment replaces, decides whether a request can be made, so a refused
+// request throws what the platform throws (`new Request` checks the URL's credentials and the header values; `fetch`
+// refuses a scheme it does not fetch before any network access). A multipart body is encoded by Node's `FormData`
+// encoder, which follows the same HTML algorithm as the WebView's; only its boundary differs, and the caller replaces
+// it. A request that can be made is answered from the case's replies and never fetched.
+const platformSource = `
+const { parentPort } = require('node:worker_threads')
+const readable = new Set(['ws:', 'wss:', 'data:', 'blob:', 'file:', 'about:'])
+parentPort.on('message', async ({ id, url, method, names, values, form }) => {
+    try {
+        let body
+        if (form) {
+            body = new FormData()
+            for (const [name, value] of form) body.append(name, value)
+        }
+        const request = new Request(url, { method, headers: names.map((name, index) => [name, values[index]]), body })
+        const protocol = new URL(url).protocol
+        if (protocol !== 'http:' && protocol !== 'https:') {
+            if (readable.has(protocol)) { parentPort.postMessage({ id, harness: 'a case asks for a ' + protocol + ' URL' }); return }
+            await fetch(request)
+            parentPort.postMessage({ id, harness: 'fetch accepted ' + protocol })
+            return
+        }
+        const encoded = form ? { contentType: request.headers.get('content-type'), text: await request.text() } : undefined
+        parentPort.postMessage({ id, values: names.map(name => request.headers.get(name)), encoded })
+    } catch (error) {
+        parentPort.postMessage({ id, error: { name: error.name, message: error.message } })
+    }
+})
+`
+type PlatformAnswer = {
+    id: number; values?: string[]; encoded?: { contentType: string; text: string }; error?: { name: string; message: string }; harness?: string
+}
+let platform: Worker
+const answers = new Map<number, (answer: PlatformAnswer) => void>()
+let nextAnswer = 0
+
+beforeAll(() => {
+    platform = new Worker(platformSource, { eval: true })
+    platform.on('message', (answer: PlatformAnswer) => {
+        answers.get(answer.id)?.(answer)
+        answers.delete(answer.id)
+    })
+})
+
+afterAll(async () => {
+    await platform.terminate()
+})
+
+afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+})
+
+function plainHeaders(headers: unknown): Record<string, string> {
+    if (headers === undefined) return {}
+    if (typeof headers !== 'object' || headers === null || headers instanceof Headers || Array.isArray(headers)) throw new Error('Headers are not a plain object')
+    return Object.fromEntries(Object.entries(headers as Record<string, unknown>).map(([name, value]) => [name, String(value)]))
+}
+
+function formEntries(body: unknown): [string, string][] | undefined {
+    if (!(body instanceof FormData)) return undefined
+    return [...body.entries()].map(([name, value]) => {
+        if (typeof value !== 'string') throw new Error('A form entry is a file')
+        return [name, value]
+    })
+}
+
+// The part of a message the TypeScript code writes must match the annotation; the rest is an engine error rendering.
+function checkEngine(entry: Case, result: Result) {
+    if (entry.engine === undefined) return
+    const alert = result.alerts[0]
+    const message = alert !== undefined ? ('message' in alert ? alert.message : alert.error) : 'rejected' in result.outcome ? result.outcome.rejected : undefined
+    if (message === undefined) throw new Error(`${entry.id}: an engine case neither alerted nor rejected`)
+    if (!message.startsWith(entry.engine) || !/^[A-Za-z]*Error: /.test(message.slice(entry.engine.length))) {
+        throw new Error(`${entry.id}: ${JSON.stringify(message)} does not end in an engine error after ${JSON.stringify(entry.engine)}`)
+    }
+}
+
+function replyResponse(reply: Reply) {
+    const status = reply.status ?? 200
+    const headers = reply.headers ?? {}
+    if (reply.base64 !== undefined) return new Response(AppBuffer.from(reply.base64, 'base64'), { status, headers })
+    return new Response(reply.text !== undefined ? reply.text : JSON.stringify(reply.json ?? null), { status, headers })
+}
+
+describe('generateAIImage requests and responses', () => {
+    for (const name of ['webui', 'dalle', 'stability', 'fal', 'imagen', 'openai-compat', 'selection']) {
+        it(`matches the committed ${name} cases`, { timeout: 600_000 }, async () => {
+            const set = readOracleCases<Case>(lane, name)
+            const fixture = JSON.parse(readFileSync(set.casesPath, 'utf8')) as Fixture
+            const database = await import('../../src/ts/storage/database.svelte')
+            const stores = await import('../../src/ts/stores.svelte')
+            const http = await import('@tauri-apps/plugin-http')
+            const stableDiff = await import('../../src/ts/process/stableDiff')
+            const boundary = '----WebKitFormBoundary' + fixture.boundaryTape.map(value => boundaryAlphabet[Math.floor(value * 64)]).join('')
+
+            const results: Result[] = []
+            for (const entry of set.cases) {
+                const raw: Record<string, unknown> = { ...fixture.baseDb, ...entry.db }
+                for (const key of entry.unset ?? []) delete raw[key]
+                database.setDatabaseLite(database.normalizeDatabaseDefaults({
+                    ...raw, characters: [], botPresets: [], plugins: [], modules: [], enabledModules: [],
+                } as unknown as Database))
+                const db = database.getDatabase() as unknown as Record<string, Json>
+                const snapshot = Object.fromEntries(databaseKeys.filter(key => db[key] !== undefined).map(key => [key, JSON.parse(JSON.stringify(db[key])) as Json]))
+                stores.CharEmotion.set({})
+
+                const queue: Reply[] = structuredClone(entry.replies)
+                // Failures of the harness itself, which the code under test would otherwise catch and report as its own.
+                const harness: string[] = []
+                const requests: Sent[] = []
+                tape.alerts.length = 0
+                tape.invokes.length = 0
+                tape.inlayWrites = 0
+
+                async function answer(transport: Sent['transport'], input: unknown, init: Record<string, unknown>, body: unknown) {
+                    const url = String(input)
+                    const method = String(init.method ?? 'GET')
+                    const headers = plainHeaders(init.headers)
+                    const names = Object.keys(headers)
+                    const form = formEntries(body)
+                    const verdict = await new Promise<PlatformAnswer>(resolve => {
+                        const id = nextAnswer++
+                        answers.set(id, resolve)
+                        platform.postMessage({ id, url, method, names, values: names.map(name => headers[name]), form })
+                    })
+                    if (verdict.harness !== undefined || (verdict.error !== undefined && verdict.error.name !== 'TypeError')) {
+                        harness.push(verdict.harness ?? `${verdict.error!.name}: ${verdict.error!.message}`)
+                        throw new Error('Harness failure')
+                    }
+                    if (verdict.error !== undefined) throw new TypeError(verdict.error.message)
+                    const sent: [string, string][] = names.map((name, index) => [name, verdict.values![index]])
+                    let text: string | null = typeof body === 'string' ? body : null
+                    if (verdict.encoded !== undefined) {
+                        const own = /boundary=(.+)$/.exec(verdict.encoded.contentType)?.[1]
+                        if (own === undefined) { harness.push('the multipart body has no boundary'); throw new Error('Harness failure') }
+                        sent.push(['content-type', verdict.encoded.contentType.replace(own, boundary)])
+                        text = verdict.encoded.text.replaceAll(own, boundary)
+                    } else if (body !== undefined && body !== null && typeof body !== 'string') {
+                        harness.push('a request body is neither text nor a form')
+                    }
+                    requests.push({ transport, method, url, headers: sent, body: text })
+                    const next = queue.shift()
+                    if (next === undefined) {
+                        harness.push('a request found no scripted reply')
+                        throw new Error('No scripted reply')
+                    }
+                    if (next.throws !== undefined) throw new TypeError(next.throws)
+                    return replyResponse(next)
+                }
+                vi.stubGlobal('fetch', async (input: unknown, init: Record<string, unknown> = {}) => answer('webview', input, init, init.body))
+                vi.mocked(http.fetch).mockImplementation(async (input: unknown, init?: unknown) => {
+                    const options = (init ?? {}) as Record<string, unknown>
+                    return answer('native', input, options, options.dataText ?? options.body)
+                })
+                // The app installs the `buffer` package as `Buffer`; Node's own differs in what it accepts and says.
+                vi.stubGlobal('Buffer', AppBuffer)
+                vi.spyOn(Date, 'now').mockReturnValue(fixture.now)
+                vi.spyOn(console, 'error').mockImplementation(() => {})
+                vi.spyOn(console, 'log').mockImplementation(() => {})
+                vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+                let outcome: Result['outcome']
+                try {
+                    const character = { chaId, image: '', newGenData: { prompt: '', negative: '', instructions: '', emotionInstructions: '' } }
+                    const value = await stableDiff.generateAIImage(entry.call.prompt, character as unknown as character, entry.call.neg, entry.call.returnSdData)
+                    if (typeof value !== 'string' && value !== false) throw new Error(`${entry.id}: resolved to a ${typeof value}`)
+                    outcome = { resolved: value }
+                } catch (error) {
+                    if (error instanceof Error && error.message.startsWith(`${entry.id}:`)) throw error
+                    outcome = { rejected: String(error) }
+                } finally {
+                    vi.unstubAllGlobals()
+                    vi.restoreAllMocks()
+                }
+                const alerts: Alert[] = tape.alerts.map(message => {
+                    if (typeof message === 'string') return { message }
+                    if (message instanceof Error) return { error: String(message) }
+                    throw new Error(`${entry.id}: alertError received a ${typeof message}`)
+                })
+                const emotions = get(stores.CharEmotion) as Record<string, Json>
+                if (Object.keys(emotions).some(key => key !== chaId)) throw new Error(`${entry.id}: an emotion was set for another character`)
+                if (tape.invokes.length !== 0) throw new Error(`${entry.id}: the run invoked ${tape.invokes.join(', ')}`)
+                if (tape.inlayWrites !== 0) throw new Error(`${entry.id}: the run wrote an inlay`)
+                if (harness.length !== 0) throw new Error(`${entry.id}: ${harness.join('; ')}`)
+                if (queue.length !== 0) throw new Error(`${entry.id}: ${queue.length} scripted replies were not requested`)
+                const result: Result = { db: snapshot, requests, outcome, alerts, emotion: emotions[chaId] ?? null }
+                checkEngine(entry, result)
+                results.push(result)
+            }
+            settleOracle(set, results, { generator: import.meta.url, tsSources: sources })
+        })
+    }
+})
