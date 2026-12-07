@@ -1,6 +1,7 @@
 use super::{
     ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
+    tool_records::ToolRecords,
 };
 use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, HttpRequestSpec, ProviderCall}, Budget, Text};
 use risunest_providers::{
@@ -12,19 +13,18 @@ use risunest_providers::{
 pub(super) struct MistralConfig {
     projected: Projected,
     retry_count: u32,
-    stored_tool_ids: Vec<String>,
+    tool_records: ToolRecords,
     #[cfg(test)]
     test_origin: Option<String>,
 }
 
 impl MistralConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, stored_tool_ids: Vec::new(), #[cfg(test)] test_origin: None }
+        Self { projected, retry_count, tool_records: ToolRecords::default(), #[cfg(test)] test_origin: None }
     }
 
-    pub(super) fn with_stored_tool_ids(mut self, mut ids: Vec<String>) -> Self {
-        ids.sort_unstable();
-        self.stored_tool_ids = ids;
+    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self {
+        self.tool_records = records;
         self
     }
 
@@ -49,12 +49,8 @@ impl MistralConfig {
             model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
             schema: None, stream: false, mode: Text::from_str("model", budget)?,
         };
-        let mut remembered = false;
-        let built = build_request(&call, &projected.inputs(), &mut |marker| {
-            remembered |= super::openai_transport::references_stored_tool(marker, &self.stored_tool_ids);
-            Ok(None)
-        }, budget)?;
-        if remembered { return Err(BuildError::Unsupported("toolCallHistory")); }
+        let records = &self.tool_records;
+        let built = build_request(&call, &projected.inputs(), &mut |marker| records.chat(marker, budget), budget)?;
         Ok(built)
     }
 
@@ -85,9 +81,10 @@ fn build_failure(error: BuildError) -> Failure {
 
 async fn execute(messages: Vec<PromptMessage>, config: &MistralConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let spec = config.build(messages, budget).map_err(build_failure)?;
+    let mut spec = config.build(messages, budget).map_err(build_failure)?;
     let credential = config.projected.credential().and_then(Text::as_unicode);
     let secrets = DiagnosticSecrets::for_credential(credential, budget)?;
+    http::intercept(&mut spec, "mistral", http::BodyForm::Object, context).await?;
     let opened = http::exchange(spec, limits, context, "native-generation-mistral").await?;
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),

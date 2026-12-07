@@ -2,7 +2,7 @@ import { get } from 'svelte/store'
 import { Buffer } from 'buffer'
 import { language } from 'src/lang'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
-import { loadedStore } from '../stores.svelte'
+import { bodyIntercepterStore, loadedStore } from '../stores.svelte'
 import {
     isUnknownNativeGenerationTicket, nativeGenerationCancel, nativeGenerationHostExchange, NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
     retryNativeGenerationRead, type NativeGenerationDecimal, type NativeGenerationTicket,
@@ -132,9 +132,44 @@ async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, sig
     return typeof data === 'string' ? replacerAnswer(data) : '{"ok":true,"value":false}'
 }
 
+/** The interceptor loop of `globalFetch` and `fetchNative`: a falsy result keeps the body and a throw is logged. */
+export async function runBodyIntercepters(label: string, body: unknown, signal?: AbortSignal): Promise<string> {
+    if (bodyIntercepterStore.length === 0) return '{"ok":true}'
+    if (label === 'meta_gemini' || label === 'meta_gemini_stream') {
+        // Gemini hands every interceptor the same response metadata, with all three fields, and ignores what they return.
+        const { usageMetadata, modelStatus, promptFeedback } = body as Record<string, unknown>
+        const value = label === 'meta_gemini' ? { usageMetadata, modelStatus, promptFeedback } : body
+        for (const interceptor of bodyIntercepterStore) {
+            signal?.throwIfAborted()
+            try {
+                await interceptor.callback(value, label)
+            }
+            catch (e) {
+                console.error(e)
+            }
+        }
+        signal?.throwIfAborted()
+        return '{"ok":true}'
+    }
+    const original = body
+    for (const interceptor of bodyIntercepterStore) {
+        signal?.throwIfAborted()
+        try {
+            body = await interceptor.callback(body, label) || body
+        }
+        catch (e) {
+            console.error(e)
+        }
+    }
+    signal?.throwIfAborted()
+    // An object callback can edit the body in place, so only an unchanged text keeps the native bytes.
+    return typeof original === 'string' && body === original ? '{"ok":true}' : replacerAnswer(body)
+}
+
 function runPluginCall(call: NativeHostCall, signal: AbortSignal): Promise<string> {
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal)
+    if (call.kind === 'bodyIntercepter') return runBodyIntercepters(call.label, call.body, signal)
     return call.kind === 'replacerBeforeRequest'
         ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer)
         : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)
@@ -185,11 +220,14 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 interface NativePluginHostOptions {
     /** Settles when calls other than `editprocess` may run; until then such a call waits after it is taken. */
     requestPhase?: Promise<void>
+    /** Stops the host during or before a call native does not mark `finishOnStop`. */
+    callStop?: AbortSignal
 }
 
 async function pumpHost(ticket: NativeGenerationTicket, controller: AbortController, preparation?: NativeEmbeddingPreparation,
     options: NativePluginHostOptions = {}): Promise<void> {
     const { signal } = controller
+    const stopHost = () => controller.abort()
     let holding: NativeGenerationDecimal | undefined
     let watching = false
     let watchFailure: { error: unknown } | undefined
@@ -235,8 +273,15 @@ async function pumpHost(ticket: NativeGenerationTicket, controller: AbortControl
             preparation?.assertCurrent()
             const preparing = reply.call.kind === 'script' && reply.call.mode === 'editprocess'
             if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
+            // A call native marks `finishOnStop` (a trigger's similarity search) finishes after Stop; any other stops the host.
+            const { callStop } = options
+            const stops = callStop && !(reply.call.kind === 'embed' && reply.call.finishOnStop) ? callStop : undefined
+            if (stops?.aborted) stopHost()
+            stops?.addEventListener('abort', stopHost, { once: true })
             const work = preparation ? runEmbeddingCall(reply.call, signal, preparation) : runPluginCall(reply.call, signal)
-            const json = await waitWhileLive(work, signal)
+            let json: string
+            try { json = await waitWhileLive(work, signal) }
+            finally { stops?.removeEventListener('abort', stopHost) }
             const parts = encodeAnswer(holding, json)
             for (const part of parts) {
                 reply = await exchange(true, part)
@@ -279,14 +324,17 @@ export function startNativePluginHost(ticket: NativeGenerationTicket, signal?: A
     return startHost(ticket, signal, undefined, options)
 }
 
-/** Serves only the built-in Wasm embedding request while the initiating Send owns preparation. */
+/**
+ * Serves only the built-in Wasm embedding request while the initiating Send owns preparation. `signal` stops the host
+ * during or before a call native does not mark `finishOnStop`.
+ */
 export function startNativeEmbeddingHost(
     ticket: NativeGenerationTicket,
     preparation: NativeEmbeddingPreparation,
     signal?: AbortSignal,
 ): NativeEmbeddingHost {
     return {
-        ...startHost(ticket, signal, preparation),
+        ...startHost(ticket, undefined, preparation, { callStop: signal }),
         async release() {
             await retryNativeGenerationRead(() => nativeGenerationHostExchange({
                 ticket, consumer: documentConsumer(), serve: false, waitMs: 0, preparation: true, releasePreparation: true,

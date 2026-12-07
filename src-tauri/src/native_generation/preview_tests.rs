@@ -84,7 +84,8 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
     let cases = oracle["cases"].as_array().unwrap();
     assert_eq!(cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(), [
         "openai-compatible-reverse-proxy", "openai-direct-stream", "openai-responses", "openrouter", "nanogpt", "deepseek",
-        "anthropic-direct", "anthropic-reverse-proxy", "gemini-flash", "ollama-hosted", "ollama-cloud", "cohere-direct",
+        "anthropic-direct", "anthropic-reverse-proxy", "gemini-flash", "ollama-hosted", "ollama-cloud", "mistral-direct",
+        "mistral-reverse-proxy",
     ]);
     let first = &cases[0]["result"];
     for case in cases {

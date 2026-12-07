@@ -96,7 +96,8 @@ vi.mock('../../src/ts/process/generationResponseApplication', async original => 
 
 import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, type Database, type Message } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
-import { selectedCharID } from '../../src/ts/stores.svelte'
+import { get } from 'svelte/store'
+import { CharEmotion, selectedCharID } from '../../src/ts/stores.svelte'
 import { alertStore } from '../../src/ts/alertQueue'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { createPersistentDataStore, getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
@@ -144,6 +145,9 @@ type ResponseCase = {
     midflightVariables?: Record<string, string>
     midflightDefaults?: { characterDefaultVariables?: string; presetTemplateDefaultVariables?: string }
     observeLore?: boolean
+    emotions?: string[]
+    /** The output scripts' result, where the incomplete-response trim then changes it. */
+    scriptOutput?: string
 }
 type Corpus = { schema: number; expectationStatus: string; continuePrefix: string; cases: ResponseCase[] }
 type Baseline = { root: Data; preset: Data; character: Data; conversation: Data; messages: Message[] }
@@ -181,6 +185,7 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'output-order-modes', 'output-excluded', 'output-index-cbs', 'output-random',
     'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-static-unsupported',
     'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults',
+    'script-emo', 'output-escaped-reply', 'output-incomplete-trim',
     'output-trigger-parsed-reply', 'output-trigger-unavailable-effect', 'output-trigger-failure-prefix', 'output-trigger-windowed-failure-prefix',
     'output-lua-listener-order', 'output-lua-listener-error-prefix',
     'output-lua-trigger-order', 'output-lua-trigger-windowed-error-prefix',
@@ -248,7 +253,7 @@ function databaseFor(entry: ResponseCase): Database {
     const fallbackModels = { model: [], memory: [], emotion: [], translate: [], otherAx: [] }
     return structuredClone({ ...baseline.root, ...entry.root,
         requestRetrys: 0, useStreaming: false, fallbackWhenBlankResponse: false, fallbackModels,
-        removeIncompleteResponse: false, ttsAutoSpeech: false, autoContinueChat: false,
+        removeIncompleteResponse: entry.root?.removeIncompleteResponse === true, ttsAutoSpeech: false, autoContinueChat: false,
         autoContinueMinTokens: 0, igpPrompt: '', inlayErrorResponse: false,
         botPresets: [{ ...baseline.preset, ...entry.preset, useStreaming: false, fallbackModels, fallbackWhenBlankResponse: false }],
         characters: [{ ...baseline.character, ...entry.character, chats: [{ ...baseline.conversation, ...entry.conversation, message: messages }] }],
@@ -402,7 +407,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             expect(effective.requestRetrys).toBe(0)
             expect(effective.fallbackWhenBlankResponse).toBe(false)
             expect(effective.fallbackModels.model).toEqual([])
-            expect(effective.removeIncompleteResponse).toBe(false)
+            expect(effective.removeIncompleteResponse).toBe(entry.root?.removeIncompleteResponse === true)
             expect(effective.ttsAutoSpeech).toBe(false)
             expect(effective.autoContinueChat).toBe(false)
             expect(effective.autoContinueMinTokens).toBe(0)
@@ -427,6 +432,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             wire = undefined
             active = entry
             resetScriptCache()
+            CharEmotion.set({})
             updateStartupExclusions(entry.startupExclusions ?? [])
             const draws: number[] = []
             currentDraws = draws
@@ -502,6 +508,9 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                 }
                 if (harnessFailure) throw harnessFailure.error
                 if (assignments) result.observations.loreAssignments = copyValue(assignments)
+                // The names the send's output scripts recorded, which `CharEmotion` keeps up to five of.
+                result.observations.emotions = (get(CharEmotion).character ?? []).map(emotion => emotion[0])
+                expect(result.observations.emotions, entry.id).toEqual(entry.emotions ?? [])
                 // The awaited Send has completed its own finally, before caller cleanup or manual flushing.
                 const selected = getDatabase().characters[0].chats[0]
                 if (entry.historyWindow) expect(isMetadataOnlySelectedConversation(selected)).toBe(true)
@@ -608,7 +617,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         const outputs = events('process-output:return').map(event => (event.value as { data: string }).data)
                         const earlyOutput = postParserLua ? outputs.at(-1) : entry.earlyOutput ?? entry.output
                         expect(events('consumer:return')[0].value).toBe(earlyOutput)
-                        expect(outputs.at(-1)).toBe(earlyOutput)
+                        expect(outputs.at(-1)).toBe(entry.scriptOutput ?? earlyOutput)
                         expect(outputs).toHaveLength(entry.continue ? 2 : 1)
                     } else if (entry.route === 'trigger-error') {
                         expect(returned).toBeUndefined()
