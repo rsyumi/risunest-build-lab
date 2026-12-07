@@ -903,7 +903,6 @@ name = "risunest-services"
 version = "0.1.0"
 dependencies = [
  "risunest-ir",
- "risunest-url",
  "sha2",
 ]
 

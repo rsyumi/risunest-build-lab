@@ -71,8 +71,9 @@ pub(super) struct Actor {
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
-/// Starts the work interval of one message. Every message the client takes passes here first.
-fn begin_event(budget: &mut Budget) -> Result<(), risunest_ir::Error> { budget.restart_work_interval() }
+/// Starts the interval of one message on the client's one budget: work and JSON values count again, owned bytes stay.
+/// Every message the client takes passes here first.
+fn begin_event(budget: &mut Budget) -> Result<(), risunest_ir::Error> { budget.restart_interval() }
 
 /// The text of a stopped client's code.
 pub(super) fn code(error: &ServiceError) -> String {

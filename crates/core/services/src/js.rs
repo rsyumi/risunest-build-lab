@@ -54,7 +54,17 @@ fn code_points(value: &[u16]) -> impl Iterator<Item = Result<char, u16>> + '_ {
 
 /// `encodeURIComponent`, which throws `URIError: URI malformed` on an isolated surrogate.
 pub(crate) fn encode_uri_component(value: &[u16]) -> Result<String, Fault> {
-    risunest_url::encode_uri_component(value).map_err(|_| thrown("URIError: URI malformed"))
+    let mut output = String::with_capacity(value.len());
+    let mut buffer = [0u8; 4];
+    for item in code_points(value) {
+        let character = item.map_err(|_| thrown("URIError: URI malformed"))?;
+        if character.is_ascii_alphanumeric() || "-_.!~*'()".contains(character) {
+            output.push(character);
+        } else {
+            for byte in character.encode_utf8(&mut buffer).bytes() { output.push_str(&format!("%{byte:02X}")); }
+        }
+    }
+    Ok(output)
 }
 
 /// `String.prototype.toUpperCase`: the full Unicode mapping without a locale.

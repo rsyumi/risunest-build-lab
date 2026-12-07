@@ -517,7 +517,7 @@ fn the_wire_matches_the_route() {
     assert_eq!(serde_json::to_value(page).unwrap(), json!({ "kind": "selectText", "html": "<p>", "selector": ".result-container" }));
     assert_eq!(serde_json::to_value(WireReadBody::WhenOk).unwrap(), json!("whenOk"));
     for (response, wire) in [
-        (TranslationResponse::Declined { declined: "translation-llm" }, json!({ "declined": "translation-llm" })),
+        (TranslationResponse::Declined { declined: "translation-url-form" }, json!({ "declined": "translation-url-form" })),
         (TranslationResponse::Failed { failed: "services-cancelled" }, json!({ "failed": "services-cancelled" })),
         (TranslationResponse::Done { done: WireOutcome::Threw { threw: WireText::Text("Error: ERR::x".to_owned()) } }, json!({ "done": { "threw": "Error: ERR::x" } })),
     ] {

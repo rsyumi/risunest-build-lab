@@ -288,6 +288,19 @@ fn stored_arrays_and_objects_read_as_empty_text() {
     }
 }
 
+// A request URL in a form the URL model does not cover, which may be one `new URL` rejects, is declined before any
+// request; for webui also before the settings TS reads after `new URL`.
+#[test]
+fn unmodeled_url_forms_decline_before_the_first_need() {
+    let b = budget();
+    let declined = |changes: &[(&str, &str)]| first_step(stored(changes, &b), &b).unwrap_err();
+    let url_form = ServiceError::Unsupported("image-url-form");
+    assert_eq!(declined(&[("webUiUrl", "\"http://[::1]:7860/old?q#f\"")]), url_form);
+    assert_eq!(declined(&[("webUiUrl", "\"http://1.2.3.4.5:7860\""), ("sdConfig", "null")]), url_form);
+    assert_eq!(declined(&[("sdProvider", "\"openai-compat\""), ("openaiCompatImage", "{\"url\":\"http://256.1.1.1:8080/v1/images\"}")]), url_form);
+    assert_eq!(declined(&[("sdProvider", "\"fal\""), ("falModel", "\"fal-ai/../flux/dev\"")]), url_form);
+}
+
 // One need at a time: a reply out of order or of another kind is a protocol error, and the host's cancellation ends
 // the call.
 #[test]
@@ -348,4 +361,19 @@ fn response_copies_are_charged_before_they_are_built() {
     };
     let dalle = format!("{{\"data\":[{{\"b64_json\":\"{}\"}}]}}", "A".repeat(1 << 18));
     assert_eq!([outcome("\"stability\"", vec![0; 300_000]), outcome("\"dalle\"", dalle.into_bytes())], ["limit", "limit"]);
+}
+
+// `uri.pathname = path` as the URL parser applies it to the URL forms webui accepts.
+#[test]
+fn with_path_sets_the_path_as_the_setter_does() {
+    for (source, expected) in [
+        ("http://127.0.0.1:7860/old?q#f", "http://127.0.0.1:7860/sdapi/v1/txt2img?q#f"),
+        ("https:\\\\host\\ui\\", "https://host/sdapi/v1/txt2img"),
+        (" http://h:1/a\t/b?x ", "http://h:1/sdapi/v1/txt2img?x"),
+        ("foo://host/x?q", "foo://host/sdapi/v1/txt2img?q"),
+        ("FOO:/x?q#f", "foo:/sdapi/v1/txt2img?q#f"),
+        ("foo:x?q", "foo:x?q"),
+    ] {
+        assert_eq!(super::with_path(source, "/sdapi/v1/txt2img"), expected, "{source}");
+    }
 }

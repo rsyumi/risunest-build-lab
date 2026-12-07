@@ -1,5 +1,5 @@
-//! The contract paths the oracle cannot show: what a step that stops the client hands back, `serverInfo`, the protocol
-//! errors, and a failed write in the stdio start.
+//! The contract paths the oracle cannot show: a URL the URL model does not cover after the first request, what a step
+//! that stops the client hands back, `serverInfo`, the protocol errors, and a failed write in the stdio start.
 
 use super::replay::{budget, numbered, run, text, Numbered};
 use super::{Action, Call, Client, Event, Outcome, Stopped};
@@ -10,6 +10,7 @@ use risunest_ir::{json, Budget, Error, Value};
 
 const URL: &str = "https://mcp.synthetic.test/mcp";
 const INFO: &str = r#"{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"Synthetic MCP","version":"1.0.0"}}"#;
+const URL_FORM: &str = "Error: mcp-url-form";
 const AUTHORIZE: &str = "https://auth.synthetic.test/authorize";
 const TOKEN: &str = "https://auth.synthetic.test/token";
 const REGISTER: &str = "https://auth.synthetic.test/register";
@@ -63,6 +64,16 @@ fn connected(rng: Box<dyn Rng + Send>, b: &Budget) -> Client {
     client
 }
 
+/// A later Connect sends `initialize` to the client's URL as request `request` and waits for it.
+fn connects_again(client: &mut Client, op: u64, request: u64, b: &Budget) {
+    let actions = run(client, vec![Event::Start { op, call: Call::Connect }], b);
+    let sent = sends(&actions);
+    assert_eq!(sent.len(), 1, "{actions:?}");
+    assert_eq!((sent[0].0, sent[0].1.as_str()), (request, URL));
+    assert!(sent[0].2.contains(r#""method":"initialize""#), "{}", sent[0].2);
+    assert_eq!(client.pending(), [op]);
+}
+
 /// The ids [`Numbered`] gives until the `from`th, whose first draw fails as a budget limit does.
 struct FailFrom { ids: Box<Numbered>, draws: usize, from: usize }
 
@@ -98,6 +109,71 @@ fn discovered(client: &mut Client, found: &str, b: &Budget) -> Vec<Action> {
 /// The registration (request 3) answered.
 fn registered(client: &mut Client, b: &Budget) -> Vec<Action> {
     run(client, vec![head(3, 201, Some("application/json")), Event::Chunk { request: 3, bytes: REGISTERED.as_bytes().to_vec() }, Event::End { request: 3 }], b)
+}
+
+// The `endpoint` of the older transport with dot segments: the Connect that would post to it ends with the fixed error,
+// as does every later message for it and the reply to a ping, and the client serves Close and a new Connect.
+#[test]
+fn legacy_endpoint_url_form_ends_the_call() {
+    let b = budget();
+    let mut client = http(numbered(), &b);
+    let actions = run(&mut client, vec![
+        Event::Start { op: 1, call: Call::Connect }, head(1, 404, Some("text/plain")), head(2, 200, Some("text/event-stream")),
+        Event::Chunk { request: 2, bytes: b"event: endpoint\ndata: /a/../messages\n\n".to_vec() },
+    ], &b);
+    assert_eq!(settled(&actions, &b), [format!("1 threw {URL_FORM}")]);
+    assert_eq!(sends(&actions).len(), 2, "{actions:?}");
+    let ping = event(r#"{"jsonrpc":"2.0","id":"srv-ping","method":"ping"}"#);
+    let actions = run(&mut client, vec![Event::Chunk { request: 2, bytes: ping.into_bytes() }], &b);
+    assert!(actions.is_empty(), "{actions:?}");
+    let actions = run(&mut client, vec![Event::Start { op: 2, call: Call::ListTools }], &b);
+    assert_eq!(settled(&actions, &b), [format!("2 threw {URL_FORM}")]);
+    let actions = run(&mut client, vec![Event::Start { op: 3, call: Call::Close }], &b);
+    assert_eq!(settled(&actions, &b), ["3 returned undefined"]);
+    connects_again(&mut client, 4, 3, &b);
+}
+
+// An OAuth endpoint or a stored `tokenUrl` the URL model does not cover ends the Connect that needs it with the fixed
+// error, after what TS also does before it; nothing is opened or asked for an authorization URL in such a form, and a
+// later Connect starts over.
+#[test]
+fn oauth_url_forms_end_the_call() {
+    let b = budget();
+
+    let mut client = unauthorized(numbered(), &b);
+    let actions = discovered(&mut client, &discovery(AUTHORIZE, TOKEN, "https://auth.synthetic.test/a/../register"), &b);
+    assert_eq!(settled(&actions, &b), [format!("1 threw {URL_FORM}")], "registration_endpoint");
+    assert_eq!(sends(&actions).iter().map(|sent| sent.0).collect::<Vec<_>>(), [2], "only the discovery is sent");
+    connects_again(&mut client, 2, 3, &b);
+
+    for form in ["https://[::1]:8443/authorize", "javascript:alert(1)", "myapp://auth/authorize", "https://user:pw@auth.synthetic.test/authorize"] {
+        let mut client = unauthorized(numbered(), &b);
+        let actions = discovered(&mut client, &discovery(form, TOKEN, REGISTER), &b);
+        assert_eq!(sends(&actions).iter().map(|sent| sent.0).collect::<Vec<_>>(), [2, 3], "{form}");
+        let actions = registered(&mut client, &b);
+        assert_eq!(settled(&actions, &b), [format!("1 threw {URL_FORM}")], "{form}");
+        assert!(!opens_or_asks(&actions), "{form}: {actions:?}");
+        connects_again(&mut client, 2, 4, &b);
+    }
+
+    let mut client = unauthorized(numbered(), &b);
+    discovered(&mut client, &discovery(AUTHORIZE, "https://auth.synthetic.test/./token", REGISTER), &b);
+    assert!(opens_or_asks(&registered(&mut client, &b)));
+    run(&mut client, vec![Event::Answer { prompt: 1, text: text("synthetic-code", &b) }], &b);
+    let actions = run(&mut client, json_answer(4, HELPER), &b);
+    assert_eq!(settled(&actions, &b), [format!("1 threw {URL_FORM}")], "token_endpoint");
+    assert!(sends(&actions).is_empty(), "{actions:?}");
+    connects_again(&mut client, 2, 5, &b);
+
+    let mut client = unauthorized(numbered(), &b);
+    let record = r#"{"url":"https://mcp.synthetic.test/mcp","clientId":"client-1","clientSecret":"secret-1","refreshToken":"refresh-1","tokenUrl":"https://auth.synthetic.test/./token"}"#;
+    let actions = run(&mut client, vec![Event::Refresh { load: 1, record: Some(json::parse_json(record, &b).unwrap()) }], &b);
+    assert_eq!(settled(&actions, &b), [format!("1 threw {URL_FORM}")], "tokenUrl");
+    assert!(sends(&actions).is_empty(), "{actions:?}");
+    connects_again(&mut client, 2, 2, &b);
+
+    // Before the first request the owner can still take the entry to TypeScript.
+    assert_eq!(Client::http(&text("https://[::1]/mcp", &b), numbered(), &b).err(), Some(ServiceError::Unsupported("mcp-url-form")));
 }
 
 // A step that stops the client hands back what it did before the failure: a call that ended in it keeps its `Settled`,
