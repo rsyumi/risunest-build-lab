@@ -652,11 +652,6 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
-    pub(super) fn set_google_count_test_origin(&mut self, origin: &str) {
-        self.response.set_count_origin(url::Url::parse(origin).unwrap());
-    }
-
-    #[cfg(test)]
     pub(super) fn set_mistral_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Mistral(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Mistral");
@@ -704,6 +699,8 @@ pub(crate) struct OwnerExecution {
     pub(crate) dispatch_id: Option<String>,
     pub(crate) output: Option<OutputReceipt>,
     pub(crate) diagnostic: Option<Diagnostic>,
+    // The `@@emo` names of the committed reply, for the WebView's `CharEmotion`; never journaled.
+    pub(crate) emotions: Vec<String>,
 }
 
 fn token(value: &str) -> Option<String> {
@@ -824,10 +821,10 @@ struct CheckpointSink {
     refusal: Option<Diagnostic>,
     after_request: bool,
     host_port: Option<Arc<HostPort>>,
-    transport: TransportLimits,
     // The row's generation metadata; stage 3 runs from the dispatch claim to each offer.
     info: OutputInfo,
     dispatched: Instant,
+    emotions: Vec<String>,
     // The plugin message of a committed fallback row's failure.
     failure_message: Option<Vec<u16>>,
 }
@@ -1003,8 +1000,14 @@ impl OutputSink for CheckpointSink {
             };
         }
         let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };
+        let escaped = if snapshot.buffered {
+            match response.escape_reply(&snapshot.value, &self.budget) {
+                Ok(escaped) => escaped,
+                Err(error) => return self.refuse(error),
+            }
+        } else { None };
         let replacement = if snapshot.buffered && self.after_request {
-            match replace_after_request(&snapshot.value, self.host_port.as_deref(), &self.cancel, &self.budget).await {
+            match replace_after_request(escaped.as_ref().unwrap_or(&snapshot.value), self.host_port.as_deref(), &self.cancel, &self.budget).await {
                 Ok(replacement) => replacement,
                 Err(ReplacerFailure::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
                 Err(ReplacerFailure::Failed { detail, message }) => {
@@ -1027,22 +1030,20 @@ impl OutputSink for CheckpointSink {
                 return response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum);
             }
             match replacement {
-                AfterRequest::Unchanged => response.apply(current, time, &snapshot.value, &budget, &cancel, maximum, port.as_deref()),
+                AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel, maximum, port.as_deref()),
                 AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum, port.as_deref()),
                 AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
             }
         }).await;
-        let mut storage = match storage {
+        let storage = match storage {
             Ok(storage) => storage,
             Err(error) => return self.refuse(error),
         };
         self.follow_up = storage.follow_up;
+        self.emotions = storage.emotions;
         self.failure_message = storage.message;
         if self.stream.is_some() && self.cancel.is_cancelled() {
             return OfferResult::Rejected(ConsumerStop::Cancelled);
-        }
-        if let Some(count) = storage.count.take() {
-            storage.failure = super::output_count::send(count, self.transport, &self.cancel).await.err();
         }
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
@@ -1335,7 +1336,7 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
     let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, edit_output, .. } = ready;
     let data = PreparedData { variables, prepared, config, response, retention: preparation_retention };
-    let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None };
+    let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None, emotions: Vec::new() };
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
     let checked = preflight(&limits, &data.config, &lifecycle.cancel);
     let can_dispatch = checked.is_ok();
@@ -1420,7 +1421,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, follow_up: None, refusal: None, after_request,
-        host_port: if after_request || edit_output { host_port.clone() } else { None }, transport: limits.transport, info, dispatched,
+        host_port: if after_request || edit_output { host_port.clone() } else { None }, info, dispatched, emotions: Vec::new(),
         failure_message: None };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
@@ -1547,6 +1548,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let decision = match std::mem::replace(&mut sink.state, OfferState::Idle) {
         OfferState::Committed { sequence, output_hash, receipt, failure } => {
             execution.output = Some(receipt);
+            execution.emotions = std::mem::take(&mut sink.emotions);
             match failure {
                 // Policy A: the fallback row is retained and the operation still fails.
                 Some(failure) => fail(Diagnostic { failure, message: sink.failure_message.take(), prefix: None }),
