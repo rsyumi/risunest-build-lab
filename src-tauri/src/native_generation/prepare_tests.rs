@@ -937,19 +937,11 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
 #[test]
 fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
-    let tool_history = json!({
-        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
-        "messages": [
-            {"role":"char","chatId":"assistant","data":"<tool_call>known\u{f100}synthetic</tool_call>"},
-            {"role":"user","chatId":"user","data":"Continue the story."}
-        ]
-    });
     for (model, patch, field) in [
         ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}), "tokenizer"),
         ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
-        ("gemini-3-flash-preview", tool_history, "toolCallHistory"),
         ("gemini-unregistered-flash", json!({}), "model"),
         ("gemini-flash-latest-vertex", json!({}), "model"),
         // The projection checks the key's form before any request is built.
@@ -999,7 +991,7 @@ fn send_triggers_read_the_captured_model_metadata() {
 }
 
 #[test]
-fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_dispatch() {
+fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
     let tool_history = |id: &str| json!({
         "preset": {"aiModel":"gpt-5.5-response-api"},
@@ -1015,7 +1007,6 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
         (json!({"preset":{"modelTools":"websearch"}}), "tools"),
         (json!({"preset":{"modelTools":{"search":true}}}), "tools"),
         (json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
-        (tool_history("known"), "toolCallHistory"),
     ] {
         let mut card = database(&patch);
         card["botPresets"][0]["aiModel"] = json!("gpt-5.5-response-api");
@@ -1027,11 +1018,13 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
-    let mut card = database(&tool_history("missing"));
-    card["openAIKey"] = json!("synthetic-responses-tool-history-key");
-    let (_directory, mut store, intent) = stored(&card);
-    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    assert_eq!(admitted(&snapshot), Ok(()));
+    for id in ["known", "missing"] {
+        let mut card = database(&tool_history(id));
+        card["openAIKey"] = json!("synthetic-responses-tool-history-key");
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()), "{id}");
+    }
     // `buildResponsesBody` adds a tool only for `search`, and no other request body reads `modelTools`.
     for (model, tools) in [("gpt-5.5-response-api", json!(["synthetic"])), ("gpt-5.5-response-api", json!("synthetic")),
         ("gpt-5.5-response-api", json!(null)), ("gpt-5.5", json!(["search"])), ("ollama-hosted", json!(["search"]))] {
@@ -1044,8 +1037,7 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
 }
 
 #[test]
-fn mistral_routes_decline_stored_tool_history_before_dispatch() {
-    use crate::native_generation::service::{self, GenerationError};
+fn mistral_routes_admit_stored_tool_history() {
     let card = |preset: &Value, id: &str| database(&json!({
         "preset": preset,
         "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
@@ -1056,17 +1048,11 @@ fn mistral_routes_decline_stored_tool_history_before_dispatch() {
     }));
     for preset in [json!({"aiModel":"mistral-small-latest"}),
         json!({"aiModel":"reverse_proxy","customAPIFormat":4,"forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"})] {
-        let (_directory, mut store, intent) = stored(&card(&preset, "known"));
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported("toolCallHistory".into());
-        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{preset}");
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
-        assert!(service::active_generations(&store).unwrap().is_empty());
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
-        // A marker no stored call answers is dropped from the request, as `decodeToolCall` finds nothing for it.
-        let (_directory, mut store, intent) = stored(&card(&preset, "missing"));
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()), "{preset}");
+        for id in ["known", "missing"] {
+            let (_directory, mut store, intent) = stored(&card(&preset, id));
+            let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+            assert_eq!(admitted(&snapshot), Ok(()), "{preset} {id}");
+        }
     }
 }
 
@@ -1566,12 +1552,9 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert!(snapshot.history.window.is_none());
     let refuse = |name: &str| Err(PreparationError::Unsupported(name.to_owned()));
 
-    // A preset without a sub-model keeps the root's, and a root without one has the default Gemini model TS loads;
-    // an unwired one refuses below the summary threshold as well.
+    // A missing or inherited default sub-model refuses below the summary threshold as well.
     snapshot.preset.as_object_mut().unwrap().remove("subModel");
     snapshot.root.as_object_mut().unwrap().remove("subModel");
-    assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.root["subModel"] = json!("novelai");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(280);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1579,7 +1562,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
-    snapshot.preset["seperateModels"]["memory"] = json!("novelai");
+    snapshot.preset["seperateModels"]["memory"] = json!("gpt4om");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(4000);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1597,11 +1580,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.root["additionalParams"] = json!([["temperature","1"]]);
     snapshot.preset["aiModel"] = json!("reverse_proxy");
     snapshot.preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
-    assert_eq!(admitted(&snapshot), refuse("additionalParams"));
-    // The parameters are sent with a summary from a model whose request takes them.
-    snapshot.preset["seperateModels"]["memory"] = json!("reverse_proxy");
-    assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.preset["seperateModels"]["memory"] = json!("ollama-hosted");
+    assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory".into())));
     snapshot.preset["aiModel"] = json!("ollama-hosted");
     snapshot.root["applyAdditionalParamsToAll"] = json!(false);
 
@@ -1637,7 +1616,7 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
         if mode == "HypaV2" {
             // The summary model and its hooks refuse whether or not the history reaches a summary.
             snapshot.preset["maxContext"] = json!(280);
-            snapshot.preset["subModel"] = json!("novelai");
+            snapshot.preset["subModel"] = json!("gpt4om");
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["maxContext"] = json!(4000);
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));

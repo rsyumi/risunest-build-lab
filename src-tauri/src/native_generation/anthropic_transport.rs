@@ -1,6 +1,7 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
+    tool_records::ToolRecords,
 };
 use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall}, Budget, Text, Value};
 use risunest_providers::{
@@ -19,8 +20,8 @@ pub(super) struct AnthropicConfig {
     projected: Projected,
     extract_json: Option<Text>,
     streaming: bool,
-    mode: &'static str,
     retrieval_caching: bool,
+    tool_records: ToolRecords,
     #[cfg(test)]
     direct_url: Option<String>,
 }
@@ -34,12 +35,12 @@ impl std::fmt::Debug for AnthropicConfig {
 impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
-        Self { projected, extract_json, streaming: false, mode: "model", retrieval_caching: false, #[cfg(test)] direct_url: None }
+        Self { projected, extract_json, streaming: false, retrieval_caching: false, tool_records: ToolRecords::default(), #[cfg(test)] direct_url: None }
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming; self }
 
-    pub(super) fn with_mode(mut self, mode: &'static str) -> Self { self.mode = mode; self }
+    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self { self.tool_records = records; self }
 
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
 
@@ -108,7 +109,7 @@ fn raw_and_trimmed(value: &str) -> impl Iterator<Item = &str> {
     std::iter::once(value).chain((trimmed != value).then_some(trimmed))
 }
 
-pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     if messages.iter().any(|message| message.multimodals.as_ref().is_some_and(|items| !items.is_empty())) {
         return Err(BuildError::Unsupported("multimodal-asset-reference"));
     }
@@ -116,14 +117,10 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
-        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str(config.mode, budget)?,
+        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
     };
-    let mut tool_call = false;
-    let request = build_request(&call, &projected.http_inputs(), &mut |_| {
-        tool_call = true;
-        Ok(None)
-    }, budget)?;
-    if tool_call { return Err(BuildError::Unsupported("toolCallHistory")); }
+    let records = &config.tool_records;
+    let request = build_request(&call, &projected.http_inputs(), &mut |marker| records.anthropic(marker, budget), budget)?;
     if requests_streaming(&request) != config.is_streaming() { return Err(BuildError::Unsupported("useStreaming")); }
     if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
     #[cfg(test)]

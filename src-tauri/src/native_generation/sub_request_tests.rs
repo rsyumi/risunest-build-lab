@@ -44,7 +44,7 @@ fn response(spec: &Json) -> Reply {
 }
 
 fn config<'a>(host: &'a str, fixture: &'a Json, row: &Json, budget: &Budget) -> MemoryRequestConfig<'a> {
-    MemoryRequestConfig { user_name: Text::from_str(fixture["request"]["userName"].as_str().unwrap(), budget).unwrap(),
+    MemoryRequestConfig { model_id: "ollama-hosted", user_name: Text::from_str(fixture["request"]["userName"].as_str().unwrap(), budget).unwrap(),
         ollama: CapturedOllamaConfig { host, model: fixture["request"]["model"].as_str().unwrap(),
             // The memory entry must force buffering even if a main-turn capture enables streaming.
             streaming: true, think: match row["thinkingMode"].as_str().unwrap() { "on" => Some(Think::Boolean(true)), "off" => Some(Think::Boolean(false)), _ => None },
@@ -133,6 +133,25 @@ async fn memory_subrequest_replays_actual_typescript_contracts_at_the_product_en
         if lifecycle == "before-headers" { server.client_closed().await; }
         drop(reply);
         assert_eq!(budget.owned_bytes(), retained, "{id}: request, transport and reply charges must release");
+    }
+}
+
+#[tokio::test]
+async fn memory_subrequest_declines_unowned_modes_and_models_before_precancel_or_http() {
+    let fixture = fixture();
+    let row = &fixture["cases"][1];
+    let server = serve(|_, _| vec![Reply::Close]).await;
+    let budget = budget();
+    let mut request = request(row, &budget);
+    let cancel = Cancellation::new(); cancel.cancel();
+    let mut config = config(&server.origin, &fixture, row, &budget);
+    for (mode, model) in [("memory", "gpt35"), ("emotion", "ollama-hosted"), ("submodel", "ollama-hosted")] {
+        request.mode = Text::from_str(mode, &budget).unwrap(); config.model_id = model;
+        let retained = budget.owned_bytes();
+        let reply = tokio::time::timeout(Duration::from_secs(5), execute(&request, &config, limits(), &budget, &cancel, false)).await.unwrap().unwrap();
+        assert!(matches!(reply, HostReply::Unsupported(ref name) if name == "memory-model"), "{reply:?}");
+        assert_eq!(budget.owned_bytes(), retained);
+        assert!(server.requests().is_empty());
     }
 }
 

@@ -87,8 +87,6 @@ pub(crate) struct HostCapture {
     pub(crate) finish_local_embedding_on_stop: bool,
     #[serde(default, deserialize_with = "context_limit_error", skip_serializing_if = "Option::is_none")]
     hanurai_context_limit_error: Option<String>,
-    #[serde(default, deserialize_with = "context_limit_error", skip_serializing_if = "Option::is_none")]
-    http_error_prefix: Option<String>,
 }
 
 fn context_limit_error<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
@@ -99,7 +97,6 @@ fn context_limit_error<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 
 impl HostCapture {
     pub(super) fn hanurai_context_limit_error(&self) -> Option<&str> { self.hanurai_context_limit_error.as_deref() }
-    pub(super) fn http_error_prefix(&self) -> Option<&str> { self.http_error_prefix.as_deref() }
 
     pub(super) fn has_before_request(&self) -> bool {
         self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_before_request != 0)
@@ -152,7 +149,7 @@ impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
         Self { time_zone: Zone { transitions, end }, regex_excluded: false, display_recovery: false, plugins: None,
-            local_mini_lm: false, finish_local_embedding_on_stop: false, hanurai_context_limit_error: None, http_error_prefix: None }
+            local_mini_lm: false, finish_local_embedding_on_stop: false, hanurai_context_limit_error: None }
     }
 
     #[cfg(test)]

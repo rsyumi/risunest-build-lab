@@ -1,6 +1,7 @@
 use super::{
     ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
+    tool_records::ToolRecords,
 };
 use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, HttpRequestSpec, ProviderCall}, Budget, Text};
 use risunest_providers::{
@@ -12,22 +13,18 @@ use risunest_providers::{
 pub(super) struct MistralConfig {
     projected: Projected,
     retry_count: u32,
-    stored_tool_ids: Vec<String>,
-    mode: &'static str,
+    tool_records: ToolRecords,
     #[cfg(test)]
     test_origin: Option<String>,
 }
 
 impl MistralConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, stored_tool_ids: Vec::new(), mode: "model", #[cfg(test)] test_origin: None }
+        Self { projected, retry_count, tool_records: ToolRecords::default(), #[cfg(test)] test_origin: None }
     }
 
-    pub(super) fn with_mode(mut self, mode: &'static str) -> Self { self.mode = mode; self }
-
-    pub(super) fn with_stored_tool_ids(mut self, mut ids: Vec<String>) -> Self {
-        ids.sort_unstable();
-        self.stored_tool_ids = ids;
+    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self {
+        self.tool_records = records;
         self
     }
 
@@ -50,14 +47,10 @@ impl MistralConfig {
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let call = ProviderCall {
             model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
-            schema: None, stream: false, mode: Text::from_str(self.mode, budget)?,
+            schema: None, stream: false, mode: Text::from_str("model", budget)?,
         };
-        let mut remembered = false;
-        let built = build_request(&call, &projected.inputs(), &mut |marker| {
-            remembered |= super::openai_transport::references_stored_tool(marker, &self.stored_tool_ids);
-            Ok(None)
-        }, budget)?;
-        if remembered { return Err(BuildError::Unsupported("toolCallHistory")); }
+        let records = &self.tool_records;
+        let built = build_request(&call, &projected.inputs(), &mut |marker| records.chat(marker, budget), budget)?;
         Ok(built)
     }
 
@@ -66,7 +59,7 @@ impl MistralConfig {
         self.built(messages, budget).and_then(|built| built.preview(budget)).map_err(build_failure)
     }
 
-    pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
+    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
         let spec = self.built(messages, budget)?.spec;
         #[cfg(test)]
         let spec = if let Some(origin) = &self.test_origin {

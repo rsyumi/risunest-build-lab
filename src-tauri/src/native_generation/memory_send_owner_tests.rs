@@ -893,6 +893,24 @@ async fn memory_send_lost_variables_reply_resolves_the_same_summary_without_redi
     assert_eq!(server.requests()[0].body, observation["trace"][0]["body"].as_str().unwrap().as_bytes());
 }
 
+// The summary policy is checked whenever memory is active: without the default auxiliary model the send is refused
+// before reservation, whether or not it would summarize.
+#[tokio::test]
+async fn memory_send_requires_the_default_auxiliary_model_whenever_memory_is_active() {
+    let (cases, _) = buffered_oracle(CASES, CAPTURE);
+    let id = "decline-memory-model-separate";
+    let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
+    let mut base = cases["base"].clone();
+    base["preset"].as_object_mut().unwrap().remove("subModel");
+    entry["preset"] = json!({});
+    for summarizes in [false, true] {
+        if summarizes { entry["preset"]["maxContext"] = json!(280); }
+        let server = serve(Vec::new()).await;
+        let harness = setup_database(database(&base, &entry, &server.origin));
+        verify_refusal(&server, harness, "memory-model", &format!("default auxiliary model, summarizes: {summarizes}"));
+    }
+}
+
 #[tokio::test]
 async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only_when_needed() {
     let (cases, _) = buffered_oracle(CASES, CAPTURE);
@@ -901,13 +919,16 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
     let refuse = serve(Vec::new()).await;
     let mut remote = database(&cases["base"], &entry, &refuse.origin);
     remote["hypaCustomSettings"]["url"] = json!(format!("{}/v1", refuse.origin));
-    // Ranking the stored records needs a remote embedding: the run meets it when it ranks, and the send fails before
-    // any request.
+    // Ranking the stored records needs a remote embedding, and a summary prompt the ranked text can reach must not use
+    // ChatML: the run meets both when it ranks, and the send fails before any request.
     let mut local = remote.clone();
     local["hypaModel"] = json!("MiniLM");
     verify_run_failure(&refuse, setup_database(local), "memory-local-embedding", id).await;
+    let mut chatml = remote.clone();
+    chatml["supaMemoryPrompt"] = json!("<|im_start|>system<|im_sep|>{{random::x::y}}<|im_end|>");
+    verify_run_failure(&refuse, setup_database(chatml), "memory", id).await;
     let mut unsupported_summary = remote.clone();
-    unsupported_summary["botPresets"][0]["subModel"] = json!("novelai");
+    unsupported_summary["botPresets"][0]["subModel"] = json!("gpt4om");
     verify_refusal(&refuse, setup_database(unsupported_summary), "memory-model", id);
     let mut hooks = setup_database(remote);
     let stamp = i64::try_from(now_millis()).unwrap();
@@ -925,7 +946,7 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
     // Under the limit the send neither summarizes nor retrieves: the embedding model goes unchecked, the summary model
     // does not.
     let mut under_limit_summary = entry.clone();
-    under_limit_summary["preset"]["subModel"] = json!("novelai");
+    under_limit_summary["preset"]["subModel"] = json!("gpt4om");
     verify_refusal(&refuse, setup_database(database(&cases["base"], &under_limit_summary, &refuse.origin)), "memory-model", id);
     let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
     let before = harness.conversation();
@@ -1001,7 +1022,7 @@ async fn memory_send_legacy_hypa_keeps_documents_and_honors_stop_when_a_query_fa
 }
 
 #[tokio::test]
-async fn memory_send_keeps_the_buffered_summary_separate_from_each_primary_transport() {
+async fn memory_send_keeps_the_buffered_ollama_summary_separate_from_each_primary_transport() {
     use crate::native_generation::anthropic_transport::tests::completion;
 
     let (cases, _) = buffered_oracle(CASES, CAPTURE);
@@ -1065,40 +1086,6 @@ async fn memory_send_keeps_the_buffered_summary_separate_from_each_primary_trans
         let model_label = if stream { "Ollama Local synthetic-memory-model" } else { "custom-synthetic-proxy-claude" };
         assert_labeled_output_row(&harness, &ticket, &execution, output, model_label);
     }
-
-    // A compatible sub-model takes the summary on its own provider before the Ollama primary sends.
-    let ollama = serve(vec![response(&entry["steps"][1])]).await;
-    let proxy = serve(vec![Reply::Respond { status: "200 OK", body: serde_json::to_vec(&completion(summary_text)).unwrap() }]).await;
-    let mut database = database(&cases["base"], entry, &ollama.origin);
-    database["autofillRequestUrl"] = json!(false);
-    let preset = &mut database["botPresets"][0];
-    preset["subModel"] = json!("reverse_proxy");
-    preset["customAPIFormat"] = json!(2);
-    preset["customProxyRequestModel"] = json!("synthetic-proxy-claude");
-    preset["forceReplaceUrl"] = json!(format!("{}/fixture/custom", proxy.origin));
-    let mut harness = setup_database(database);
-    verify_admission(&mut harness, Ok(()), "compatible summary");
-    let ticket = harness.reserve();
-    let preparation = prepared(harness.preparing(&ticket)).await;
-    let requests = proxy.requests();
-    assert_eq!(requests.len(), 1, "{preparation:?}");
-    assert_eq!((&*requests[0].method, &*requests[0].path), ("POST", "/fixture/custom"));
-    let summary: Value = serde_json::from_slice(&requests[0].body).unwrap();
-    assert_eq!(summary["model"], "synthetic-proxy-claude");
-    assert!(!summary.get("stream").and_then(Value::as_bool).unwrap_or(false));
-    let prompt = cases["base"]["root"]["supaMemoryPrompt"].as_str().unwrap();
-    assert!(std::str::from_utf8(&requests[0].body).unwrap().contains(prompt));
-    assert!(ollama.requests().is_empty());
-    let ReadyPreparation::Ready(ready) = preparation.unwrap() else { panic!("primary must be ready after the summary") };
-    let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-    let requests = ollama.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!((&*requests[0].method, &*requests[0].path), ("POST", "/api/chat"));
-    assert!(std::str::from_utf8(&requests[0].body).unwrap().contains(summary_text));
-    assert_eq!(proxy.requests().len(), 1);
-    assert!(harness.conversation()["supaMemoryData"].as_str().unwrap().contains(summary_text));
-    assert_labeled_output_row(&harness, &ticket, &execution, output, "Ollama Local synthetic-memory-model");
 }
 
 #[tokio::test]

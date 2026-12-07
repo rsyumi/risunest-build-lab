@@ -720,6 +720,50 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('finishes the MiniLM calls native marks finishOnStop after a Stop that stops the other calls', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const prepared = deferred<void>()
+        const watcher = deferred<NativeHostExchange>()
+        const tensor = { data: new Float32Array([1, 0]) }
+        const inference = deferred<typeof tensor>()
+        const extract = vi.fn(async (_texts: string[]) => tensor).mockImplementationOnce(() => inference.promise)
+        transformer.pipeline.mockResolvedValue(extract)
+        stubEmbeddingCache()
+        h.options.onEmbeddingPreparation = () => prepared.promise
+        // A start trigger's similarity search: its documents, then its query.
+        const texts = ['synthetic trigger document', 'synthetic trigger query']
+        const request = (index: number): NativeHostExchange => ({ state: 'call', id: String(index + 1),
+            call: { kind: 'embed', model: 'MiniLM', texts: [texts[index]], finishOnStop: true } })
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onHostExchange = ({ preparation, serve, answer }) => {
+            expect(preparation).toBe(true)
+            if (!serve) return watcher.promise
+            if (!answer) return request(0)
+            answers.push(answer)
+            if (answers.length < texts.length) return request(answers.length)
+            prepared.resolve()
+            return { state: 'closed' }
+        }
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce())
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            inference.resolve(tensor)
+            await vi.waitFor(() => expect(answers.map(answer => [answer.id, JSON.parse(answer.text).ok])).toEqual([['1', true], ['2', true]]))
+            await expect(sending).resolves.toBe(false)
+            expect(extract.mock.calls.map(([batch]) => batch)).toEqual(texts.map(text => [text]))
+            expect(await h.storedReply()).toBeUndefined()
+        } finally {
+            controller.abort()
+            inference.resolve(tensor)
+            prepared.resolve()
+            watcher.resolve({ state: 'closed' })
+            await sending.catch(() => {})
+        }
+    })
+
     it('preserves an Issued reply when the MiniLM preparation port closed before renderer loss', async () => {
         const h = await fixture({ messageCount: 2 })
         const returnIssued = deferred<void>()
@@ -1944,7 +1988,6 @@ describe('ordinary native Send', () => {
         const locale = await import('src/lang')
         if (lost) locale.changeLanguage('ko')
         const hanuraiContextLimitError = locale.language.errors.toomuchtoken
-        const httpErrorPrefix = locale.language.errors.httpError
         const sending = run.capture(() => h.sendChat({ nativeIntent: 'ordinary' }))
         try { await h.pending() } finally {
             if (lost) locale.changeLanguage('en')
@@ -1959,7 +2002,6 @@ describe('ordinary native Send', () => {
             timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
             hanuraiContextLimitError,
-            httpErrorPrefix,
             localMiniLM: true,
             plugins: {
                 settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,

@@ -249,7 +249,7 @@ pub(crate) fn history_window_row(
             empty = Text::from_str("", &budget).map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
             &empty
         };
-        counter.evaluate(text, &budget, true, true).map(u64::from).map_err(|error| match error {
+        counter.evaluate(text, &budget, true).map(u64::from).map_err(|error| match error {
             GenerationCountError::Tokenizer(code) => PreparationError::Tokenizer(code),
             GenerationCountError::Stage(StageError::Unsupported(name)) => PreparationError::Unsupported(name.into_owned()),
             GenerationCountError::Stage(_) => PreparationError::Invalid("history-window-tokenizer".into()),
