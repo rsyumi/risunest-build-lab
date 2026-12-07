@@ -50,6 +50,7 @@ pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
 mod native_generation;
+mod cbs_records;
 mod native_script;
 mod network_log;
 mod native_media;
@@ -75,6 +76,9 @@ mod publication_upload;
 ))]
 mod regex_shadow;
 mod render_display;
+// The display CBS pass has no caller until the display render routes to it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod render_display_cbs;
 #[cfg(not(target_os = "android"))]
 mod renderer_recovery;
 mod server_sync;

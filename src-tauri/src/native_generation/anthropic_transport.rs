@@ -7,7 +7,7 @@ use risunest_providers::{
     anthropic::{
         owner::{read_buffered, BufferedReply},
         project::Projected,
-        request::{build_request, requests_streaming, requests_tools, BuiltRequest},
+        request::{build_request, requests_streaming, requests_thinking, requests_tools, BuiltRequest},
         response::{Buffered, ParseContext},
         stream::StreamSession,
         BuildError,
@@ -98,6 +98,9 @@ fn raw_and_trimmed(value: &str) -> impl Iterator<Item = &str> {
 }
 
 fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+    if messages.iter().any(|message| message.cache_point == Some(true)) {
+        return Err(BuildError::Unsupported("promptCache"));
+    }
     if messages.iter().any(|message| message.multimodals.as_ref().is_some_and(|items| !items.is_empty())) {
         return Err(BuildError::Unsupported("multimodal-asset-reference"));
     }
@@ -113,6 +116,7 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
         Ok(None)
     }, budget)?;
     if tool_call { return Err(BuildError::Unsupported("toolCallHistory")); }
+    if !config.is_streaming() && requests_thinking(&request) { return Err(BuildError::Unsupported("thinking")); }
     if requests_streaming(&request) != config.is_streaming() { return Err(BuildError::Unsupported("useStreaming")); }
     if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
     #[cfg(test)]

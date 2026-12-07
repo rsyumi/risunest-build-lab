@@ -193,6 +193,8 @@ const anthropicScenarios = {
     'ANTHROPIC-OVERLOAD': { ownerCase: 'overload-default' },
     'ANTHROPIC-STOP': { ownerCase: 'stop-while-response-held' },
     ...anthropicStreamScenarios,
+    'ANTHROPIC-THINKING': { sendCase: 'budget-thinking', refusal: 'thinking' },
+    'ANTHROPIC-CACHE': { sendCase: 'cache-card', refusal: 'promptCache' },
 }
 export const isAnthropicScenario = name => Object.hasOwn(anthropicScenarios, name)
 const anthropicHeader = 'x-synthetic-header'

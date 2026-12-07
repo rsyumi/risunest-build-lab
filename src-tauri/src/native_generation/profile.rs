@@ -66,6 +66,7 @@ impl Profile {
         if self == Self::Anthropic {
             if truth(&db["claudeRetrivalCaching"]) { return Err(unsupported("claudeRetrivalCaching")); }
             if truth(&db["claudeBatching"]) { return Err(unsupported("claudeBatching")); }
+            if truth(&db["claude1HourCaching"]) { return Err(unsupported("promptCache")); }
             if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
                 return Err(unsupported("logitBias"));
             }
@@ -203,7 +204,7 @@ fn the_anthropic_catalog_capture_selects_only_direct_messages_models() {
     for entry in entries {
         let record = &entry["record"];
         let preset = serde_json::json!({"aiModel":record["id"]});
-        if record["provider"] == 1 && (record["format"] == 2 || record["format"] == 3) {
+        if record["provider"] == 1 && record["format"] == 2 {
             assert!(matches!(Profile::select(&preset), Ok(Profile::Anthropic)), "{}", record["id"]);
             assert_eq!(route_tokenizer(&preset["aiModel"], None, &budget).unwrap(), TokenizerId::Claude);
         } else {
@@ -341,6 +342,9 @@ fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<Anth
         return Err(unsupported("seperateParameters"));
     }
     let projected = anthropic::project(source, budget).map_err(build_error)?;
+    if !projected.ai_model.equals_ascii(b"reverse_proxy") && !projected.settings.additional_params.is_empty() {
+        return Err(unsupported("additionalParams"));
+    }
     // The Anthropic reply parser tests extractJson but reads the format from jsonSchema.
     let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
         && source.get("extractJson").is_some_and(Ir::truthy) {
