@@ -115,13 +115,9 @@ fn active_triggers(value: &Value, streaming: bool) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool,
-    streaming: bool) -> Result<(), PreparationError> {
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
-        // A buffered reply calls the handlers once at its end. A stream would call them for partial text, which needs
-        // to know whether the WebView is reading it.
-        Some(report) if streaming && report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
@@ -182,11 +178,12 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display, streaming)?;
+    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
-    if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
+    // TS turns streaming off to escape the reply; this route escapes only a buffered send's reply.
+    if streaming && truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     super::tool_entries::admit_model_tools(db)?;
@@ -195,8 +192,9 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
+    // A streamed reply trims each snapshot it shows, which this route does not do.
     for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-        if truth(&db[field]) { return Err(unsupported(field)); }
+        if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
     let start = snapshot.history.messages.iter().rposition(|entry| entry["disabled"] == "allBefore");
@@ -340,7 +338,7 @@ type TokenizerFailure = Arc<Mutex<Option<String>>>;
 struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
 impl Tokens {
     fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
-        self.counter.evaluate(text, budget, true, self.screen).map_err(|error| match error {
+        self.counter.evaluate(text, budget, self.screen).map_err(|error| match error {
             GenerationCountError::Stage(error) => error,
             GenerationCountError::Tokenizer(code) => {
                 *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
@@ -427,16 +425,16 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
             super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-            if truth(&db[field]) { return Err(unsupported(field)); }
+            if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
         admit_module_lua(snapshot, &evaluation, streaming)?;
         if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
-        admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+        admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
         Ok(evaluation)
     };
     check().map_err(output_script_error)
@@ -471,7 +469,7 @@ fn output_scripts_with_text(snapshot: &PreparationSnapshot, evaluation: &Evaluat
     RouteScripts::new(&scripts, &evaluation.input.character, text, budget)
 }
 
-fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget)
+fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget, streaming: bool)
     -> Result<(), PreparationError> {
     // Dynamic assets can run even when no editoutput rule matched.
     let chara = &snapshot.history.character;
@@ -493,8 +491,8 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
             super::cbs::admit_output_replacement(&evaluation.input, snapshot.host.as_ref(), replacement, budget)
         };
         let total = snapshot.history.total() as i64;
-        scripts.admit_output(total, budget, admit_replacement)?;
-        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, budget, admit_replacement)?; }
+        scripts.admit_output(total, streaming, budget, admit_replacement)?;
+        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, streaming, budget, admit_replacement)?; }
         Ok(())
     };
     run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
@@ -632,11 +630,7 @@ impl MachineCore {
         self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
             || self.waiting_on_hypa_v3_embedding() || self.waiting_on_trigger_search()
     }
-    pub(super) fn waiting_on_trigger_search(&self) -> bool {
-        self.trace.memory_cut.pending(Dependency::TriggerSearch) || self.trigger_search_stops()
-    }
-    /// A trigger's MiniLM search under a page that stops its embedding calls on a user Stop.
-    pub(super) fn trigger_search_stops(&self) -> bool { self.trace.memory_cut.pending(Dependency::StoppableTriggerSearch) }
+    pub(super) fn waiting_on_trigger_search(&self) -> bool { self.trace.memory_cut.pending(Dependency::TriggerSearch) }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
@@ -856,7 +850,7 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     -> Result<PreparedOllamaTurn, PreparationError>
 {
     let (messages, before_request, buffered_messages) = match profile {
-        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral | Profile::Cohere => (Vec::new(), None, Some(output.messages)),
+        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
         Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
     };
@@ -886,7 +880,7 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
-    admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+    admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     let local_search = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
@@ -911,7 +905,7 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, ..names };
-    admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+    admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, draws, cache);
     Ok(OwnedStart { names, budget, progress })
 }

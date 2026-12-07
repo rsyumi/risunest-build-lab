@@ -1,13 +1,15 @@
 use super::{cbs::Draws, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, preparation_effects::{self, PreparedVariablePlan}, prepare};
 use risunest_ir::{chat::MessageRole, clock::Fixed, Budget, Error as CompatError, Limits, Text, Value};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, MessageEdit, ScriptMode, StageError, Step, TextProcessor, TriggerMode};
-use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
+use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseEffect, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
 use crate::persistent_store::generation::FailureDescriptor;
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::{inputs::SendMode, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
 use super::host_port::{HostAnswer, HostCall, HostPort};
 use risunest_ir::stage::PluginHookKind;
+use risunest_ir::stage::ScriptRunner;
+use std::sync::Arc;
 
 // Text admitted for storage. A failure means output application wrote this fallback and then rethrew.
 pub(super) struct StorageText {
@@ -17,6 +19,22 @@ pub(super) struct StorageText {
     pub follow_up: Option<FollowUp>,
     /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
     pub message: Option<Vec<u16>>,
+    pub emotions: Vec<String>,
+}
+
+const MAX_EMOTIONS: usize = 5;
+const MAX_EMOTION_UNITS: usize = 256;
+
+// The `@@emo` names the WebView records in `CharEmotion`, which keeps the last five. A name past the unit bound or
+// with a lone surrogate is dropped.
+fn emotion_names(effects: &[ResponseEffect]) -> Vec<String> {
+    let mut names: Vec<String> = effects.iter().filter_map(|effect| match effect {
+        ResponseEffect::Emotion(emotion) if emotion.image.is_some() && emotion.name.len_units() <= MAX_EMOTION_UNITS =>
+            char::decode_utf16(emotion.name.units()).collect::<Result<String, _>>().ok(),
+        _ => None,
+    }).collect();
+    names.drain(..names.len().saturating_sub(MAX_EMOTIONS));
+    names
 }
 
 fn follow_up(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Result<Option<FollowUp>, Refusal> {
@@ -24,7 +42,7 @@ fn follow_up(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Re
     if minimum <= 0.0 && !unfinished { return Ok(None); }
     budget.work(text.len_units()).map_err(|error| compat(error, "auto-continue"))?;
     let counter = GenerationCounter::Tiktoken(risunest_tokenizer::tiktoken::Encoding::Cl100kBase);
-    let tokens = counter.evaluate(text, budget, true, false).map_err(|error| match error {
+    let tokens = counter.evaluate(text, budget, false).map_err(|error| match error {
         GenerationCountError::Stage(error) => stage_error(error),
         GenerationCountError::Tokenizer(code) => Refusal::Failed(descriptor("tokenizer", Some(&code), Some("auto-continue"))),
     })?;
@@ -120,7 +138,7 @@ impl Response {
             Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
             Err(error) => return Err(stage_error(error)),
         };
-        match self.run(&snapshot, evaluation, message_time, reply, None, budget, max_bytes, Some((port, cancel))) {
+        match self.run(&snapshot, evaluation, message_time, reply, None, budget, max_bytes, Some((port, cancel)), &mut None) {
             Err(Refusal::Failed(failure)) if failure.category == "limit" => fallback(failure),
             result => result,
         }
@@ -133,36 +151,51 @@ impl Response {
         raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes)
     }
 
+    /// A buffered reply with the send's `escapeOutput`, escaped before the after-request replacers and the stage see
+    /// it; `None` when the setting is off.
+    pub(super) fn escape_reply(&self, value: &Value, budget: &Budget) -> Result<Option<Value>, Refusal> {
+        if !super::inputs::truth(&self.snapshot.history.character["escapeOutput"]) { return Ok(None); }
+        // `risuEscape` calls `text.replace`, so a reply that is not text fails before anything is stored.
+        let Value::Text(text) = value else { return Err(Refusal::Failed(descriptor("type", Some("replace"), Some("request")))) };
+        response::risu_escape(text, budget).map(|text| Some(Value::Text(text))).map_err(stage_error)
+    }
+
     fn draws(&self) -> Draws {
         #[cfg(test)]
         if let Some(entropy) = &self.entropy { return Draws::Pinned(entropy.clone()); }
         Draws::Fresh
     }
 
-    pub(super) fn preview(&self, mut snapshot: PreparationSnapshot, limits: Limits, cancel: &Cancellation)
-        -> Result<StreamPreview, Refusal> {
+    pub(super) fn preview(&self, mut snapshot: PreparationSnapshot, limits: Limits, cancel: &Cancellation,
+        port: Option<Arc<HostPort>>) -> Result<StreamPreview, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
         let evaluation = prepare::admit_response(&snapshot, &self.snapshot.preset).map_err(stage_error)?;
-        let (mut text, scripts) = prepare::output_scripts(&snapshot, &evaluation, &budget, &self.draws())
+        let (mut text, mut scripts) = prepare::output_scripts(&snapshot, &evaluation, &budget, &self.draws())
             .map_err(stage_error)?.for_stream_preview();
+        let plugins = snapshot.host.as_ref().is_some_and(|host| host.has_edit_output()).then(|| (port, cancel.clone()));
+        if plugins.is_some() { scripts.enable_plugin_output(); }
         let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(output_text("", &budget)?),
             chat_id: output_text(&self.message_id, &budget)? });
         text.apply(&slot, &budget).map_err(stage_error)?;
-        Ok(StreamPreview { text, scripts, budget, index: snapshot.history.total() })
+        Ok(StreamPreview { text, scripts, budget, index: snapshot.history.total(), plugins, message: None })
     }
 
+    /// `shown` receives what the route shows for a failed plugin call of the run.
     pub(super) fn apply_stream(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value, previous: &str,
-        budget: &Budget, max_bytes: usize) -> Result<StorageText, Refusal> {
+        budget: &Budget, max_bytes: usize, cancel: &Cancellation, port: Option<&HostPort>, shown: &mut Option<Vec<u16>>)
+        -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let Value::Text(reply) = value else { return Err(missing_output()); };
         let evaluation = prepare::admit_response(&snapshot, &self.snapshot.preset).map_err(stage_error)?;
-        self.run(&snapshot, evaluation, message_time, reply, Some(previous), budget, max_bytes, None)
+        self.run(&snapshot, evaluation, message_time, reply, Some(previous), budget, max_bytes, Some((port, cancel)), shown)
     }
 
-    /// `plugins` is how a buffered run reaches the WebView for the sampled `editoutput` handlers.
+    /// `plugins` is how the run reaches the WebView for the sampled `editoutput` handlers. A streamed run that fails at
+    /// a plugin call leaves what the route shows for it in `shown`; a buffered run returns it with its fallback row.
     fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: &Text, previous: Option<&str>,
-        budget: &Budget, max_bytes: usize, plugins: Option<(Option<&HostPort>, &Cancellation)>) -> Result<StorageText, Refusal> {
+        budget: &Budget, max_bytes: usize, plugins: Option<(Option<&HostPort>, &Cancellation)>, shown: &mut Option<Vec<u16>>)
+        -> Result<StorageText, Refusal> {
         let draws = self.draws();
         let has_module_lua = previous.is_none() && !evaluation.module_lua.as_slice().is_empty();
         let has_output_trigger = previous.is_none() && (has_module_lua || super::triggers::has_card_output(&snapshot.history.character));
@@ -187,7 +220,7 @@ impl Response {
         if previous.is_none() && (has_module_lua || super::lua_admission::has_output_listener(&snapshot.history.character)) {
             scripts.enable_lua_output();
         }
-        let plugins = plugins.filter(|_| previous.is_none() && snapshot.host.as_ref().is_some_and(|host| host.has_edit_output(false)));
+        let plugins = plugins.filter(|_| snapshot.host.as_ref().is_some_and(|host| host.has_edit_output()));
         if plugins.is_some() { scripts.enable_plugin_output(); }
         let mut character = evaluation.input.character;
         // A screened Lua start handler runs nothing in output mode.
@@ -215,7 +248,10 @@ impl Response {
             saying: output_text(snapshot.history.character["chaId"].as_str().unwrap_or_default(), budget)?,
             generation_info: Value::Undefined,
             prompt_info: Value::Undefined,
-            settings: ResponseSettings::default(),
+            settings: ResponseSettings {
+                remove_incomplete_response: super::inputs::truth(&snapshot.root["removeIncompleteResponse"]),
+                ..ResponseSettings::default()
+            },
         }, ResponseStages {
             pass: PassPolicy::Defer,
             text: Box::new(text),
@@ -276,7 +312,13 @@ impl Response {
                 (applied.output, applied.effects, failure, follow_up)
             }
             Ok(Step::Done(ResponseOutcome::Stale { .. })) => return Err(missing_output()),
-            Err(error) if previous.is_some() => return Err(stage_error(error)),
+            Err(error) if previous.is_some() => return Err(match plugin_failure {
+                Some(PluginFailure { cause, message }) => {
+                    *shown = message;
+                    Refusal::Failed(descriptor("plugin", Some(cause), Some("output")))
+                }
+                None => stage_error(error),
+            }),
             Err(error) => match stage_error(error) {
                 Refusal::Cancelled => return Err(Refusal::Cancelled),
                 Refusal::Failed(failure) => {
@@ -303,9 +345,10 @@ impl Response {
         }
         let Some(Value::Text(data)) = get(b"data")? else { return Err(missing_output()); };
         let text = bounded_text(data, budget, max_bytes, "output")?;
+        let emotions = emotion_names(&effects);
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text, effects, failure, follow_up, message })
+        Ok(StorageText { text, effects, failure, follow_up, message, emotions })
     }
 }
 
@@ -354,14 +397,39 @@ pub(super) struct StreamPreview {
     scripts: super::scripts::ResponseScripts,
     budget: Budget,
     index: usize,
+    // The port and Stop of the sampled `editoutput` handlers each processed snapshot calls.
+    plugins: Option<(Option<Arc<HostPort>>, Cancellation)>,
+    // What the route shows for the plugin call a failed snapshot ended at.
+    message: Option<Vec<u16>>,
 }
 
 impl StreamPreview {
+    pub(super) fn take_message(&mut self) -> Option<Vec<u16>> { self.message.take() }
+
     pub(super) fn process(&mut self, value: &Value, max_bytes: usize) -> Result<String, Refusal> {
         let budget = &mut self.budget;
         budget.restart_work_interval().map_err(|error| compat(error, "output"))?;
         let Value::Text(cumulative) = value else { return Err(missing_output()); };
-        let processed = response::stream_snapshot(&mut self.scripts, cumulative, self.index, false, budget).map_err(stage_error)?;
+        let mut step = response::stream_snapshot_run(&mut self.scripts, cumulative, self.index, false, budget).map_err(stage_error)?;
+        let processed = loop {
+            step = match (step, &self.plugins) {
+                (Step::NeedsHost(HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), payload }),
+                    Some((port, cancel))) => {
+                    let (reply, failure) = plugin_output(payload, port.as_deref(), cancel, budget)?;
+                    match self.scripts.resume(reply, budget) {
+                        Ok(step) => step,
+                        Err(error) => return Err(match failure {
+                            Some(PluginFailure { cause, message }) => {
+                                self.message = message;
+                                Refusal::Failed(descriptor("plugin", Some(cause), Some("output")))
+                            }
+                            None => stage_error(error),
+                        }),
+                    }
+                }
+                (step, _) => break response::stream_snapshot_text(step).map_err(stage_error)?,
+            };
+        };
         let display = bounded_text(&processed, budget, max_bytes, "output")?;
         let slot = Effect::Message(MessageEdit::SetData { index: self.index as f64, data: Value::Text(output_text(&display, budget)?) });
         self.text.apply(&slot, budget).map_err(stage_error)?;
@@ -396,7 +464,8 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     } else { input };
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
-    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None })
+    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None,
+        emotions: Vec::new() })
 }
 
 fn missing_output() -> Refusal {

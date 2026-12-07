@@ -5,7 +5,7 @@ use super::actor::Msg;
 use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, Url};
 use risunest_ir::provider::HttpMethod;
-use risunest_services::exchange::HttpNeed;
+use risunest_services::exchange::{HttpNeed, ReadBody};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -127,7 +127,7 @@ pub(super) async fn run(http: Arc<Result<Http, String>>, request: u64, need: Htt
             return;
         }
     };
-    let limit = need.max_response_bytes;
+    let (limit, read_body) = (need.max_response_bytes, need.read_body);
     let wire = match http.prepare(need) {
         Ok(wire) => wire,
         Err(error) => {
@@ -158,6 +158,11 @@ pub(super) async fn run(http: Arc<Result<Http, String>>, request: u64, need: Htt
         .collect();
     let status_text = response.status().canonical_reason().unwrap_or_default().to_owned();
     if !report(Transfer::Head { status, status_text, headers }).await || NULL_BODY.contains(&status) { return; }
+    if read_body == ReadBody::WhenOk && !(200..=299).contains(&status) {
+        // The body stays unread: the response is dropped with its connection, as TypeScript cancels the body.
+        report(Transfer::End).await;
+        return;
+    }
     let mut received = 0u64;
     loop {
         let transfer = match tokio::time::timeout(http.idle, response.chunk()).await {
