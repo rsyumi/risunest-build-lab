@@ -1454,7 +1454,7 @@
       ]
     },
     {
-      "id": "reverse-proxy-no-url-declines",
+      "id": "reverse-proxy-no-url-fails",
       "model": "reverse_proxy",
       "messages": [
         {
@@ -1465,11 +1465,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "reverse-proxy-userinfo-declines",
+      "id": "reverse-proxy-userinfo-fails",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://u:p@proxy.example.test/chat"
@@ -1483,8 +1482,7 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
       "id": "reverse-proxy-model-params",

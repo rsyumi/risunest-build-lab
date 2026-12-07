@@ -98,8 +98,8 @@ fn request_bytes_match_the_typescript_requests() {
     let observed = expected.need("cases").list();
     assert_eq!(cases.len(), REQUEST_CASES);
     assert_eq!(observed.len(), REQUEST_CASES);
-    assert_eq!(ids_of(cases, "declines"), ["reverse-proxy-no-url-declines", "reverse-proxy-userinfo-declines", "other-format-declines"]);
-    let (mut sent, mut thrown, mut declined, mut failed) = (0, 0, 0, 0);
+    assert_eq!(ids_of(cases, "declines"), ["other-format-declines"]);
+    let (mut sent, mut thrown, mut declined, mut failed, mut refused) = (0, 0, 0, 0, 0);
     for (entry, record) in cases.iter().zip(observed) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -119,6 +119,16 @@ fn request_bytes_match_the_typescript_requests() {
                 thrown += 1;
             }
             ("fail", Err(BuildError::Fail(text))) => { assert_eq!(s(&text), preview.need("result").string(), "{id}"); failed += 1; }
+            ("success", Ok(built)) if built.fetch_error.is_some() => {
+                // `fetch` throws before any request, so `globalFetch` fails.
+                assert!(requests.is_empty(), "{id}");
+                assert_eq!(s(&built.preview(&b).unwrap()), preview.need("result").string(), "{id}: preview");
+                assert_eq!(result.need("outcome").need("type").string(), "fail", "{id}");
+                let error = t(built.fetch_error.unwrap().error_text(), &b);
+                let read = read_buffered(&BufferedReply::Transport { error: &error }, &b).unwrap();
+                assert!(matches!(read.result, CohereOutcome::Fail(_)) && read.failure.is_some(), "{id}");
+                refused += 1;
+            }
             ("success", Ok(built)) => {
                 assert_eq!(requests.len(), 1, "{id}");
                 assert_request(&id, &built.spec, &requests[0]);
@@ -129,7 +139,7 @@ fn request_bytes_match_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, native with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, failed, declined), (60, 4, 3, 3));
+    assert_eq!((sent, thrown, failed, declined, refused), (60, 4, 3, 1, 2));
 }
 
 fn json_text(value: &Jv) -> String {

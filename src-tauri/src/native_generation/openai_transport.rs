@@ -209,6 +209,7 @@ pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budge
 async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(build_failure)?;
+    http::fetch_refusal(&built)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
     let opened = http::exchange(wire_request(built, config), limits, context, "native-generation-openai").await?;
@@ -322,6 +323,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, l
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(build_failure)?;
+    http::fetch_refusal(&built)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
     let opened = http::exchange_streamed(wire_request(built, config), limits, context, "native-generation-openai", config.local_idle).await?;

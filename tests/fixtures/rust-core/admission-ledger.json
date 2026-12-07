@@ -27,7 +27,6 @@
     "groupChat": { "lane": "L29", "reason": "Group chats prepare through their members." },
     "historyReadLimit": { "lane": "history U1", "reason": "The complete conversation exceeds the native reservation row or byte cap, including assigned message IDs. TypeScript can send it with the complete conversation." },
     "historyWindowLimit": { "lane": "history U2", "reason": "The selected suffix exceeds the native history row or byte cap, including assigned message IDs. TypeScript can send it with its history window." },
-    "google-key-form": { "lane": "L18", "reason": "The AI Studio key contains characters outside the native Gemini query format." },
     "header-name-non-ascii": { "lane": "L17", "reason": "An additional Anthropic request header name contains characters outside ASCII." },
     "historySpeakerLookup": { "lane": "L29", "reason": "A character message spoken by another character." },
     "hostRequest": { "lane": "L13", "reason": "A sub-request host callback the owner does not answer yet." },
@@ -117,7 +116,6 @@
     "triggers": { "lane": "L10/L11", "reason": "Request triggers, streamed output triggers, a trigger led by triggercode, Lua with other effects, a lorebook, character description, persona prompt or global note write the native route cannot save yet, or another start or buffered output trigger action the native route cannot run or save, including a buffered output trigger similarity search." },
     "ttsAutoSpeech": { "lane": "L21", "reason": "Automatic speech of the response." },
     "unicode_sets": { "lane": "L04/L05", "reason": "A consumed lore regular expression uses the v flag, whose Unicode sets the native engine does not support." },
-    "url-form": { "lane": "L06", "reason": "The buffered Custom API request URL falls outside the native URL builder's supported forms." },
     "useStreaming": { "lane": "L15/L17/L29", "reason": "Streaming outside ordinary Send, or a custom request override that disagrees with the reserved streaming mode." },
     "viewScreen": { "lane": "L20/L28", "reason": "Non-inlay emotion and image views may request an emotion or generate an image after the reply." }
   }

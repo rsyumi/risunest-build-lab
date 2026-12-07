@@ -58,7 +58,7 @@ pub fn build_request(call: &ProviderCall, inputs: &OobaInputs<'_>, budget: &Budg
         js::set_str(&mut headers, "X-API-KEY", J::Str(settings.mancer_header.copy(budget)?), budget)?;
     }
     params::apply_additional_parameters(&mut body, &mut headers, &settings.additional_params, budget)?;
-    finish(crate::common::built::utf8(&url)?, body, &headers, false, budget)
+    finish(crate::common::built::url_text(&url), body, &headers, false, budget)
 }
 
 /// What the reply cleanup reads: the messages after `reformater`, the character name and `getUserName()`.

@@ -1,5 +1,5 @@
 //! Helpers shared by provider families: JavaScript value semantics ([`js`]), request body serialization ([`wire`]),
-//! `new URL(..).href` ([`url`]), `applyParameters` and `applyAdditionalParameters` ([`params`]), and the owner glue
+//! the URL `fetch` sends ([`built`]), `applyParameters` and `applyAdditionalParameters` ([`params`]), and the owner glue
 //! every family uses ([`owner`]).
 
 pub mod attempts;
@@ -18,7 +18,6 @@ pub(crate) mod tool_loop_kit;
 pub mod tools;
 pub mod settings;
 pub(crate) mod sha256;
-pub mod url;
 pub mod wire;
 
 use risunest_ir::{Error, Text};

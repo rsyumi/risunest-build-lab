@@ -80,7 +80,7 @@ function writeRequests() {
     add('additional-header', extra([['header::Authorization', 'Bearer other'], ['header::X-Test', 'on']]))
     add('system-content-replacement', { db: { systemContentReplacement: 'Sys: {{slot}}', systemRoleReplacement: 'user' } })
     add('reverse-proxy-url', { model: 'reverse_proxy' })
-    add('reverse-proxy-invalid-url-declines', { declines: 'url-form', model: 'reverse_proxy', db: { forceReplaceUrl: 'proxy' } })
+    add('reverse-proxy-invalid-url-fails', { model: 'reverse_proxy', db: { forceReplaceUrl: 'proxy' } })
     add('custom-model-url', {
         model: 'xcustom:::nl', customModels: [{ id: 'xcustom:::nl', name: 'N', internalId: 'n', url: 'https://custom.example.test/api', key: 'sk-synthetic-custom', format: 7, flags: [], tokenizer: 0, params: '' }],
     })

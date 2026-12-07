@@ -91,6 +91,7 @@ crc32fast = "1.5.0"
 rmpv = "1.3.0"
 rmp = "0.8.15"
 time = { version = "0.3.55", features = ["formatting", "large-dates", "parsing"] }
+data-url = "0.3.2"
 [features]
 official-distribution = []
 default = ["native-kei-upload-pilot", "native-official-publication"]

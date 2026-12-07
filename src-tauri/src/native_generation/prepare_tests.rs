@@ -952,8 +952,6 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         ("gemini-3-flash-preview", tool_history, "toolCallHistory"),
         ("gemini-unregistered-flash", json!({}), "model"),
         ("gemini-flash-latest-vertex", json!({}), "model"),
-        // The projection checks the key's form before any request is built.
-        ("gemini-flash-latest", json!({"root":{"google":{"accessToken":"synthetic&extra=value"}}}), "google-key-form"),
         ("gemini-2.5-flash-image", json!({}), "model"),
     ] {
         let mut card = database(&patch);
@@ -1346,10 +1344,10 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 18] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse",
+    const BUILT: [&str; 17] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
-        "memory-local-embedding", "google-key-form"];
+        "memory-local-embedding"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1363,11 +1361,10 @@ fn every_admission_refusal_is_in_the_ledger() {
         r#"\bliteral\([^;\n]*?, "([A-Za-z]+)"\)\?"#, r#"\b(?:js::string|js::number|text_or)\([^;\n]*?, "([A-Za-z.]+)", &?budget\)"#,
         r#"\bto_number\([^;\n]*?, "([A-Za-z-]+)", budget\)"#, r#"\.truthy_text\("([A-Za-z-]+)"\)"#]
         .map(|pattern| regex::Regex::new(pattern).unwrap());
-    // The buffered reverse proxy also forwards the shared request parameter and URL refusals.
+    // The buffered reverse proxy also forwards the shared request parameter refusals.
     let mut sources = vec![manifest.join("src/persistent_store/generation.rs"), manifest.join("src/native_tokenizer.rs"),
         manifest.join("src/cbs_records.rs"),
         manifest.join("../crates/core/providers/src/common/params.rs"),
-        manifest.join("../crates/core/providers/src/common/url.rs"),
         manifest.join("../crates/core/providers/src/google/project.rs")];
     for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {
         for entry in std::fs::read_dir(manifest.join(directory)).unwrap() {

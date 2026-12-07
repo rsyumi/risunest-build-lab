@@ -2,7 +2,7 @@ use super::{
     ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
 };
-use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, HttpRequestSpec, ProviderCall}, Budget, Text};
+use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall}, Budget, Text};
 use risunest_providers::{
     common::{built::BuiltRequest, owner::BufferedReply, reformat::reformat},
     mistral::{project::Projected, request::build_request, response::{read_buffered, MistralOutcome}, BuildError},
@@ -63,15 +63,20 @@ impl MistralConfig {
         self.built(messages, budget).and_then(|built| built.preview(budget)).map_err(build_failure)
     }
 
-    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
-        let spec = self.built(messages, budget)?.spec;
+    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+        let built = self.built(messages, budget)?;
         #[cfg(test)]
-        let spec = if let Some(origin) = &self.test_origin {
-            let sent = reqwest::Url::parse(&spec.url).expect("request URL").origin().ascii_serialization();
-            let path = spec.url.strip_prefix(&sent).expect("request origin").to_owned();
-            HttpRequestSpec { url: format!("{origin}{path}"), ..spec }
-        } else { spec };
-        Ok(spec)
+        let built = match &self.test_origin {
+            Some(origin) if built.fetch_error.is_none() => {
+                let mut built = built;
+                let sent = reqwest::Url::parse(&built.spec.url).expect("request URL").origin().ascii_serialization();
+                let path = built.spec.url.strip_prefix(&sent).expect("request origin").to_owned();
+                built.spec.url = format!("{origin}{path}");
+                built
+            }
+            _ => built,
+        };
+        Ok(built)
     }
 }
 
@@ -85,7 +90,9 @@ fn build_failure(error: BuildError) -> Failure {
 
 async fn execute(messages: Vec<PromptMessage>, config: &MistralConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let spec = config.build(messages, budget).map_err(build_failure)?;
+    let built = config.build(messages, budget).map_err(build_failure)?;
+    http::fetch_refusal(&built)?;
+    let spec = built.spec;
     let credential = config.projected.credential().and_then(Text::as_unicode);
     let secrets = DiagnosticSecrets::for_credential(credential, budget)?;
     let opened = http::exchange(spec, limits, context, "native-generation-mistral").await?;

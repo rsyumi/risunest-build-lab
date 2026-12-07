@@ -969,13 +969,16 @@ async fn buffered_openai_reserved_send_matches_the_typescript_owner_oracle() {
         let server = serve(replies).await;
         let mut harness = setup_database(buffered_oracle_database(first, result, &server.origin));
         if id == "empty-url" {
-            // The builder refuses the empty URL when the owner dispatches, and no request leaves.
+            // `fetch` refuses the relative URL before any network access, and the route fails as TypeScript's does.
             let ready = harness.ready().await;
             let ticket = ready.ticket().clone();
             let execution = finish(harness.execute(ready)).await;
             assert_eq!(phase(&execution), Phase::Failed);
-            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported", Some("url-form"), Some("request")));
+            assert_eq!(harness.evidence(&ticket).failure, failure("network", None, Some("request")));
+            let alert = &result["alerts"][0];
+            assert_eq!(execution.diagnostic.as_ref().and_then(|diagnostic| diagnostic.prefix), alert["prefix"].as_str());
             assert!(server.requests().is_empty());
+            assert_buffered_output(&harness, &execution, &result["stored"]["output"], id);
             continue;
         }
         let ready = harness.ready().await;
@@ -2157,7 +2160,7 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
         ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
-        ("custom url", custom(json!([]), &format!("{userinfo}/")), unsupported("url-form")),
+        ("custom url", custom(json!([]), &format!("{userinfo}/")), failure("network", None, Some("request"))),
     ];
     let mut observed = Vec::new();
     for (label, data, expected) in cases {

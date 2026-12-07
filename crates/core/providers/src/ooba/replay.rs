@@ -6,10 +6,10 @@
 use super::{completions, legacy, OobaBuffered, OobaInputs, OobaOutcome, OobaSettings};
 use crate::common::built::BuiltRequest;
 use crate::common::js::tests::budget;
-use crate::common::owner::{settle, Progress, Settled};
-use crate::common::replay_kit::{parse, same_hash, to_value, Jv};
+use crate::common::owner::{settle, BufferedReply, Progress, Settled};
+use crate::common::replay_kit::{parse, same_hash, t, to_value, Jv};
 use crate::common::BuildError;
-use crate::text_completion::testkit::{assert_request, common, ids_of, messages, reply, s};
+use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, messages, reply, s};
 use risunest_ir::chat::PromptMessage;
 use risunest_ir::provider::{FailureStage, LlmFormat, ProviderCall, ResponseKind};
 use risunest_ir::Budget;
@@ -52,7 +52,21 @@ fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Built {
     Built { request, legacy, messages }
 }
 
-fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
+/// Reads a reply the way the family of the case does.
+fn read(legacy: bool, messages: &[PromptMessage], reply: &BufferedReply<'_>, result: &Jv, b: &Budget) -> Result<OobaBuffered, BuildError> {
+    let http_error = result.need("httpError").text(b);
+    let names = result.need("names");
+    let (char_name, user_name) = (names.need("char").text(b), names.need("user").text(b));
+    if legacy {
+        let context = legacy::ReplyContext { http_error: &http_error, formated: messages, char_name: &char_name, user_name: &user_name };
+        legacy::read_buffered(reply, &context, b)
+    } else {
+        completions::read_buffered(reply, &http_error, b)
+    }
+}
+
+/// Returns `(sent, thrown, declined, replies, refused)`.
+fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) {
     let b = budget();
     let fixture = parse(CASES[set], &b);
     let expected = parse(EXPECTED[set], &b);
@@ -60,7 +74,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
     let cases = fixture.need("cases").list();
     let records = expected.need("cases").list();
     assert_eq!(cases.len(), records.len());
-    let (mut sent, mut declined, mut replies) = (0, 0, 0);
+    let (mut sent, mut thrown, mut declined, mut replies, mut refused) = (0, 0, 0, 0, 0);
     for (entry, record) in cases.iter().zip(records) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -68,28 +82,30 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
         let built = build(&fixture, entry, result, &b);
         let outcome = result.need("outcome");
         let decline = entry.get("declines").map(Jv::string);
+        let requests = result.need("requests").list();
         let request = match built.request {
             Err(BuildError::Unsupported(found)) => { assert_eq!(Some(found.to_owned()), decline, "{id}: declined `{found}`"); declined += 1; continue; }
+            Err(BuildError::Thrown(text)) => { assert!(requests.is_empty(), "{id}"); assert_thrown(&id, outcome, &text); thrown += 1; continue; }
             Err(other) => panic!("{id}: {other:?}"),
             Ok(request) => request,
         };
-        let requests = result.need("requests").list();
+        assert_eq!(s(&request.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
+        if let Some(error) = request.fetch_error {
+            // `fetch` throws before any request, so `globalFetch` fails.
+            assert!(requests.is_empty(), "{id}");
+            let read = read(built.legacy, &built.messages, &BufferedReply::Transport { error: &t(error.error_text(), &b) }, result, &b).unwrap();
+            assert!(matches!(read.result, OobaOutcome::Fail(_)) && read.failure.is_some(), "{id}: {read:?}");
+            assert_eq!(outcome.need("type").string(), "fail", "{id}");
+            refused += 1;
+            continue;
+        }
         assert_eq!(requests.len(), 1, "{id}");
         assert_request(&id, &request.spec, &requests[0]);
         assert_eq!(request.spec.response, ResponseKind::Buffered, "{id}");
-        assert_eq!(s(&request.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
         sent += 1;
         if !check_reply { assert!(decline.is_none(), "{id}: expected the decline"); continue; }
         let scripted = reply(&entry.need("replies").list()[0], &b);
-        let http_error = result.need("httpError").text(&b);
-        let names = result.need("names");
-        let (char_name, user_name) = (names.need("char").text(&b), names.need("user").text(&b));
-        let read: Result<OobaBuffered, BuildError> = if built.legacy {
-            let context = legacy::ReplyContext { http_error: &http_error, formated: &built.messages, char_name: &char_name, user_name: &user_name };
-            legacy::read_buffered(&scripted.borrow(), &context, &b)
-        } else {
-            completions::read_buffered(&scripted.borrow(), &http_error, &b)
-        };
+        let read = read(built.legacy, &built.messages, &scripted.borrow(), result, &b);
         if let Some(name) = decline {
             let error = read.expect_err(&format!("{id}: expected the decline `{name}`"));
             assert!(matches!(&error, BuildError::Unsupported(found) if *found == name), "{id}: {error:?}");
@@ -105,7 +121,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
         }
         replies += 1;
     }
-    (sent, declined, replies)
+    (sent, thrown, declined, replies, refused)
 }
 
 #[test]
@@ -113,10 +129,9 @@ fn request_bytes_match_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
     assert_eq!(ids_of(fixture.need("cases").list(), "declines"), [
-        "ooba-local-stop-strings-declines", "ooba-url-invalid-declines", "ooba-url-userinfo-declines", "legacy-local-stop-strings-declines",
-        "legacy-url-invalid-declines", "legacy-stream-declines",
+        "ooba-local-stop-strings-declines", "legacy-local-stop-strings-declines", "legacy-stream-declines",
     ]);
-    assert_eq!(replay(0, false), (53, 6, 0));
+    assert_eq!(replay(0, false), (53, 1, 3, 0, 3));
 }
 
 #[test]
@@ -126,6 +141,6 @@ fn buffered_replies_match_the_typescript_outcomes() {
     assert_eq!(ids_of(fixture.need("cases").list(), "declines"), [
         "ooba-text-number-declines", "ooba-choices-missing-throws", "legacy-text-number-declines", "legacy-results-missing-declines", "legacy-results-empty-declines",
     ]);
-    assert_eq!(replay(1, true), (26, 5, 21));
+    assert_eq!(replay(1, true), (26, 0, 5, 21, 0));
 }
 

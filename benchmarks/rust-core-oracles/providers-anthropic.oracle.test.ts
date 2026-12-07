@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { readOracleCases, settleOracle, writeVariable, type OracleCase } from './oracleFile'
+import { fetchTarget } from './providerFetch'
 
 // This oracle has no mounted UI. Application startup effects remain suspended.
 vi.mock('svelte/internal/client', async (original) => {
@@ -185,10 +186,11 @@ beforeEach(() => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(console, 'debug').mockImplementation(() => {})
     vi.stubGlobal('fetch', async (input: unknown, init: RequestInit = {}) => {
+        const target = await fetchTarget(input)
         if ((init.signal as AbortSignal | undefined)?.aborted) throw new DOMException('This operation was aborted', 'AbortError')
         const body = init.body
         const text = body === undefined || body === null ? null : typeof body === 'string' ? body : new TextDecoder('utf-8', { fatal: true }).decode(body as Uint8Array)
-        captured.push({ url: String(input), method: String(init.method ?? 'GET'), headers: headerPairs(init.headers), body: text })
+        captured.push({ url: target.url, method: String(init.method ?? 'GET'), headers: headerPairs(init.headers), body: text })
         if (plainFetchKeyCapture) {
             const rawKey = (init.headers as Record<string, unknown> | undefined)?.['x-api-key']
             const wireKey = new Headers(init.headers).get('x-api-key')

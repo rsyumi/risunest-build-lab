@@ -1,7 +1,7 @@
 //! The Mistral branch of `requestOpenAI` (`openAI/requests.ts`, `LLMFormat.Mistral`): the chat is folded into strictly
 //! alternating `system`/`user`/`assistant` messages and sent to `v1/chat/completions` with four sampling parameters.
 
-use crate::common::built::{finish, utf8, BuiltRequest};
+use crate::common::built::{finish, url_text, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::params;
 use crate::common::settings::SamplingSettings;
@@ -179,7 +179,7 @@ pub fn build_request(
     let key = inputs.key.unwrap_or(&settings.mistral_key);
     let mut headers = js::new_object();
     js::set_str(&mut headers, "Authorization", J::Str(js::concat(&js::text("Bearer ", budget)?, key, budget)?), budget)?;
-    let url = match inputs.custom_url { Some(url) => utf8(url)?, None => DEFAULT_URL.to_owned() };
+    let url = match inputs.custom_url { Some(url) => url_text(url), None => DEFAULT_URL.to_owned() };
     finish(url, body, &headers, false, budget)
 }
 

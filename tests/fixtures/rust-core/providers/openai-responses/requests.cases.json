@@ -2226,7 +2226,7 @@
       ]
     },
     {
-      "id": "reverse-proxy-no-url-declines",
+      "id": "reverse-proxy-no-url-fails",
       "model": "reverse_proxy",
       "messages": [
         {
@@ -2237,8 +2237,7 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
       "id": "reverse-proxy-risu-prefix",
@@ -3015,7 +3014,7 @@
       ]
     },
     {
-      "id": "autofill-userinfo-declines",
+      "id": "autofill-userinfo-fails",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://user:pw@proxy.example.test/api",
@@ -3030,11 +3029,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "autofill-ip-host-declines",
+      "id": "autofill-ip-host",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://127.1:8080/api",
@@ -3049,11 +3047,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "autofill-not-a-url-declines",
+      "id": "autofill-not-a-url-fails",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "proxy.example.test/api",
@@ -3068,11 +3065,28 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "autofill-encoded-query-name-declines",
+      "id": "autofill-relative-fails",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "/api?api-version=1",
+        "autofillRequestUrl": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "autofill-encoded-query-name",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://proxy.example.test/api?api%2Dversion=1",
@@ -3087,8 +3101,43 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
+    },
+    {
+      "id": "autofill-encoded-query-name-keeps-path",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://res.openai.azure.com/openai/responses/x?api%2Dversion=1",
+        "autofillRequestUrl": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "autofill-plus-query-name-appends",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://res.openai.azure.com/openai/responses/x?api-version+=1",
+        "autofillRequestUrl": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
     },
     {
       "id": "autofill-only-for-reverse-proxy",
@@ -3185,7 +3234,7 @@
       ]
     },
     {
-      "id": "custom-model-no-url-declines",
+      "id": "custom-model-no-url-fails",
       "model": "xcustom:::one",
       "customModels": [
         {
@@ -3212,8 +3261,7 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
       "id": "custom-model-empty-key-kept",
@@ -3276,7 +3324,7 @@
       "declines": "format"
     },
     {
-      "id": "url-userinfo-buffered-declines",
+      "id": "url-userinfo-buffered-fails",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://user:pw@proxy.example.test/v1/responses"
@@ -3290,11 +3338,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "url-userinfo-stream-is-raw",
+      "id": "url-userinfo-stream-throws",
       "model": "reverse_proxy",
       "stream": true,
       "db": {

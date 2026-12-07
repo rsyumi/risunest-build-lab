@@ -156,6 +156,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits:
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     config.keep_alive(&built, limits);
+    http::fetch_refusal(&built)?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     let opened = http::exchange(built.spec, limits, context, "native-generation-anthropic").await?;
     let stage = Stage::BufferedJson;
@@ -209,6 +210,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     config.keep_alive(&built, limits);
+    http::fetch_refusal(&built)?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
     let status = opened.status;
