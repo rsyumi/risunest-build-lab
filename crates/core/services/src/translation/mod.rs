@@ -19,7 +19,7 @@ mod replay;
 
 pub use cache::{ByteBudgetCache, TranslationCache};
 
-use crate::exchange::{HttpNeed, HttpResponse, Machine, Need, ReadBody, Reply, ServiceError, Step, Transport, FETCH_NATIVE_IDLE_TIMEOUT_MS};
+use crate::exchange::{HttpNeed, HttpResponse, Machine, Need, ReadBody, Reply, ServiceError, Step, Transport};
 use crate::js::{self, encode_uri_component, json_string, lossy, read, response_json, starts_with, thrown, to_string, to_upper_case, trim, utf16, Fault, Held, Js, Units};
 use crate::url::{href, Href, Unmodeled};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
@@ -372,7 +372,7 @@ impl Translation {
         }
         let Some(url) = url else { return Ok(Fetch::Failed(utf16("TypeError: Unsupported URL scheme"))) };
         let request = HttpRequestSpec { method, url, headers: wire, body, response: ResponseKind::Buffered };
-        Ok(Fetch::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: ReadBody::Always, idle_timeout_ms: None })))
+        Ok(Fetch::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: ReadBody::Always })))
     }
 
     fn page(&mut self, session: &mut Session, text: Units, budget: &Budget) -> Result<Main, Fault> {
@@ -429,8 +429,7 @@ impl Translation {
         let transport = google.leg;
         self.waiting = Waiting::Google(google);
         // TS reads the body only of a response that answered (`f.ok`), and cancels the others.
-        let idle_timeout_ms = (transport == Transport::Native).then_some(FETCH_NATIVE_IDLE_TIMEOUT_MS);
-        Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: ReadBody::WhenOk, idle_timeout_ms })
+        Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: ReadBody::WhenOk })
     }
 
     /// Each client is asked through the WebView, then natively when the WebView request failed or was refused with 429.
