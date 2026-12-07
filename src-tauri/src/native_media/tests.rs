@@ -1018,7 +1018,7 @@ fn huge_gif_canvas_is_preserved_without_decoding_pixels() {
 
 /// A still lossless 8 x 4 WebP in the extended format that ends in a `kind` chunk
 /// holding four bytes and declaring `declared`.
-pub(super) fn extended_webp_ending_in(kind: &[u8; 4], declared: u32) -> Vec<u8> {
+pub(crate) fn extended_webp_ending_in(kind: &[u8; 4], declared: u32) -> Vec<u8> {
     let simple = encoded_fixture(ImageFormat::WebP, 8, 4);
     assert_eq!(&simple[12..16], b"VP8L");
     let flag = if kind == b"ICCP" { 0x20 } else { 0x08 };

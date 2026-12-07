@@ -146,7 +146,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         (json!({"preset":{"fallbackModels":{"model":["fallback"]}}}), "fallbackModels"),
         (json!({"root":{"ttsAutoSpeech":true}}), "ttsAutoSpeech"),
-        (json!({"root":{"removeIncompleteResponse":true}}), "removeIncompleteResponse"),
+        (json!({"root":{"removeIncompleteResponse":true,"useStreaming":true}}), "removeIncompleteResponse"),
         (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
         (json!({"root":{"autoTranslate":true}}), "autoTranslate"),
         (json!({"root":{"inlayErrorResponse":true}}), "inlayErrorResponse"),
@@ -408,7 +408,7 @@ fn effective_unsupported_options_are_rejected_before_any_reservation() {
 fn response_features_decline_before_the_reservation() {
     use crate::native_generation::service::{self, GenerationError};
     for (patch, name) in [
-        (json!({"character":{"escapeOutput":true}}), "escapeOutput"),
+        (json!({"root":{"useStreaming":true},"character":{"escapeOutput":true}}), "escapeOutput"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"v2SetVar","operator":"=","var":"width","valueType":"value","value":"{{screenwidth}}","indent":0}
         ]}]}}), "triggers"),
@@ -444,6 +444,7 @@ fn response_features_decline_before_the_reservation() {
     for patch in [
         json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
         json!({"root":{"autoContinueMinTokens":-1,"igpPrompt":["ignored"]},"conversation":{"escapeOutput":true}}),
+        json!({"root":{"removeIncompleteResponse":true},"character":{"escapeOutput":true}}),
     ] {
         let (_directory, mut store, intent) = stored(&database(&patch));
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
@@ -744,7 +745,11 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (json!({"root":{"presetChain":"other"},"character":{"triggerscript":start(json!({"type":"command","value":"/setvar key=ran yes"}))}}),
             "triggers"),
         (json!({"character":{"lowLevelAccess":true,"triggerscript":start(json!({"type":"v2CheckSimilarity","sourceType":"value","source":"a",
-            "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "triggers"),
+            "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "memory-local-embedding"),
+        // A lorebook, character, persona or global-note write needs an owner that stores it.
+        (json!({"character":{"triggerscript":start(json!({"type":"v2SetCharacterDesc","valueType":"value","value":"d","indent":0}))}}), "triggers"),
+        (json!({"character":{"globalLore":[],"triggerscript":start(json!({"type":"v2CreateLorebook","nameType":"value","name":"n","keyType":"value",
+            "key":"k","contentType":"value","content":"c","insertOrderType":"value","insertOrder":"100","indent":0}))}}), "triggers"),
         (json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}), "prebuiltAssetCommand"),
         // An editprocess rule declines whether or not it matches.
         (json!({"character":{"customscript":[script("Synthetic", "@@repeat_back end", "")]}}), "regex.repeatBack"),
@@ -777,6 +782,10 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":false}}),
         // A stored custom tokenizer counts with its bundled model.
         json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
+        // The reads of those records run.
+        json!({"character":{"globalLore":lore,"replaceGlobalNote":"n","triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
+            {"type":"v2GetCharacterDesc","outputVar":"d","indent":0}, {"type":"v2GetLorebook","targetType":"value","target":"absent","outputVar":"l","indent":0},
+            {"type":"v2GetPersonaDesc","outputVar":"p","indent":0}, {"type":"v2GetReplaceGlobalNote","outputVar":"g","indent":0}]}]}}),
     ];
     for patch in unmet {
         let (_directory, _store, _intent, snapshot) = snapshot_of(&patch);
@@ -890,6 +899,7 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
         ("gpt-5-mini", json!({"genTime":2,"useStreaming":true}), "multiGen"),
         ("gpt41-mini", json!({"genTime":"2","useStreaming":true}), "multiGen"),
         ("gpt-5.5", json!({"cipherChat":true}), "cipherChat"),
+        ("deepinfra_deepseek-ai/DeepSeek-V3", json!({"cipherChat":true}), "cipherChat"),
         ("gpt-unregistered-response-api", json!({}), "model"),
         ("instructgpt35", json!({}), "model"),
     ] {
@@ -928,19 +938,11 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
 #[test]
 fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
-    let tool_history = json!({
-        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
-        "messages": [
-            {"role":"char","chatId":"assistant","data":"<tool_call>known\u{f100}synthetic</tool_call>"},
-            {"role":"user","chatId":"user","data":"Continue the story."}
-        ]
-    });
     for (model, patch, field) in [
         ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}), "tokenizer"),
         ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
-        ("gemini-3-flash-preview", tool_history, "toolCallHistory"),
         ("gemini-unregistered-flash", json!({}), "model"),
         ("gemini-flash-latest-vertex", json!({}), "model"),
         // The projection checks the key's form before any request is built.
@@ -963,10 +965,14 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
 #[test]
 fn send_triggers_read_the_captured_model_metadata() {
     use crate::native_generation::prepare::prepare_ollama_owned;
-    for (key, expected) in [("modelinternalid", Some("gemini-flash-lite-latest")), ("version", None)] {
+    for (model, key, expected) in [
+        ("gemini-flash-lite-latest", "modelinternalid", Some("gemini-flash-lite-latest")),
+        ("gemini-flash-lite-latest", "version", None),
+        ("deepinfra_deepseek-ai/DeepSeek-V3", "modelinternalid", Some("deepseek-ai/DeepSeek-V3")),
+    ] {
         let card = database(&json!({
             "root": {"aiModel":"ollama-hosted","google":{"accessToken":"synthetic"}},
-            "preset": {"aiModel":"gemini-flash-lite-latest"},
+            "preset": {"aiModel":model},
             "character": {"triggerscript":[{"type":"start","conditions":[],"effect":[
                 {"type":"v2SetVar","operator":"=","var":"key","valueType":"value","value":key,"indent":0},
                 {"type":"v2SetVar","operator":"=","var":"observed","valueType":"value","value":"{{metadata::{{getvar::key}}}}","indent":0}
@@ -986,7 +992,7 @@ fn send_triggers_read_the_captured_model_metadata() {
 }
 
 #[test]
-fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_dispatch() {
+fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
     let tool_history = |id: &str| json!({
         "preset": {"aiModel":"gpt-5.5-response-api"},
@@ -1002,7 +1008,6 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
         (json!({"preset":{"modelTools":"websearch"}}), "tools"),
         (json!({"preset":{"modelTools":{"search":true}}}), "tools"),
         (json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
-        (tool_history("known"), "toolCallHistory"),
     ] {
         let mut card = database(&patch);
         card["botPresets"][0]["aiModel"] = json!("gpt-5.5-response-api");
@@ -1014,11 +1019,13 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
-    let mut card = database(&tool_history("missing"));
-    card["openAIKey"] = json!("synthetic-responses-tool-history-key");
-    let (_directory, mut store, intent) = stored(&card);
-    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    assert_eq!(admitted(&snapshot), Ok(()));
+    for id in ["known", "missing"] {
+        let mut card = database(&tool_history(id));
+        card["openAIKey"] = json!("synthetic-responses-tool-history-key");
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()), "{id}");
+    }
     // `buildResponsesBody` adds a tool only for `search`, and no other request body reads `modelTools`.
     for (model, tools) in [("gpt-5.5-response-api", json!(["synthetic"])), ("gpt-5.5-response-api", json!("synthetic")),
         ("gpt-5.5-response-api", json!(null)), ("gpt-5.5", json!(["search"])), ("ollama-hosted", json!(["search"]))] {
@@ -1031,22 +1038,38 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
 }
 
 #[test]
+fn mistral_routes_admit_stored_tool_history() {
+    let card = |preset: &Value, id: &str| database(&json!({
+        "preset": preset,
+        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages": [
+            {"role":"char","chatId":"assistant","data":format!("Looked it up.<tool_call>{id}\u{f100}synthetic</tool_call>")},
+            {"role":"user","chatId":"user","data":"Continue the story."}
+        ]
+    }));
+    for preset in [json!({"aiModel":"mistral-small-latest"}),
+        json!({"aiModel":"reverse_proxy","customAPIFormat":4,"forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"})] {
+        for id in ["known", "missing"] {
+            let (_directory, mut store, intent) = stored(&card(&preset, id));
+            let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+            assert_eq!(admitted(&snapshot), Ok(()), "{preset} {id}");
+        }
+    }
+}
+
+#[test]
 fn anthropic_refuses_unserved_features_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
 
     let cases = [
-        ("model", json!({"preset":{"aiModel":"claude-2.1"}})),
         ("model", json!({"preset":{"aiModel":"anthropic.claude-3-opus-20240229-v1:0"}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
         ("plugins", json!({"root":{"useStreaming":true}})),
-        ("promptCache", json!({"root":{"claude1HourCaching":true}})),
-        ("claudeRetrivalCaching", json!({"root":{"claudeRetrivalCaching":true}})),
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
-        ("additionalParams", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["max_tokens","100"]]}})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
-        ("escapeOutput", json!({"character":{"escapeOutput":true}})),
+        ("escapeOutput", json!({"root":{"useStreaming":true},"character":{"escapeOutput":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"__proto__"}})),
@@ -1079,15 +1102,17 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("empty report", true, Some(Some(empty.clone())), None),
         ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
         ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
-        ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
+        ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
+        ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
         ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), None),
         ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), None),
         ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), None),
         ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), None),
-        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
+        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: u32::MAX, ..empty.clone() })), None),
     ];
     for (name, enabled, plugins, unsupported) in cases {
-        let card = database(&json!({"root":{"plugins":[{"name":"synthetic", "enabled":enabled, "version":"3.0"}]}}));
+        let streaming = name.starts_with("streamed");
+        let card = database(&json!({"root":{"plugins":[{"name":"synthetic", "enabled":enabled, "version":"3.0"}], "useStreaming": streaming}}));
         let (_directory, mut store, mut intent) = stored(&card);
         intent.host = plugins.map(|plugins| {
             let mut host = lore_host();
@@ -1327,6 +1352,7 @@ fn every_admission_refusal_is_in_the_ledger() {
         .map(|pattern| regex::Regex::new(pattern).unwrap());
     // The buffered reverse proxy also forwards the shared request parameter and URL refusals.
     let mut sources = vec![manifest.join("src/persistent_store/generation.rs"), manifest.join("src/native_tokenizer.rs"),
+        manifest.join("src/cbs_records.rs"),
         manifest.join("../crates/core/providers/src/common/params.rs"),
         manifest.join("../crates/core/providers/src/common/url.rs"),
         manifest.join("../crates/core/providers/src/google/project.rs")];
@@ -1762,6 +1788,72 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
     assert_eq!(refused, 6);
+}
+
+// The `multimodal-*` rows of the Send oracle (`benchmarks/rust-core-oracles/prompt.oracle.test.ts`): a start trigger's Lua
+// `editRequest` listener gives a user entry `multimodals`, which the route admits and counts as `tokenizeMultiModal` does,
+// in the token total and in the final recheck, which empties removable entries or fails the send.
+#[test]
+fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
+    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage, Role};
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
+    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.expected.json")).unwrap();
+    let recorded = expected["cases"].as_array().unwrap();
+    let base = &recorded[0]["result"]["database"]["root"];
+    let number = |value: &Value| value.as_f64().map_or(Value::Null, |value| json!(value));
+    // Role, content and each entry's type, data and dimensions, as the request array holds them.
+    let sent = |message: &Value| json!([message["role"], message["content"], message["multimodals"].as_array().map(|entries| entries.iter()
+        .map(|entry| json!([entry["type"], entry["base64"], number(&entry["width"]), number(&entry["height"])])).collect::<Vec<_>>())]);
+    let prepared = |message: &PromptMessage| {
+        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
+        let entries = message.multimodals.as_ref().map(|entries| entries.iter().map(|entry| {
+            let kind = match entry.kind {
+                MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",
+            };
+            let MultimodalData::Inline(data) = &entry.data else { panic!("an asset entry") };
+            json!([kind, data.as_unicode(), entry.width.map_or(Value::Null, |width| json!(width)), entry.height.map_or(Value::Null, |height| json!(height))])
+        }).collect::<Vec<_>>());
+        json!([role, message.content.as_unicode(), entries])
+    };
+    let (mut rows, mut media, mut failures) = (0, 0, Vec::new());
+    for (case, recorded) in cases["cases"].as_array().unwrap().iter().zip(recorded) {
+        assert_eq!(case["id"], recorded["id"]);
+        let id = case["id"].as_str().unwrap();
+        if !id.starts_with("multimodal-") { continue; }
+        rows += 1;
+        let (result, view) = (&recorded["result"], &recorded["result"]["database"]);
+        let mut root = view.get("root").cloned().unwrap_or_else(|| {
+            let mut root = base.clone();
+            for (key, value) in view["rootChanges"]["set"].as_object().unwrap() { root[key] = value.clone(); }
+            for key in view["rootChanges"]["removed"].as_array().unwrap() { root.as_object_mut().unwrap().remove(key.as_str().unwrap()); }
+            root
+        });
+        let mut character = view["character"].clone();
+        character["chats"] = json!([view["conversation"]]);
+        root["characters"] = json!([character]);
+        root["botPresets"] = json!([view["preset"]]);
+        let (_directory, mut store, intent) = stored(&root);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        if let Err(error) = admitted(&snapshot) { failures.push(format!("{id}: admission {error:?}")); continue; }
+        match prepare_ollama(&snapshot) {
+            Ok(turn) => {
+                let messages: Vec<Value> = turn.buffered_messages().unwrap().iter().map(prepared).collect();
+                media += turn.buffered_messages().unwrap().iter().filter(|message| message.multimodals.as_ref().is_some_and(|entries| !entries.is_empty())).count();
+                let got = json!({"sent": true, "messages": messages,
+                    "generation": {"inputTokens": turn.input_tokens, "outputTokens": turn.output_tokens, "maxContext": turn.max_context}});
+                let want = json!({"sent": result["sent"], "messages": result["request"]["prompt_chat"].as_array().map(|messages| messages.iter().map(sent).collect::<Vec<_>>()),
+                    "generation": result["generation"]});
+                if got != want { failures.push(format!("{id}:\n  want {want}\n  got  {got}")); }
+            }
+            Err(PreparationError::ContextLimit) if result["sent"] == false
+                && result["errors"][0].as_str().is_some_and(|error| error.contains("At token rechecking")) => {}
+            Err(error) => failures.push(format!("{id}: {error:?}, recorded sent {} with errors {}", result["sent"], result["errors"])),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // Every sent row carries its media into the request.
+    assert_eq!((rows, media), (8, 7));
 }
 
 // The conversation's `scriptstate` and `note` once the send stores `plan`, as its Variables effect writes them.
@@ -2265,7 +2357,6 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         (rule("{{char}}", "safe", "g<cbs>"), "regex.dynamicPattern"),
         (rule("absent", "@@repeat_back end", ""), "regex.repeatBack"),
         (rule("absent", "@@inject", ""), "regex.inject"),
-        (rule("absent", "@@emo calm", ""), "regex.emo"),
         (rule("absent", "safe", "gv"), "regex.engine"),
         (rule("absent", "{{screenwidth}}", ""), "regex.replacementCbs"),
         (rule("absent", "{{getvar::{{random::safe::unsafe}}}}", ""), "regex.replacementCbs"),
@@ -2293,6 +2384,16 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
     let (_directory, mut store, mut intent) = stored(&database(&patch));
     intent.host = Some(host(false));
     assert!(crate::native_generation::prepare::admit_ollama(&store.generation_preparation_snapshot(&intent).unwrap()).is_ok());
+    // `@@emo` names an emotion with the rest of its replacement, which is never parsed.
+    let patch = json!({"character":{"customscript":[rule("absent", "@@emo {{screenwidth}}", "")]}});
+    let (_directory, mut store, mut intent) = stored(&database(&patch));
+    intent.host = Some(host(false));
+    assert!(crate::native_generation::prepare::admit_ollama(&store.generation_preparation_snapshot(&intent).unwrap()).is_ok(), "{patch}");
+    let patch = json!({"root":{"useStreaming":true},"character":{"customscript":[rule("absent", "@@emo {{screenwidth}}", "")]}});
+    let (_directory, mut store, mut intent) = stored(&database(&patch));
+    intent.host = Some(host(false));
+    assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Err(PreparationError::Unsupported("regex.emo".into())), "{patch}");
+    assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(PreparationError::Unsupported(ref value))) if value == "regex.emo"), "{patch}");
     // Exclusion removes an unsafe preset rule; the engine admits property classes and a small NaN-order plan.
     for patch in [json!({"preset":{"regex":[rule("absent", "{{screenwidth}}", "")]}}),
         json!({"character":{"customscript":[rule("\\p{L}", "safe", "gu")]}}),

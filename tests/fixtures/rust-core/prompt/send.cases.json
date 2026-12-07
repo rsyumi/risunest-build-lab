@@ -3061,6 +3061,229 @@
           "chatId": "window-question"
         }
       ]
+    },
+    {
+      "id": "multimodal-image-high",
+      "tokenizer": "none",
+      "capture": "replacer",
+      "decline": "trigger-effect-triggerlua",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "openrouter"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit(\"editRequest\", function(id, value)\n  for i = #value, 1, -1 do\n    if value[i].role == \"user\" then\n      value[i].multimodals = { { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 2048, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 4096, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 1100, height = 4096 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\" }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 700 }, { type = \"video\", base64 = \"data:video/mp4;base64,AAAA\", width = 600, height = 400 }, { type = \"audio\", base64 = \"data:audio/mp3;base64,AAAA\" }, { type = \"signature\", base64 = \"synthetic-signature\" } }\n      return value\n    end\n  end\n  return value\nend)\n"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "multimodal-image-auto",
+      "tokenizer": "none",
+      "capture": "replacer",
+      "decline": "trigger-effect-triggerlua",
+      "root": {
+        "gptVisionQuality": "auto"
+      },
+      "preset": {
+        "aiModel": "openrouter"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit(\"editRequest\", function(id, value)\n  for i = #value, 1, -1 do\n    if value[i].role == \"user\" then\n      value[i].multimodals = { { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 2048, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 4096, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 1100, height = 4096 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\" }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 700 }, { type = \"video\", base64 = \"data:video/mp4;base64,AAAA\", width = 600, height = 400 }, { type = \"audio\", base64 = \"data:audio/mp3;base64,AAAA\" }, { type = \"signature\", base64 = \"synthetic-signature\" } }\n      return value\n    end\n  end\n  return value\nend)\n"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "multimodal-image-low",
+      "tokenizer": "none",
+      "capture": "replacer",
+      "decline": "trigger-effect-triggerlua",
+      "root": {
+        "gptVisionQuality": "low"
+      },
+      "preset": {
+        "aiModel": "openrouter"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit(\"editRequest\", function(id, value)\n  for i = #value, 1, -1 do\n    if value[i].role == \"user\" then\n      value[i].multimodals = { { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 2048, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 4096, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 1100, height = 4096 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\" }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 700 }, { type = \"video\", base64 = \"data:video/mp4;base64,AAAA\", width = 600, height = 400 }, { type = \"audio\", base64 = \"data:audio/mp3;base64,AAAA\" }, { type = \"signature\", base64 = \"synthetic-signature\" } }\n      return value\n    end\n  end\n  return value\nend)\n"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "multimodal-no-image-input",
+      "tokenizer": "none",
+      "capture": "replacer",
+      "decline": "trigger-effect-triggerlua",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "reverse_proxy",
+        "forceReplaceUrl": "http://synthetic-proxy.invalid/v1/chat/completions",
+        "proxyKey": "synthetic-key",
+        "customProxyRequestModel": "synthetic-model"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit(\"editRequest\", function(id, value)\n  for i = #value, 1, -1 do\n    if value[i].role == \"user\" then\n      value[i].multimodals = { { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 2048, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 4096, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 1100, height = 4096 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\" }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 700 }, { type = \"video\", base64 = \"data:video/mp4;base64,AAAA\", width = 600, height = 400 }, { type = \"audio\", base64 = \"data:audio/mp3;base64,AAAA\" }, { type = \"signature\", base64 = \"synthetic-signature\" } }\n      return value\n    end\n  end\n  return value\nend)\n"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "multimodal-gpt-image-high",
+      "tokenizer": "none",
+      "capture": "replacer",
+      "decline": "trigger-effect-triggerlua",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit(\"editRequest\", function(id, value)\n  for i = #value, 1, -1 do\n    if value[i].role == \"user\" then\n      value[i].multimodals = { { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 2048, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 4096, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 1100, height = 4096 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\" }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 700 }, { type = \"video\", base64 = \"data:video/mp4;base64,AAAA\", width = 600, height = 400 }, { type = \"audio\", base64 = \"data:audio/mp3;base64,AAAA\" }, { type = \"signature\", base64 = \"synthetic-signature\" } }\n      return value\n    end\n  end\n  return value\nend)\n"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "multimodal-gpt-no-image-input",
+      "tokenizer": "none",
+      "capture": "replacer",
+      "decline": "trigger-effect-triggerlua",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4_turbo"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit(\"editRequest\", function(id, value)\n  for i = #value, 1, -1 do\n    if value[i].role == \"user\" then\n      value[i].multimodals = { { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 2048, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 4096, height = 2048 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 1100, height = 4096 }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\" }, { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 700 }, { type = \"video\", base64 = \"data:video/mp4;base64,AAAA\", width = 600, height = 400 }, { type = \"audio\", base64 = \"data:audio/mp3;base64,AAAA\" }, { type = \"signature\", base64 = \"synthetic-signature\" } }\n      return value\n    end\n  end\n  return value\nend)\n"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "multimodal-recheck-trim",
+      "tokenizer": "none",
+      "capture": "replacer",
+      "decline": "trigger-effect-triggerlua",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o",
+        "maxContext": 150,
+        "maxResponse": 0
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit(\"editRequest\", function(id, value)\n  for i = 1, #value do\n    if value[i].role == \"user\" then\n      value[i].multimodals = { { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 4096, height = 2048 } }\n      return value\n    end\n  end\n  return value\nend)\n"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "multimodal-recheck-failure",
+      "tokenizer": "none",
+      "capture": "replacer",
+      "decline": "trigger-effect-triggerlua",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o",
+        "maxContext": 150,
+        "maxResponse": 0
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit(\"editRequest\", function(id, value)\n  for i = #value, 1, -1 do\n    if value[i].role == \"user\" then\n      value[i].multimodals = { { type = \"image\", base64 = \"data:image/png;base64,AAAA\", width = 4096, height = 2048 } }\n      return value\n    end\n  end\n  return value\nend)\n"
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

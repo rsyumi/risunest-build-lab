@@ -9,6 +9,7 @@ use super::{concat, stored_string, Finish, Flow, Generation, Session, Waiting, U
 use crate::exchange::{HttpNeed, Need, Reply, ServiceError, Transport};
 use crate::js::{lossy, read, response_json, thrown, to_string, units, utf16, Fault, Held, Js, Units};
 use crate::url::{href, Href};
+use risunest_ir::budget::Charge;
 use risunest_ir::num::to_number;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::rng::Rng;
@@ -74,12 +75,17 @@ impl Base {
             Base::Opaque => None,
         }
     }
+
+    /// The bytes the base URL holds.
+    fn bytes(&self) -> usize {
+        match self { Base::Origin(text) | Base::Api(text) => text.len(), Base::Opaque => 0 }
+    }
 }
 
 /// The `/history` polling state.
 struct Poll {
-    /// The prompt id as a property key, or what converting it throws at the first lookup.
-    key: Result<Units, Units>,
+    /// The prompt id as a property key.
+    key: Units,
     start: f64,
 }
 
@@ -92,6 +98,8 @@ enum Stage {
 
 pub(super) struct Comfy {
     base: Base,
+    /// The owned bytes of `base`, which the call keeps until it ends.
+    _kept: Charge,
     /// `db.comfyConfig.timeout * 1000`.
     timeout: f64,
     stage: Stage,
@@ -351,16 +359,20 @@ fn form_urlencoded(pairs: &[(&str, Units)]) -> String {
     output
 }
 
-/// `Object.values(value)`.
-fn values(value: Js<'_>) -> Result<Vec<Js<'_>>, Fault> {
-    Ok(match value {
-        Js::Undefined | Js::Value(Value::Undefined | Value::Null) => return Err(thrown("TypeError: Cannot convert undefined or null to object")),
-        Js::Value(Value::Object(members)) => members.as_slice().iter().map(|(_, member)| Js::Value(member)).collect(),
-        Js::Value(Value::Array(items)) => items.as_slice().iter().map(Js::Value).collect(),
-        Js::Value(Value::Text(text)) => text.units().map(Js::Unit).collect(),
-        Js::Unit(unit) => vec![Js::Unit(unit)],
-        Js::Value(Value::Bool(_) | Value::Number(_)) | Js::Number(_) => Vec::new(),
-    })
+/// `Object.values(value)`, each value passed to `visit` in order with a work charge, which also checks cancellation.
+fn each_value<'a>(value: Js<'a>, budget: &Budget, mut visit: impl FnMut(Js<'a>) -> Result<(), Fault>) -> Result<(), Fault> {
+    let mut each = |item: Js<'a>| -> Result<(), Fault> {
+        budget.work(1)?;
+        visit(item)
+    };
+    match value {
+        Js::Undefined | Js::Value(Value::Undefined | Value::Null) => Err(thrown("TypeError: Cannot convert undefined or null to object")),
+        Js::Value(Value::Object(members)) => members.as_slice().iter().try_for_each(|(_, member)| each(Js::Value(member))),
+        Js::Value(Value::Array(items)) => items.as_slice().iter().try_for_each(|item| each(Js::Value(item))),
+        Js::Value(Value::Text(text)) => text.units().try_for_each(|unit| each(Js::Unit(unit))),
+        Js::Unit(unit) => each(Js::Unit(unit)),
+        Js::Value(Value::Bool(_) | Value::Number(_)) | Js::Number(_) => Ok(()),
+    }
 }
 
 /// `fetchNative(url, { headers: { 'Content-Type': 'application/json' }, method: 'GET' })`, which on Tauri always goes
@@ -417,6 +429,7 @@ impl Generation {
         for (pathname, search) in [("/history", ""), ("/view", "filename=x")] {
             if base.create(pathname, search).is_some_and(|url| href(&url).is_err()) { return Err(ServiceError::Unsupported(URL_FORM).into()); }
         }
+        let base_bytes = budget.reserve_owned(base.bytes())?;
         let workflow = stored_string(read(config, "workflow", budget)?, budget)?;
         let mut names: [Units; 4] = Default::default();
         if legacy {
@@ -425,7 +438,7 @@ impl Generation {
             }
         }
         let timeout = timeout_ms(read(config, "timeout", budget)?, budget)?;
-        let state = Comfy { base, timeout, stage: Stage::Submit };
+        let state = Comfy { base, _kept: base_bytes, timeout, stage: Stage::Submit };
         caught(self.comfy_prompt(session, state, &workflow, legacy.then_some(names), budget))
     }
 
@@ -468,11 +481,8 @@ impl Generation {
         if matches!(fetched.data, Value::Null) {
             return Err(thrown("TypeError: Cannot destructure property 'prompt_id' of '(intermediate value)' as it is null."));
         }
-        let key = match kept(&mut self.held, &[], read(Js::Value(&fetched.data), "prompt_id", budget)?, budget) {
-            Ok(key) => Ok(key),
-            Err(Fault::Thrown(error)) => Err(error),
-            Err(stop) => return Err(stop),
-        };
+        // `` console.log(`prompt id: ${id}`) `` converts the id before the first `/history` request.
+        let key = kept(&mut self.held, &[], read(Js::Value(&fetched.data), "prompt_id", budget)?, budget)?;
         state.stage = Stage::History(Poll { key, start: session.clock.now_ms() });
         self.comfy_history(state)
     }
@@ -496,11 +506,10 @@ impl Generation {
             Stage::History(poll) => {
                 let history = match reply {
                     Reply::Http(response) => response_json(&response.body, budget)?,
-                    Reply::Failed { error } => return Err(Fault::Thrown(units(&error))),
+                    Reply::Failed { error } => return Ok(Flow::Done(native_failed(&error))),
                     _ => return Err(ServiceError::Protocol("image-reply").into()),
                 };
-                let key = poll.key.clone().map_err(Fault::Thrown)?;
-                let item = property(Js::Value(&history), &key, budget)?;
+                let item = property(Js::Value(&history), &poll.key, budget)?;
                 if item.truthy() {
                     let search = view_search(&mut self.held, item, budget)?;
                     let need = native_get(state.base.create("/view", &search))?;
@@ -524,7 +533,7 @@ impl Generation {
                 // The bytes are the image whatever the status is.
                 let body = match reply {
                     Reply::Http(response) => response.body,
-                    Reply::Failed { error } => return Err(Fault::Thrown(units(&error))),
+                    Reply::Failed { error } => return Ok(Flow::Done(native_failed(&error))),
                     _ => return Err(ServiceError::Protocol("image-reply").into()),
                 };
                 let prefix = utf16("data:image/png;base64,");
@@ -539,18 +548,23 @@ impl Generation {
     }
 }
 
+/// A failed `fetchNative` request: the plugin rejects with a string, which the `catch` alerts whole.
+fn native_failed(error: &Text) -> Finish { Finish::falsy().message(units(error)) }
+
 /// The parameters of the `/view` request: `Object.values(item.outputs).flatMap(output => output.images)[0]` and its
-/// `filename`, `subfolder` and `type`.
-fn view_search(held: &mut Held, item: Js<'_>, budget: &Budget) -> Result<String, Fault> {
+/// `filename`, `subfolder` and `type`. `flatMap` reads `images` of every output, so one after the first image still
+/// throws for `null`.
+fn view_search<'a>(held: &mut Held, item: Js<'a>, budget: &Budget) -> Result<String, Fault> {
     let mut first = None;
-    for output in values(read(item, "outputs", budget)?)? {
+    each_value(read(item, "outputs", budget)?, budget, |output| {
         match read(output, "images", budget)? {
             Js::Value(Value::Array(images)) => {
                 if let Some(image) = images.as_slice().first() { first.get_or_insert(Js::Value(image)); }
             }
             other => { first.get_or_insert(other); }
         }
-    }
+        Ok(())
+    })?;
     let info = first.unwrap_or(Js::Undefined);
     let fields = [read(info, "filename", budget)?, read(info, "subfolder", budget)?, read(info, "type", budget)?];
     let mut pairs = Vec::with_capacity(3);

@@ -19,6 +19,9 @@ use tauri::{test::MockRuntime, AppHandle, Manager};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Synthetic) RisuNest-command-test";
 
+#[path = "trigger_similarity_tests.rs"]
+mod trigger_similarity;
+
 mod loopback {
     use std::{sync::{Arc, Mutex}, time::Duration};
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, sync::watch, task::JoinHandle};
@@ -934,6 +937,27 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_terminal_status_of_a_committed_reply_names_its_output_emotions() {
+    let server = serve("200 OK", &reply(json!("I smile, then I cry.")), true).await;
+    let harness = setup_character(&server.origin, json!({}), None, json!({
+        "emotionImages":[["Happy","assets/happy.png"],["Sad","assets/sad.png"]],
+        "customscript":[{"type":"editoutput","in":"cry","out":"@@emo Sad"},{"type":"editoutput","in":"smile","out":"@@emo Happy"}]
+    }));
+    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
+    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("the send should reserve") };
+    harness.execute(&ticket).await;
+    server.requested(1).await;
+    assert_eq!(serde_json::to_value(harness.issued(&ticket).await).unwrap().get("emotions"), None);
+    server.release();
+    let settled = harness.settled(&ticket).await;
+    assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed));
+    assert_eq!(serde_json::to_value(&settled).unwrap()["emotions"], json!(["Sad", "Happy"]));
+    assert_eq!(harness.execute(&ticket).await.emotions, settled.emotions);
+    assert_eq!(harness.messages().last().unwrap()["data"], "I smile, then I cry.");
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn continue_declines_an_unserved_disabled_base_at_reservation_or_in_the_run() {
     let server = serve("200 OK", &reply(json!(" continued.")), false).await;
     let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-continue.json")).unwrap();
@@ -1021,7 +1045,8 @@ async fn the_reservation_host_capture_reaches_the_preparation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_reservation_host_carries_the_plugin_report() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    let harness = setup(&server.origin, json!({ "plugins": [{ "name": "synthetic", "enabled": true, "version": "3.0" }] }), None);
+    // A stream refuses `editoutput` handlers.
+    let harness = setup(&server.origin, json!({ "plugins": [{ "name": "synthetic", "enabled": true, "version": "3.0" }], "useStreaming": true }), None);
     let mut host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
     let refusal = json!({ "unsupported": "plugins" });
     assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), refusal);
@@ -1374,6 +1399,84 @@ async fn assert_editprocess_outcome(outcome: &str) {
     assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(super::inputs::PreparationError::PluginFailed(outcome.into()))));
     let failure = status.failure.unwrap();
     assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref()), ("plugin", Some(outcome), Some("preparation")));
+    assert_eq!(failure.sdk_message.as_deref(), match outcome {
+        "thrown" => Some("Synthetic failure verbatim."),
+        "lost" => Some("Plugin sandbox terminated"),
+        _ => None,
+    }, "{outcome}");
+}
+
+// `editoutput` handlers run once on the trimmed buffered reply, however many there are. A call that fails stores the
+// trimmed reply and fails the send with the failure the route shows; Stop ends the wait and stores nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn editoutput_calls_cross_the_host_port_after_the_reply() {
+    for outcome in ["unchanged", "edited", "thrown", "result", "lost", "limit", "stop"] {
+        assert_editoutput_outcome(outcome).await;
+    }
+}
+
+async fn assert_editoutput_outcome(outcome: &str) {
+    use super::host_port::HostExchange;
+    let server = serve("200 OK", &reply(json!("  Synthetic response.  ")), false).await;
+    let harness = setup(&server.origin, json!({}), None);
+    let before = harness.messages();
+    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
+        "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 2,
+            "replacerBeforeRequest": 0, "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 } });
+    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("{outcome}: editoutput should reserve"); };
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
+    let execute = spawn_execute(&harness, &ticket);
+    let call = exchange(None, None, Some(25_000)).await.unwrap();
+    let HostExchange::Call { id, .. } = call else { panic!("{outcome}: expected an editoutput call: {call:?}"); };
+    assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({ "kind": "script", "mode": "editoutput", "text": "Synthetic response." }));
+    assert_eq!((server.requests(), harness.status(&ticket).await.dispatch), (1, RouteDispatch::Issued), "{outcome}");
+    assert_eq!(harness.messages(), before, "{outcome}: the reply was stored before its handlers ran");
+    match outcome {
+        "lost" => {
+            let replacement = uuid::Uuid::new_v4().to_string();
+            commands::host_exchange(harness.handle(), ticket.clone(), replacement, false, None, None, None).await.unwrap();
+        }
+        "stop" => {
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            let seen = exchange(Some(id), None, Some(25_000)).await.unwrap();
+            assert!(matches!(seen, HostExchange::Cancelled { .. }), "Stop ends the wait at once: {seen:?}");
+        }
+        _ => {
+            let text = match outcome {
+                "unchanged" => r#"{"ok":true}"#.to_owned(),
+                "edited" => r#"{"ok":true,"value":"Edited reply."}"#.to_owned(),
+                "thrown" => r#"{"ok":false,"message":"Synthetic failure verbatim."}"#.to_owned(),
+                "result" => r#"{"ok":true,"value":false}"#.to_owned(),
+                "limit" => json!({ "ok": true, "value": "x".repeat(262_145) }).to_string(),
+                _ => unreachable!(),
+            };
+            let answer = serde_json::from_value(json!({ "id": id, "index": 0, "last": true, "text": text })).unwrap();
+            exchange(Some(id), Some(answer), None).await.unwrap();
+            // The chain ran in the one call.
+            let next = exchange(None, None, Some(25_000)).await.unwrap();
+            assert!(matches!(next, HostExchange::Closed), "{outcome}: {next:?}");
+        }
+    }
+    let _ = bounded(execute).await.unwrap();
+    let status = harness.settled(&ticket).await;
+    let messages = harness.messages();
+    if outcome == "stop" {
+        assert_eq!((status.phase, status.cancel_decision, messages), (Phase::Cancelled, Some(CancelReason::User), before));
+        assert!(status.failure.is_none());
+        return;
+    }
+    assert_eq!((messages.len(), &messages[..before.len()]), (before.len() + 1, before.as_slice()), "{outcome}");
+    let stored = messages.last().unwrap()["data"].as_str().unwrap();
+    if matches!(outcome, "unchanged" | "edited") {
+        assert_eq!((status.phase, stored), (Phase::Completed, if outcome == "edited" { "Edited reply." } else { "Synthetic response." }));
+        assert!(status.failure.is_none(), "{outcome}");
+        return;
+    }
+    // processOutput stores the trimmed reply before it rethrows.
+    assert_eq!((status.phase, stored), (Phase::Failed, "Synthetic response."), "{outcome}");
+    let failure = status.failure.unwrap();
+    assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref()), ("plugin", Some(outcome), Some("output")));
     assert_eq!(failure.sdk_message.as_deref(), match outcome {
         "thrown" => Some("Synthetic failure verbatim."),
         "lost" => Some("Plugin sandbox terminated"),

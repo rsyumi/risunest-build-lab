@@ -30,8 +30,11 @@ pub(crate) mod ollama_decode;
 pub(crate) mod ollama_transport;
 mod provider_http;
 mod anthropic_transport;
+mod anthropic_keepalive;
 mod gemini_transport;
+mod mistral_transport;
 mod openai_transport;
+mod tool_records;
 pub(crate) mod sub_request;
 pub(crate) mod memory_http;
 pub(crate) mod memory_retrieval;
@@ -41,3 +44,7 @@ mod sub_request_tests;
 pub(crate) mod commands;
 #[cfg(test)]
 mod commands_tests;
+mod trigger_similarity;
+mod preview;
+#[cfg(test)]
+mod preview_tests;

@@ -218,7 +218,7 @@ fn check_result(id: &str, entry: &Value, expected: &Value, generated: Generated,
     }
 }
 
-fn replay_case(fixture: &Value, entry: &Value, result: &Value, b: &Budget) {
+fn replay_case(fixture: &Value, entry: &Value, result: &Value, b: &mut Budget) {
     let id = lossy(&string(need(entry, "id", b)));
     let settings = Settings::from_database(need(result, "db", b), b).unwrap();
     let call = need(entry, "call", b);
@@ -258,7 +258,7 @@ fn replay_case(fixture: &Value, entry: &Value, result: &Value, b: &Budget) {
             other => {
                 while records.peek().is_some_and(|record| silent(record, b)) { records.next(); }
                 match other {
-                    // TypeScript waits on the image for good; the machine sends its request without the reference.
+                    // TypeScript waits on the image for good; the machine goes on to its request with the image it had.
                     Need::Http(_) if pending => break None,
                     Need::Http(http) => {
                         requests.push(http);
@@ -269,6 +269,8 @@ fn replay_case(fixture: &Value, entry: &Value, result: &Value, b: &Budget) {
                 }
             }
         };
+        // The replay stands for the host, which starts a new interval before every resume.
+        b.restart_interval().unwrap();
         step = machine.resume(&mut session, answer, b).unwrap_or_else(|error| panic!("{id}: {error:?}"));
     };
     while records.peek().is_some_and(|record| silent(record, b)) { records.next(); }
@@ -286,7 +288,7 @@ fn replay_case(fixture: &Value, entry: &Value, result: &Value, b: &Budget) {
 
 #[test]
 fn oracle_novelai() {
-    let b = budget();
+    let mut b = budget();
     let fixture = parse(CASES, &b);
     let expected = parse(EXPECTED, &b);
     let digest: String = Sha256::digest(CASES).iter().map(|byte| format!("{byte:02x}")).collect();
@@ -297,7 +299,7 @@ fn oracle_novelai() {
     assert_eq!(entries.len(), results.len());
     for (entry, result) in entries.iter().zip(results) {
         assert_eq!(lossy(&string(need(result, "id", &b))), lossy(&string(need(entry, "id", &b))));
-        replay_case(&fixture, entry, need(result, "result", &b), &b);
+        replay_case(&fixture, entry, need(result, "result", &b), &mut b);
     }
 }
 
@@ -423,4 +425,23 @@ fn image_copies_are_charged_before_they_are_built() {
         [outcome("{}", vec![archive, Reply::ArchiveImage(Some(vec![0; 300_000]))]), outcome(own_image, vec![Reply::Asset(vec![0; 300_000])])],
         ["limit", "limit"]
     );
+}
+
+// What the branch keeps while it waits on a need is charged as owned bytes, since a host starts a new interval before
+// every resume: image to image without a stored image reads the character's image with the weighted prompt and the
+// vibe encoding's JSON kept, two bytes a unit.
+#[test]
+fn the_draft_kept_across_a_need_is_charged() {
+    let b = budget();
+    let encoding = "A".repeat(100_000);
+    let database = format!(
+        "{{\"sdProvider\":\"novelai\",\"NAIImgUrl\":\"{URL}\",\"NAIApiKey\":\"k\",\"NAIImgModel\":\"nai-diffusion-4-5-full\",\"NAII2I\":true,\
+         \"NAIImgConfig\":{{\"reference_mode\":\"vibe\",\"vibe_data\":{{\"encodings\":{{\"v4-5full\":{{\"x\":{{\"encoding\":\"{encoding}\"}}}}}}}}}}}}"
+    );
+    let settings = Settings::from_database(&json::parse_json(&database, &b).unwrap(), &b).unwrap();
+    let mut machine = Generation::new(settings, novelai_call(&b), &b).unwrap();
+    let before = b.owned_bytes();
+    assert!(matches!(machine.start(&mut novelai_session(), &b), Ok(Step::Need(Need::ReadAsset(_)))));
+    let kept = b.owned_bytes() - before;
+    assert!(kept >= 2 * (encoding.len() + "a castle".len()), "the draft kept {kept} bytes");
 }

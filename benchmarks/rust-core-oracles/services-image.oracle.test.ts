@@ -50,7 +50,7 @@ const randomTape = vi.hoisted(() => {
 })
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
-type Reply = { status?: number; json?: Json; text?: string; base64?: string; headers?: Record<string, string>; throws?: string; elapse?: number }
+type Reply = { status?: number; json?: Json; text?: string; base64?: string; headers?: Record<string, string>; throws?: string; rejects?: string; elapse?: number }
 type Call = { prompt: string; neg: string; returnSdData: string }
 type Case = OracleCase & { db: Record<string, Json>; unset?: string[]; call: Call; replies: Reply[]; engine?: string } & NovelaiCase & Polling
 // NovelAI's inputs beyond the database: `Math.random`'s values, `options`, the character (its `image` left out when
@@ -404,6 +404,11 @@ describe('generateAIImage requests and responses', () => {
                     }
                     clock.now += next.elapse ?? 0
                     if (next.throws !== undefined) throw new TypeError(next.throws)
+                    if (next.rejects !== undefined) {
+                        if (transport !== 'native') { harness.push('a webview request was scripted to reject with a string'); throw new Error('Harness failure') }
+                        // The HTTP plugin rejects with its error's text, a string.
+                        throw next.rejects
+                    }
                     return replyResponse(next)
                 }
                 vi.stubGlobal('fetch', async (input: unknown, init: Record<string, unknown> = {}) => answer('webview', input, init, init.body))

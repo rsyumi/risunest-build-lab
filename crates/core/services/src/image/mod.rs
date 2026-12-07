@@ -270,7 +270,6 @@ pub struct Generation {
     /// The alerts raised before the one the call ends with, as `(error, text)`.
     alerts: Vec<(bool, Units)>,
     account: Option<Value>,
-    #[allow(dead_code)]
     held: Held,
 }
 
@@ -569,6 +568,8 @@ impl Generation {
         let mut alerts = Vec::new();
         let mut account = None;
         if !matches!(flow, Ok(Flow::Need(_))) {
+            // The call is over even where building its result fails below.
+            self.waiting = Waiting::Finished;
             let last = match &flow { Ok(Flow::Done(finish)) => finish.alert.clone(), _ => None };
             for (error, text) in std::mem::take(&mut self.alerts).into_iter().chain(last) {
                 let text = js::text(&text, budget)?;
@@ -591,12 +592,8 @@ impl Generation {
                 account,
             },
             Err(Fault::Thrown(error)) => Generated { outcome: Outcome::Rejected(js::text(&error, budget)?), alerts, emotion: None, account },
-            Err(Fault::Stop(error)) => {
-                self.waiting = Waiting::Finished;
-                return Err(error);
-            }
+            Err(Fault::Stop(error)) => return Err(error),
         };
-        self.waiting = Waiting::Finished;
         Ok(Step::Done(generated))
     }
 }

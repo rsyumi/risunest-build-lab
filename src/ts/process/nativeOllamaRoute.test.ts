@@ -143,6 +143,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const commands: string[] = []
     const cancelReasons: string[] = []
     const reserveRequests: Record<string, any>[] = []
+    const previewRequests: Record<string, any>[] = []
     const wake: (() => void)[] = []
     const cancellationWaiters: (() => void)[] = []
     let executionFinished = false
@@ -155,6 +156,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         finishLocalEmbeddingOnStop: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
+        /** The `@@emo` names a terminal status with a committed reply carries. */
+        emotions: undefined as string[] | undefined,
         onProof: undefined as undefined | (() => Promise<void>),
         onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
         onHostExchange: undefined as undefined | ((request: { serve: boolean; preparation: boolean; releasePreparation: boolean;
@@ -171,6 +174,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     boundary.invoke.mockImplementation(async (command: string, args: Record<string, any> = {}) => {
         // The tokenizer's own command, answered as the device answers it and kept out of the route's log.
         if (command === 'tokenize_batch') return nativeTokenizeAnswer(args.request)
+        // The MCP registry orders the entries a TypeScript request selects; no remote entry is selected here.
+        if (command === 'native_mcp_order') return args.selected
         commands.push(command)
         switch (command) {
             case 'desktop_notify': return undefined
@@ -219,6 +224,11 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 }
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
                     ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }) }
+            case 'native_generation_preview':
+                previewRequests.push(args.request)
+                if (options.unsupported) return { unsupported: options.unsupported }
+                return args.request.kind === 'prompt' ? { prompt: [{ role: 'user', content: 'Synthetic native prompt' }] }
+                    : { body: JSON.stringify({ url: 'synthetic-native-url', body: { messages: [] } }) }
             case 'native_generation_capture_witness': {
                 const original = leaseRegistry.get(args.original.token)
                 if (!original || original.store !== fixtureStore || original.revision !== args.original.revision
@@ -299,13 +309,16 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     outputMessageId: outputCommitted ? status.messageId : null,
                     receipts: { normalization: null, effects: [], output: null },
                     idDeltas: [], mappingUnavailable: false, failedWithOutput: status.phase === 'failed' && outputCommitted }
+            // The TypeScript input stage stores the submitted text in these sends.
+            case 'native_script_input':
+                return { kind: 'declined', name: 'synthetic' } satisfies import('../storage/nativeInput').NativeInputReply
             default: throw new Error(`Unexpected boundary command: ${command}`)
         }
     })
     boundary.native = true
     const { sendChat } = await import('./index.svelte')
     return {
-        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, options, ticket,
+        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, options, ticket,
         executionFinished: () => executionFinished,
         status: () => status,
         publishLuaNotice(phase: 'request' | 'output' | 'outputTrigger', kind: 'error' | 'timeout') {
@@ -349,6 +362,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             status = failed === 'stale'
                 ? { ...status, phase: 'stale', failure: { category: 'stale', stage: null, field: null, httpStatus: null, sdkMessage: null } }
                 : { ...status, phase: failed ? 'failed' : 'completed', followUp,
+                    ...(withOutput && options.emotions && { emotions: options.emotions }),
                     failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
@@ -704,6 +718,50 @@ describe('ordinary native Send', () => {
             controller.abort()
             prepared.resolve()
             inference.resolve({ data: new Float32Array([1, 0]) })
+            watcher.resolve({ state: 'closed' })
+            await sending.catch(() => {})
+        }
+    })
+
+    it('finishes the MiniLM calls native marks finishOnStop after a Stop that stops the other calls', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const prepared = deferred<void>()
+        const watcher = deferred<NativeHostExchange>()
+        const tensor = { data: new Float32Array([1, 0]) }
+        const inference = deferred<typeof tensor>()
+        const extract = vi.fn(async (_texts: string[]) => tensor).mockImplementationOnce(() => inference.promise)
+        transformer.pipeline.mockResolvedValue(extract)
+        stubEmbeddingCache()
+        h.options.onEmbeddingPreparation = () => prepared.promise
+        // A start trigger's similarity search: its documents, then its query.
+        const texts = ['synthetic trigger document', 'synthetic trigger query']
+        const request = (index: number): NativeHostExchange => ({ state: 'call', id: String(index + 1),
+            call: { kind: 'embed', model: 'MiniLM', texts: [texts[index]], finishOnStop: true } })
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onHostExchange = ({ preparation, serve, answer }) => {
+            expect(preparation).toBe(true)
+            if (!serve) return watcher.promise
+            if (!answer) return request(0)
+            answers.push(answer)
+            if (answers.length < texts.length) return request(answers.length)
+            prepared.resolve()
+            return { state: 'closed' }
+        }
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce())
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            inference.resolve(tensor)
+            await vi.waitFor(() => expect(answers.map(answer => [answer.id, JSON.parse(answer.text).ok])).toEqual([['1', true], ['2', true]]))
+            await expect(sending).resolves.toBe(false)
+            expect(extract.mock.calls.map(([batch]) => batch)).toEqual(texts.map(text => [text]))
+            expect(await h.storedReply()).toBeUndefined()
+        } finally {
+            controller.abort()
+            inference.resolve(tensor)
+            prepared.resolve()
             watcher.resolve({ state: 'closed' })
             await sending.catch(() => {})
         }
@@ -1082,13 +1140,14 @@ describe('ordinary native Send', () => {
         { name: 'native, OpenAI-compatible Custom API', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false, openAi: true },
         { name: 'native, supported binding with different root mirrors', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'openai' },
         { name: 'native, Anthropic Messages Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'anthropic' },
-        { name: 'TypeScript, unsupported binding with supported root mirrors', complete: false, historyLimit: false, nativeReply: false, triesNative: false, cbs: false, boundFormat: 'mistral' },
+        { name: 'native, Mistral Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'mistral' },
+        { name: 'TypeScript, unsupported binding with supported root mirrors', complete: false, historyLimit: false, nativeReply: false, triesNative: false, cbs: false, boundFormat: 'nanogpt' },
     ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, cbs, openAi, claude, boundFormat }) => {
         const messageCount = 96
         const h = await fixture({ messageCount, hypaV3: cbs })
         let bound: string | undefined
         if (claude) h.database.aiModel = 'claude-sonnet-4-6'
-        if (openAi || boundFormat === 'mistral') {
+        if (openAi || boundFormat === 'nanogpt') {
             h.database.aiModel = 'reverse_proxy'
             h.database.customAPIFormat = LLMFormat.OpenAICompatible
         }
@@ -1097,11 +1156,12 @@ describe('ordinary native Send', () => {
             bound = await h.current.database.addPresetFrom(selected.id, preset => {
                 preset.aiModel = 'reverse_proxy'
                 preset.customAPIFormat = boundFormat === 'anthropic' ? LLMFormat.Anthropic
-                    : boundFormat === 'openai' ? LLMFormat.OpenAICompatible : LLMFormat.Mistral
+                    : boundFormat === 'openai' ? LLMFormat.OpenAICompatible
+                    : boundFormat === 'mistral' ? LLMFormat.Mistral : LLMFormat.NanoGPT
                 preset.forceReplaceUrl = 'https://synthetic-openai.invalid/v1/chat/completions'
                 preset.customProxyRequestModel = 'synthetic-model'
             })
-            if (boundFormat !== 'mistral') h.database.aiModel = 'gpt4o'
+            if (boundFormat !== 'nanogpt') h.database.aiModel = 'gpt4o'
             h.current.selected().chats[0].promptPresetId = bound
             expect(h.current.database.getEffectivePresetId()).toBe(selected.id)
             h.database.usePlainFetch = true
@@ -1156,7 +1216,7 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests.map(request => request.historyWindow)).toEqual(triesNative ? [historyLimit ? { multiplier: 1.5 } : undefined] : [])
             expect(windowedAtReserve).toBe(triesNative ? !complete && !cbs : undefined)
             if (bound && triesNative) expect(h.reserveRequests[0].effectivePresetId).toBe(bound)
-            if (boundFormat === 'mistral') expect(h.current.fullReads.length).toBeGreaterThan(0)
+            if (boundFormat === 'nanogpt') expect(h.current.fullReads.length).toBeGreaterThan(0)
             if (nativeReply && !complete && !cbs) {
                 expect(isMetadataOnlySelectedConversation(selectedChat())).toBe(true)
                 expect(h.current.fullReads).toEqual([])
@@ -1171,8 +1231,16 @@ describe('ordinary native Send', () => {
             completeLease?.release()
         }
     }, 15_000)
+    it('routes the legacy Claude model claude-2.1 natively', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.aiModel = 'claude-2.1'
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const chat = h.current.selected().chats[0]
+
+        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, chat))
+            .resolves.toBe('native')
+    })
     it.each([
-        { model: 'claude-2.1', format: LLMFormat.Anthropic },
         { model: 'anthropic.claude-opus-4-6-v1', format: LLMFormat.Anthropic },
         { model: 'reverse_proxy', format: LLMFormat.AnthropicLegacy },
         { model: 'reverse_proxy', format: '2' },
@@ -1820,6 +1888,7 @@ describe('ordinary native Send', () => {
 
     it('fails a send that a later stage declines after an editprocess call without calling the handler again', async () => {
         const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
         const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
         const calls: string[] = []
         const handler = (text: string) => { calls.push(text); return `${text} {{screenwidth}}` }
@@ -1841,10 +1910,76 @@ describe('ordinary native Send', () => {
             expect(calls).toEqual(['Synthetic entry.'])
             expect(provider).not.toHaveBeenCalled()
             expect(outcome).toBeInstanceOf(Error)
-            expect((outcome as Error).message).toContain('Native generation invalid: cbs.screenwidth-after-host')
+            expect((outcome as Error).message).toBe(language.risuNest.nativeGeneration.unsupported)
             expect(await h.storedReply()).toBeUndefined()
         } finally {
             api.removeRisuScriptHandler('editprocess', handler)
+        }
+    })
+
+    it('runs editoutput handlers on a buffered native reply while holding the conversation pin', async () => {
+        const h = await fixture({ messageCount: 2 })
+        // A complete selection has the conversation session that TS pins.
+        const completeLease = await h.runtime.acquireCompleteConversation('test-complete-selection', h.runtime.captureSelectedConversationTarget()!)
+        const session = h.runtime.getActiveConversationSession()!
+        // The lease holds its own pin.
+        const held = session.pinCount('compatibility')
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const pins: number[] = []
+        const handler = (text: string) => {
+            pins.push(session.pinCount('compatibility'))
+            return `${text} [edited]`
+        }
+        api.addRisuScriptHandler('editoutput', handler)
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (answer) { answers.push(answer); return { state: 'closed' } }
+            return { state: 'call', id: '1', call: { kind: 'script', mode: 'editoutput', text: 'Synthetic native reply' } }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            await vi.waitFor(() => expect(answers).toHaveLength(1))
+            expect(h.reserveRequests[0].host.plugins.editOutput).toBe(1)
+            expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: 'Synthetic native reply [edited]' })
+            expect(pins).toEqual([held + 1])
+            await h.finish(false, true, 'Synthetic native reply [edited]')
+            await expect(sending).resolves.toBe(true)
+            expect(session.pinCount('compatibility')).toBe(held)
+            expect(h.cancelReasons).toEqual([])
+            expect(await h.storedReply()).toBe('Synthetic native reply [edited]')
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+            api.removeRisuScriptHandler('editoutput', handler)
+            completeLease.release()
+        }
+    })
+
+    it.each([
+        ['thrown', 'Synthetic handler failure.'], ['result', null], ['lost', 'Plugin sandbox terminated'], ['limit', null],
+    ] as const)('surfaces an editoutput %s failure after the native reply is stored, without a TypeScript send', async (field, sdkMessage) => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const calls: string[] = []
+        const handler = (text: string) => { calls.push(text); return undefined }
+        api.addRisuScriptHandler('editoutput', handler)
+        const provider = h.stubProvider()
+        h.options.onHostExchange = ({ serve }) => serve ? { state: 'closed' } : new Promise(() => {})
+        h.options.failure = { category: 'plugin', field, stage: 'output', httpStatus: null, sdkMessage }
+        try {
+            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationFailure)
+            const failure = expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message })
+            await h.pending()
+            await h.finish(true)
+            await failure
+            expect(calls).toEqual([])
+            expect(provider).not.toHaveBeenCalled()
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            api.removeRisuScriptHandler('editoutput', handler)
         }
     })
 
@@ -1926,7 +2061,8 @@ describe('ordinary native Send', () => {
 
     it.each([
         { name: 'default OpenAI format on the bound preset', selectedModel: 'gpt4o', selectedFormat: LLMFormat.Mistral, boundFormat: undefined, native: true },
-        { name: 'Mistral on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.Mistral, native: false },
+        { name: 'Mistral on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.Mistral, native: true },
+        { name: 'NanoGPT format on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.NanoGPT, native: false },
         { name: 'the OpenAI-compatible bound preset on web', selectedModel: 'ollama-hosted', selectedFormat: LLMFormat.Mistral, boundFormat: LLMFormat.OpenAICompatible, native: false, web: true },
     ])('uses $name even when the selected preset points to a different route', async ({ selectedModel, selectedFormat, boundFormat, native, web }) => {
         const h = await fixture({ messageCount: 2 })
@@ -2112,6 +2248,29 @@ describe('ordinary native Send', () => {
     )
 
     it.each([
+        { model: 'mistral-small-latest' }, { model: 'mistral-medium-latest' }, { model: 'mistral-large-2411' },
+        { model: 'open-mistral-nemo' }, { model: 'mistral-large-latest' }, { model: 'reverse_proxy', format: LLMFormat.Mistral },
+    ])('routes ordinary Mistral $model for the bound preset', async ({ model, format }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
+            preset.aiModel = model
+            if (format !== undefined) preset.customAPIFormat = format
+        })
+        await h.current.database.updatePresetById(selectedPreset.id, preset => {
+            preset.aiModel = 'mistral-tiny'
+        })
+        const chat = h.current.selected().chats[0]
+        const intent = { nativeIntent: 'ordinary' as const }
+        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
+        chat.promptPresetId = bound
+        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
+        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('unavailable')
+        expect(h.reserveRequests).toEqual([])
+    })
+
+    it.each([
         { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const },
         { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null },
     ])('presents the native HTTP failure for $name without sending again', async ({ model, prefix }) => {
@@ -2135,6 +2294,43 @@ describe('ordinary native Send', () => {
         expect(await h.storedReply()).toBeUndefined()
     })
 
+    it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
+        ran?: boolean; message?: 'toomuchtoken' | 'requestHeader' }>([
+        { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
+        { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
+        { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
+        { name: 'a context limit in preparation', failure: { category: 'context-limit', stage: 'preparation', field: null }, message: 'toomuchtoken' },
+        { name: 'an unsupported request', failure: { category: 'unsupported', stage: 'request', field: 'max-tokens-form' }, ran: true },
+        { name: 'a request header limit', failure: { category: 'limit', stage: null, field: 'request-header-bytes' }, ran: true },
+        { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
+        { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, ran: true },
+        { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
+        { name: 'an invalid reservation', reservation: 'invalid:effect' },
+        { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
+        { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
+    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, message }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('../../lang')
+        const expected = message === 'toomuchtoken' ? language.errors.toomuchtoken
+            : message === 'requestHeader' ? language.risuNest.nativeGeneration.requestHeader
+            : language.risuNest.nativeGeneration.unsupported
+        if (reservation) h.options.onReserve = () => { throw { code: 'validation', message: `native-generation:${reservation}` } }
+        if (failure) h.options.failure = { ...failure, httpStatus: null, sdkMessage: null }
+        h.options.preparationFailure = !!failure && !ran
+        const provider = h.stubProvider()
+
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        const failed = expect(sending).rejects.toMatchObject({ message: expected })
+        if (ran) {
+            await h.pending()
+            await h.finish(true, false)
+        }
+        await failed
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(reservation ? 0 : 1)
+        expect(provider).not.toHaveBeenCalled()
+        expect(await h.storedReply()).toBeUndefined()
+    })
+
     it.each([false, true])('reports native failure and retains a committed fallback row (with output=%s)', async withOutput => {
         const h = await fixture()
         const events = await observeChatOutput()
@@ -2147,6 +2343,45 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe(withOutput ? 'Synthetic native reply' : undefined)
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         expect(events).toEqual([])
+    })
+
+    it.each([
+        { name: 'keeps the last five', emotions: ['Sad', 'Missing', 'Happy', 'Sad', 'Happy'], failed: false,
+            recorded: ['Calm', 'Sad', 'Happy', 'Sad', 'Happy'] },
+        { name: 'skips a name without an image', emotions: ['Missing'], failed: false, recorded: ['Calm', 'Calm'] },
+        { name: 'records a failed send that kept its reply', emotions: ['Sad'], failed: true, recorded: ['Calm', 'Calm', 'Sad'] },
+    ])('records the output emotions of an adopted native reply ($name)', async ({ emotions, failed, recorded }) => {
+        const images: [string, string][] = [['Calm', 'assets/calm.png'], ['Happy', 'assets/happy.png'], ['Sad', 'assets/sad.png']]
+        const h = await fixture({ messageCount: 2, emotionImages: images })
+        const { CharEmotion } = h.current.stores
+        const earlier: [string, string, number][] = [['Calm', 'assets/calm.png', 1], ['Calm', 'assets/calm.png', 2]]
+        CharEmotion.set({ [characterId]: structuredClone(earlier) })
+        let updates = 0
+        const unsubscribe = CharEmotion.subscribe(() => { updates++ })
+        const settle = h.runtime.settleNativeGeneration.bind(h.runtime)
+        const atAdoption: unknown[] = []
+        vi.spyOn(h.runtime, 'settleNativeGeneration').mockImplementation(async status => {
+            atAdoption.push(structuredClone(get(CharEmotion)))
+            return settle(status)
+        })
+        h.options.emotions = emotions
+        try {
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            const settled = failed ? expect(sending).rejects.toThrow('Synthetic provider failure') : expect(sending).resolves.toBe(true)
+            await h.pending()
+            await h.finish(failed)
+            await settled
+            expect(atAdoption).toEqual([{ [characterId]: earlier }])
+            const history = get(CharEmotion)[characterId]
+            expect(history.map(([name]) => name)).toEqual(recorded)
+            expect(history.map(([name, image]) => [name, image]))
+                .toEqual(recorded.map(name => images.find(([imageName]) => imageName === name)))
+            expect(updates).toBe(recorded.length === earlier.length ? 1 : 2)
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            unsubscribe()
+            if (h.status().phase === 'running') await h.finish(true, false)
+        }
     })
 
     it('reports a native run that ended stale as a changed conversation without sending again', async () => {
@@ -2685,11 +2920,30 @@ describe('ordinary native Send', () => {
         }
     })
 
+    // The hotkey and the DevTool preview without the composer's mark.
     it.each([
-        { name: 'formatted prompt', args: { nativeIntent: 'ordinary' as const, continue: true, preview: true } },
-        { name: 'Ollama request', args: { nativeIntent: 'ordinary' as const, continue: true, previewPrompt: true } },
-    ])('previews the $name through TypeScript without generating a reply', async ({ args }) => {
+        { name: 'formatted prompt', args: { continue: true, preview: true }, kind: 'prompt' },
+        { name: 'Ollama request', args: { continue: true, previewPrompt: true }, kind: 'body' },
+    ])('previews the $name from the native reply without generating a reply', async ({ args, kind }) => {
         const h = await fixture({ messageCount: 2 })
+        const provider = h.stubProvider()
+        const send = await import('./index.svelte')
+        const previous = await h.lastStoredMessage()
+        await expect(h.sendChat(args)).resolves.toBe(true)
+        if (kind === 'prompt') expect(send.previewFormated).toEqual([{ role: 'user', content: 'Synthetic native prompt' }])
+        else expect(JSON.parse(send.previewBody)).toEqual({ url: 'synthetic-native-url', body: { messages: [] } })
+        expect(h.previewRequests).toEqual([expect.objectContaining({ characterId, conversationId, kind, intent: { kind: 'continue' } })])
+        expect(await h.lastStoredMessage()).toEqual(previous)
+        expect(provider).not.toHaveBeenCalled()
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_preview'])
+    })
+
+    it.each([
+        { name: 'formatted prompt', args: { continue: true, preview: true } },
+        { name: 'Ollama request', args: { continue: true, previewPrompt: true } },
+    ])('previews the $name through TypeScript after a native refusal without generating a reply', async ({ args }) => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.unsupported = 'memory-cache'
         const provider = h.stubProvider()
         const send = await import('./index.svelte')
         const previous = await h.lastStoredMessage()
@@ -2698,7 +2952,7 @@ describe('ordinary native Send', () => {
         expect(messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'Synthetic interaction row 1' }))
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
-        expect(h.commands).toEqual([])
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_preview'])
     })
 
     it.each([
@@ -2750,7 +3004,7 @@ describe('ordinary native Send', () => {
     })
 
     it('sends on the TypeScript route when native history exceeds the reservation limit', async () => {
-        const h = await fixture()
+        const h = await fixture({ messageCount: 2 })
         h.options.unsupported = 'historyReadLimit'
         const provider = h.stubProvider()
         const end = await import('./generationEnd')
@@ -2777,7 +3031,7 @@ describe('ordinary native Send', () => {
             expect(records.map(record => record.status)).toEqual(['completed'])
             expect(provider).toHaveBeenCalledTimes(1)
         } finally { stop() }
-    }, 30_000)
+    })
 
     it.each([false, true])('sends with the saved root settings when no preset is selected (native toggle=%s)', async enabled => {
         const h = await fixture({ messageCount: 2 })

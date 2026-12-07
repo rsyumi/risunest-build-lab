@@ -237,7 +237,7 @@ describe('native generation facade', () => {
         })
     })
 
-    it.each(['replacer-before', 'replacer-after'] as const)('reports only a live lost %s failure on a followed ticket', stage => {
+    it.each(['replacer-before', 'replacer-after', 'preparation', 'output'] as const)('reports only a live lost %s failure on a followed ticket', stage => {
         const report = vi.fn()
         const port = createNativeGenerationPort(undefined, report)
         const failure = { category: 'plugin', stage, field: 'lost',

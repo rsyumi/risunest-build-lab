@@ -7,7 +7,7 @@ mod response_support;
 use response_support::*;
 use risunest_ir::stage::{HostReply, HostRequest, StageError};
 use risunest_ir::{Budget, Text, Value};
-use risunest_prompt::response::{risu_escape, PassPolicy, Reply, ResponseOutcome, ResponseStage};
+use risunest_prompt::response::{risu_escape, OutputTarget, PassPolicy, Reply, ResponseOutcome, ResponseStage};
 use sha2::{Digest, Sha256};
 
 const APPLICATION_CASES: &[u8] = include_bytes!("../../../../tests/fixtures/rust-core/response/application.cases.json");
@@ -111,9 +111,22 @@ fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, decline: 
             let flag = |key: &str| matches!(field(application, key, &budget), Some(Value::Bool(true)));
             if applied.emotion_changed != flag("emoChanged") { differ("emoChanged", format!("{}", applied.emotion_changed)); }
             if applied.resend_chat != flag("resendChat") { differ("resendChat", format!("{}", applied.resend_chat)); }
-            let output = &values(field(&owner.conversation, "message", &budget).unwrap())[applied.output];
-            if json(field(output, "chatId", &budget).unwrap(), &budget) != json(field(entry, "generationId", &budget).unwrap(), &budget) {
-                differ("output", format!("index {} is not the output message", applied.output));
+            // A multiline reply with no results keeps the last message, or nothing, as its output target.
+            let rows = values(field(&owner.conversation, "message", &budget).unwrap());
+            let empty = field(entry, "response", &budget).and_then(|response| field(response, "result", &budget))
+                .is_some_and(|result| matches!(result, Value::Array(results) if results.as_slice().is_empty()));
+            let tail = values(field(field(entry, "conversation", &budget).unwrap(), "message", &budget).unwrap()).last();
+            let owner_id = match (empty, tail) {
+                (false, _) => field(entry, "generationId", &budget),
+                (true, Some(tail)) => field(tail, "chatId", &budget),
+                (true, None) => None,
+            };
+            let target = match (empty, tail) { (false, _) => OutputTarget::Committed, (true, Some(_)) => OutputTarget::Tail, (true, None) => OutputTarget::Empty };
+            if applied.target != target { differ("target", format!("{:?} != {target:?}", applied.target)); }
+            match (rows.get(applied.output), owner_id) {
+                (Some(output), Some(id)) if json(field(output, "chatId", &budget).unwrap(), &budget) == json(id, &budget) => {}
+                (None, None) if applied.output == rows.len() => {}
+                _ => differ("output", format!("index {} is not the output message", applied.output)),
             }
         }
         (error, application, result) => differ("outcome", format!("{result:?} for error {error:?} application {application:?}")),
@@ -172,7 +185,7 @@ fn replays_the_typescript_application_oracle() {
         count, tally.compared, tally.failed, tally.stale, tally.declined, tally.hooks);
     assert!(tally.mismatches.is_empty(), "{} mismatches:\n{}", tally.mismatches.len(), tally.mismatches.join("\n"));
     assert_eq!(tally.compared + tally.declined, 4 * count);
-    assert!(tally.declined >= 4 * 5 && tally.failed >= 4 * 3 && tally.compared >= 4 * 40);
+    assert!(tally.declined >= 4 * 4 && tally.failed >= 4 * 3 && tally.compared >= 4 * 40);
 }
 
 #[test]

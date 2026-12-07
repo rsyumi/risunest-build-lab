@@ -115,10 +115,13 @@ fn active_triggers(value: &Value, streaming: bool) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool,
+    streaming: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
-        Some(report) if report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
+        // A buffered reply calls the handlers once at its end. A stream would call them for partial text, which needs
+        // to know whether the WebView is reading it.
+        Some(report) if streaming && report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
@@ -179,11 +182,12 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display)?;
+    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display, streaming)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
-    if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
+    // TS turns streaming off to escape the reply; this route escapes only a buffered send's reply.
+    if streaming && truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     super::tool_entries::admit_model_tools(db)?;
@@ -192,8 +196,9 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
+    // A streamed reply trims each snapshot it shows, which this route does not do.
     for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-        if truth(&db[field]) { return Err(unsupported(field)); }
+        if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
     let start = snapshot.history.messages.iter().rposition(|entry| entry["disabled"] == "allBefore");
@@ -334,16 +339,24 @@ type TokenizerFailure = Arc<Mutex<Option<String>>>;
 /// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in `failure`. A run whose lore, start
 /// trigger or memory reads the counts also screens the counter's input limits. Text counts have no message overhead, and
 /// supported tokenizer failures retain their production-boundary identity.
-struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
+struct Tokens { accounting: risunest_tokenizer::counter::ChatAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
 impl Tokens {
     fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
-        self.counter.evaluate(text, budget, true, self.screen).map_err(|error| match error {
+        self.counter.evaluate(text, budget, self.screen).map_err(|error| match error {
             GenerationCountError::Stage(error) => error,
             GenerationCountError::Tokenizer(code) => {
                 *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
                 invalid("tokenizer")
             }
         })
+    }
+
+    // `total` with `tokenizeMultiModal` of each of the message's `multimodals` added in f64, as TS adds them. A total a
+    // count cannot hold, below 0 or above `u32::MAX`, is `Invalid("token-count")`.
+    fn with_media(&self, total: u32, message: &PromptMessage) -> Result<u32, StageError> {
+        let total = message.multimodals.iter().flatten().fold(f64::from(total),
+            |total, data| total + risunest_tokenizer::counter::multimodal_tokens(&self.accounting, data));
+        if (0.0..=f64::from(u32::MAX)).contains(&total) { Ok(total as u32) } else { Err(invalid("token-count")) }
     }
 }
 impl TokenCounter for Tokens {
@@ -357,7 +370,7 @@ impl TokenCounter for Tokens {
         if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
             total = total.saturating_add(self.encode(name, budget)?).saturating_add(1);
         }
-        Ok(Step::Done(total))
+        self.with_media(total, message).map(Step::Done)
     }
     fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> { Err(invalid("resume")) }
 }
@@ -424,16 +437,16 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
             super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-            if truth(&db[field]) { return Err(unsupported(field)); }
+            if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
         admit_module_lua(snapshot, &evaluation, streaming)?;
         if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
-        admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+        admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
         Ok(evaluation)
     };
     check().map_err(output_script_error)
@@ -468,7 +481,7 @@ fn output_scripts_with_text(snapshot: &PreparationSnapshot, evaluation: &Evaluat
     RouteScripts::new(&scripts, &evaluation.input.character, text, budget)
 }
 
-fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget)
+fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget, streaming: bool)
     -> Result<(), PreparationError> {
     // Dynamic assets can run even when no editoutput rule matched.
     let chara = &snapshot.history.character;
@@ -490,8 +503,8 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
             super::cbs::admit_output_replacement(&evaluation.input, snapshot.host.as_ref(), replacement, budget)
         };
         let total = snapshot.history.total() as i64;
-        scripts.admit_output(total, budget, admit_replacement)?;
-        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, budget, admit_replacement)?; }
+        scripts.admit_output(total, streaming, budget, admit_replacement)?;
+        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, streaming, budget, admit_replacement)?; }
         Ok(())
     };
     run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
@@ -499,11 +512,12 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
 // meets them: building its stages, the records and messages it reads before its first host request, then the
-// `editprocess` rules and the memory summary policy, which a run checks only where it uses them.
+// `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
+// start trigger can reach a MiniLM similarity search.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<(), PreparationError> {
+    -> Result<bool, PreparationError> {
     profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<(), StageError> {
+    let check = || -> Result<bool, StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
@@ -511,10 +525,11 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         admit_stored_messages(snapshot, input, budget)?;
         super::triggers::admit_start(&trigger, budget)?;
+        let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget)
+        super::memory::admit_summary(snapshot, db, budget).map(|()| search == Some(super::trigger_similarity::Model::MiniLm))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -621,11 +636,13 @@ impl MachineCore {
     pub(super) fn waiting_on_hypa_v3_embedding(&self) -> bool { self.trace.memory_cut.pending(Dependency::HypaV3Embedding) }
     pub(super) fn waiting_on_local_embedding(&self) -> bool {
         self.trace.memory_cut.pending(Dependency::LocalEmbedding) || self.waiting_on_hypa_v3_embedding()
+            || self.waiting_on_trigger_search()
     }
     pub(super) fn waiting_on_memory_http(&self) -> bool {
         self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
-            || self.waiting_on_hypa_v3_embedding()
+            || self.waiting_on_hypa_v3_embedding() || self.waiting_on_trigger_search()
     }
+    pub(super) fn waiting_on_trigger_search(&self) -> bool { self.trace.memory_cut.pending(Dependency::TriggerSearch) }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
@@ -698,6 +715,53 @@ impl RawMachineCompletion {
     }
 }
 
+/// The `ChatTokenizer` of the send with what its `tokenizeMultiModal` reads: whether the main model (`db.aiModel`,
+/// with the custom flags when they are on) takes image input, and whether `gptVisionQuality` is `'low'`, which is also
+/// the load default of a missing or null field.
+fn chat_accounting(settings: &Settings<'_>, budget: &Budget) -> Result<risunest_tokenizer::counter::ChatAccounting, StageError> {
+    let MessageAccounting { additional_tokens, use_name } = message_accounting(settings, budget)?;
+    let model = match settings.text("aiModel", budget)? { Some(model) => model, None => Text::from_str("gemini-3-flash-preview", budget)? };
+    let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags"], budget)?;
+    let model = risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
+        risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
+        _ => StageError::Unsupported(Cow::Borrowed("model")),
+    })?;
+    let low_vision_quality = match settings.get("gptVisionQuality", budget)? {
+        None | Some(Ir::Null) => true,
+        Some(Ir::Text(quality)) => quality.equals_ascii(b"low"),
+        Some(_) => false,
+    };
+    Ok(risunest_tokenizer::counter::ChatAccounting { additional_tokens, use_name, low_vision_quality,
+        inlay_images: model.flags.contains(&risunest_ir::provider::LlmFlag::HasImageInput) })
+}
+
+#[cfg(test)]
+#[test]
+fn the_multimodal_term_reads_the_main_model_flags_and_the_vision_quality() {
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let read = |root: Value, preset: Value| {
+        let (root, preset) = (ir_value(&root, 0, &budget).unwrap(), ir_value(&preset, 0, &budget).unwrap());
+        let settings = Settings::derive(Root::new(&root).unwrap(), Some(Preset::new(&preset).unwrap()), &budget).unwrap();
+        chat_accounting(&settings, &budget).map(|read| (read.additional_tokens, read.use_name, read.inlay_images, read.low_vision_quality))
+    };
+    let model = |id: &str| json!({"aiModel": id});
+    // A missing or null quality reads as the load default `'low'`; any other value, text or not, is not low.
+    assert_eq!(read(json!({}), model("openrouter")), Ok((3, true, true, true)));
+    assert_eq!(read(json!({"gptVisionQuality": null}), model("reverse_proxy")), Ok((3, true, false, true)));
+    assert_eq!(read(json!({"gptVisionQuality": "high"}), model("gpt4o")), Ok((5, false, true, false)));
+    assert_eq!(read(json!({"gptVisionQuality": "auto"}), model("gpt4_turbo")), Ok((5, false, false, false)));
+    assert_eq!(read(json!({"gptVisionQuality": "low"}), model("ollama-hosted")), Ok((3, true, false, true)));
+    assert_eq!(read(json!({"gptVisionQuality": 1}), model("openrouter")), Ok((3, true, true, false)));
+    // The custom flags replace the catalog's only when they are on.
+    let flags = |id: &str, on: bool, flags: Value| json!({"aiModel": id, "enableCustomFlags": on, "customFlags": flags});
+    assert_eq!(read(json!({}), flags("reverse_proxy", true, json!([6, 0]))), Ok((3, true, true, true)));
+    assert_eq!(read(json!({}), flags("openrouter", true, json!([6, 8]))), Ok((3, true, false, true)));
+    assert_eq!(read(json!({}), flags("reverse_proxy", false, json!([0]))), Ok((3, true, false, true)));
+    assert_eq!(read(json!({}), flags("openrouter", false, json!([]))), Ok((3, true, true, true)));
+    // A model the catalog does not hold cannot say whether it takes images, so the send does not run.
+    assert_eq!(read(json!({}), model("custom")), Err(StageError::Unsupported(Cow::Borrowed("model"))));
+}
+
 fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
     draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>)
     -> Result<MachineCore, RawMachineCompletion> {
@@ -710,7 +774,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         };
         let counter = profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
-        let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
+        let accounting = chat_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
         let capture = super::lore::capture(&input, &modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
@@ -725,7 +789,9 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
         let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone());
+        let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(),
+            cache.as_ref().map(|(operation, cache)| (*operation, cache.clone())), budget)?;
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search);
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
@@ -843,9 +909,9 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     -> Result<PreparedOllamaTurn, PreparationError>
 {
     let (messages, before_request, buffered_messages) = match profile {
-        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini => (Vec::new(), None, Some(output.messages)),
+        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
-        Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, None),
+        Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
     };
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
@@ -873,9 +939,18 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
-    admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
-    admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
-    Ok(Admission { streaming, local_embedding: super::memory::local_embedding(snapshot, &db) })
+    admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
+    let local_search = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
+    let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
+    Ok(Admission { streaming, local_embedding })
+}
+
+// A preview cannot fill nullish history IDs before its run, so it refuses them as the owned start does.
+pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
+    let admission = admit_ollama(snapshot)?;
+    admit(snapshot, &effective_settings(snapshot)?, false)?;
+    Ok(admission)
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
@@ -889,7 +964,7 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, ..names };
-    admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+    admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, draws, cache);
     Ok(OwnedStart { names, budget, progress })
 }

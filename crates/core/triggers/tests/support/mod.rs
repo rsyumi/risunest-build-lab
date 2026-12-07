@@ -247,13 +247,24 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
     let messages = field(chat, "message", budget).and_then(Value::array).unwrap_or(&[]).iter().map(|row| copy(row, budget)).collect();
     let greetings = field(character, "alternateGreetings", budget).and_then(Value::array).unwrap_or(&[]).iter()
         .filter_map(|greeting| if let Value::Text(text) = greeting { Some(units(&string(text))) } else { None }).collect();
+    let entries = |value: &Value, key: &str| -> Vec<Value> {
+        field(value, key, budget).and_then(Value::array).unwrap_or(&[]).iter().map(|entry| copy(entry, budget)).collect()
+    };
+    // `getPersonaPrompt()`: the bound persona's prompt, else the root's.
+    let root = Root::new(database).unwrap();
+    let persona_prompt = match risunest_records::persona::bound(root, risunest_records::conversation::Conversation::new(chat).unwrap(), budget).unwrap() {
+        Some(bound) => bound.get("personaPrompt", budget).unwrap().and_then(|prompt| prompt.stored_text(budget).unwrap()),
+        None => field(database, "personaPrompt", budget).and_then(|prompt| prompt.stored_text(budget).unwrap()),
+    };
     let snapshot = Database {
         character: Some(Character {
             id: text(character, "chaId").unwrap_or_default(),
             name: text(character, "name").unwrap_or_default(),
+            description: text(character, "desc"),
             first_message: text(character, "firstMessage"),
             alternate_greetings: greetings,
             default_variables: text(character, "defaultVariables").unwrap_or_default(),
+            global_lore: entries(character, "globalLore"),
             chat: Chat {
                 id: text(chat, "id"),
                 first_message_index,
@@ -261,10 +272,12 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
                 author_note_binding,
                 variables,
                 messages,
+                local_lore: entries(chat, "localLore"),
                 ..Chat::default()
             },
             ..Character::default()
         }),
+        persona_prompt: persona_prompt.map(|prompt| units(&string(&prompt))).unwrap_or_default(),
         template_default_variables: text(database, "templateDefaultVariables").unwrap_or_default(),
         ..Database::default()
     };
@@ -278,6 +291,7 @@ pub type Run = TriggerRun<Processor<SharedTape>, Counter, JsPatternEngine, Share
 pub fn runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: &Budget) -> Run {
     TriggerRun::new(input, processor(database, tape.clone(), budget), Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
         JsPatternEngine::default(), tape.clone(), CountingIds(0)).with_similarity(Box::new(ReversedSimilarity::default())).with_llm()
+        .with_records()
 }
 
 /// The request the oracle makes for `mode`: the display and request triggers run with `displayMode` and the

@@ -1637,6 +1637,73 @@
       ]
     },
     {
+      "id": "novelai-variety-plus-other-model-throwing-size",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-2",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": {
+            "toString": 1
+          },
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": true,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
       "id": "novelai-variety-plus-bad-size",
       "random": [
         0.5,

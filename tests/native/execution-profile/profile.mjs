@@ -9,6 +9,7 @@ export function installExecutionProfile(manifest, target = globalThis) {
     let started = false
     let active = false
     let counts = {}
+    let modes = {}
     const requireIdentity = identity => {
         if (identity !== manifest.identity) throw new Error('execution-profile:identity-mismatch')
     }
@@ -16,7 +17,7 @@ export function installExecutionProfile(manifest, target = globalThis) {
         requireIdentity(identity)
         if (!started) throw new Error('execution-profile:not-started')
         return JSON.parse(JSON.stringify({ identity: manifest.identity, ledgerSha256: manifest.ledgerSha256,
-            sources: manifest.sources, instrumentation: manifest.instrumentation, started, active, counts }))
+            sources: manifest.sources, instrumentation: manifest.instrumentation, started, active, counts, modes }))
     }
     const api = {
         identity: manifest.identity,
@@ -25,6 +26,7 @@ export function installExecutionProfile(manifest, target = globalThis) {
             if (active) throw new Error('execution-profile:already-active')
             counts = Object.fromEntries(manifest.entries.map(entry => [entry.id,
                 { 'must-be-native': 0, 'allowed-webview': 0, 'web-only': 0 }]))
+            modes = {}
             started = active = true
         },
         enter(identity, id, mode) {
@@ -32,10 +34,16 @@ export function installExecutionProfile(manifest, target = globalThis) {
             const entry = entries.get(id)
             if (!entry) throw new Error('execution-profile:unknown-entry')
             if (!active) return
-            const engine = entry.allowedModes?.includes(mode) ? 'allowed-webview' : entry.class
+            const allowed = entry.allowedModes?.includes(mode)
+            const engine = allowed ? 'allowed-webview' : entry.class
             const next = counts[id][engine] + 1
             if (!Number.isSafeInteger(next)) throw new Error('execution-profile:counter-overflow')
             counts[id][engine] = next
+            // An allowed mode is also counted by name, so a scenario can require that mode to have run natively.
+            if (allowed) {
+                const byMode = modes[id] ??= {}
+                byMode[mode] = (byMode[mode] ?? 0) + 1
+            }
         },
         snapshot,
         end(identity) {
@@ -49,7 +57,8 @@ export function installExecutionProfile(manifest, target = globalThis) {
     return api
 }
 
-export function assertNoJsProcessing(snapshot, manifest) {
+/** `nativeModes` names allowed modes that must not have run in the WebView either, such as the input stage of a Send. */
+export function assertNoJsProcessing(snapshot, manifest, { nativeModes = [] } = {}) {
     if (!snapshot?.started || snapshot.identity !== manifest.identity || snapshot.ledgerSha256 !== manifest.ledgerSha256) {
         throw new Error('execution-profile:observation-identity')
     }
@@ -71,6 +80,12 @@ export function assertNoJsProcessing(snapshot, manifest) {
             throw new Error('execution-profile:invalid-count')
         }
         if (counts['must-be-native'] || counts['web-only']) throw new Error(`execution-profile:js-processing:${entry.id}`)
+    }
+    if (nativeModes.length && (snapshot.modes === null || typeof snapshot.modes !== 'object')) throw new Error('execution-profile:mode-counts')
+    for (const entry of manifest.entries) {
+        for (const mode of nativeModes) {
+            if (snapshot.modes[entry.id]?.[mode]) throw new Error(`execution-profile:js-processing:${entry.id}:${mode}`)
+        }
     }
     if (!(snapshot.counts['send.entry']?.['allowed-webview'] > 0)) throw new Error('execution-profile:send-not-observed')
     return snapshot

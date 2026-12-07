@@ -135,6 +135,9 @@ pub(crate) struct RouteStatus {
     pub(crate) defer_streaming_display: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) message_time: Option<u64>,
+    /// The `@@emo` names of the committed reply, in order, for the WebView to record after adoption.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) emotions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -298,7 +301,7 @@ struct ListenerNotices {
 }
 
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
-    host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices }
+    host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices, emotions: Vec<String> }
 
 #[derive(Clone)]
 struct PreparationPort {
@@ -351,7 +354,7 @@ impl Registry {
         self.order += 1;
         let index = self.operations.len();
         self.operations.push(Operation { scope: scope.to_owned(), ticket: ticket.clone(), target, run, diagnostic: None, diagnostic_ready: false, claim_id: 0,
-            order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default() });
+            order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default(), emotions: Vec::new() });
         Ok(&mut self.operations[index])
     }
 }
@@ -508,18 +511,19 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
 }
 
 fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool)
-    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool)> {
+    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>)> {
     let target = store.generation_target(ticket)?;
     let target = TargetIds { character_id: target.character_id, conversation_id: target.conversation_id, library_identity: target.library_identity };
     let mut registry = registry();
     match registry.find(scope, ticket) {
         Some(operation) => {
             operation.target = Some(target.clone());
-            Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready))
+            Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready,
+                operation.emotions.clone()))
         }
         None => {
             if remember { registry.insert(scope, ticket, Some(target.clone()), Run::Reserved)?; }
-            Ok((target, None, ListenerNotices::default(), false))
+            Ok((target, None, ListenerNotices::default(), false, Vec::new()))
         }
     }
 }
@@ -570,6 +574,7 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
             "type" => live.and_then(|live| live.sdk_message.clone()).or_else(|| {
                 match descriptor.detail.as_deref() {
                     Some("trim") if descriptor.stage.as_deref() == Some("output") => Some("data.trim is not a function"),
+                    Some("replace") => Some("text.replace is not a function"),
                     Some("indexOf") => Some("text.indexOf is not a function"),
                     Some("substring") => Some("text.substring is not a function"),
                     Some("message-get") => Some("Cannot read properties of null (reading 'message')"),
@@ -591,7 +596,7 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
 }
 
 fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>, streaming: bool,
-    lua_notices: ListenerNotices) -> RouteStatus {
+    lua_notices: ListenerNotices, emotions: Vec<String>) -> RouteStatus {
     let OwnerStatus { status, dispatch, output, cancel_decision, failure, .. } = evidence;
     // An owner or recovery that settled on a cancellation names its reason even when no caller decision was persisted.
     let cancel_decision = cancel_decision.or_else(|| match execution.and_then(|execution| execution.terminal.as_ref()) {
@@ -601,6 +606,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
     let live = live.filter(|live| live.failure.category != "memory"
         || (status.phase == Phase::Failed && status.preparation_error == Some(PreparationError::MemoryFailed)));
     let failure = route_failure(&status, failure.as_ref(), live);
+    let emotions = if status.phase.terminal() && matches!(&output, OutputState::Committed(_)) { emotions } else { Vec::new() };
     RouteStatus {
         ticket: status.ticket, character_id: target.character_id, conversation_id: target.conversation_id, phase: status.phase,
         message_id: status.message_id, continued_message_id: status.continued_message_id, checkpoint: status.checkpoint,
@@ -614,6 +620,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming,
         defer_streaming_display: streaming && status.defer_streaming_display,
         message_time: streaming.then_some(status.message_time),
+        emotions,
     }
 }
 
@@ -626,11 +633,11 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let scope = owner::scope(store)?;
     let evidence = service::owner_status(store, ticket)?;
     let execution = store.generation_execution(ticket)?;
-    let (target, live, lua_notices, publishing) = known(store, &scope, ticket, remember)?;
+    let (target, live, lua_notices, publishing, emotions) = known(store, &scope, ticket, remember)?;
     let pending = publishing && evidence.status.phase.terminal();
     let streaming = !evidence.status.phase.terminal()
         && stream_in_library(store, &scope, ticket, &target.library_identity)?.is_some();
-    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices), pending))
+    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, emotions), pending))
 }
 
 // Settles a deferred or abandoned owner first, so a waiting record progresses without HTTP; an unresolved offer stays pending.
@@ -1279,7 +1286,7 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
         let execution = owner::execute_ready_ollama(ready, access, OwnerLimits::production());
         crate::ollama_ui_verification::adapters::owner_scope(observation, execution).await
     });
-    let execution = loop {
+    let mut execution = loop {
         tokio::select! {
             joined = &mut running => break joined.ok(),
             _ = tokio::time::sleep(MAINTENANCE_POLL), if !lifecycle => {
@@ -1294,9 +1301,15 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
     };
     drop(maintenance);
     let pending = execution.as_ref().is_none_or(|execution| execution.result.is_err());
+    let emotions = execution.as_mut().filter(|execution| execution.output.is_some())
+        .map(|execution| std::mem::take(&mut execution.emotions)).unwrap_or_default();
     // The phase decides the outcome; the diagnostic only explains a failure and carries the live SDK text.
     let diagnostic = execution.and_then(|execution| execution.diagnostic).map(|diagnostic| LiveDiagnostic {
         failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)), prefix: diagnostic.prefix });
+    // Readers wait for publication, so the names are in place before any terminal status shows.
+    if !emotions.is_empty() {
+        update_operation(&claim.scope, &claim.ticket, claim.id, |operation| { operation.emotions = emotions; false });
+    }
     publish(&claim, diagnostic.clone()).await;
     if pending || lifecycle {
         settle_later(&app, &ticket, lifecycle).await;
@@ -1670,4 +1683,95 @@ pub(crate) async fn native_generation_capture_witness(app: AppHandle, ticket: Ti
 #[tauri::command]
 pub(crate) async fn native_generation_proof(app: AppHandle, ticket: Ticket, normalization: Option<NormalizationInput>) -> Result<Proof, StoreError> {
     logged("native_generation_proof", Box::pin(proof(app, ticket, normalization)).await)
+}
+
+// ---- Previews ----
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PreviewRequest {
+    character_id: String,
+    conversation_id: String,
+    expected_revision: i64,
+    library_identity: String,
+    binding_authority: DecimalU64,
+    effective_preset_id: String,
+    #[serde(default)]
+    intent: Option<SendIntentDto>,
+    #[serde(default)]
+    host: Option<HostCapture>,
+    kind: super::preview::PreviewKind,
+}
+
+/// A body preview holds the provider key as the TS preview does, so the reply has no `Debug` and is never logged.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Preview {
+    Prompt { prompt: Box<serde_json::value::RawValue> },
+    Body { body: String },
+    Stopped { stopped: bool },
+    Failure { failure: RouteFailure },
+    Unsupported { unsupported: String },
+}
+
+// The failure an owned run reports for the same request diagnostic.
+fn preview_failure(diagnostic: owner::Diagnostic) -> RouteFailure {
+    let live = LiveDiagnostic { failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)),
+        prefix: diagnostic.prefix };
+    let status = Status { ticket: Ticket { epoch: String::new(), sequence: 0u64.into() }, phase: Phase::Failed, message_id: String::new(),
+        continued_message_id: None, follow_up: None, checkpoint: 0u64.into(), committed_revision: None, pending_commit: false,
+        preparation_ready: false, preparation_error: None, stopped: false, defer_streaming_display: false, message_time: 0 };
+    route_failure(&status, Some(&live.failure), Some(&live)).unwrap_or_else(|| simple("failed"))
+}
+
+/// Prepares the send a reservation of the same inputs would make and returns its prompt or request body. It takes no
+/// ticket and writes nothing; a static refusal answers `unsupported`, so the WebView previews instead.
+pub(crate) async fn preview<R: Runtime>(app: AppHandle<R>, request: PreviewRequest) -> StoreResult<Preview> {
+    preview_limited(app, request, crate::persistent_store::generation::MAX_HISTORY_BYTES).await
+}
+
+pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: PreviewRequest, max_bytes: usize) -> StoreResult<Preview> {
+    use super::preview::Outcome;
+    let refused = |error: GenerationError| reservation_error(error).map(|reservation| match reservation {
+        Reservation::Unsupported { unsupported } => Preview::Unsupported { unsupported },
+        Reservation::Ticket { .. } => unreachable!("a refusal reserves nothing"),
+    });
+    let mode = match send_mode::from_intent(request.intent.as_ref()) {
+        Ok(_) if request.intent.as_ref().is_some_and(|intent| intent.parent_ticket.is_some()) =>
+            return refused(PreparationError::Invalid("intent".into()).into()),
+        Ok(mode) => mode,
+        Err(error) => return refused(error.into()),
+    };
+    let host = owner_host().get().cloned().ok_or_else(|| invalid("host-uninitialized"))?;
+    let PreviewRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host: capture, kind, .. } = request;
+    // A preview has no host exchange, so the local embedding lane stays with reservations.
+    let capture = capture.map(|mut capture| {
+        capture.local_mini_lm = false;
+        capture.finish_local_embedding_on_stop = false;
+        capture
+    });
+    let intent = OllamaIntent { effective_preset_id, mode, host: capture, history_window: None,
+        target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
+    let snapshot = match blocking(&app, move |store| Ok(store.generation_preview_snapshot(&intent))).await? {
+        Ok(snapshot) => snapshot,
+        Err(error) => return refused(error),
+    };
+    if let Err(error) = super::preview::admit(&snapshot, kind) { return refused(error.into()); }
+    let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
+    Ok(match super::preview::prepare(snapshot, kind, &host).await {
+        Outcome::Prompt(prompt) => {
+            over(prompt.len())?;
+            Preview::Prompt { prompt: serde_json::value::RawValue::from_string(prompt).map_err(|_| invalid("preview-prompt"))? }
+        }
+        Outcome::Body(body) => { over(body.len())?; Preview::Body { body } }
+        Outcome::Stopped => Preview::Stopped { stopped: true },
+        Outcome::Preparation(error) => Preview::Failure { failure: preparation_failure(&error, preparation_live_diagnostic(Some(error.clone())).as_ref()) },
+        Outcome::Request(diagnostic) => Preview::Failure { failure: preview_failure(diagnostic) },
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn native_generation_preview(app: AppHandle, request: PreviewRequest) -> Result<Preview, StoreError> {
+    crate::native_tokenizer::initialize_generation_models(&app);
+    logged("native_generation_preview", Box::pin(preview(app, request)).await)
 }
