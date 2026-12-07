@@ -146,9 +146,10 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         (json!({"preset":{"fallbackModels":{"model":["fallback"]}}}), "fallbackModels"),
         (json!({"root":{"ttsAutoSpeech":true}}), "ttsAutoSpeech"),
-        (json!({"root":{"removeIncompleteResponse":true,"useStreaming":true}}), "removeIncompleteResponse"),
+        (json!({"root":{"removeIncompleteResponse":true}}), "removeIncompleteResponse"),
         (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
         (json!({"root":{"autoTranslate":true}}), "autoTranslate"),
+        (json!({"root":{"inlayErrorResponse":true}}), "inlayErrorResponse"),
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
         (json!({"messages":[{"role":"char","data":"Foreign speaker.","chatId":"speaker","saying":"other-character"}]}), "historySpeakerLookup"),
@@ -407,7 +408,7 @@ fn effective_unsupported_options_are_rejected_before_any_reservation() {
 fn response_features_decline_before_the_reservation() {
     use crate::native_generation::service::{self, GenerationError};
     for (patch, name) in [
-        (json!({"root":{"useStreaming":true},"character":{"escapeOutput":true}}), "escapeOutput"),
+        (json!({"character":{"escapeOutput":true}}), "escapeOutput"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"v2SetVar","operator":"=","var":"width","valueType":"value","value":"{{screenwidth}}","indent":0}
         ]}]}}), "triggers"),
@@ -443,7 +444,6 @@ fn response_features_decline_before_the_reservation() {
     for patch in [
         json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
         json!({"root":{"autoContinueMinTokens":-1,"igpPrompt":["ignored"]},"conversation":{"escapeOutput":true}}),
-        json!({"root":{"removeIncompleteResponse":true},"character":{"escapeOutput":true}}),
     ] {
         let (_directory, mut store, intent) = stored(&database(&patch));
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
@@ -937,11 +937,19 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
 #[test]
 fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
+    let tool_history = json!({
+        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages": [
+            {"role":"char","chatId":"assistant","data":"<tool_call>known\u{f100}synthetic</tool_call>"},
+            {"role":"user","chatId":"user","data":"Continue the story."}
+        ]
+    });
     for (model, patch, field) in [
         ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}), "tokenizer"),
         ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
+        ("gemini-3-flash-preview", tool_history, "toolCallHistory"),
         ("gemini-unregistered-flash", json!({}), "model"),
         ("gemini-flash-latest-vertex", json!({}), "model"),
         // The projection checks the key's form before any request is built.
@@ -991,7 +999,7 @@ fn send_triggers_read_the_captured_model_metadata() {
 }
 
 #[test]
-fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
+fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
     let tool_history = |id: &str| json!({
         "preset": {"aiModel":"gpt-5.5-response-api"},
@@ -1007,6 +1015,7 @@ fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
         (json!({"preset":{"modelTools":"websearch"}}), "tools"),
         (json!({"preset":{"modelTools":{"search":true}}}), "tools"),
         (json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
+        (tool_history("known"), "toolCallHistory"),
     ] {
         let mut card = database(&patch);
         card["botPresets"][0]["aiModel"] = json!("gpt-5.5-response-api");
@@ -1018,13 +1027,11 @@ fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
-    for id in ["known", "missing"] {
-        let mut card = database(&tool_history(id));
-        card["openAIKey"] = json!("synthetic-responses-tool-history-key");
-        let (_directory, mut store, intent) = stored(&card);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()), "{id}");
-    }
+    let mut card = database(&tool_history("missing"));
+    card["openAIKey"] = json!("synthetic-responses-tool-history-key");
+    let (_directory, mut store, intent) = stored(&card);
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    assert_eq!(admitted(&snapshot), Ok(()));
     // `buildResponsesBody` adds a tool only for `search`, and no other request body reads `modelTools`.
     for (model, tools) in [("gpt-5.5-response-api", json!(["synthetic"])), ("gpt-5.5-response-api", json!("synthetic")),
         ("gpt-5.5-response-api", json!(null)), ("gpt-5.5", json!(["search"])), ("ollama-hosted", json!(["search"]))] {
@@ -1037,7 +1044,8 @@ fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
 }
 
 #[test]
-fn mistral_routes_admit_stored_tool_history() {
+fn mistral_routes_decline_stored_tool_history_before_dispatch() {
+    use crate::native_generation::service::{self, GenerationError};
     let card = |preset: &Value, id: &str| database(&json!({
         "preset": preset,
         "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
@@ -1048,11 +1056,17 @@ fn mistral_routes_admit_stored_tool_history() {
     }));
     for preset in [json!({"aiModel":"mistral-small-latest"}),
         json!({"aiModel":"reverse_proxy","customAPIFormat":4,"forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"})] {
-        for id in ["known", "missing"] {
-            let (_directory, mut store, intent) = stored(&card(&preset, id));
-            let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-            assert_eq!(admitted(&snapshot), Ok(()), "{preset} {id}");
-        }
+        let (_directory, mut store, intent) = stored(&card(&preset, "known"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported("toolCallHistory".into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{preset}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        // A marker no stored call answers is dropped from the request, as `decodeToolCall` finds nothing for it.
+        let (_directory, mut store, intent) = stored(&card(&preset, "missing"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()), "{preset}");
     }
 }
 
@@ -1068,7 +1082,7 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
-        ("escapeOutput", json!({"root":{"useStreaming":true},"character":{"escapeOutput":true}})),
+        ("escapeOutput", json!({"character":{"escapeOutput":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"__proto__"}})),
@@ -1332,7 +1346,7 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 17] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate",
+    const BUILT: [&str; 18] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding", "google-key-form"];
@@ -2290,6 +2304,7 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         (rule("{{char}}", "safe", "g<cbs>"), "regex.dynamicPattern"),
         (rule("absent", "@@repeat_back end", ""), "regex.repeatBack"),
         (rule("absent", "@@inject", ""), "regex.inject"),
+        (rule("absent", "@@emo calm", ""), "regex.emo"),
         (rule("absent", "safe", "gv"), "regex.engine"),
         (rule("absent", "{{screenwidth}}", ""), "regex.replacementCbs"),
         (rule("absent", "{{getvar::{{random::safe::unsafe}}}}", ""), "regex.replacementCbs"),
@@ -2317,16 +2332,6 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
     let (_directory, mut store, mut intent) = stored(&database(&patch));
     intent.host = Some(host(false));
     assert!(crate::native_generation::prepare::admit_ollama(&store.generation_preparation_snapshot(&intent).unwrap()).is_ok());
-    // `@@emo` names an emotion with the rest of its replacement, which is never parsed.
-    let patch = json!({"character":{"customscript":[rule("absent", "@@emo {{screenwidth}}", "")]}});
-    let (_directory, mut store, mut intent) = stored(&database(&patch));
-    intent.host = Some(host(false));
-    assert!(crate::native_generation::prepare::admit_ollama(&store.generation_preparation_snapshot(&intent).unwrap()).is_ok(), "{patch}");
-    let patch = json!({"root":{"useStreaming":true},"character":{"customscript":[rule("absent", "@@emo {{screenwidth}}", "")]}});
-    let (_directory, mut store, mut intent) = stored(&database(&patch));
-    intent.host = Some(host(false));
-    assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Err(PreparationError::Unsupported("regex.emo".into())), "{patch}");
-    assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(PreparationError::Unsupported(ref value))) if value == "regex.emo"), "{patch}");
     // Exclusion removes an unsafe preset rule; the engine admits property classes and a small NaN-order plan.
     for patch in [json!({"preset":{"regex":[rule("absent", "{{screenwidth}}", "")]}}),
         json!({"character":{"customscript":[rule("\\p{L}", "safe", "gu")]}}),

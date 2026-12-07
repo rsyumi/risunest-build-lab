@@ -124,15 +124,30 @@
       "preset": { "aiModel": "ollama-cloud" }
     },
     {
-      "id": "mistral-direct",
-      "family": "mistral",
-      "root": { "mistralKey": "synthetic-preview-mistral-key-5d9c" },
-      "preset": { "aiModel": "mistral-small-latest" }
+      "id": "kobold",
+      "family": "text-template",
+      "preset": { "aiModel": "kobold", "koboldURL": "http://synthetic-kobold.invalid", "instructChatTemplate": "llama3" }
     },
     {
-      "id": "mistral-reverse-proxy",
-      "family": "mistral",
-      "preset": { "customAPIFormat": 4, "customProxyRequestModel": "synthetic-proxy-mistral" }
+      "id": "ooba",
+      "family": "text-template",
+      "preset": {
+        "aiModel": "ooba",
+        "textgenWebUIBlockingURL": "http://synthetic-ooba.invalid/api",
+        "instructChatTemplate": "jinja",
+        "JinjaTemplate": "{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}"
+      }
+    },
+    {
+      "id": "mancer",
+      "family": "text-template",
+      "root": { "mancerHeader": "synthetic-preview-mancer-key-5d8a" },
+      "preset": {
+        "aiModel": "mancer",
+        "textgenWebUIBlockingURL": "http://synthetic-mancer.invalid/api",
+        "instructChatTemplate": "mistral",
+        "localStopStrings": ["{{user}}:\\n", "END"]
+      }
     }
   ]
 }

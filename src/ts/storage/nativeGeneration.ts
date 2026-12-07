@@ -61,7 +61,7 @@ export interface NativePluginParticipation {
 export type NativeHostCall =
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
-    | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
+    | { kind: 'embed'; model: 'MiniLM'; texts: string[] }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput'; text: string }
 
 export interface NativeHostAnswerPart {
@@ -130,8 +130,6 @@ export interface NativeGenerationStatus {
     luaOutputNotice?: { kind: 'error' | 'timeout' }
     /** A transient onOutput notice for the Send that processed the reply. */
     luaOutputTriggerNotice?: { kind: 'error' | 'timeout' }
-    /** The `@@emo` names the committed reply's output scripts matched, in order (at most the last five). */
-    emotions?: string[]
 }
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,

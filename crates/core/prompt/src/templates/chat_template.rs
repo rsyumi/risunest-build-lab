@@ -3,9 +3,11 @@
 
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::stage::StageError;
-use risunest_ir::{Budget, Text, Value};
-use risunest_jinja::{RenderOptions, Template};
+use risunest_ir::{Budget, Error, Text, Value};
+use risunest_jinja::Template;
 use std::borrow::Cow;
+
+pub use risunest_jinja::{JinjaError, RenderOptions};
 
 /// `chatTemplates`, the built-in templates by `instructChatTemplate` name.
 pub const CHAT_TEMPLATES: [(&str, &str); 8] = [
@@ -43,26 +45,68 @@ fn effects(name: &Text) -> (bool, bool) {
 
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
-fn text(value: &str, budget: &Budget) -> Result<Text, StageError> { Ok(Text::from_str(value, budget)?) }
+fn text(value: &str, budget: &Budget) -> Result<Text, Error> { Text::from_str(value, budget) }
 
-fn joined(left: &Text, separator: &str, right: &Text, budget: &Budget) -> Result<Text, StageError> {
+fn joined(left: &Text, separator: &str, right: &Text, budget: &Budget) -> Result<Text, Error> {
     let mut out = left.copy(budget)?;
     out.append(&text(separator, budget)?)?;
     out.append(right)?;
     Ok(out)
 }
 
+/// Why `applyChatTemplate` threw, or why the port did not render.
+#[derive(Debug)]
+pub enum ChatTemplateError {
+    /// `if(!type) throw new Error('Template type is not set')`.
+    TypeNotSet,
+    /// `new Template(undefined)`: the type names no built-in template (`instructChatTemplate`), or it is `jinja` and
+    /// there is no Jinja source (`JinjaTemplate`).
+    NoTemplate(&'static str),
+    /// The engine rejected the template or the port refused it ([`JinjaError::Budget`] is [`Self::Budget`]).
+    Jinja(JinjaError),
+    /// A budget limit or cancellation.
+    Budget(Error),
+}
+
+impl From<Error> for ChatTemplateError {
+    fn from(value: Error) -> Self { Self::Budget(value) }
+}
+
+impl From<JinjaError> for ChatTemplateError {
+    fn from(value: JinjaError) -> Self {
+        match value { JinjaError::Budget(error) => Self::Budget(error), error => Self::Jinja(error) }
+    }
+}
+
+impl From<ChatTemplateError> for StageError {
+    fn from(value: ChatTemplateError) -> Self {
+        match value {
+            ChatTemplateError::TypeNotSet => invalid("instructChatTemplate"),
+            ChatTemplateError::NoTemplate(name) => invalid(name),
+            ChatTemplateError::Jinja(error) => error.into(),
+            ChatTemplateError::Budget(error) => error.into(),
+        }
+    }
+}
+
 /// Renders `messages` as `applyChatTemplate(messages, arg)` does. A template the JS engine rejects is `Invalid`
 /// (`jinja-syntax`, `jinja-runtime` or `jinja-raise-exception`); a template the engine port refuses is `Unsupported`.
 pub fn apply_chat_template(messages: &[PromptMessage], settings: &ChatTemplateSettings<'_>, options: &RenderOptions, budget: &Budget) -> Result<Text, StageError> {
+    Ok(render_chat_template(messages, settings, options, budget)?)
+}
+
+/// [`apply_chat_template`] with the reason a render failed.
+pub fn render_chat_template(messages: &[PromptMessage], settings: &ChatTemplateSettings<'_>, options: &RenderOptions, budget: &Budget)
+    -> Result<Text, ChatTemplateError> {
     let name = settings.type_override.or(settings.instruct_chat_template);
     // `if(!type) throw`.
-    let Some(name) = name.filter(|name| name.len_units() != 0) else { return Err(invalid("instructChatTemplate")) };
+    let Some(name) = name.filter(|name| name.len_units() != 0) else { return Err(ChatTemplateError::TypeNotSet) };
     let source = if name.equals_ascii(b"jinja") {
-        settings.custom.or(settings.jinja_template).ok_or_else(|| invalid("JinjaTemplate"))?.copy(budget)?
+        settings.custom.or(settings.jinja_template).ok_or(ChatTemplateError::NoTemplate("JinjaTemplate"))?.copy(budget)?
     } else {
         // `new Template(undefined)` throws for a name `chatTemplates` lacks.
-        let (_, source) = CHAT_TEMPLATES.iter().find(|(known, _)| name.equals_ascii(known.as_bytes())).ok_or_else(|| invalid("instructChatTemplate"))?;
+        let (_, source) = CHAT_TEMPLATES.iter().find(|(known, _)| name.equals_ascii(known.as_bytes()))
+            .ok_or(ChatTemplateError::NoTemplate("instructChatTemplate"))?;
         text(source, budget)?
     };
     let template = Template::new(&source, budget)?;
@@ -116,7 +160,7 @@ pub fn apply_chat_template(messages: &[PromptMessage], settings: &ChatTemplateSe
 }
 
 /// `formatedMessages[formatedMessages.length - 1].content += "\n" + message.content`.
-fn merge(formatted: &mut [(Role, Text)], content: &Text, budget: &Budget) -> Result<(), StageError> {
+fn merge(formatted: &mut [(Role, Text)], content: &Text, budget: &Budget) -> Result<(), Error> {
     if let Some(last) = formatted.last_mut() { last.1 = joined(&last.1, "\n", content, budget)?; }
     Ok(())
 }

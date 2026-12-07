@@ -1,7 +1,7 @@
 use super::{cbs::Draws, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, preparation_effects::{self, PreparedVariablePlan}, prepare};
 use risunest_ir::{chat::MessageRole, clock::Fixed, Budget, Error as CompatError, Limits, Text, Value};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, MessageEdit, ScriptMode, StageError, Step, TextProcessor, TriggerMode};
-use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseEffect, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
+use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
 use crate::persistent_store::generation::FailureDescriptor;
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
@@ -17,22 +17,6 @@ pub(super) struct StorageText {
     pub follow_up: Option<FollowUp>,
     /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
     pub message: Option<Vec<u16>>,
-    pub emotions: Vec<String>,
-}
-
-const MAX_EMOTIONS: usize = 5;
-const MAX_EMOTION_UNITS: usize = 256;
-
-// The `@@emo` names the WebView records in `CharEmotion`, which keeps the last five. A name past the unit bound or
-// with a lone surrogate is dropped.
-fn emotion_names(effects: &[ResponseEffect]) -> Vec<String> {
-    let mut names: Vec<String> = effects.iter().filter_map(|effect| match effect {
-        ResponseEffect::Emotion(emotion) if emotion.image.is_some() && emotion.name.len_units() <= MAX_EMOTION_UNITS =>
-            char::decode_utf16(emotion.name.units()).collect::<Result<String, _>>().ok(),
-        _ => None,
-    }).collect();
-    names.drain(..names.len().saturating_sub(MAX_EMOTIONS));
-    names
 }
 
 fn follow_up(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Result<Option<FollowUp>, Refusal> {
@@ -40,7 +24,7 @@ fn follow_up(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Re
     if minimum <= 0.0 && !unfinished { return Ok(None); }
     budget.work(text.len_units()).map_err(|error| compat(error, "auto-continue"))?;
     let counter = GenerationCounter::Tiktoken(risunest_tokenizer::tiktoken::Encoding::Cl100kBase);
-    let tokens = counter.evaluate(text, budget, false).map_err(|error| match error {
+    let tokens = counter.evaluate(text, budget, true, false).map_err(|error| match error {
         GenerationCountError::Stage(error) => stage_error(error),
         GenerationCountError::Tokenizer(code) => Refusal::Failed(descriptor("tokenizer", Some(&code), Some("auto-continue"))),
     })?;
@@ -149,15 +133,6 @@ impl Response {
         raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes)
     }
 
-    /// A buffered reply with the send's `escapeOutput`, escaped before the after-request replacers and the stage see
-    /// it; `None` when the setting is off.
-    pub(super) fn escape_reply(&self, value: &Value, budget: &Budget) -> Result<Option<Value>, Refusal> {
-        if !super::inputs::truth(&self.snapshot.history.character["escapeOutput"]) { return Ok(None); }
-        // `risuEscape` calls `text.replace`, so a reply that is not text fails before anything is stored.
-        let Value::Text(text) = value else { return Err(Refusal::Failed(descriptor("type", Some("replace"), Some("request")))) };
-        response::risu_escape(text, budget).map(|text| Some(Value::Text(text))).map_err(stage_error)
-    }
-
     fn draws(&self) -> Draws {
         #[cfg(test)]
         if let Some(entropy) = &self.entropy { return Draws::Pinned(entropy.clone()); }
@@ -240,10 +215,7 @@ impl Response {
             saying: output_text(snapshot.history.character["chaId"].as_str().unwrap_or_default(), budget)?,
             generation_info: Value::Undefined,
             prompt_info: Value::Undefined,
-            settings: ResponseSettings {
-                remove_incomplete_response: super::inputs::truth(&snapshot.root["removeIncompleteResponse"]),
-                ..ResponseSettings::default()
-            },
+            settings: ResponseSettings::default(),
         }, ResponseStages {
             pass: PassPolicy::Defer,
             text: Box::new(text),
@@ -331,10 +303,9 @@ impl Response {
         }
         let Some(Value::Text(data)) = get(b"data")? else { return Err(missing_output()); };
         let text = bounded_text(data, budget, max_bytes, "output")?;
-        let emotions = emotion_names(&effects);
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text, effects, failure, follow_up, message, emotions })
+        Ok(StorageText { text, effects, failure, follow_up, message })
     }
 }
 
@@ -425,8 +396,7 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     } else { input };
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
-    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None,
-        emotions: Vec::new() })
+    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None })
 }
 
 fn missing_output() -> Refusal {

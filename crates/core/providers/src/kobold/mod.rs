@@ -12,6 +12,7 @@ use crate::common::BuildError;
 use risunest_ir::provider::{FailureCategory, LlmFormat, ProviderCall, ProviderFailure};
 use risunest_ir::{Budget, Text};
 
+pub mod project;
 #[cfg(test)]
 mod replay;
 
