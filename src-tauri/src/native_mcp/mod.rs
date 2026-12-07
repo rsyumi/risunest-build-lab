@@ -24,12 +24,12 @@ use tauri::State;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-/// One client's budget. Owned bytes bound what the client keeps between events, work bounds one event.
+/// One client's budget. Owned bytes bound what the client keeps between events, work and JSON values bound one event.
 const LIMITS: Limits = Limits {
     max_owned_bytes: 1 << 29,
     max_json_bytes: 1 << 28,
     max_text_units: 1 << 28,
-    max_values: usize::MAX / 4,
+    max_values: 1 << 28,
     max_depth: 128,
     max_work: 1 << 31,
 };
@@ -82,6 +82,7 @@ pub(crate) struct RemoteEntry {
     pub(crate) url: String,
 }
 
+#[derive(Clone)]
 pub(crate) struct McpOwner {
     registry: Arc<Mutex<Registry>>,
     page: Arc<PageQueue>,
@@ -204,7 +205,8 @@ impl McpOwner {
 /// The interface of the native Send loop, which keys clients by entry.
 #[cfg_attr(not(test), allow(dead_code))]
 impl McpOwner {
-    fn connected(&self, entry: &str) -> Option<u64> {
+    /// The client of `entry` whose handshake succeeded.
+    pub(crate) fn connected(&self, entry: &str) -> Option<u64> {
         let registry = self.registry();
         let instance = *registry.live.get(entry)?;
         registry.instances.get(&instance).filter(|found| found.connected).map(|_| instance)

@@ -68,6 +68,9 @@ pub(crate) struct PreparedOllamaTurn {
     /// The response row's `promptInfo` from the start of the send; `None` keeps `{}`.
     #[serde(skip)]
     pub(super) prompt_info: Option<Value>,
+    /// The selection the send's tool owner lists from.
+    #[serde(skip)]
+    pub(super) tools: super::tool_entries::ToolSelection,
 }
 
 #[cfg(test)]
@@ -186,7 +189,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
-    if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
+    // TS turns streaming off to escape the reply; this route escapes only a buffered send's reply.
+    if streaming && truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     super::tool_entries::admit_model_tools(db)?;
@@ -195,8 +199,9 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
+    // A streamed reply trims each snapshot it shows, which this route does not do.
     for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-        if truth(&db[field]) { return Err(unsupported(field)); }
+        if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
     let start = snapshot.history.messages.iter().rposition(|entry| entry["disabled"] == "allBefore");
@@ -215,7 +220,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     Ok((scripts, streaming))
 }
 
-pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String, pub(super) prompt_info: Option<Value> }
+pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String, pub(super) prompt_info: Option<Value>,
+    pub(super) tools: super::tool_entries::ToolSelection }
 
 // The greeting index after `characterFormatUpdate`, which sets `chat.fmIndex ??= cha.firstMsgIndex ?? -1`.
 fn greeting_index(snapshot: &PreparationSnapshot) -> Value {
@@ -248,7 +254,7 @@ pub(super) fn names(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget)
         Some(bound) => marker(&bound["name"], "")?,
         None => marker(&db["username"], "User")?,
     };
-    Ok(Names { character_name, user_name, prompt_info: None })
+    Ok(Names { character_name, user_name, prompt_info: None, tools: Default::default() })
 }
 
 // `promptInfo`, which `sendChat` builds before it prepares the request, from the records the send started with.
@@ -340,7 +346,7 @@ type TokenizerFailure = Arc<Mutex<Option<String>>>;
 struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
 impl Tokens {
     fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
-        self.counter.evaluate(text, budget, true, self.screen).map_err(|error| match error {
+        self.counter.evaluate(text, budget, self.screen).map_err(|error| match error {
             GenerationCountError::Stage(error) => error,
             GenerationCountError::Tokenizer(code) => {
                 *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
@@ -431,12 +437,12 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-            if truth(&db[field]) { return Err(unsupported(field)); }
+            if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
         admit_module_lua(snapshot, &evaluation, streaming)?;
         if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
-        admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+        admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
         Ok(evaluation)
     };
     check().map_err(output_script_error)
@@ -471,7 +477,7 @@ fn output_scripts_with_text(snapshot: &PreparationSnapshot, evaluation: &Evaluat
     RouteScripts::new(&scripts, &evaluation.input.character, text, budget)
 }
 
-fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget)
+fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget, streaming: bool)
     -> Result<(), PreparationError> {
     // Dynamic assets can run even when no editoutput rule matched.
     let chara = &snapshot.history.character;
@@ -493,8 +499,8 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
             super::cbs::admit_output_replacement(&evaluation.input, snapshot.host.as_ref(), replacement, budget)
         };
         let total = snapshot.history.total() as i64;
-        scripts.admit_output(total, budget, admit_replacement)?;
-        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, budget, admit_replacement)?; }
+        scripts.admit_output(total, streaming, budget, admit_replacement)?;
+        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, streaming, budget, admit_replacement)?; }
         Ok(())
     };
     run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
@@ -632,11 +638,7 @@ impl MachineCore {
         self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
             || self.waiting_on_hypa_v3_embedding() || self.waiting_on_trigger_search()
     }
-    pub(super) fn waiting_on_trigger_search(&self) -> bool {
-        self.trace.memory_cut.pending(Dependency::TriggerSearch) || self.trigger_search_stops()
-    }
-    /// A trigger's MiniLM search under a page that stops its embedding calls on a user Stop.
-    pub(super) fn trigger_search_stops(&self) -> bool { self.trace.memory_cut.pending(Dependency::StoppableTriggerSearch) }
+    pub(super) fn waiting_on_trigger_search(&self) -> bool { self.trace.memory_cut.pending(Dependency::TriggerSearch) }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
@@ -863,7 +865,7 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
-        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info })
+        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, tools: names.tools })
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.
@@ -886,7 +888,7 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
-    admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+    admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     let local_search = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
@@ -907,11 +909,11 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, false)?;
     let (budget, evaluation) = evaluation()?;
-    super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
+    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
-    let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, ..names };
-    admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+    let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, ..names };
+    admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, draws, cache);
     Ok(OwnedStart { names, budget, progress })
 }

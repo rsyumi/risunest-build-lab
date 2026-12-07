@@ -157,7 +157,7 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Prepared {
     let schema = schema_text.map(|text| json::parse_json(&text, b).expect("schema"));
 
     let tools: Vec<ToolSpec> = entry.get("tools").map(|items| items.list().iter().map(|tool| ToolSpec {
-        name: tool.need("name").text(b), description: tool.need("description").text(b), input_schema: to_value(tool.need("inputSchema"), b),
+        name: risunest_ir::Value::Text(tool.need("name").text(b)), description: risunest_ir::Value::Text(tool.need("description").text(b)), input_schema: to_value(tool.need("inputSchema"), b),
     }).collect()).unwrap_or_default();
 
     let main_model_has_image_input = model.need("mainImageInput").flag();

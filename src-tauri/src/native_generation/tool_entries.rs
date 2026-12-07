@@ -17,7 +17,7 @@ pub(super) enum Internal { Fs, RisuAi, AiAccess, GoogleSearch, GraphMem, Dice }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Kind {
     /// `MCPClient` over HTTP at `url`: the entry itself, or the `url` of `stdio:` JSON, starting with `https://` or `http://`.
-    Remote { #[allow(dead_code)] url: String },
+    Remote { url: String },
     /// `stdio:` JSON with a truthy `command` and `args`: a spawned process on desktop, `mcpDesktopOnly` elsewhere.
     StdioCommand,
     /// Other `stdio:` text, which fails the send with `Failed to initialize stdio MCP`.
@@ -34,6 +34,40 @@ pub(super) struct Entry {
     /// The stored `mcp.url`, the key `MCPs` holds the client under.
     pub(super) key: String,
     pub(super) kind: Kind,
+}
+
+/// The call-only entries `initializeMCPs` adds to every selection that lacks them.
+const CALL_ONLY: [&str; 1] = ["internal:risuai"];
+
+/// What `initializeMCPs` works from: every selected `mcp.url` with the call-only entries it adds, which the MCP owner
+/// orders, and the entries it keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ToolSelection {
+    pub(super) selected: Vec<String>,
+    pub(super) call_only: Vec<String>,
+    pub(super) entries: Vec<Entry>,
+}
+
+/// `getModuleMcps()` with the call-only entries `initializeMCPs` adds, and the entries it keeps.
+pub(super) fn selection(modules: &SelectedModules, registered: Option<&[String]>, budget: &Budget) -> Result<ToolSelection, StageError> {
+    let mut selected: Vec<String> = Vec::new();
+    for module in modules.records() {
+        budget.work(1)?;
+        let Some(mcp) = module.get(b"mcp", budget)? else { continue };
+        let Some(Value::Text(url)) = mcp.get(b"url", budget)? else { continue };
+        if url.len_units() == 0 { continue; }
+        budget.work(url.len_units())?;
+        let key = String::from_utf16_lossy(&url.units().collect::<Vec<_>>());
+        if !selected.contains(&key) { selected.push(key); }
+    }
+    let mut call_only = Vec::new();
+    for entry in CALL_ONLY {
+        if !selected.iter().any(|key| key == entry) {
+            selected.push(entry.to_owned());
+            call_only.push(entry.to_owned());
+        }
+    }
+    Ok(ToolSelection { selected, call_only, entries: entries(modules, registered, budget)? })
 }
 
 /// The entries `initializeMCPs` keeps from the selection, in selection order and each key once, as `MCPs` holds them.
@@ -104,15 +138,17 @@ fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budge
         .then(|| Kind::Remote { url: String::from_utf16_lossy(&client.units().collect::<Vec<_>>()) }))
 }
 
-/// Refuses a send whose selection holds an entry of a kind without a native executor, under the kind's name.
-pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, budget: &Budget) -> Result<(), PreparationError> {
+/// Refuses a send whose selection holds an entry of a kind without a native executor, under the kind's name; returns
+/// the selection the send's tool owner starts from.
+pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, budget: &Budget) -> Result<ToolSelection, PreparationError> {
     let registered = snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).map(|report| report.mcp_ids.as_slice());
-    let entries = entries(modules, registered, budget).map_err(|error| match error {
+    let selection = selection(modules, registered, budget).map_err(|error| match error {
         StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
         StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
         _ => PreparationError::Invalid("tool-entries".into()),
     })?;
-    admit_entries(&entries, cfg!(mobile))
+    admit_entries(&selection.entries, cfg!(mobile))?;
+    Ok(selection)
 }
 
 fn admit_entries(entries: &[Entry], mobile: bool) -> Result<(), PreparationError> {

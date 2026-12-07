@@ -188,6 +188,7 @@ pub(crate) struct SendEffectKeys {
     hypa_v2_data: UnitKey,
     hypa_v3_data: UnitKey,
     reroll_recovery: UnitKey,
+    tool_calls: UnitKey,
     messages: UnitKey,
 }
 
@@ -212,8 +213,17 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
         hypa_v2_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV2Data"])?,
         hypa_v3_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV3Data"])?,
         reroll_recovery: key(&["conversation", &target.character_id, &target.conversation_id, "rerollRecovery"])?,
+        tool_calls: key(&["conversation", &target.character_id, &target.conversation_id, "toolCalls"])?,
         messages: key(&["messages", &target.character_id, &target.conversation_id])?,
     })
+}
+
+/// `chat.toolCalls ??= {}` and `chat.toolCalls[key] = record` for each record in order. A stored value that is not an
+/// object is replaced by a fresh one.
+fn with_tool_calls(stored: &Value, records: &[(String, Value)]) -> Value {
+    let mut calls = match stored { Value::Object(calls) => calls.clone(), _ => serde_json::Map::new() };
+    for (key, record) in records { calls.insert(key.clone(), record.clone()); }
+    Value::Object(calls)
 }
 
 /// Whether the store reads `messages` back as a whole history, as a reservation requires of the stored one.
@@ -354,6 +364,10 @@ pub(crate) struct OutputInfo {
     // `promptInfo` as the send started; `None` writes `{}`. A partial saved without it reads as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompt_info: Option<serde_json::Value>,
+    // The records `encodeToolCall` stored during the send, each under its key in order; the first output row writes
+    // them into the chat's `toolCalls`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tool_calls: Vec<(String, serde_json::Value)>,
 }
 
 #[derive(Clone)]
@@ -509,6 +523,10 @@ pub(crate) enum DispatchClaim {
     Issued { dispatch_id: String, status: Status },
     Refused(Status),
 }
+
+/// Which request a dispatch claim issues, with the dispatch it replaces.
+#[derive(Clone, Copy)]
+enum AttemptClaim<'a> { First, Retry(&'a str), FollowUp(&'a str) }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OutputResolution {
@@ -830,7 +848,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         }
         if let Some(preparation) = &record.preparation {
             if preparation.reroll_attempt.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512
-                || preparation.streaming || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
+                || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
                 return Err(invalid("protection-preparation"));
             }
             if preparation.continued_message_id.as_ref().is_some_and(|id| !preparation.mode.is_continue() || preparation.streaming
@@ -1106,7 +1124,10 @@ fn same_generation_target(left: &Target, right: &Target) -> bool {
 fn reroll_matches(record: &Record, conversation: &Value) -> bool {
     record.preparation.as_ref().is_none_or(|preparation| match preparation.reroll_attempt.as_deref() {
         Some(attempt) => send_mode::generating_reroll(conversation) == Some(attempt),
-        None => conversation["rerollRecovery"].is_null(),
+        None => {
+            let recovery = &conversation["rerollRecovery"];
+            recovery.is_null() || recovery["phase"] == "prepared"
+        }
     })
 }
 
@@ -3056,6 +3077,11 @@ impl PersistentStore {
                     key: keys.reroll_recovery.clone(), value: std::mem::take(recovery),
                 });
             }
+            if let Some(info) = info.filter(|info| !info.tool_calls.is_empty()) {
+                units.get_or_insert_with(Vec::new).push(UnitMutation::Set {
+                    key: keys.tool_calls.clone(), value: with_tool_calls(&snapshot.conversation["toolCalls"], &info.tool_calls),
+                });
+            }
             rows.push(message);
             let request_id = uuid::Uuid::new_v4().to_string();
             let commit = WorkingSetCommit {
@@ -3366,15 +3392,22 @@ impl PersistentStore {
     // Compare-and-replace from ReadyOwned to Issued. Only a call that returns Issued may send a request.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_claim_dispatch(&mut self, owner: &Owner, lifecycle_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, None)
+        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::First)
     }
 
     // The failed dispatch is the compare operand. A repeated or unacknowledged claim cannot issue another attempt.
     pub(crate) fn generation_claim_retry(&mut self, owner: &Owner, lifecycle_id: &str, failed_dispatch_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, Some(failed_dispatch_id))
+        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::Retry(failed_dispatch_id))
     }
 
-    fn generation_claim_attempt(&mut self, owner: &Owner, lifecycle_id: &str, retry_of: Option<&str>) -> StoreResult<DispatchClaim> {
+    // A tool round's follow-up request inside the attempt of `dispatch_id`, which is the compare operand: it neither
+    // counts as an attempt nor needs the attempt to be without output.
+    pub(crate) fn generation_claim_follow_up(&mut self, owner: &Owner, lifecycle_id: &str, dispatch_id: &str) -> StoreResult<DispatchClaim> {
+        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::FollowUp(dispatch_id))
+    }
+
+    fn generation_claim_attempt(&mut self, owner: &Owner, lifecycle_id: &str, claim: AttemptClaim<'_>) -> StoreResult<DispatchClaim> {
+        let retry_of = match claim { AttemptClaim::First => None, AttemptClaim::Retry(id) | AttemptClaim::FollowUp(id) => Some(id) };
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3385,7 +3418,7 @@ impl PersistentStore {
             return Err(invalid(if retry_of.is_some() { "stale-dispatch" } else { "dispatch-claimed" }));
         }
         // Test before resolving an output attempt. Even an unacknowledged offer closes the retry path.
-        if retry_of.is_some() && (previous.attempt.is_some() || previous.checkpoint != 0
+        if matches!(claim, AttemptClaim::Retry(_)) && (previous.attempt.is_some() || previous.checkpoint != 0
             || previous.output_hash.is_some() || execution.output_receipt.is_some()) {
             return Err(invalid("retry-output-offered"));
         }
@@ -3418,9 +3451,11 @@ impl PersistentStore {
         if let Some(preparation) = next.preparation.as_mut() { preparation.continued_message_id = continued_message_id; }
         if let Some(execution) = next.execution.as_mut() {
             // A journal written before attempt counts were recorded already issued its first dispatch.
-            execution.dispatch_attempts = if retry_of.is_some() {
-                execution.dispatch_attempts.max(1).checked_add(1).ok_or_else(|| invalid("dispatch-attempts"))?
-            } else { 1 };
+            execution.dispatch_attempts = match claim {
+                AttemptClaim::Retry(_) => execution.dispatch_attempts.max(1).checked_add(1).ok_or_else(|| invalid("dispatch-attempts"))?,
+                AttemptClaim::FollowUp(_) => execution.dispatch_attempts.max(1),
+                AttemptClaim::First => 1,
+            };
             execution.dispatch_id = Some(dispatch_id.clone());
         }
         self.generation_replace_record(&owner.ticket, &previous, &next)?;

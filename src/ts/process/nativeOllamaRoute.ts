@@ -1,5 +1,7 @@
+import { get } from 'svelte/store'
 import { language } from 'src/lang'
-import { alertStore } from '../alert'
+import { alertError, alertStore } from '../alert'
+import { CharEmotion } from '../stores.svelte'
 import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
@@ -76,6 +78,28 @@ function reservationFailureMessage(code: string): string | null {
     return unsupportedMessage(category, field ?? null, 'preparation')
 }
 
+/** Records the reply's `@@emo` names in `CharEmotion` as the TS output scripts do, from the stored character. */
+async function recordEmotions(runtime: PersistentDataRuntime, characterId: string, names: readonly string[]) {
+    let character: { type?: string; emotionImages?: [string, string][] } | undefined
+    try { character = (await runtime.store.readCharacter(characterId))?.value }
+    catch (error) {
+        console.error(error)
+        return
+    }
+    if (!character || character.type === 'simple') return
+    const emotions = get(CharEmotion)
+    let changed = false
+    for (const name of names) {
+        const image = character.emotionImages?.find(entry => entry[0] === name)
+        if (!image) continue
+        const history = emotions[characterId] ??= []
+        if (history.length > 4) history.shift()
+        history.push([image[0], image[1], Date.now()])
+        changed = true
+    }
+    if (changed) CharEmotion.set(emotions)
+}
+
 export interface NativeOllamaRouteOptions {
     runtime: PersistentDataRuntime
     target: { characterId: string; conversationId: string }
@@ -123,6 +147,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveEditOutput = false
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
+    let serveBodyIntercepters = false
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
@@ -211,6 +236,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
+            serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
@@ -298,7 +324,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status)
         const outputHandlers = serveEditOutput && !status.streaming
-        if (!pluginHost && (serveBeforeRequest || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
+        if (!pluginHost && (serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.
@@ -322,6 +348,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         assertAuthority()
         const settlement = await settle(status)
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
+        // The names belong to the adopted reply, even when the send then fails or stops.
+        if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
+        // TS shows each one while the tool rounds run.
+        for (const message of status.toolAlerts ?? []) alertError(message)
         options.onProgress?.(2)
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
