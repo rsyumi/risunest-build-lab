@@ -11,11 +11,6 @@
 //!
 //! Strings travel as JSON strings, or as `{ "u": [...] }` UTF-16 units when they hold an isolated surrogate, which a
 //! JSON string cannot carry into Rust.
-//!
-//! A family sets what its sessions may hold ([`Caps`]) and how they are bounded and timed ([`Policy`]), serves the needs
-//! only it raises ([`NeedServer`]), and may keep the bytes of a result for the page to take as a raw IPC response
-//! ([`Kept`]). The drivers of families whose machines share one context run over one [`Shared`], which a page start
-//! replaces for all of them at once.
 
 pub(crate) mod http;
 pub(crate) mod translation;
@@ -25,16 +20,13 @@ use http::NativeHttp;
 use risunest_ir::budget::{Budget, Charge, Limits};
 use risunest_ir::provider::HttpMethod;
 use risunest_ir::Text;
-use risunest_services::exchange::{HttpNeed, HttpResponse, Machine, Need, ReadBody, Reply, ServiceError, Step, Transport, FETCH_NATIVE_IDLE_TIMEOUT_MS};
+use risunest_services::exchange::{HttpNeed, HttpResponse, Machine, Need, ReadBody, Reply, ServiceError, Step, Transport};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const PANIC: &str = "services-panic";
-/// What a session fails with when its machine raises a need its family does not serve.
-pub(crate) const UNSERVED: &str = "services-need";
 
 /// What the sessions of one family may hold, fixed when its driver is made.
 #[derive(Debug, Clone, Copy)]
@@ -47,84 +39,15 @@ pub(crate) struct Caps {
     pub(crate) response_bytes: u64,
 }
 
-/// How a family's sessions are bounded beyond their bytes, and how its native requests are timed. The work and JSON
-/// value limits bound one event: the driver starts a new interval before it delivers each reply to a machine.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Policy {
-    pub(crate) idle: Idle,
-    /// JSON values a session may parse.
-    pub(crate) max_values: usize,
-    /// The deepest JSON a session may parse.
-    pub(crate) max_depth: usize,
-    /// Work one event may do.
-    pub(crate) max_work: usize,
-}
-
-/// The silence a native request may keep, from sending it to its response head and between body chunks, before it
-/// fails.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Idle {
-    /// The same window for every request of the family.
-    Fixed(Duration),
-    /// The window the need names ([`HttpNeed::idle_timeout_ms`]); a need that names none waits as long as the server
-    /// takes.
-    PerNeed,
-}
-
-impl Policy {
-    /// Ten minutes of silence ends any native request of the family.
-    pub(crate) const FIXED_IDLE: Policy = Policy {
-        idle: Idle::Fixed(Duration::from_millis(FETCH_NATIVE_IDLE_TIMEOUT_MS)),
+/// One session's limits. The JSON and text limits hold any response body the session can own.
+fn limits(session_bytes: usize) -> Limits {
+    Limits {
+        max_owned_bytes: session_bytes,
+        max_json_bytes: session_bytes,
+        max_text_units: session_bytes,
         max_values: 1 << 22,
         max_depth: 128,
         max_work: 1 << 31,
-    };
-
-    /// The time rule TypeScript gives each request: ten minutes of silence on a `fetchNative` leg, none on a
-    /// `globalFetch` leg.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) const PER_NEED: Policy = Policy { idle: Idle::PerNeed, ..Policy::FIXED_IDLE };
-
-    /// One session's limits. The JSON and text limits hold any response body the session can own.
-    fn limits(&self, session_bytes: usize) -> Limits {
-        Limits {
-            max_owned_bytes: session_bytes,
-            max_json_bytes: session_bytes,
-            max_text_units: session_bytes,
-            max_values: self.max_values,
-            max_depth: self.max_depth,
-            max_work: self.max_work,
-        }
-    }
-
-    fn idle(&self, need: &HttpNeed) -> Option<Duration> {
-        match self.idle {
-            Idle::Fixed(window) => Some(window),
-            Idle::PerNeed => need.idle_timeout_ms.map(Duration::from_millis),
-        }
-    }
-}
-
-#[cfg(test)]
-fn limits(session_bytes: usize) -> Limits {
-    Policy::FIXED_IDLE.limits(session_bytes)
-}
-
-/// Serves the needs only one family raises, such as reading an asset or letterboxing an image, with what it holds of
-/// the app. The driver calls it on the blocking pool with the session's budget, whose cancel flag a cancel or a page
-/// start sets; a server that runs long checks the budget.
-pub(crate) trait NeedServer: Send + Sync {
-    /// The reply to `need` and the charge for what the reply holds. A need the family does not serve is
-    /// `Err(ServiceError::Protocol(UNSERVED))`.
-    fn serve(&self, need: Need, budget: &Budget) -> Result<(Reply, Option<Charge>), ServiceError>;
-}
-
-/// The server of a family that raises only the needs the driver serves itself.
-struct Unserved;
-
-impl NeedServer for Unserved {
-    fn serve(&self, _need: Need, _budget: &Budget) -> Result<(Reply, Option<Charge>), ServiceError> {
-        Err(ServiceError::Protocol(UNSERVED))
     }
 }
 
@@ -217,9 +140,6 @@ pub enum WireReply {
     Response { status: u16, headers: Vec<(String, String)>, body: String },
     Failed { error: WireText },
     SelectedText { text: Option<WireText> },
-    /// A response whose body arrived as raw IPC bytes ([`Driver::resume_raw`]).
-    #[serde(skip_deserializing)]
-    Bytes { status: u16, headers: Vec<(String, String)>, body: Vec<u8> },
 }
 
 /// The error text of a response body longer than a need accepts, which the WebView gives for the same case.
@@ -257,14 +177,12 @@ impl WireReply {
                 }
                 let Ok(body) = STANDARD.decode(body) else { return Err(MISMATCH) };
                 drop(room);
-                received(HttpResponse { status, headers, body }, accepts, budget)?
-            }
-            (WireReply::Bytes { status, headers, body }, Waits::Fetch { accepts, room }) => {
-                if body.len() as u64 > accepts.saturating_add(1) {
-                    return Err(MISMATCH);
+                if body.len() as u64 > accepts {
+                    (Reply::Failed { error: Text::from_str(&too_large(accepts), budget)? }, None)
+                } else {
+                    let held = budget.reserve_owned(body.len())?;
+                    (Reply::Http(HttpResponse { status, headers, body }), Some(held))
                 }
-                drop(room);
-                received(HttpResponse { status, headers, body }, accepts, budget)?
             }
             (WireReply::Failed { error }, Waits::Fetch { room, .. }) => {
                 drop(room);
@@ -273,53 +191,6 @@ impl WireReply {
             (WireReply::SelectedText { text }, Waits::SelectText) => (Reply::SelectedText(text.map(|text| text.text(budget)).transpose()?), None),
             (_, _) => return Err(MISMATCH),
         })
-    }
-}
-
-/// The response the WebView read and the charge for its body, or the failure of a body longer than the need accepts.
-fn received(response: HttpResponse, accepts: u64, budget: &Budget) -> Result<(Reply, Option<Charge>), ServiceError> {
-    if response.body.len() as u64 > accepts {
-        return Ok((Reply::Failed { error: Text::from_str(&too_large(accepts), budget)? }, None));
-    }
-    let held = budget.reserve_owned(response.body.len())?;
-    Ok((Reply::Http(response), Some(held)))
-}
-
-/// The head of a reply whose body arrives as raw IPC bytes. The raw body of the resume command is the session as a
-/// little-endian `u32`, the length of the head's JSON as a little-endian `u32`, the head's JSON, then the response body
-/// as the WebView read it.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawHead {
-    status: u16,
-    headers: Vec<(String, String)>,
-}
-
-fn raw_session(frame: &[u8]) -> Option<u32> {
-    Some(u32::from_le_bytes(frame.get(..4)?.try_into().ok()?))
-}
-
-/// The head and the body of a raw reply.
-fn raw_head(frame: &[u8]) -> Option<(RawHead, &[u8])> {
-    let length = usize::try_from(u32::from_le_bytes(frame.get(4..8)?.try_into().ok()?)).ok()?;
-    let end = length.checked_add(8)?;
-    let head = serde_json::from_slice(frame.get(8..end)?).ok()?;
-    Some((head, &frame[end..]))
-}
-
-/// The rejection of a raw resume whose body did not arrive raw, as on Android, made before any session is touched: the
-/// page sends that reply, and the later ones, to the family's JSON resume command instead.
-#[derive(Debug, Serialize, PartialEq)]
-pub(crate) struct RawUnavailable {
-    code: &'static str,
-}
-
-/// The body of a raw resume command, which [`Driver::resume_raw`] takes.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn raw_frame(body: &tauri::ipc::InvokeBody) -> Result<&[u8], RawUnavailable> {
-    match body {
-        tauri::ipc::InvokeBody::Raw(frame) => Ok(frame),
-        tauri::ipc::InvokeBody::Json(_) => Err(RawUnavailable { code: "raw-body-unavailable" }),
     }
 }
 
@@ -334,21 +205,10 @@ pub enum ServiceResponse<T> {
     Failed { failed: &'static str },
 }
 
-/// Bytes of a result that the driver keeps for the page, which takes them with its family's take command as a raw IPC
-/// response. Until the page takes them, cancels the session or starts again, they hold the room of the session that
-/// made them and count as one of its family's sessions.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
-pub(crate) struct Kept {
-    pub(crate) session: u32,
-    pub(crate) bytes: usize,
-}
-
 /// How a run ended, before the family puts its result on the wire.
 #[derive(Debug)]
 pub(crate) enum Driven<O> {
     Done(O),
-    /// The result, whose bytes the driver keeps.
-    Kept { output: O, kept: Kept },
     Need { session: u32, need: WireNeed },
     Declined(&'static str),
     Failed(&'static str),
@@ -356,14 +216,8 @@ pub(crate) enum Driven<O> {
 
 impl<O> Driven<O> {
     pub(crate) fn respond<T>(self, wire: impl FnOnce(O) -> T) -> ServiceResponse<T> {
-        self.respond_kept(|output, _| wire(output))
-    }
-
-    /// The response of a family that keeps bytes of its results: `wire` puts where the page takes them on the wire.
-    pub(crate) fn respond_kept<T>(self, wire: impl FnOnce(O, Option<Kept>) -> T) -> ServiceResponse<T> {
         match self {
-            Driven::Done(output) => ServiceResponse::Done { done: wire(output, None) },
-            Driven::Kept { output, kept } => ServiceResponse::Done { done: wire(output, Some(kept)) },
+            Driven::Done(output) => ServiceResponse::Done { done: wire(output) },
             Driven::Need { session, need } => ServiceResponse::Need { session, need },
             Driven::Declined(name) => ServiceResponse::Declined { declined: name },
             Driven::Failed(name) => ServiceResponse::Failed { failed: name },
@@ -449,7 +303,7 @@ impl Stop {
 struct Slot {
     budget: Budget,
     stop: Stop,
-    reserved: Reservation,
+    _reserved: Reservation,
 }
 
 struct Parked<M> {
@@ -458,22 +312,15 @@ struct Parked<M> {
     waits: Waits,
 }
 
-/// Kept bytes, with the room of the session that made them.
-struct Held {
-    bytes: Vec<u8>,
-    _reserved: Reservation,
-}
-
 struct Sessions<M> {
     next_id: u32,
     waiting: BTreeMap<u32, Parked<M>>,
     running: BTreeMap<u32, Stop>,
-    kept: BTreeMap<u32, Held>,
 }
 
 impl<M> Default for Sessions<M> {
     fn default() -> Self {
-        Self { next_id: 0, waiting: BTreeMap::new(), running: BTreeMap::new(), kept: BTreeMap::new() }
+        Self { next_id: 0, waiting: BTreeMap::new(), running: BTreeMap::new() }
     }
 }
 
@@ -486,68 +333,14 @@ async fn off_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'stati
     tokio::task::spawn_blocking(work).await.ok()
 }
 
-/// Starts a new interval of a session's work and JSON values before an event reaches its machine; a stopped session
-/// ends as cancelled.
-fn interval(budget: &Budget) -> Result<(), ServiceError> {
-    let mut interval = budget.clone();
-    Ok(interval.restart_interval()?)
-}
-
-/// The sessions of one driver, as a page start ends them.
-trait Ending: Send + Sync {
-    /// Ends every session: one that waits is dropped, one that runs stops at its next check, and kept bytes are freed.
-    fn end(&self);
-}
-
-impl<M: Send> Ending for Mutex<Sessions<M>> {
-    fn end(&self) {
-        let mut sessions = lock(self);
-        for parked in std::mem::take(&mut sessions.waiting).into_values() {
-            parked.slot.stop.stop();
-        }
-        for stop in sessions.running.values() {
-            stop.stop();
-        }
-        sessions.kept.clear();
-    }
-}
-
-/// A family context, which the drivers of one or more families run their machines over, and the sessions of each of
-/// those drivers.
-pub(crate) struct Shared<C> {
-    /// Replaced at a page start without waiting for a step that holds the old one.
-    context: Mutex<Arc<Mutex<C>>>,
-    drivers: Mutex<Vec<Weak<dyn Ending>>>,
-}
-
-impl<C> Shared<C> {
-    pub(crate) fn new(context: C) -> Arc<Self> {
-        Arc::new(Self { context: Mutex::new(Arc::new(Mutex::new(context))), drivers: Mutex::default() })
-    }
-
-    fn context(&self) -> Arc<Mutex<C>> {
-        lock(&self.context).clone()
-    }
-
-    /// Ends the sessions of every driver over this context and replaces it, for a page that has started loading again.
-    /// A session that runs stops at its next check without touching the new context.
-    pub(crate) fn reset(&self, context: C) {
-        lock(&self.drivers).retain(|sessions| sessions.upgrade().map(|sessions| sessions.end()).is_some());
-        *lock(&self.context) = Arc::new(Mutex::new(context));
-    }
-}
-
 /// Runs the machines of one family over its context.
 pub(crate) struct Driver<M: Machine> {
     caps: Caps,
-    policy: Policy,
     pool: Arc<Pool>,
-    sessions: Arc<Mutex<Sessions<M>>>,
-    shared: Arc<Shared<M::Context>>,
+    sessions: Mutex<Sessions<M>>,
+    /// The family context, which a page start replaces without waiting for a step that holds the old one.
+    context: Mutex<Arc<Mutex<M::Context>>>,
     http: NativeHttp,
-    server: Arc<dyn NeedServer>,
-    /// Takes the bytes the driver keeps out of a result.
-    keep: Option<fn(&mut M::Output) -> Option<Vec<u8>>>,
 }
 
 /// A session that runs now. It leaves `running` however it ends.
@@ -566,7 +359,7 @@ impl<M: Machine> Run<'_, M> {
 impl<M: Machine> Drop for Run<'_, M> {
     fn drop(&mut self) {
         if self.slot.is_some() {
-            self.driver.sessions().running.remove(&self.id);
+            lock(&self.driver.sessions).running.remove(&self.id);
         }
     }
 }
@@ -615,11 +408,11 @@ type Stepped<M> = Option<(M, Result<Step<<M as Machine>::Output>, ServiceError>)
 
 impl<M: Machine> Driver<M> {
     fn sessions(&self) -> MutexGuard<'_, Sessions<M>> {
-        lock(self.sessions.as_ref())
+        lock(&self.sessions)
     }
 
     fn context(&self) -> Arc<Mutex<M::Context>> {
-        self.shared.context()
+        lock(&self.context).clone()
     }
 }
 
@@ -630,36 +423,35 @@ where
     M::Output: Send + 'static,
 {
     pub(crate) fn new(context: M::Context, http: NativeHttp, caps: Caps, pool: Arc<Pool>) -> Self {
-        Self::over(&Shared::new(context), http, caps, pool)
+        Self { caps, pool, sessions: Mutex::default(), context: Mutex::new(Arc::new(Mutex::new(context))), http }
     }
 
-    /// A driver whose machines run over `shared`, with the [`Policy::FIXED_IDLE`] policy, no needs of its own and no
-    /// kept bytes.
-    pub(crate) fn over(shared: &Arc<Shared<M::Context>>, http: NativeHttp, caps: Caps, pool: Arc<Pool>) -> Self {
-        let sessions: Arc<Mutex<Sessions<M>>> = Arc::default();
-        let ending = Arc::downgrade(&sessions);
-        lock(&shared.drivers).push(ending);
-        Self { caps, policy: Policy::FIXED_IDLE, pool, sessions, shared: shared.clone(), http, server: Arc::new(Unserved), keep: None }
-    }
-
-    /// Ends every session of every driver over this one's context and replaces the context, for a page that has
-    /// started loading again. A session that runs stops at its next check without touching the new context.
+    /// Ends every session and replaces the family context, for a page that has started loading again. A session
+    /// that runs stops at its next check without touching the new context.
     pub(crate) fn reset(&self, context: M::Context) {
-        self.shared.reset(context);
+        let mut sessions = self.sessions();
+        for parked in std::mem::take(&mut sessions.waiting).into_values() {
+            parked.slot.stop.stop();
+        }
+        for stop in sessions.running.values() {
+            stop.stop();
+        }
+        drop(sessions);
+        *lock(&self.context) = Arc::new(Mutex::new(context));
     }
 
     fn admit(&self) -> Result<Run<'_, M>, &'static str> {
         let stop = Stop::new();
-        let budget = Budget::new(self.policy.limits(self.caps.session_bytes), stop.flag.clone()).map_err(|_| "services-budget")?;
+        let budget = Budget::new(limits(self.caps.session_bytes), stop.flag.clone()).map_err(|_| "services-budget")?;
         let mut sessions = self.sessions();
-        if sessions.waiting.len() + sessions.running.len() + sessions.kept.len() >= self.caps.sessions {
+        if sessions.waiting.len() + sessions.running.len() >= self.caps.sessions {
             return Err("services-sessions");
         }
         let reserved = self.pool.reserve(self.caps.session_bytes).ok_or("services-memory")?;
         sessions.next_id = sessions.next_id.wrapping_add(1);
         let id = sessions.next_id;
         sessions.running.insert(id, stop.clone());
-        Ok(Run { driver: self, id, slot: Some(Slot { budget, stop, reserved }) })
+        Ok(Run { driver: self, id, slot: Some(Slot { budget, stop, _reserved: reserved }) })
     }
 
     /// One step of a machine on the blocking pool, given the family context.
@@ -693,28 +485,20 @@ where
         }
     }
 
-    /// Takes a waiting session back to run it.
-    fn unpark(&self, id: u32) -> Option<(Run<'_, M>, M, Waits)> {
-        let Parked { machine, slot, waits } = {
-            let mut sessions = self.sessions();
-            let parked = sessions.waiting.remove(&id)?;
-            sessions.running.insert(id, parked.slot.stop.clone());
-            parked
-        };
-        Some((Run { driver: self, id, slot: Some(slot) }, machine, waits))
-    }
-
     /// Answers a waiting session's need with the WebView's reply and runs it on.
     pub(crate) async fn resume(&self, id: u32, reply: WireReply) -> Driven<M::Output> {
-        let Some((run, machine, waits)) = self.unpark(id) else {
+        let taken = {
+            let mut sessions = self.sessions();
+            sessions.waiting.remove(&id).map(|parked| {
+                sessions.running.insert(id, parked.slot.stop.clone());
+                parked
+            })
+        };
+        let Some(Parked { machine, slot, waits }) = taken else {
             return Driven::Failed("services-session");
         };
-        self.answer(run, machine, waits, reply).await
-    }
-
-    async fn answer(&self, run: Run<'_, M>, machine: M, waits: Waits, reply: WireReply) -> Driven<M::Output> {
+        let run = Run { driver: self, id, slot: Some(slot) };
         let stepped = self.step(machine, &run.slot().budget, move |machine, context, budget| {
-            interval(budget)?;
             let (reply, _body) = reply.reply(waits, budget)?;
             machine.resume(&mut lock(context), reply, budget)
         }).await;
@@ -724,7 +508,7 @@ where
         }
     }
 
-    /// Drops a session the page no longer answers, or stops it where it runs, and frees bytes kept for it.
+    /// Drops a session the page no longer answers, or stops it where it runs.
     pub(crate) fn cancel(&self, id: u32) {
         let mut sessions = self.sessions();
         if let Some(parked) = sessions.waiting.remove(&id) {
@@ -733,7 +517,6 @@ where
         if let Some(stop) = sessions.running.get(&id) {
             stop.stop();
         }
-        sessions.kept.remove(&id);
     }
 
     /// The need with its response bound lowered to what a session of this family reads.
@@ -744,7 +527,7 @@ where
     async fn drive(&self, run: Run<'_, M>, mut machine: M, mut step: Result<Step<M::Output>, ServiceError>, mut needed: bool) -> Driven<M::Output> {
         loop {
             let need = match step {
-                Ok(Step::Done(output)) => return self.finish(run, output),
+                Ok(Step::Done(output)) => return self.leave(run, Driven::Done(output)),
                 Err(error) => return self.leave(run, stopped(error, needed)),
                 Ok(Step::Need(need)) => need,
             };
@@ -752,10 +535,7 @@ where
             needed = true;
             let slot = run.slot();
             let answered = match need {
-                Need::Http(http) if http.transport == Transport::Native => {
-                    let idle = self.policy.idle(&http);
-                    self.http.send(self.bounded(http), idle, &slot.stop, &slot.budget).await.map_err(ServiceError::from)
-                }
+                Need::Http(http) if http.transport == Transport::Native => self.http.send(self.bounded(http), &slot.stop, &slot.budget).await,
                 Need::Wait { ms } => Ok((tokio::select! {
                     biased;
                     () = slot.stop.stopped() => Reply::Cancelled,
@@ -765,21 +545,14 @@ where
                 Need::SelectText { html, selector } => {
                     return self.park(run, machine, Asked::SelectText(WireNeed::SelectText { html: WireText::of(&html), selector }), sent);
                 }
-                need => {
-                    let (server, budget) = (self.server.clone(), slot.budget.clone());
-                    match off_runtime(move || server.serve(need, &budget)).await {
-                        Some(served) => served,
-                        None => return self.leave(run, Driven::Failed(PANIC)),
-                    }
-                }
+                _ => return self.leave(run, Driven::Failed("services-need")),
             };
             let (reply, body) = match answered {
                 Ok(answered) => answered,
-                Err(error) => return self.leave(run, stopped(error, true)),
+                Err(error) => return self.leave(run, stopped(error.into(), true)),
             };
             step = match self.step(machine, &slot.budget, move |machine, context, budget| {
                 let _body = body;
-                interval(budget)?;
                 machine.resume(&mut lock(context), reply, budget)
             }).await {
                 Some((next, step)) => {
@@ -795,22 +568,6 @@ where
         self.sessions().running.remove(&run.id);
         run.slot = None;
         driven
-    }
-
-    /// Ends a session whose machine is done, keeping the bytes the family keeps of its result.
-    fn finish(&self, mut run: Run<'_, M>, mut output: M::Output) -> Driven<M::Output> {
-        let Some(bytes) = self.keep.and_then(|keep| keep(&mut output)) else {
-            return self.leave(run, Driven::Done(output));
-        };
-        let mut sessions = self.sessions();
-        sessions.running.remove(&run.id);
-        let slot = run.slot.take().expect("a run holds its slot until it leaves");
-        if slot.stop.is_stopped() {
-            return Driven::Failed("services-cancelled");
-        }
-        let kept = Kept { session: run.id, bytes: bytes.len() };
-        sessions.kept.insert(run.id, Held { bytes, _reserved: slot.reserved });
-        Driven::Kept { output, kept }
     }
 
     /// Keeps a session that waits for the WebView, with room for the largest reply its need accepts, unless it was
@@ -837,58 +594,5 @@ where
     }
 }
 
-/// What a family sets on its driver beyond its caps, and the commands that only some families have.
-#[cfg_attr(not(test), allow(dead_code))]
-impl<M> Driver<M>
-where
-    M: Machine + Send + 'static,
-    M::Context: Send + 'static,
-    M::Output: Send + 'static,
-{
-    pub(crate) fn with_policy(self, policy: Policy) -> Self {
-        Self { policy, ..self }
-    }
-
-    /// The server of the needs only this family raises.
-    pub(crate) fn serving(self, server: Arc<dyn NeedServer>) -> Self {
-        Self { server, ..self }
-    }
-
-    /// Keeps the bytes `keep` takes out of a result, for the page to take with [`Self::take`].
-    pub(crate) fn keeping(self, keep: fn(&mut M::Output) -> Option<Vec<u8>>) -> Self {
-        Self { keep: Some(keep), ..self }
-    }
-
-    /// The context this driver runs over, for a driver of another family that shares it ([`Self::over`]).
-    pub(crate) fn shared(&self) -> &Arc<Shared<M::Context>> {
-        &self.shared
-    }
-
-    /// The bytes kept for session `id`, which leave the driver with their room; `None` when none are kept for it.
-    pub(crate) fn take(&self, id: u32) -> Option<Vec<u8>> {
-        self.sessions().kept.remove(&id).map(|held| held.bytes)
-    }
-
-    /// [`Self::resume`] with a response whose body arrived as raw IPC bytes, in the frame [`RawHead`] describes. The
-    /// body is copied once, after its length is checked against the need.
-    pub(crate) async fn resume_raw(&self, frame: &[u8]) -> Driven<M::Output> {
-        let Some(id) = raw_session(frame) else {
-            return Driven::Failed("services-reply");
-        };
-        let Some((run, machine, waits)) = self.unpark(id) else {
-            return Driven::Failed("services-session");
-        };
-        let reply = match (&waits, raw_head(frame)) {
-            (Waits::Fetch { accepts, .. }, Some((RawHead { status, headers }, body))) if body.len() as u64 <= accepts.saturating_add(1) => {
-                WireReply::Bytes { status, headers, body: body.to_vec() }
-            }
-            _ => return self.leave(run, Driven::Failed("services-reply")),
-        };
-        self.answer(run, machine, waits, reply).await
-    }
-}
-
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod extension_tests;

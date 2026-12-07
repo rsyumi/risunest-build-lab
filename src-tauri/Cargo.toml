@@ -59,8 +59,6 @@ zip = "0.6.6"
 futures = "0.3.30"
 async-trait = "0.1"
 url = "2.2"
-# `data:` URLs are decoded as the HTTP plugin decodes them.
-data-url = "0.3"
 uuid = { version = "1.9.1", features = [ "v4" ] }
 tauri-plugin-deep-link = "2.4.10"
 tauri-plugin-fs = "2.7.0"

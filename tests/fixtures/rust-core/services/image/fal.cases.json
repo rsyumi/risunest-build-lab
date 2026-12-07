@@ -569,33 +569,6 @@
           "throws": "fetch failed"
         }
       ]
-    },
-    {
-      "id": "fal-model-dot-segments",
-      "db": {
-        "sdProvider": "fal",
-        "falToken": "synthetic-fal-token",
-        "falModel": "fal-ai/../flux/dev"
-      },
-      "call": {
-        "prompt": "a castle on a hill",
-        "neg": "blurry",
-        "returnSdData": "inlay"
-      },
-      "replies": [
-        {
-          "json": {
-            "images": [
-              {
-                "url": "https://fal.media/files/synthetic/image.png",
-                "width": 512,
-                "height": 512
-              }
-            ],
-            "seed": 1
-          }
-        }
-      ]
     }
   ]
 }

@@ -15,4 +15,5 @@ pub mod ooba;
 pub mod openai_compatible;
 pub mod text_completion;
 pub mod embeddings;
+pub mod legacy_instruct;
 mod stored;

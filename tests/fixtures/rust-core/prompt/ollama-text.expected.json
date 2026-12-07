@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/prompt.oracle.test.ts",
-  "fixtureSha256": "10019686fa0a9a50d3a858a1d2b060568d554ec82c52792dee62c506debc5796",
+  "fixtureSha256": "c9a3956302b16bb79510ae116507b7011abc97bd7df079c3b311875febf2bc18",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "30fef03e01762efd3c3d5978bf0bdc42ae37dcf5821707b7426070f05d260922",
+    "src/ts/process/index.svelte.ts": "0190774043c32db038207c6afeb08db4a99f39a791eb98a2bd82cb30bd4cb1ea",
     "src/ts/process/promptHistory.ts": "c750415b271386a17aeddf25542e92d45561b184c4bc55f38ba54d48071f8548",
     "src/ts/process/currentChatParserPass.ts": "8e463cdc7a708aeb8c342c869ec865c4b21b4940cc02a25c8b8661ca6cf5fca5",
     "src/ts/process/exampleMessages.ts": "90692b44906dff6b24f0b1cd23cc7f50fcc405754ed394802113f9f35e5cad9b",

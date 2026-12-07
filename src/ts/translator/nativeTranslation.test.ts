@@ -170,7 +170,7 @@ describe('translations in the app core', () => {
 
     it('leaves the translation to TS when the app core declines it before any request, in web builds, and with the setting off', async () => {
         const fetch = webFetch(url => new Response(JSON.stringify({ data: `TS ${new URL(url).pathname}` })))
-        core(() => ({ declined: 'translation-llm' }))
+        core(() => ({ declined: 'translation-url-form' }))
         await expect(runTranslator('declined text', false, 'ko', 'en')).resolves.toBe('TS /translate')
         expect(sent.map(([command]) => command)).toEqual(['translation_start'])
         core(() => { throw 'command translation_start not found' })

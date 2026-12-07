@@ -5,7 +5,7 @@ use super::actor::Msg;
 use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, Url};
 use risunest_ir::provider::HttpMethod;
-use risunest_services::exchange::{HttpNeed, ReadBody};
+use risunest_services::exchange::HttpNeed;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -120,24 +120,6 @@ pub(super) async fn run(http: Arc<Result<Http, String>>, request: u64, need: Htt
         let out = out.clone();
         async move { out.send(Msg::Http { request, transfer }).await.is_ok() }
     };
-    if let Some(answer) = crate::native_services::http::data_answer(&need.request.url) {
-        // The plugin reads a `data:` URL itself: a `200` head with its MIME type, then the decoded body.
-        let answer = match answer {
-            Ok(answer) => answer,
-            Err(error) => {
-                report(Transfer::Failed(error)).await;
-                return;
-            }
-        };
-        let headers = vec![("content-type".to_owned(), answer.content_type)];
-        if !report(Transfer::Head { status: 200, status_text: "OK".to_owned(), headers }).await { return; }
-        if answer.body.len() as u64 > need.max_response_bytes {
-            report(Transfer::Failed(TOO_LARGE.to_owned())).await;
-        } else if answer.body.is_empty() || report(Transfer::Chunk(answer.body)).await {
-            report(Transfer::End).await;
-        }
-        return;
-    }
     let http = match http.as_ref() {
         Ok(http) => http,
         Err(error) => {
@@ -145,7 +127,7 @@ pub(super) async fn run(http: Arc<Result<Http, String>>, request: u64, need: Htt
             return;
         }
     };
-    let (limit, read_body) = (need.max_response_bytes, need.read_body);
+    let limit = need.max_response_bytes;
     let wire = match http.prepare(need) {
         Ok(wire) => wire,
         Err(error) => {
@@ -176,11 +158,6 @@ pub(super) async fn run(http: Arc<Result<Http, String>>, request: u64, need: Htt
         .collect();
     let status_text = response.status().canonical_reason().unwrap_or_default().to_owned();
     if !report(Transfer::Head { status, status_text, headers }).await || NULL_BODY.contains(&status) { return; }
-    if read_body == ReadBody::WhenOk && !(200..=299).contains(&status) {
-        // The body stays unread: the response is dropped with its connection, as TypeScript cancels the body.
-        report(Transfer::End).await;
-        return;
-    }
     let mut received = 0u64;
     loop {
         let transfer = match tokio::time::timeout(http.idle, response.chunk()).await {

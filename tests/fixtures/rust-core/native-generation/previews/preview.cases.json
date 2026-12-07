@@ -124,15 +124,22 @@
       "preset": { "aiModel": "ollama-cloud" }
     },
     {
-      "id": "mistral-direct",
-      "family": "mistral",
-      "root": { "mistralKey": "synthetic-preview-mistral-key-5d9c" },
-      "preset": { "aiModel": "mistral-small-latest" }
+      "id": "novelai",
+      "family": "novelai",
+      "root": { "novelai": { "token": "synthetic-preview-novelai-token-5d8c" } },
+      "preset": { "aiModel": "novelai_kayra" }
     },
     {
-      "id": "mistral-reverse-proxy",
-      "family": "mistral",
-      "preset": { "customAPIFormat": 4, "customProxyRequestModel": "synthetic-proxy-mistral" }
+      "id": "openai-legacy-instruct",
+      "family": "openai-legacy-instruct",
+      "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e" },
+      "preset": { "aiModel": "instructgpt35" }
+    },
+    {
+      "id": "echo",
+      "family": "echo",
+      "root": { "echoMessage": "{\"echo\":\"Synthetic preview echo\"}", "echoDelay": 0 },
+      "preset": { "aiModel": "echo_model" }
     }
   ]
 }

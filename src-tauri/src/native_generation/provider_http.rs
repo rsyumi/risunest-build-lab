@@ -1,5 +1,4 @@
 use super::{
-    host_port::{HostAnswer, HostCall},
     memory_http::{plugin_client_with_idle_timeout, PLUGIN_USER_AGENT},
     ollama_decode::{DecodeError, Pipeline},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
@@ -204,58 +203,6 @@ pub(super) async fn deliver(result: Result<Text, Failure>, limits: TransportLimi
 pub(super) fn diagnostic(category: &'static str, stage: Stage, detail: Option<&'static str>, status: Option<u16>,
     message: Option<Vec<u16>>) -> Failure {
     Failure::Provider { category, stage, detail, status, message, prefix: None }
-}
-
-/// How TS hands a request body to the interceptors: `globalFetch` passes the body object, `fetchNative` its JSON text.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BodyForm { Object, Text }
-
-/// Passes the built body through the WebView's plugin body interceptors under TS's label and sends what they return:
-/// an object as its JSON, a text as it is. The build checks are not run again on the result.
-pub(super) async fn intercept(request: &mut HttpRequestSpec, label: &str, form: BodyForm, context: &TransportContext) -> Result<(), Failure> {
-    intercept_body(&mut request.body, label, form, context).await
-}
-
-pub(super) async fn intercept_body(request_body: &mut Vec<u8>, label: &str, form: BodyForm, context: &TransportContext) -> Result<(), Failure> {
-    let Some(port) = &context.interceptors else { return Ok(()) };
-    let budget = &context.budget;
-    let at = |error| transport::at(Stage::Request, error);
-    let source = std::str::from_utf8(request_body).map_err(|_| Failure::Type { stage: Stage::Request, operation: "request-body" })?;
-    let body = match form {
-        BodyForm::Object => json::parse_json(source, budget).map_err(at)?,
-        BodyForm::Text => Value::Text(Text::from_str(source, budget).map_err(at)?),
-    };
-    let call = HostCall::BodyIntercepter { label: Text::from_str(label, budget).map_err(at)?, body };
-    let answer = port.call(call, &context.cancel, budget).await;
-    budget.check().map_err(at)?;
-    let plugin = |detail, message| diagnostic("plugin", Stage::Request, Some(detail), None, message);
-    let result = || plugin("result", None);
-    let replaced = match (answer, form) {
-        (HostAnswer::Unchanged, _) => return Ok(()),
-        // `globalFetch` sends `JSON.stringify(body)`; a body JSON cannot carry arrives as null.
-        (HostAnswer::Value(Value::Null), BodyForm::Object) => return Err(result()),
-        (HostAnswer::Value(value), BodyForm::Object) => json::stringify(&value, budget).map_err(at)?.ok_or_else(result)?,
-        // The Tauri route hands the text to `invoke`, which rejects anything else.
-        (HostAnswer::Value(Value::Text(text)), BodyForm::Text) => text,
-        (HostAnswer::Value(_), BodyForm::Text) => return Err(result()),
-        (HostAnswer::Failed { message }, _) => return Err(plugin("thrown", Some(message.units().take(MAX_DIAGNOSTIC_UNITS).collect()))),
-        (HostAnswer::Lost, _) => return Err(plugin("lost", Some("Plugin sandbox terminated".encode_utf16().collect()))),
-        (HostAnswer::Limit, _) => return Err(plugin("limit", None)),
-        (HostAnswer::Cancelled, _) => return Err(Failure::Cancelled),
-        (HostAnswer::Invalid | HostAnswer::Fallback { .. }, _) => return Err(result()),
-    };
-    *request_body = replaced.as_unicode().ok_or_else(result)?.as_bytes().to_vec();
-    Ok(())
-}
-
-/// Sends an observation to the interceptors under `label`, as TS does after a Gemini reply, and ignores the answer.
-pub(super) async fn observe(label: &str, body: Value, stage: Stage, context: &TransportContext) -> Result<(), Failure> {
-    let Some(port) = &context.interceptors else { return Ok(()) };
-    let budget = &context.budget;
-    let call = HostCall::BodyIntercepter { label: Text::from_str(label, budget).map_err(|error| transport::at(stage, error))?, body };
-    let answer = port.call(call, &context.cancel, budget).await;
-    budget.check().map_err(|error| transport::at(stage, error))?;
-    match answer { HostAnswer::Cancelled => Err(Failure::Cancelled), _ => Ok(()) }
 }
 
 fn quoted(value: &str) -> Vec<u16> {
