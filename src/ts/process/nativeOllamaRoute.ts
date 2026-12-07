@@ -97,7 +97,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let cancellation: Promise<NativeGenerationStatus> | undefined
     let serveBeforeRequest = false
     let serveAfterRequest = false
-    let serveBodyIntercepters = false
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
@@ -185,7 +184,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
-            serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
@@ -254,7 +252,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (!ticket) return { completed: false }
         if (!status) status = await readStatus()
         runtime.followNativeGenerationStream(status)
-        if ((serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming)) && !terminal(status) && !signal?.aborted) {
+        if ((serveBeforeRequest || (serveAfterRequest && !status.streaming)) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.

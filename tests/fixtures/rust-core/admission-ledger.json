@@ -65,7 +65,7 @@
     "ollamaRequestFormat": { "lane": "L06/L17", "reason": "A Cloud request uses a selectable wire format other than Ollama." },
     "openrouter-free-model-unresolved": { "lane": "L17", "reason": "OpenRouter risu/free uses the TypeScript catalog lookup and model selection until native Send can resolve the free model dynamically." },
     "openrouter-instruct-prompt": { "lane": "L17", "reason": "OpenRouter instruct mode uses the TypeScript chat template to send a prompt instead of messages until native Send supports that formatter." },
-    "plugins": { "lane": "L25", "reason": "An enabled v3 plugin without a participation sample, or an unserved plugin host request." },
+    "plugins": { "lane": "L25", "reason": "An enabled v3 plugin without a participation sample, or an unserved plugin host request, or a registered body interceptor on an OpenAI-compatible, Anthropic, or Ollama Cloud request." },
     "plugins.editDisplay": { "lane": "L25", "reason": "A registered display edit hook for a non-deferred streaming preview." },
     "plugins.editOutput": { "lane": "L25", "reason": "A registered output edit script hook." },
     "plugins.editProcess": { "lane": "L25", "reason": "A registered history processing script hook." },

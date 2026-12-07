@@ -223,7 +223,7 @@ impl Response {
             step = match request {
                 request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } if previous.is_none() => {
                     let (reply, _) = super::lua_admission::answer(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                        self.output_listener_notice.clone())
+                        self.output_listener_notice.clone(), &mut super::lua_admission::serve_timers)
                         .map_err(stage_error)?;
                     stage.resume_buffered_edit(reply, budget)
                 }
@@ -231,7 +231,8 @@ impl Response {
                     drop(std::mem::take(&mut records));
                     let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
                     let response = output_records.prepare_output(snapshot, stage.conversation(), view, budget).and_then(|_| {
-                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone())
+                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(),
+                            &mut super::lua_admission::serve_timers)
                     });
                     match response {
                         Ok((reply, _)) => stage.resume(reply, budget),

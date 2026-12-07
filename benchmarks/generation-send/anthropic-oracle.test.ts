@@ -1,10 +1,6 @@
 import { expect, it } from 'vitest'
-import { recordAnthropicBodyIntercepters, recordAnthropicSend } from './anthropicOracleSupport'
+import { recordAnthropicSend } from './anthropicOracleSupport'
 
 it('records Anthropic Messages requests and stored replies from real Send', async () => {
     expect(await recordAnthropicSend('send')).toMatch(/^(written|matched)$/)
 }, 240_000)
-
-it('records the body interceptor rounds of Anthropic Messages from real Send', async () => {
-    expect(await recordAnthropicBodyIntercepters()).toMatch(/^(written|matched)$/)
-}, 120_000)
