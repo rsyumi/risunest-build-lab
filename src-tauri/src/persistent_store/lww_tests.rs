@@ -4565,23 +4565,30 @@ fn generation_normalization_admission_busy_preserves_frozen_ids_until_retry_or_c
             })));
         })));
         assert!(matches!(owner.generation_ensure_history_ids(&generation), Err(GenerationError::Store(StoreError::CommitBusy))));
-        assert!(owner.generation_status(&ticket).unwrap().pending_commit);
-        assert!(matches!(owner.generation_finish(&generation, cancel), Err(StoreError::CommitBusy)));
-        assert!(owner.generation_status(&ticket).unwrap().pending_commit);
+        // A refusal at admission reserves nothing, so no commit is pending, and the frozen IDs stay in the journal.
+        let refused = owner.generation_status(&ticket).unwrap();
+        assert_eq!((refused.phase, refused.pending_commit), (Phase::Running, false));
+        assert_eq!(owner.device_store().unwrap().connection().query_row(
+            "SELECT count(*) FROM lww_intents WHERE complete=0", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         assert_eq!(owner.revision().unwrap(), revision + 1);
         assert_eq!(owner.read_conversation("character", "conversation", None).unwrap().unwrap().value, conversation);
         let submitted = captured.borrow().as_ref().unwrap().clone();
         let ranges = submitted.conversations.as_ref().expect("normalization input was captured");
         assert!(!ranges.is_empty() && ranges.iter().all(|range| matches!(range, crate::persistent_store::ConversationMutation::ReplaceRange { .. })));
-        assert!(held.borrow_mut().take().is_some());
         if cancel {
+            // The cancel does not wait for the other connection's commit, and leaves the conversation as it was.
             let status = owner.generation_finish(&generation, true).unwrap();
             assert_eq!(status.phase, Phase::Cancelled);
             assert!(!status.pending_commit);
+            assert!(held.borrow_mut().take().is_some());
+            assert_eq!(owner.generation_status(&ticket).unwrap().phase, Phase::Cancelled);
             assert_eq!(owner.revision().unwrap(), revision + 1);
             assert_eq!(owner.read_conversation("character", "conversation", None).unwrap().unwrap().value, conversation);
             continue;
         }
+        // A finish before the IDs are stored is refused, and the retry below still submits the frozen IDs.
+        assert!(matches!(owner.generation_finish(&generation, false), Err(StoreError::Validation { message }) if message == "native-generation:preparation-pending"));
+        assert!(held.borrow_mut().take().is_some());
         let expected_ranges = serde_json::to_value(&submitted.conversations).unwrap();
         let observed = std::rc::Rc::new(std::cell::Cell::new(false));
         let seen = observed.clone();
@@ -5826,5 +5833,66 @@ fn journal_protection_fails_closed_on_an_unreadable_journal() {
         store.device_store().unwrap().connection().execute("DELETE FROM device_settings WHERE key=?1", [super::super::generation::JOURNAL_KEY]).unwrap();
         store.lww_apply_receive(&request).unwrap();
         assert_eq!(message_texts(&store, "char", "chat"), ["remote reply"], "{code}");
+    }
+}
+
+// An Effect attempt of an earlier process with neither an intent nor a receipt can never resolve. The first renderer
+// open of the next process drops it, which releases the target to push and receive and leaves the library as it is.
+#[test]
+fn the_first_renderer_open_releases_a_stuck_effect_record_of_an_earlier_process() {
+    use crate::native_generation::{operation::{Phase, Start}, service};
+    use crate::persistent_store::commands::{open_renderer_persistent_store, PersistentStoreState};
+    use super::super::generation::{preparation_tests, protected_conversations, JOURNAL_KEY};
+    for terminal in [false, true] {
+        let database = preparation_tests::database(&serde_json::json!({"messages": preparation_tests::cases()["effectMessages"].clone()}));
+        let (directory, mut store, mut intent) = preparation_tests::stored(&database);
+        let target = unit_key(&["messages", "character", "conversation"]).unwrap();
+        // A local edit queues the target's messages for a push.
+        let mut edited = store.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"][0].clone();
+        edited["data"] = serde_json::json!("local edit");
+        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+            conversations: Some(vec![super::super::ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
+                start: 0, delete_count: 1, messages: vec![edited], conversation: None, configured_index: None }]), ..Default::default() }).unwrap();
+        intent.target.expected_revision = store.revision().unwrap();
+        let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+        let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else { panic!("preparation not started") };
+        AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill after the reservation"))));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err());
+        // The intent row removed outside the product, then the process ended: neither proof remains.
+        let record = format!("$.journal.records.\"{}\"", ticket.sequence.0);
+        {
+            let device = store.device_store().unwrap().connection();
+            let request: String = device.query_row(&format!("SELECT json_extract(value,'{record}.attempt.request_id') FROM device_settings WHERE key=?1"),
+                [JOURNAL_KEY], |row| row.get(0)).unwrap();
+            device.execute("DELETE FROM lww_intents WHERE request_id=?1", [&request]).unwrap();
+            device.execute(&format!("UPDATE device_settings SET value=json_set(value,'{record}.session',?2,'{record}.phase',?3) WHERE key=?1"),
+                params![JOURNAL_KEY, Uuid::new_v4().to_string(), if terminal { "interrupted" } else { "running" }]).unwrap();
+        }
+        let stuck = store.generation_status(&ticket).unwrap();
+        assert_eq!((stuck.phase.terminal(), stuck.pending_commit), (terminal, true));
+        assert!(matches!(store.generation_recover(&ticket), Err(StoreError::Validation { message }) if message == "native-generation:receipt-missing"));
+        assert_eq!(store.generation_active().unwrap().len(), 1);
+        assert!(!pushed_keys(&store).unwrap().contains(&target));
+        assert!(store.lww_read_outbox(store.lww_binding_authority().unwrap(), 1000).unwrap().entries.iter().any(|entry| entry.key == target));
+        let remote = remote_messages(&store, "character", "conversation", "remote reply");
+        assert_eq!(receive_unlisted(&mut store, "while-stuck", vec![remote], false).unwrap().deferred_keys, vec![target.clone()]);
+        let (revision, statics) = (store.revision().unwrap(), store.read_root(None).unwrap().value["statics"].clone());
+        drop(store);
+
+        open_renderer_persistent_store(&PersistentStoreState::unopened_in_fresh_process(Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)))),
+            directory.path()).unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let ended = if terminal { Phase::Interrupted } else { Phase::Stale };
+        let status = store.generation_status(&ticket).unwrap();
+        assert_eq!((status.phase, status.pending_commit), (ended.clone(), false), "terminal {terminal}");
+        assert!(store.generation_active().unwrap().is_empty());
+        assert!(protected_conversations(store.device_store().unwrap().connection(), &store.connection).unwrap().is_empty());
+        // The read the active list makes of a listed record now succeeds.
+        assert_eq!(store.generation_recover(&ticket).unwrap().phase, ended);
+        // Nothing was settled or reissued.
+        assert_eq!((store.revision().unwrap(), store.read_root(None).unwrap().value["statics"].clone()), (revision, statics));
+        assert!(pushed_keys(&store).unwrap().contains(&target));
+        assert!(drain_unlisted(&mut store, "after-first-open").unwrap().deferred_keys.is_empty());
+        assert_eq!(message_texts(&store, "character", "conversation"), ["remote reply"]);
     }
 }

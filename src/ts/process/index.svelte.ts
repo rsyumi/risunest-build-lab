@@ -37,7 +37,7 @@ import { runImageEmbedding } from "./transformers";
 import { hanuraiMemory } from "./memory/hanuraiMemory";
 import { hypaMemoryV2 } from "./memory/hypav2";
 import { runLuaEditTrigger } from "./scriptings";
-import { getModelInfo, LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from "../model/modellist";
+import { getModelInfo, LLMFlags, LLMFormat, LLMModels, LLMProvider, LLMTokenizer } from "../model/modellist";
 import { AnthropicModels } from "../model/providers/anthropic";
 import { OpenAIModels } from "../model/providers/openai";
 import { GoogleModels } from "../model/providers/google";
@@ -784,6 +784,9 @@ function hasNativeSendProfile(
     if (aiModel === 'nanogpt') return !continuing
     if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {
         return !continuing
+    }
+    if (aiModel?.startsWith('deepinfra_')) {
+        return !continuing && LLMModels.some(model => model.id === aiModel && model.provider === LLMProvider.DeepInfra)
     }
     if (aiModel === 'ollama-cloud') return !continuing && (ollamaRequestFormat ?? LLMFormat.Ollama) === LLMFormat.Ollama
     return aiModel === 'ollama-hosted'

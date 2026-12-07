@@ -381,7 +381,7 @@ fn native_get(url: Option<String>) -> Result<Need, Fault> {
         body: Vec::new(),
         response: ResponseKind::Buffered,
     };
-    Ok(Need::Http(HttpNeed { request, transport: Transport::Native, max_response_bytes: MAX_RESPONSE_BYTES }))
+    Ok(Need::Http(HttpNeed { request, transport: Transport::Native, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always }))
 }
 
 /// `db.comfyConfig.timeout * 1000`; an array or object reads as empty text.
