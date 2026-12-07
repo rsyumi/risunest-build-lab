@@ -193,9 +193,11 @@ impl<R: TriggerRunner> TriggerRunner for StartTrigger<R> {
 }
 
 // A CBS refusal of the scoped processor, a tokenizer guard and a failure of the Lua host keep their names; any other
-// effect, condition or regular expression the stage does not run is `triggers`.
+// effect, condition or regular expression the stage does not run is `triggers`. More `Math.random()` draws than a send may make is
+// `cbs.random-draws`, as in the prompt's CBS.
 fn route_error(error: StageError) -> StageError {
     match error {
+        StageError::Limit(name) if name == "cbs-draws" => StageError::Unsupported(Cow::Borrowed("cbs.random-draws")),
         StageError::Unsupported(name) if name.starts_with("cbs") || name.starts_with("tokenizer-") || name.starts_with("lua-host") =>
             StageError::Unsupported(name),
         StageError::Unsupported(_) => StageError::Unsupported(Cow::Borrowed("triggers")),

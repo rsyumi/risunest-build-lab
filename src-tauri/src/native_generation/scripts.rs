@@ -117,13 +117,16 @@ impl RouteScripts {
         (self.0.processor().clone(), ResponseScripts(self.0))
     }
 
-    pub(super) fn admit_output(&mut self, chat_index: i64, budget: &Budget,
+    pub(super) fn admit_output(&mut self, chat_index: i64, streaming: bool, budget: &Budget,
         mut replacement: impl FnMut(&[u16]) -> Result<(), StageError>) -> Result<(), StageError> {
         self.0.admit_static(ScriptMode::EditOutput, chat_index, budget, |entry| {
             if entry.dynamic_pattern { return Err(StageError::Unsupported(Cow::Borrowed("regex.dynamicPattern"))); }
             if directives::repeats_back(entry, chat_index) { return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))); }
             match directives::on_match(entry, chat_index) {
-                Directive::Emotion => return Err(StageError::Unsupported(Cow::Borrowed("regex.emo"))),
+                // TS records the names again for every streamed snapshot it processes.
+                Directive::Emotion if streaming => return Err(StageError::Unsupported(Cow::Borrowed("regex.emo"))),
+                // The owner returns the matched names with the terminal status.
+                Directive::Emotion => {}
                 Directive::Inject => return Err(StageError::Unsupported(Cow::Borrowed("regex.inject"))),
                 _ => replacement(&entry.replacement)?,
             }

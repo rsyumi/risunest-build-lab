@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::sync::{atomic::AtomicBool, Arc, Mutex, PoisonError};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
@@ -181,7 +181,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
-    if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
+    // TS turns streaming off to escape the reply; this route escapes only a buffered send's reply.
+    if streaming && truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     if !array(&db["modelTools"]).is_empty() { return Err(unsupported("tools")); }
@@ -190,8 +191,9 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
+    // A streamed reply trims each snapshot it shows, which this route does not do.
     for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-        if truth(&db[field]) { return Err(unsupported(field)); }
+        if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
     let start = snapshot.history.messages.iter().rposition(|entry| entry["disabled"] == "allBefore");
@@ -419,12 +421,12 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse", "promptInfoInsideChat"] {
-            if truth(&db[field]) { return Err(unsupported(field)); }
+            if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
         admit_module_lua(snapshot, &evaluation, streaming)?;
         if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
-        admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+        admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
         Ok(evaluation)
     };
     check().map_err(output_script_error)
@@ -459,7 +461,7 @@ fn output_scripts_with_text(snapshot: &PreparationSnapshot, evaluation: &Evaluat
     RouteScripts::new(&scripts, &evaluation.input.character, text, budget)
 }
 
-fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget)
+fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, budget: &Budget, streaming: bool)
     -> Result<(), PreparationError> {
     // Dynamic assets can run even when no editoutput rule matched.
     let chara = &snapshot.history.character;
@@ -481,8 +483,8 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
             super::cbs::admit_output_replacement(&evaluation.input, snapshot.host.as_ref(), replacement, budget)
         };
         let total = snapshot.history.total() as i64;
-        scripts.admit_output(total, budget, admit_replacement)?;
-        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, budget, admit_replacement)?; }
+        scripts.admit_output(total, streaming, budget, admit_replacement)?;
+        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, streaming, budget, admit_replacement)?; }
         Ok(())
     };
     run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
@@ -556,6 +558,8 @@ struct Machine { outcome: Result<PromptOutcome, PreparationError>, effects: Vec<
 #[derive(Default)]
 struct MachineTrace {
     failure: TokenizerFailure,
+    /// Shared with draws that continue fresh once Lua has run.
+    lua_served: Arc<AtomicBool>,
     lua_init_failed: bool,
     memory_cut: super::rng::DependencyCut,
 }
@@ -606,6 +610,7 @@ impl MachineCore {
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
+        self.trace.lua_served.store(true, Ordering::Release);
         if matches!(reply, HostReply::Failed { .. }) { self.trace.lua_init_failed = true; }
     }
     pub(super) fn start(mut self, budget: &Budget) -> CoreYield {
@@ -673,7 +678,7 @@ impl RawMachineCompletion {
 fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
     draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>)
     -> Result<MachineCore, RawMachineCompletion> {
-    let mut trace = MachineTrace::default();
+    let mut trace = MachineTrace { lua_served: draws.lua_served(), ..MachineTrace::default() };
     let Evaluation { input, modules, module_lua, .. } = evaluation;
     let build = || -> Result<PromptMachine, StageError> {
         let to_stage = |error| match error {
@@ -687,7 +692,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
         let screen = capture.bearing() || trigger_counts || super::memory::active(snapshot, db);
-        let runtime = super::rng::RunEntropy::new(draws);
+        let runtime = super::rng::RunEntropy::new(draws, false);
         trace.memory_cut = runtime.cut.clone();
         let text = SharedText::new(super::cbs::processor_with_runtime(&input, budget, runtime.rng.clone(), runtime.clock.clone(),
             snapshot.host.as_ref())?);
@@ -726,7 +731,8 @@ pub(super) fn lower_machine(snapshot: &PreparationSnapshot, budget: &Budget, mem
     let evaluation = evaluation_with_budget(snapshot, budget)?;
     let db = effective_settings(snapshot).map_err(|_| StageError::Invalid("lower-settings".into()))?;
     let scripts = edit_process_scripts(snapshot, &db).map_err(|_| StageError::Invalid("lower-scripts".into()))?;
-    build_machine(snapshot, &db, &scripts, evaluation, budget, &Draws::Fresh, Some(memory), None).map_err(|raw| raw.outcome.err().unwrap())
+    let draws = snapshot.entropy.as_ref().map_or(Draws::Fresh, Draws::Replay);
+    build_machine(snapshot, &db, &scripts, evaluation, budget, &draws, Some(memory), None).map_err(|raw| raw.outcome.err().unwrap())
 }
 
 // The owned run on the calling thread, for the tests: Lua through the test chain's Lua thread, as the owner's dispatch
@@ -844,28 +850,30 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
-    admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
+    admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     Ok(Admission { streaming, local_embedding: super::memory::local_embedding(snapshot, &db) })
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
 
-fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option<(&Operation, NativeCache)>,
-    evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
+fn start_owned_with(snapshot: &PreparationSnapshot, cache: Option<(&Operation, NativeCache)>, evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>)
+    -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, false)?;
     let (budget, evaluation) = evaluation()?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
-    admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
-    let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, draws, cache);
+    admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
+    let draws = snapshot.entropy.as_ref()
+        .map_or(Draws::Fresh, |entropy| Draws::ReplayThenFresh { entropy, served: Arc::new(AtomicBool::new(false)) });
+    let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, &draws, cache);
     Ok(OwnedStart { names, budget, progress })
 }
 
 pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation, cache: Option<NativeCache>) -> Result<OwnedStart, PreparationError> {
     let budget = operation.budget();
-    start_owned_with(snapshot, &Draws::Fresh, cache.map(|cache| (operation, cache)), || {
+    start_owned_with(snapshot, cache.map(|cache| (operation, cache)), || {
         let evaluation = evaluation_with_budget(snapshot, budget).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
         Ok((budget.clone(), evaluation))
     })
@@ -873,13 +881,7 @@ pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation,
 
 #[cfg(test)]
 pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> PreparationAttempt {
-    prepare_ollama_with(snapshot, &Draws::Fresh)
-}
-
-/// The owned run under `draws`, which the oracle comparisons pin.
-#[cfg(test)]
-pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws) -> PreparationAttempt {
-    match start_owned_with(snapshot, draws, None, || evaluation(snapshot)) {
+    match start_owned_with(snapshot, None, || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names),
         Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), stoppable_embedding_failure: false },
     }
