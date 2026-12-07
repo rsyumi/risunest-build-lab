@@ -667,7 +667,6 @@ fn route_run(database: &Value, switches: &Value, off: bool, budget: &Budget) -> 
     if !disabled("llm") { run = run.with_llm(); }
     if disabled("stopSending") { run = run.without_stop_sending(); }
     if disabled("sendAiPrompt") { run = run.without_send_ai_prompt(); }
-    if !disabled("records") { run = run.with_records(); }
     run
 }
 
@@ -727,10 +726,7 @@ fn route_declines_come_before_any_host_request_or_effect() {
         }
     }
     assert_eq!(declined.into_iter().collect::<Vec<_>>(),
-        ["trigger-effect-runLLM", "trigger-effect-v2CreateLorebook", "trigger-effect-v2DeleteLorebookByIndex", "trigger-effect-v2ModifyLorebook",
-            "trigger-effect-v2ModifyLorebookByIndex", "trigger-effect-v2RunLLM", "trigger-effect-v2SetCharacterDesc",
-            "trigger-effect-v2SetLorebookActivation", "trigger-effect-v2SetLorebookAlwaysActive", "trigger-effect-v2SetPersonaDesc",
-            "trigger-effect-v2SetReplaceGlobalNote", "trigger-send-ai-prompt", "trigger-stop-sending"]);
+        ["trigger-effect-runLLM", "trigger-effect-v2RunLLM", "trigger-send-ai-prompt", "trigger-stop-sending"]);
 }
 
 fn trigger(kind: &str, comment: &str, effects: &str) -> String {
@@ -952,73 +948,4 @@ fn lua_message_edits_change_the_conversation_the_run_reads() {
     assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
     assert_eq!(writes(&driven), pairs(&[("count", "3"), ("first", "inserted"), ("last", "appended")]));
     assert_eq!(kinds(&driven).iter().filter(|kind| **kind == "message").count(), 6);
-}
-
-#[test]
-fn record_writes_leave_as_whole_values_for_an_owner_that_stores_them_and_decline_in_admission_otherwise() {
-    let budget = budget();
-    let value = |kind: &str, fields: &str| format!(r#"{{"type":"{kind}",{fields},"indent":0}}"#);
-    let writes = [
-        value("v2ModifyLorebook", r#""targetType":"value","target":"k","valueType":"value","value":"w""#),
-        value("v2SetLorebookActivation", r#""indexType":"value","index":"0","value":true"#),
-        value("v2CreateLorebook", r#""nameType":"value","name":"N","keyType":"value","key":"nk","contentType":"value","content":"nc","insertOrderType":"value","insertOrder":"7""#),
-        value("v2ModifyLorebookByIndex", r#""indexType":"value","index":"1","nameType":"value","name":"M","keyType":"value","key":"mk","contentType":"value","content":"mc","insertOrderType":"value","insertOrder":"x""#),
-        value("v2SetLorebookAlwaysActive", r#""indexType":"value","index":"1","value":true"#),
-        value("v2DeleteLorebookByIndex", r#""indexType":"value","index":"0""#),
-        value("v2SetCharacterDesc", r#""valueType":"value","value":"d""#),
-        value("v2SetReplaceGlobalNote", r#""valueType":"value","value":"n""#),
-        value("v2SetPersonaDesc", r#""valueType":"value","value":"p""#),
-    ];
-    let case = |effects: &[String]| format!(r#"{{"character":{{"globalLore":[["k","v"]],"triggerscript":[{}]}},
-        "root":{{"personas":[{{"name":"P0","personaPrompt":"old","id":"p0"}}],"selectedPersona":0}}}}"#,
-        trigger("start", "t", &effects.join(",")));
-    let database = case_database(&case(&writes[..]), &budget);
-    let record = character(&database, &budget);
-    let input = || TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
-    let start = request(TriggerMode::Start, None, None, &budget);
-    let driven = drive(&mut runner(&database, input(), &SharedTape::new(Vec::new()), &budget), request(TriggerMode::Start, None, None, &budget), &budget);
-    assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
-    let json = |value: &Value| stringify(value, &budget).unwrap().map_or_else(|| "undefined".into(), |text| string(&text));
-    let emitted: Vec<String> = driven.effects.iter().map(|effect| match effect {
-        Effect::CharacterValue { field, value } => format!("{} {}", string(field), json(value)),
-        Effect::PersonaPrompt { value } => format!("persona {}", json(value)),
-        other => format!("{other:?}"),
-    }).collect();
-    let created = r#"{"key":"nk","comment":"N","content":"nc","mode":"normal","insertorder":7,"alwaysActive":false,"secondkey":"","selective":false}"#;
-    let modified = r#"{"key":"mk","comment":"M","content":"mc","mode":"normal","insertorder":7,"alwaysActive":false,"secondkey":"","selective":false}"#;
-    let always = modified.replace(r#""alwaysActive":false"#, r#""alwaysActive":true"#);
-    assert_eq!(emitted, [
-        r#"globalLore [["k","w"]]"#.to_string(),
-        r#"globalLore [["k","w",true]]"#.into(),
-        format!(r#"globalLore [["k","w",true],{created}]"#),
-        format!(r#"globalLore [["k","w",true],{modified}]"#),
-        format!(r#"globalLore [["k","w",true],{always}]"#),
-        format!("globalLore [{always}]"),
-        r#"desc "d""#.into(),
-        r#"replaceGlobalNote "n""#.into(),
-        r#"persona "p""#.into(),
-    ]);
-
-    // The app's owner leaves the switch off: each write, a called trigger's included, declines before anything runs,
-    // and the reads pass.
-    let off = Dependencies::default();
-    for write in &writes {
-        let database = case_database(&case(std::slice::from_ref(write)), &budget);
-        let record = character(&database, &budget);
-        let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
-        let name = text_field(&parse_json(write, &budget).unwrap(), "type", &budget).unwrap();
-        assert_eq!(admit(&input, &start, off, &budget), Err(StageError::Unsupported(Cow::Owned(format!("trigger-effect-{name}")))));
-        assert_eq!(admit(&input, &start, Dependencies { records: true, ..off }, &budget), Ok(()), "{name}");
-    }
-    let reads = ["v2GetLorebook", "v2GetLorebookCount", "v2GetLorebookCountNew", "v2GetLorebookEntry", "v2GetLorebookIndexViaName",
-        "v2GetAllLorebooks", "v2GetLorebookByName", "v2GetLorebookByIndex", "v2GetCharacterDesc", "v2GetPersonaDesc", "v2GetReplaceGlobalNote"]
-        .map(|kind| value(kind, r#""outputVar":"o""#));
-    let called = [value("v2RunTrigger", r#""target":"sub""#)];
-    for (effects, expected) in [(&reads[..], Ok(())), (&called[..], Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-v2SetCharacterDesc"))))] {
-        let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{},{}]}}}}"#, trigger("start", "t", &effects.join(",")),
-            trigger("manual", "sub", &writes[6])), &budget);
-        let record = character(&database, &budget);
-        let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
-        assert_eq!(admit(&input, &start, off, &budget), expected);
-    }
 }

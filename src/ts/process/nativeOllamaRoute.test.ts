@@ -143,6 +143,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const commands: string[] = []
     const cancelReasons: string[] = []
     const reserveRequests: Record<string, any>[] = []
+    const previewRequests: Record<string, any>[] = []
     const wake: (() => void)[] = []
     const cancellationWaiters: (() => void)[] = []
     let executionFinished = false
@@ -217,6 +218,11 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 }
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
                     ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }) }
+            case 'native_generation_preview':
+                previewRequests.push(args.request)
+                if (options.unsupported) return { unsupported: options.unsupported }
+                return args.request.kind === 'prompt' ? { prompt: [{ role: 'user', content: 'Synthetic native prompt' }] }
+                    : { body: JSON.stringify({ url: 'synthetic-native-url', body: { messages: [] } }) }
             case 'native_generation_capture_witness': {
                 const original = leaseRegistry.get(args.original.token)
                 if (!original || original.store !== fixtureStore || original.revision !== args.original.revision
@@ -299,7 +305,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     boundary.native = true
     const { sendChat } = await import('./index.svelte')
     return {
-        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, options, ticket,
+        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, options, ticket,
         executionFinished: () => executionFinished,
         status: () => status,
         publishLuaNotice(phase: 'request' | 'output' | 'outputTrigger', kind: 'error' | 'timeout') {
@@ -2547,11 +2553,30 @@ describe('ordinary native Send', () => {
         }
     })
 
+    // The hotkey and the DevTool preview without the composer's mark.
     it.each([
-        { name: 'formatted prompt', args: { nativeIntent: 'ordinary' as const, continue: true, preview: true } },
-        { name: 'Ollama request', args: { nativeIntent: 'ordinary' as const, continue: true, previewPrompt: true } },
-    ])('previews the $name through TypeScript without generating a reply', async ({ args }) => {
+        { name: 'formatted prompt', args: { continue: true, preview: true }, kind: 'prompt' },
+        { name: 'Ollama request', args: { continue: true, previewPrompt: true }, kind: 'body' },
+    ])('previews the $name from the native reply without generating a reply', async ({ args, kind }) => {
         const h = await fixture({ messageCount: 2 })
+        const provider = h.stubProvider()
+        const send = await import('./index.svelte')
+        const previous = await h.lastStoredMessage()
+        await expect(h.sendChat(args)).resolves.toBe(true)
+        if (kind === 'prompt') expect(send.previewFormated).toEqual([{ role: 'user', content: 'Synthetic native prompt' }])
+        else expect(JSON.parse(send.previewBody)).toEqual({ url: 'synthetic-native-url', body: { messages: [] } })
+        expect(h.previewRequests).toEqual([expect.objectContaining({ characterId, conversationId, kind, intent: { kind: 'continue' } })])
+        expect(await h.lastStoredMessage()).toEqual(previous)
+        expect(provider).not.toHaveBeenCalled()
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_preview'])
+    })
+
+    it.each([
+        { name: 'formatted prompt', args: { continue: true, preview: true } },
+        { name: 'Ollama request', args: { continue: true, previewPrompt: true } },
+    ])('previews the $name through TypeScript after a native refusal without generating a reply', async ({ args }) => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.unsupported = 'memory-cache'
         const provider = h.stubProvider()
         const send = await import('./index.svelte')
         const previous = await h.lastStoredMessage()
@@ -2560,7 +2585,7 @@ describe('ordinary native Send', () => {
         expect(messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'Synthetic interaction row 1' }))
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
-        expect(h.commands).toEqual([])
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_preview'])
     })
 
     it.each([

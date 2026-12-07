@@ -403,6 +403,36 @@ fn ir_request_body(value: &Value, limits: TransportLimits, budget: &Budget) -> R
     Ok((data, charge, extra))
 }
 
+// The `previewBody` of `requestOllama`, `JSON.stringify({url, model, source, stream, think, headers, body})`, around the
+// body this transport sends. The URL is the stored host as TS joins it, before any normalization.
+pub(super) fn preview(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
+    source: &serde_json::Value, limits: TransportLimits, budget: &Budget) -> Result<String, Failure> {
+    #[derive(Serialize)]
+    struct Headers<'a> { #[serde(rename = "Authorization")] authorization: &'a str }
+    #[derive(Serialize)]
+    struct Preview<'a> {
+        url: String, model: &'a str,
+        #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+        source: &'a serde_json::Value,
+        stream: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        think: Option<Think>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        headers: Option<Headers<'a>>,
+        body: &'a serde_json::value::RawValue,
+    }
+    let (body, _charge, _extra) = request_body(prepared, config, limits, budget)?;
+    let invalid = || Failure::Type { stage: Stage::Request, operation: "serialize-request" };
+    let authorization = match cloud.and_then(|cloud| cloud.authorization.as_ref()) {
+        Some(value) => Some(Headers { authorization: value.to_str().map_err(|_| invalid())? }),
+        None => None,
+    };
+    let url = if cloud.is_some() { format!("{CLOUD_HOST}/api/chat") } else { format!("{}/api/chat", config.host) };
+    let preview = Preview { url, model: config.model, source, stream: config.streaming, think: config.think, headers: authorization,
+        body: serde_json::from_slice(&body).map_err(|_| invalid())? };
+    serde_json::to_string(&preview).map_err(|_| invalid())
+}
+
 #[cfg(test)]
 pub(crate) fn request_bytes(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, limits: TransportLimits, compat: ir::Limits) -> Vec<u8> {
     let budget = Budget::new(compat, Arc::new(std::sync::atomic::AtomicBool::new(false))).expect("request budget");

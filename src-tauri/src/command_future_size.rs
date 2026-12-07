@@ -228,6 +228,7 @@ async_commands![
     native_generation::commands::native_generation_active,
     native_generation::commands::native_generation_capture_witness,
     native_generation::commands::native_generation_proof,
+    native_generation::commands::native_generation_preview,
 ];
 
 fn compact(path: &str) -> String {

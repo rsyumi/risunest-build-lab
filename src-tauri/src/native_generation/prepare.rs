@@ -817,7 +817,7 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     let (messages, before_request, buffered_messages) = match profile {
         Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
-        Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, None),
+        Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
     };
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
@@ -847,6 +847,13 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     Ok(Admission { streaming, local_embedding: super::memory::local_embedding(snapshot, &db) })
+}
+
+// A preview cannot fill nullish history IDs before its run, so it refuses them as the owned start does.
+pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
+    let admission = admit_ollama(snapshot)?;
+    admit(snapshot, &effective_settings(snapshot)?, false)?;
+    Ok(admission)
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }

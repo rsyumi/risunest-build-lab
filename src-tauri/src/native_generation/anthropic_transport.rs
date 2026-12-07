@@ -142,6 +142,11 @@ fn build_failure(error: BuildError, config: &AnthropicConfig, budget: &Budget) -
     }
 }
 
+// The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
+pub(super) fn preview(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<Text, Failure> {
+    build(messages, config, budget).and_then(|built| built.preview(budget)).map_err(|error| build_failure(error, config, budget))
+}
+
 async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits, context: &TransportContext,
     overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;

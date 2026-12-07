@@ -1,0 +1,153 @@
+use super::commands::{self, Preview, PreviewRequest};
+use crate::persistent_store::{commands::with_store, PersistentStore, PersistentStoreState, StoreError};
+use serde_json::{json, Value};
+use tauri::{test::MockRuntime, AppHandle, Manager};
+
+const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/native-generation/previews/preview.cases.json");
+const EXPECTED: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/native-generation/previews/preview.expected.json");
+
+// Fields drop in order: the app and its store close before the directory is removed.
+struct Harness { app: crate::test_app::MockApp, _directory: tempfile::TempDir }
+
+/// Everything a preview could write: the revision, the stored records, every device setting (the generation journal
+/// among them) and the listed generations.
+#[derive(Debug, PartialEq)]
+struct Stored { revision: i64, root: Value, preset: Value, character: Value, conversation: Value, settings: Vec<(String, rusqlite::types::Value)> }
+
+fn setup(root: &Value, preset: &Value, character: &Value) -> Harness {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let stage = store.replace_begin().unwrap();
+    store.replace_put_root(&stage.staging_id, root).unwrap();
+    store.replace_put_presets(&stage.staging_id, std::slice::from_ref(preset)).unwrap();
+    store.replace_add_characters(&stage.staging_id, std::slice::from_ref(character)).unwrap();
+    store.replace_commit(&stage.staging_id, Some(0)).unwrap();
+    let app = crate::test_app::mock_app();
+    app.manage(PersistentStoreState::with_test_store(store));
+    commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-preview-test").unwrap();
+    Harness { app, _directory: directory }
+}
+
+impl Harness {
+    fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
+    fn request(&self, kind: &str, host: Option<Value>) -> PreviewRequest {
+        let state = self.app.state::<PersistentStoreState>();
+        let (revision, library, authority) = with_store(state, |store| Ok((store.revision()?, store.library_identity()?, store.lww_binding_authority()?))).unwrap();
+        let mut request = json!({ "characterId": "character", "conversationId": "conversation", "expectedRevision": revision,
+            "libraryIdentity": library, "bindingAuthority": authority, "effectivePresetId": "preset-a", "intent": { "kind": "ordinary" }, "kind": kind });
+        if let Some(host) = host { request["host"] = host; }
+        serde_json::from_value(request).unwrap()
+    }
+    async fn stored(&self) -> Stored {
+        assert!(commands::active(self.handle()).await.unwrap().is_empty(), "a preview listed a generation");
+        let state = self.app.state::<PersistentStoreState>();
+        with_store(state, |store| {
+            let settings = {
+                let connection = store.device_store().unwrap().connection();
+                let mut statement = connection.prepare("SELECT key, value FROM device_settings ORDER BY key").unwrap();
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+                rows.collect::<Result<Vec<_>, _>>().unwrap()
+            };
+            Ok(Stored {
+                revision: store.revision()?,
+                root: store.read_root(None)?.value,
+                preset: store.read_preset("preset-a", None)?.unwrap().value,
+                character: store.read_character("character", None)?.unwrap().value,
+                conversation: store.read_conversation("character", "conversation", None)?.unwrap().value,
+                settings,
+            })
+        }).unwrap()
+    }
+}
+
+fn oracle() -> Value {
+    use sha2::{Digest, Sha256};
+    let oracle: Value = serde_json::from_slice(EXPECTED).unwrap();
+    assert_eq!(oracle["fixtureSha256"], hex::encode(Sha256::digest(CASES)));
+    oracle
+}
+
+// The first capture keeps the whole stored root; later ones keep what differs from it.
+fn records(first: &Value, result: &Value) -> (Value, Value, Value) {
+    let mut root = first["database"]["root"].clone();
+    let changes = &result["database"]["rootChanges"];
+    if let Some(removed) = changes["removed"].as_array() {
+        for key in removed { root.as_object_mut().unwrap().remove(key.as_str().unwrap()); }
+    }
+    if let Some(set) = changes["set"].as_object() { root.as_object_mut().unwrap().extend(set.clone()); }
+    (root, result["database"]["preset"].clone(), result["database"]["character"].clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_nothing() {
+    let oracle = oracle();
+    let cases = oracle["cases"].as_array().unwrap();
+    assert_eq!(cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(), [
+        "openai-compatible-reverse-proxy", "openai-direct-stream", "openai-responses", "openrouter", "nanogpt", "deepseek",
+        "anthropic-direct", "anthropic-reverse-proxy", "gemini-flash", "ollama-hosted", "ollama-cloud",
+    ]);
+    let first = &cases[0]["result"];
+    for case in cases {
+        let id = case["id"].as_str().unwrap();
+        let result = &case["result"];
+        let (root, preset, character) = records(first, result);
+        let harness = setup(&root, &preset, &character);
+        let before = harness.stored().await;
+        let prompt = match commands::preview(harness.handle(), harness.request("prompt", None)).await {
+            Ok(Preview::Prompt { prompt }) => prompt.get().to_owned(),
+            Ok(Preview::Unsupported { unsupported }) => panic!("{id}: prompt preview refused as {unsupported}"),
+            Ok(_) => panic!("{id}: prompt preview did not return a prompt"),
+            Err(error) => panic!("{id}: prompt preview failed: {error:?}"),
+        };
+        assert_eq!(serde_json::from_str::<Value>(&prompt).unwrap(), result["prompt"], "{id}: prompt");
+        assert_eq!(prompt, serde_json::to_string(&result["prompt"]).unwrap(), "{id}: prompt text");
+        let body = match commands::preview(harness.handle(), harness.request("body", None)).await {
+            Ok(Preview::Body { body }) => body,
+            Ok(Preview::Unsupported { unsupported }) => panic!("{id}: body preview refused as {unsupported}"),
+            Ok(Preview::Failure { failure }) => panic!("{id}: body preview failed: {:?} {:?}", failure.category, failure.field),
+            Ok(_) => panic!("{id}: body preview did not return a body"),
+            Err(error) => panic!("{id}: body preview failed: {error:?}"),
+        };
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), result["body"], "{id}: body");
+        assert_eq!(body, serde_json::to_string(&result["body"]).unwrap(), "{id}: body text");
+        assert_eq!(harness.stored().await, before, "{id}: stored state");
+    }
+}
+
+fn case_records(id: &str) -> (Value, Value, Value) {
+    let oracle = oracle();
+    let cases = oracle["cases"].as_array().unwrap();
+    let case = cases.iter().find(|case| case["id"] == id).unwrap();
+    records(&cases[0]["result"], &case["result"])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_above_the_history_bound_is_an_error_and_stores_nothing() {
+    let (root, preset, character) = case_records("openai-compatible-reverse-proxy");
+    let harness = setup(&root, &preset, &character);
+    let before = harness.stored().await;
+    for kind in ["prompt", "body"] {
+        let error = commands::preview_limited(harness.handle(), harness.request(kind, None), 64).await.err();
+        assert!(matches!(&error, Some(StoreError::Validation { message }) if message == "native-generation:preview-limit"), "{kind}: {error:?}");
+        assert!(matches!(commands::preview_limited(harness.handle(), harness.request(kind, None), 1 << 20).await,
+            Ok(Preview::Prompt { .. } | Preview::Body { .. })), "{kind}");
+    }
+    assert_eq!(harness.stored().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_preview_with_a_before_request_hook_is_refused_before_preparation_and_stores_nothing() {
+    // Ollama runs a before-request hook natively, so only the preview refuses it.
+    let (mut root, preset, character) = case_records("ollama-hosted");
+    root["plugins"] = json!([{ "name": "synthetic", "enabled": true, "version": "3.0" }]);
+    let harness = setup(&root, &preset, &character);
+    let before = harness.stored().await;
+    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false,
+        "plugins": { "settled": true, "editProcess": 0, "editOutput": 0, "replacerBeforeRequest": 1, "replacerAfterRequest": 0,
+            "chatOutput": 0, "bodyIntercepters": 0 } });
+    let refused = commands::preview(harness.handle(), harness.request("body", Some(host.clone()))).await.unwrap();
+    assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins.beforeRequest" }));
+    // The prompt is the machine's list before any hook, as TS shows it.
+    assert!(matches!(commands::preview(harness.handle(), harness.request("prompt", Some(host))).await, Ok(Preview::Prompt { .. })));
+    assert_eq!(harness.stored().await, before);
+}

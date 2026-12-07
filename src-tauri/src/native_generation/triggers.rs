@@ -38,17 +38,7 @@ pub(super) fn input(input: &PromptInput, modules: &SelectedModules, budget: &Bud
     let mut triggers = TriggerInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?;
     triggers.history_start = input.history_start.unwrap_or_default();
     triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
-    read_personas(&mut triggers, input, &input.conversation, budget)?;
     Ok(triggers)
-}
-
-/// The persona fields the persona effects read: the stored personas and the root `personaPrompt` as the load resolves
-/// it from the selected persona.
-fn read_personas(triggers: &mut TriggerInput, input: &PromptInput, conversation: &Value, budget: &Budget) -> Result<(), StageError> {
-    let preset = input.preset.as_ref().map(Preset::new).transpose()?;
-    let settings = Settings::derive(Root::new(&input.root)?, preset, budget)?;
-    let prompt = settings.get("personaPrompt", budget)?.map(|prompt| copy(prompt, budget)).transpose()?.unwrap_or(Value::Undefined);
-    triggers.read_personas(&input.root, conversation, &prompt, budget)
 }
 
 pub(super) fn has_card_output(character: &serde_json::Value) -> bool {
@@ -126,7 +116,6 @@ fn output_input(input: &PromptInput, card: &Value, conversation: &Value, modules
     };
     triggers.history_start = input.history_start.unwrap_or_default();
     triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, conversation, budget)?;
-    read_personas(&mut triggers, input, conversation, budget)?;
     Ok(triggers)
 }
 
