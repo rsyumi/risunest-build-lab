@@ -704,7 +704,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
-            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), cache, false, budget)?.0,
+            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), cache, budget)?,
         };
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
             memory, tokens: Box::new(prompt_tokens) };

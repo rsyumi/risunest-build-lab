@@ -69,7 +69,6 @@ pub struct HypaV3<T, R, S, G> {
     rng: G,
     started: bool,
     suspended: Option<(Box<State>, Dependency)>,
-    similarity_probe: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -149,7 +148,6 @@ enum Finish {
     /// An error returned with the working memory, which the caller persists.
     Memory(Text),
     Early,
-    Probe,
     Complete(Value),
 }
 enum Next { Call(Call), Finish(Finish) }
@@ -206,17 +204,8 @@ fn accumulate(previous: f64, addend: f64) -> f64 { (if previous != 0.0 && !previ
 impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: Rng + Send> HypaV3<T, R, S, G> {
     /// `stored` is the room's `hypaV3Data` as captured, `None` when absent.
     pub fn new(config: HypaV3Config, stored: Option<Value>, tokenizer: T, retrieval: R, summary: S, rng: G) -> Self {
-        Self { config, stored, tokenizer, retrieval, summary, rng, started: false, suspended: None, similarity_probe: None }
+        Self { config, stored, tokenizer, retrieval, summary, rng, started: false, suspended: None }
     }
-
-    /// Inspect reachable summary calls and stop before ranking. The probe's retrieval adapter must make
-    /// `prepare` synchronous and cache-free so it can observe the boundary before a correction prompt.
-    pub fn with_similarity_probe(mut self) -> Self {
-        self.similarity_probe = Some(false);
-        self
-    }
-
-    pub fn reached_similarity_dependency(&self) -> bool { self.similarity_probe == Some(true) }
 
     /// Settings and stored-data checks before the first dependency call. `Err(output)` is a result decided here.
     fn admit(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
@@ -448,7 +437,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                     state.phase = Phase::RandomStart;
                 }
                 Phase::RandomStart => {
-                    if self.reached_similarity_dependency() { return Ok(Next::Finish(Finish::Probe)); }
                     state.reserved_random = (state.available * random_ratio).floor();
                     if !(random_ratio > 0.0) { state.phase = Phase::Final; continue; }
                     let unused_recent = state.reserved_recent - state.consumed_recent;
@@ -717,7 +705,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
     fn finish(&self, state: Box<State>, finish: Finish, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         budget.check()?;
         let State { chats, memory, tokens, start, candidate, .. } = *state;
-        let probing = matches!(finish, Finish::Probe);
         let (message, metrics, error) = match finish {
             Finish::Error(error) => return Ok(Step::Done(MemoryOutput { chats, current_tokens: tokens, effects: Vec::new(), error: Some(error) })),
             Finish::Memory(error) => {
@@ -725,7 +712,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                 let effects = vec![Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value }];
                 return Ok(Step::Done(MemoryOutput { chats, current_tokens: tokens, effects, error: Some(error) }));
             }
-            Finish::Early | Finish::Probe => (system(concat(&[&text(OPEN, budget)?, &text(CLOSE, budget)?], budget)?), None, None),
+            Finish::Early => (system(concat(&[&text(OPEN, budget)?, &text(CLOSE, budget)?], budget)?), None, None),
             Finish::Complete(metrics) => (candidate.ok_or_else(|| invalid("hypa-v3-memory"))?, Some(metrics), None),
         };
         let mut message = message;
@@ -742,9 +729,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             budget.work(1)?;
             if position >= start { output.push(chat); }
         }
-        let effects = if probing { Vec::new() } else {
-            vec![Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value: memory.encode(metrics, budget)? }]
-        };
+        let effects = vec![Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value: memory.encode(metrics, budget)? }];
         Ok(Step::Done(MemoryOutput { chats: output, current_tokens: tokens, effects, error }))
     }
 
@@ -779,37 +764,14 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                 }
                 Call::Summarize(input) => (Dependency::Summary, self.summary.summarize(input, budget).map(|step| lift(step, Reply::Summary))),
                 Call::Prepare(documents, charge) => {
-                    if let Some(reached) = &mut self.similarity_probe {
-                        *reached = !documents.is_empty();
-                    }
                     let step = self.retrieval.prepare(documents, budget);
                     drop(charge);
                     (Dependency::Retrieval, step.map(|step| lift(step, Reply::Retrieval)))
                 }
-                Call::Query(query) => {
-                    if let Some(reached) = &mut self.similarity_probe {
-                        *reached = true;
-                        return self.finish(state, Finish::Probe, budget);
-                    }
-                    (Dependency::Retrieval, self.retrieval.query(query, budget).map(|step| lift(step, Reply::Retrieval)))
-                }
+                Call::Query(query) => (Dependency::Retrieval, self.retrieval.query(query, budget).map(|step| lift(step, Reply::Retrieval))),
             };
             state = match self.deliver(state, dependency, step, budget)? { Ok(state) => state, Err(step) => return Ok(step) };
         }
-    }
-
-    /// Continue a dry prompt with the memory marker and the suffix left by this summary call.
-    pub fn probe_at_summary(&mut self, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
-        let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("hypa-v3-not-suspended"))?;
-        match (dependency, &state.phase) {
-            (Dependency::Summary, Phase::Summary) => {
-                state.start = state.batch_end;
-                state.tokens -= state.batch_tokens;
-            }
-            (Dependency::Summary, Phase::Correction) => {}
-            _ => return Err(invalid("hypa-v3-probe-dependency")),
-        }
-        self.finish(state, Finish::Probe, budget)
     }
 
     fn suspend(&mut self, state: Box<State>, dependency: Dependency, request: HostRequest) -> Step<MemoryOutput> {
