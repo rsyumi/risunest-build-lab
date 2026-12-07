@@ -645,7 +645,7 @@ async fn buffered_openai_reserved_send_matches_the_typescript_request_oracle() {
         database["customAPIFormat"] = json!(2);
         let mut harness = setup_database(database);
         let ready = harness.ready().await;
-        assert!(server.requests().is_empty(), "{id}: preparing sent a request");
+        assert!(server.requests().is_empty(), "{id}: probing or preparing sent a request");
         let execution = finish(harness.execute(ready)).await;
         let requests = server.requests();
         assert_eq!(requests.len(), 1, "{id}: {execution:?}");
@@ -2067,7 +2067,7 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
         };
         for (index, captured) in result["requests"]["tape"].as_array().unwrap().iter().enumerate() {
             let mut ready = harness.ready().await;
-            assert_eq!(server.requests().len(), index, "{id}: preparing sent a request");
+            assert_eq!(server.requests().len(), index, "{id}: probing or preparing sent a request");
             if !proxy { ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin)); }
             let execution = finish(harness.execute(ready)).await;
             let requests = server.requests();
@@ -4110,7 +4110,7 @@ fn buffered_response_updates_the_shared_cbs_history_once() {
 
 #[tokio::test]
 async fn editoutput_draws_are_fresh_and_unicode_named_captures_keep_their_values() {
-    // Each `{{random}}` of the reply and of the output script draws a fresh number in this real owner send.
+    // The preparation records no draws. Replaying that empty tape for the response must fail this real owner send.
     let server = serve(vec![reply(r#""{{random}} {{random}}""#, None)]).await;
     let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("$", " {{random}} ")]}}));
     let ready = harness.ready().await;

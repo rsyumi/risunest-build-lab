@@ -621,6 +621,11 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
+    pub(super) fn set_deepinfra_test_origin(&mut self, origin: &str) {
+        self.set_openai_direct_test_url(format!("{origin}/v1/openai/chat/completions"));
+    }
+
+    #[cfg(test)]
     pub(super) fn set_anthropic_test_url(&mut self, url: String) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Anthropic");

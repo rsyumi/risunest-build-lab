@@ -5,7 +5,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::PreparedVariablePlan;
-use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
+use crate::native_generation::{cbs::{Entropy, HostCapture}, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -320,6 +320,7 @@ fn pin_preparation_end(record: &mut Record, end: PreparationEnd) -> StoreResult<
         PreparationEnd::Failed(_) => preparation.error = error,
         PreparationEnd::Stopped => preparation.stopped = true,
     }
+    preparation.entropy = None;
     preparation.host = None;
     Ok(())
 }
@@ -432,6 +433,10 @@ struct Preparation {
     normalized_at: Option<u64>,
     #[serde(default)]
     ready_at: Option<u64>,
+    // The clock reading and random draws a reservation's admission recorded before the reservation stopped recording
+    // them, which the preparation replays; a record without them draws afresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entropy: Option<Entropy>,
     // The WebView's host capture of the reservation, which the preparation reads; a record without it declines what
     // reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1754,7 +1759,7 @@ impl PersistentStore {
     {
         let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
-        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
+        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, entropy: None, host: intent.host.clone(),
             hypa_v3_window: None }, fence))
     }
 
@@ -1854,7 +1859,7 @@ impl PersistentStore {
             hypa_v3_window, streaming: admission.streaming,
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
-            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None,
+            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: None,
             host: intent.host.clone().map(|mut host| {
                 host.local_mini_lm = admission.local_embedding.is_some();
                 host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
@@ -2039,6 +2044,7 @@ impl PersistentStore {
         if !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         preparation.ready = true;
         preparation.ready_at = Some(now_millis()?);
+        preparation.entropy = None;
         preparation.host = None;
         next.preparing = None;
         next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None });
@@ -2107,6 +2113,7 @@ impl PersistentStore {
         let mut next = previous.clone();
         next.phase = phase;
         if let Some(preparation) = next.preparation.as_mut() {
+            preparation.entropy = None;
             preparation.host = None;
         }
         self.generation_replace_record(ticket, previous, &next)?;
@@ -2177,7 +2184,7 @@ impl PersistentStore {
                 snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: memos.into_effective_memos() });
             }
             Ok((PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
-                ..snapshot }, fence))
+                entropy: preparation.entropy.clone(), ..snapshot }, fence))
         })();
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
@@ -2575,6 +2582,7 @@ impl PersistentStore {
         if end.is_none() && !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         if lifecycle.is_some() && preparation.ready { return Err(invalid("ready-unowned")); }
         preparation.ready = end.is_none();
+        preparation.entropy = None;
         preparation.host = None;
         if preparation.ready { preparation.ready_at = Some(now_millis()?); }
         preparation.error = end.and_then(PreparationEnd::durable_error);

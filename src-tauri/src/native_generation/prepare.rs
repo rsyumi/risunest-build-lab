@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::sync::{atomic::AtomicBool, Arc, Mutex, PoisonError};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
@@ -556,6 +556,8 @@ struct Machine { outcome: Result<PromptOutcome, PreparationError>, effects: Vec<
 #[derive(Default)]
 struct MachineTrace {
     failure: TokenizerFailure,
+    /// Shared with draws that continue fresh once Lua has run.
+    lua_served: Arc<AtomicBool>,
     lua_init_failed: bool,
     memory_cut: super::rng::DependencyCut,
 }
@@ -606,6 +608,7 @@ impl MachineCore {
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
+        self.trace.lua_served.store(true, Ordering::Release);
         if matches!(reply, HostReply::Failed { .. }) { self.trace.lua_init_failed = true; }
     }
     pub(super) fn start(mut self, budget: &Budget) -> CoreYield {
@@ -673,7 +676,7 @@ impl RawMachineCompletion {
 fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
     draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>)
     -> Result<MachineCore, RawMachineCompletion> {
-    let mut trace = MachineTrace::default();
+    let mut trace = MachineTrace { lua_served: draws.lua_served(), ..MachineTrace::default() };
     let Evaluation { input, modules, module_lua, .. } = evaluation;
     let build = || -> Result<PromptMachine, StageError> {
         let to_stage = |error| match error {
@@ -687,7 +690,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
         let screen = capture.bearing() || trigger_counts || super::memory::active(snapshot, db);
-        let runtime = super::rng::RunEntropy::new(draws);
+        let runtime = super::rng::RunEntropy::new(draws, false);
         trace.memory_cut = runtime.cut.clone();
         let text = SharedText::new(super::cbs::processor_with_runtime(&input, budget, runtime.rng.clone(), runtime.clock.clone(),
             snapshot.host.as_ref())?);
@@ -726,7 +729,8 @@ pub(super) fn lower_machine(snapshot: &PreparationSnapshot, budget: &Budget, mem
     let evaluation = evaluation_with_budget(snapshot, budget)?;
     let db = effective_settings(snapshot).map_err(|_| StageError::Invalid("lower-settings".into()))?;
     let scripts = edit_process_scripts(snapshot, &db).map_err(|_| StageError::Invalid("lower-scripts".into()))?;
-    build_machine(snapshot, &db, &scripts, evaluation, budget, &Draws::Fresh, Some(memory), None).map_err(|raw| raw.outcome.err().unwrap())
+    let draws = snapshot.entropy.as_ref().map_or(Draws::Fresh, Draws::Replay);
+    build_machine(snapshot, &db, &scripts, evaluation, budget, &draws, Some(memory), None).map_err(|raw| raw.outcome.err().unwrap())
 }
 
 // The owned run on the calling thread, for the tests: Lua through the test chain's Lua thread, as the owner's dispatch
@@ -851,21 +855,23 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
 
-fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option<(&Operation, NativeCache)>,
-    evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
+fn start_owned_with(snapshot: &PreparationSnapshot, cache: Option<(&Operation, NativeCache)>, evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>)
+    -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, false)?;
     let (budget, evaluation) = evaluation()?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
-    let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, draws, cache);
+    let draws = snapshot.entropy.as_ref()
+        .map_or(Draws::Fresh, |entropy| Draws::ReplayThenFresh { entropy, served: Arc::new(AtomicBool::new(false)) });
+    let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, &draws, cache);
     Ok(OwnedStart { names, budget, progress })
 }
 
 pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation, cache: Option<NativeCache>) -> Result<OwnedStart, PreparationError> {
     let budget = operation.budget();
-    start_owned_with(snapshot, &Draws::Fresh, cache.map(|cache| (operation, cache)), || {
+    start_owned_with(snapshot, cache.map(|cache| (operation, cache)), || {
         let evaluation = evaluation_with_budget(snapshot, budget).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
         Ok((budget.clone(), evaluation))
     })
@@ -873,13 +879,7 @@ pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation,
 
 #[cfg(test)]
 pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> PreparationAttempt {
-    prepare_ollama_with(snapshot, &Draws::Fresh)
-}
-
-/// The owned run under `draws`, which the oracle comparisons pin.
-#[cfg(test)]
-pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws) -> PreparationAttempt {
-    match start_owned_with(snapshot, draws, None, || evaluation(snapshot)) {
+    match start_owned_with(snapshot, None, || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names),
         Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), stoppable_embedding_failure: false },
     }

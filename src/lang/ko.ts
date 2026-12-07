@@ -2123,10 +2123,6 @@ export const languageKorean = {
         luaRequestError: 'Lua editRequest 리스너 실행 중 오류가 발생했습니다.',
         luaOutputError: 'Lua editOutput 리스너 실행 중 오류가 발생했습니다.',
         luaOutputTriggerError: 'Lua onOutput 트리거 실행 중 오류가 발생했습니다.',
-        nativeGeneration: {
-            unsupported: "앱에서 응답을 생성할 수 없는 설정이나 내용이 있어 응답을 생성하지 못했습니다. RisuNest 설정의 성능에서 '응답을 앱에서 생성'을 끄고 다시 시도해주세요.",
-            requestHeader: '요청 헤더에 보낼 수 없는 이름이나 값이 있어 메시지를 보내지 못했습니다.',
-        },
         displayRecovery: {
             notice: '디스플레이 수정을 끄고 채팅을 열었습니다.',
             turnBackOn: '다시 켜기',
