@@ -537,16 +537,21 @@ fn preparation_failure(error: &PreparationError, live: Option<&LiveDiagnostic>) 
         PreparationError::Tokenizer(field) => ("tokenizer", Some(field.clone())),
         PreparationError::ContextLimit => ("context-limit", None),
         PreparationError::Memory(_) | PreparationError::MemoryFailed => ("memory", None),
+        PreparationError::Plugin { cause, .. } | PreparationError::PluginFailed(cause) => ("plugin", Some(cause.clone())),
     };
-    let sdk_message = live.filter(|live| category == "memory" && live.failure.category == category)
+    let sdk_message = live.filter(|live| matches!(category, "memory" | "plugin") && live.failure.category == category)
         .and_then(|live| live.sdk_message.clone());
     RouteFailure { field, stage: Some("preparation".into()), sdk_message, ..simple(category) }
 }
 
 fn preparation_live_diagnostic(error: Option<PreparationError>) -> Option<LiveDiagnostic> {
-    let PreparationError::Memory(message) = error? else { return None };
+    let (category, detail, message) = match error? {
+        PreparationError::Memory(message) => ("memory", None, message),
+        PreparationError::Plugin { cause, message: Some(message) } => ("plugin", Some(cause), message),
+        _ => return None,
+    };
     Some(LiveDiagnostic {
-        failure: FailureDescriptor { category: "memory".into(), detail: None, stage: Some("preparation".into()), http_status: None },
+        failure: FailureDescriptor { category: category.into(), detail, stage: Some("preparation".into()), http_status: None },
         sdk_message: Some(message),
         prefix: None,
     })
@@ -683,6 +688,7 @@ fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
         GenerationError::Preparation(PreparationError::Tokenizer(field)) => Err(invalid(&format!("tokenizer:{field}"))),
         GenerationError::Preparation(PreparationError::ContextLimit) => Err(invalid("context-limit")),
         GenerationError::Preparation(PreparationError::Memory(_) | PreparationError::MemoryFailed) => Err(invalid("memory")),
+        GenerationError::Preparation(PreparationError::Plugin { .. } | PreparationError::PluginFailed(_)) => Err(invalid("plugin")),
         GenerationError::Store(error) => Err(error),
     }
 }
@@ -1178,10 +1184,10 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
         listener_notice(|notices| &mut notices.output),
         listener_notice(|notices| &mut notices.output_trigger),
     );
-    let embedding = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
-        .and_then(|operation| operation.preparation_host_port.clone());
+    let (embedding, plugins) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
+        .map(|operation| (operation.preparation_host_port.clone(), operation.host_port.clone())).unwrap_or_default();
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
-    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port));
+    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port, plugins));
     let mut updates = handoff.subscribe();
     let mut stop = Stop::default();
     let joined = loop {
@@ -1664,95 +1670,4 @@ pub(crate) async fn native_generation_capture_witness(app: AppHandle, ticket: Ti
 #[tauri::command]
 pub(crate) async fn native_generation_proof(app: AppHandle, ticket: Ticket, normalization: Option<NormalizationInput>) -> Result<Proof, StoreError> {
     logged("native_generation_proof", Box::pin(proof(app, ticket, normalization)).await)
-}
-
-// ---- Previews ----
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct PreviewRequest {
-    character_id: String,
-    conversation_id: String,
-    expected_revision: i64,
-    library_identity: String,
-    binding_authority: DecimalU64,
-    effective_preset_id: String,
-    #[serde(default)]
-    intent: Option<SendIntentDto>,
-    #[serde(default)]
-    host: Option<HostCapture>,
-    kind: super::preview::PreviewKind,
-}
-
-/// A body preview holds the provider key as the TS preview does, so the reply has no `Debug` and is never logged.
-#[derive(Serialize)]
-#[serde(untagged)]
-pub(crate) enum Preview {
-    Prompt { prompt: Box<serde_json::value::RawValue> },
-    Body { body: String },
-    Stopped { stopped: bool },
-    Failure { failure: RouteFailure },
-    Unsupported { unsupported: String },
-}
-
-// The failure an owned run reports for the same request diagnostic.
-fn preview_failure(diagnostic: owner::Diagnostic) -> RouteFailure {
-    let live = LiveDiagnostic { failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)),
-        prefix: diagnostic.prefix };
-    let status = Status { ticket: Ticket { epoch: String::new(), sequence: 0u64.into() }, phase: Phase::Failed, message_id: String::new(),
-        continued_message_id: None, follow_up: None, checkpoint: 0u64.into(), committed_revision: None, pending_commit: false,
-        preparation_ready: false, preparation_error: None, stopped: false, defer_streaming_display: false, message_time: 0 };
-    route_failure(&status, Some(&live.failure), Some(&live)).unwrap_or_else(|| simple("failed"))
-}
-
-/// Prepares the send a reservation of the same inputs would make and returns its prompt or request body. It takes no
-/// ticket and writes nothing; a static refusal answers `unsupported`, so the WebView previews instead.
-pub(crate) async fn preview<R: Runtime>(app: AppHandle<R>, request: PreviewRequest) -> StoreResult<Preview> {
-    preview_limited(app, request, crate::persistent_store::generation::MAX_HISTORY_BYTES).await
-}
-
-pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: PreviewRequest, max_bytes: usize) -> StoreResult<Preview> {
-    use super::preview::Outcome;
-    let refused = |error: GenerationError| reservation_error(error).map(|reservation| match reservation {
-        Reservation::Unsupported { unsupported } => Preview::Unsupported { unsupported },
-        Reservation::Ticket { .. } => unreachable!("a refusal reserves nothing"),
-    });
-    let mode = match send_mode::from_intent(request.intent.as_ref()) {
-        Ok(_) if request.intent.as_ref().is_some_and(|intent| intent.parent_ticket.is_some()) =>
-            return refused(PreparationError::Invalid("intent".into()).into()),
-        Ok(mode) => mode,
-        Err(error) => return refused(error.into()),
-    };
-    let host = owner_host().get().cloned().ok_or_else(|| invalid("host-uninitialized"))?;
-    let PreviewRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host: capture, kind, .. } = request;
-    // A preview has no host exchange, so the local embedding lane stays with reservations.
-    let capture = capture.map(|mut capture| {
-        capture.local_mini_lm = false;
-        capture.finish_local_embedding_on_stop = false;
-        capture
-    });
-    let intent = OllamaIntent { effective_preset_id, mode, host: capture, history_window: None,
-        target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-    let snapshot = match blocking(&app, move |store| Ok(store.generation_preview_snapshot(&intent))).await? {
-        Ok(snapshot) => snapshot,
-        Err(error) => return refused(error),
-    };
-    if let Err(error) = super::preview::admit(&snapshot, kind) { return refused(error.into()); }
-    let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
-    Ok(match super::preview::prepare(snapshot, kind, &host).await {
-        Outcome::Prompt(prompt) => {
-            over(prompt.len())?;
-            Preview::Prompt { prompt: serde_json::value::RawValue::from_string(prompt).map_err(|_| invalid("preview-prompt"))? }
-        }
-        Outcome::Body(body) => { over(body.len())?; Preview::Body { body } }
-        Outcome::Stopped => Preview::Stopped { stopped: true },
-        Outcome::Preparation(error) => Preview::Failure { failure: preparation_failure(&error, preparation_live_diagnostic(Some(error.clone())).as_ref()) },
-        Outcome::Request(diagnostic) => Preview::Failure { failure: preview_failure(diagnostic) },
-    })
-}
-
-#[tauri::command]
-pub(crate) async fn native_generation_preview(app: AppHandle, request: PreviewRequest) -> Result<Preview, StoreError> {
-    crate::native_tokenizer::initialize_generation_models(&app);
-    logged("native_generation_preview", Box::pin(preview(app, request)).await)
 }

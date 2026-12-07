@@ -44,13 +44,13 @@ pub(crate) struct NativeMediaInputOpened {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EncodedInlayIpcResult {
+pub(crate) struct EncodedInlayIpcResult<M = InlayImageMetadata> {
     data: Option<Vec<u8>>,
     output_id: Option<String>,
     output_size: u64,
     /// The renderer already holds these bytes, so none are sent back.
     source_kept: bool,
-    metadata: InlayImageMetadata,
+    metadata: M,
 }
 
 struct Uploading {
@@ -551,6 +551,27 @@ impl NativeMediaIpcState {
         pool.assign_owner(&id, owner.map(str::to_owned));
         Ok(())
     }
+
+    /// The transfers the pool holds and the bytes it reserves for them.
+    #[cfg(test)]
+    pub(crate) fn held_transfers(&self) -> (usize, u64) {
+        let pool = self.pool.lock().unwrap();
+        (pool.transfers.len(), pool.reserved_bytes)
+    }
+
+    /// Reads a spooled output in IPC chunks and releases it, as the page does.
+    #[cfg(test)]
+    pub(crate) fn take_output(&self, id: &str, total_bytes: u64) -> Result<Vec<u8>, String> {
+        let mut pool = self.pool.lock().unwrap();
+        let mut bytes = Vec::new();
+        while (bytes.len() as u64) < total_bytes {
+            let start = bytes.len() as u64;
+            let end = total_bytes.min(start + NATIVE_MEDIA_IPC_CHUNK_BYTES as u64);
+            bytes.extend(pool.read_download(id, start, end)?);
+        }
+        pool.cancel_renderer(id);
+        Ok(bytes)
+    }
 }
 
 fn read_processing_input(mut input: ProcessingInput) -> Result<(ProcessingInput, Vec<u8>), String> {
@@ -576,6 +597,18 @@ fn finish_encoded_result(
     encoded: EncodedInlayImage<'_>,
 ) -> Result<EncodedInlayIpcResult, String> {
     let EncodedInlayImage { data, metadata } = encoded;
+    finish_output(state, id, generation, data, metadata)
+}
+
+/// Sends the output of processing transfer `id` back inline when it fits one
+/// IPC chunk, or as a spooled download the renderer reads in chunks.
+fn finish_output<M>(
+    state: &NativeMediaIpcState,
+    id: String,
+    generation: u64,
+    data: Cow<'_, [u8]>,
+    metadata: M,
+) -> Result<EncodedInlayIpcResult<M>, String> {
     let output_size = data.len() as u64;
     let data = match data {
         Cow::Borrowed(_) => {
@@ -950,6 +983,49 @@ fn encode_direct_request(
         }
     };
     finish_encoded_result(state, output_id, generation, encoded)
+}
+
+/// Processing whose input the renderer did not send. It runs alone, as every
+/// encoder does, and a renderer that changes session or replaces the page
+/// that asked stops its output from being delivered.
+pub(super) struct DirectProcessing<'a> {
+    state: &'a NativeMediaIpcState,
+    id: String,
+    generation: u64,
+    _admission: MutexGuard<'a, ()>,
+}
+
+impl<'a> DirectProcessing<'a> {
+    pub(super) fn begin(
+        state: &'a NativeMediaIpcState,
+        requester: Option<TransferRequester<'_>>,
+    ) -> Result<Self, String> {
+        let (id, generation) = {
+            let mut pool = state
+                .pool
+                .lock()
+                .map_err(|error| format!("native media transfer mutex poisoned: {error}"))?;
+            let owner = requester.map(TransferRequester::admit).transpose()?.flatten();
+            let begun = pool.begin_direct_processing(0)?;
+            pool.assign_owner(&begun.0, owner);
+            begun
+        };
+        let admission = state.admit_processing(&id)?;
+        Ok(Self { state, id, generation, _admission: admission })
+    }
+
+    pub(super) fn deliver<M>(self, data: Vec<u8>, metadata: M) -> Result<EncodedInlayIpcResult<M>, String> {
+        finish_output(self.state, self.id.clone(), self.generation, Cow::Owned(data), metadata)
+    }
+}
+
+impl Drop for DirectProcessing<'_> {
+    fn drop(&mut self) {
+        // A delivered output already left the processing state, so this only ends undelivered work.
+        if let Ok(mut pool) = self.state.pool.lock() {
+            pool.finish_processing(&self.id);
+        }
+    }
 }
 
 #[cfg(test)]

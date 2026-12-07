@@ -276,7 +276,7 @@
             currentChar.chats[currentChar.chatPage] = currentChat
             db.characters[$selectedCharID] = currentChar
             doingChat.set(false)
-            await sendChat();
+            await sendChat({ nativeIntent: 'ordinary' });
             currentChar = db.characters[$selectedCharID]
             currentChat = currentChar.chats[currentChar.chatPage]
         }

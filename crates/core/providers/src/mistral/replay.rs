@@ -2,18 +2,21 @@
 //! builders. The fixtures are produced by `benchmarks/rust-core-oracles/providers-mistral.oracle.test.ts` from the real
 //! `requestChatDataMain`; nothing in this file knows what a request should look like.
 
+use super::project::{project, Projected, FIELDS};
 use super::request::{build_request, MistralInputs, MistralSettings};
 use super::response::{read_buffered, MistralOutcome};
 use super::BuildError;
+use crate::catalog::Source;
 use crate::common::built::BuiltRequest;
 use crate::common::js::tests::budget;
 use crate::common::owner::{self, resolve_target, settle, BufferedReply, CustomModelRef, Progress, Settled, TargetSource};
 use crate::common::reformat::{reformat, SystemReplacement};
 use crate::common::replay_kit::{lossy, message, model_descriptor, parse, same_hash, sampling_settings, t, to_value, Db, Jv};
 use crate::common::settings::SamplingSettings;
+use crate::openai_compatible::request::DecodedToolCall;
 use risunest_ir::chat::Role;
 use risunest_ir::provider::{FailureStage, HttpRequestSpec, ProviderCall, ResponseKind};
-use risunest_ir::{json, Budget, Text};
+use risunest_ir::{json, Budget, Error, Text, Value};
 
 const CASES: [&[u8]; 2] = [
     include_bytes!("../../../../../tests/fixtures/rust-core/providers/mistral/requests.cases.json"),
@@ -38,6 +41,7 @@ struct Prepared {
     settings: MistralSettings,
     max_tokens: f64,
     sampling: SamplingSettings,
+    decodings: Vec<(String, Jv)>,
 }
 
 fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Result<Prepared, BuildError> {
@@ -65,7 +69,21 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Result<Prepared,
     };
     let messages = reformat(messages, &descriptor.flags, &SystemReplacement { content: replacement.as_ref(), role }, b)?;
     let call = ProviderCall { model: descriptor, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: t(&mode, b) };
-    Ok(Prepared { ai_model, call, key: target.key, custom_url: target.custom_url, settings, max_tokens, sampling: sampling_settings(&db, b) })
+    let decodings = entry.get("decodings").map(|table| table.entries().to_vec()).unwrap_or_default();
+    Ok(Prepared { ai_model, call, key: target.key, custom_url: target.custom_url, settings, max_tokens, sampling: sampling_settings(&db, b), decodings })
+}
+
+/// `decodeToolCall` answered from the case's recorded `decodings`.
+fn decoded(decodings: &[(String, Jv)], marker: &Text, b: &Budget) -> Result<Option<DecodedToolCall>, Error> {
+    let key = lossy(&marker.trim(b)?.units().collect::<Vec<_>>());
+    let Some((_, entry)) = decodings.iter().find(|(name, _)| *name == key) else { return Ok(None) };
+    let call = entry.need("call");
+    Ok(Some(DecodedToolCall {
+        id: call.need("id").text(b),
+        name: call.need("name").text(b),
+        arguments: to_value(call.need("arg"), b),
+        response_texts: entry.need("response").list().iter().filter(|item| item.need("type").string() == "text").map(|item| item.need("text").text(b)).collect(),
+    }))
 }
 
 fn build(prepared: &Prepared, b: &Budget) -> Result<BuiltRequest, BuildError> {
@@ -73,7 +91,7 @@ fn build(prepared: &Prepared, b: &Budget) -> Result<BuiltRequest, BuildError> {
         ai_model: &prepared.ai_model, key: prepared.key.as_ref(), custom_url: prepared.custom_url.as_ref(), max_tokens: prepared.max_tokens, sampling: &prepared.sampling,
         settings: &prepared.settings,
     };
-    build_request(&prepared.call, &inputs, b)
+    build_request(&prepared.call, &inputs, &mut |marker| decoded(&prepared.decodings, marker, b), b)
 }
 
 fn assert_request(id: &str, spec: &HttpRequestSpec, want: &Jv) {
@@ -84,10 +102,9 @@ fn assert_request(id: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(String::from_utf8(spec.body.clone()).expect("utf-8"), want.need("body").string(), "{id}: body");
 }
 
-const REQUEST_CASES: usize = 72;
-const REQUEST_DECLINED: [&str; 7] = [
-    "image-on-user-declines", "tool-call-marker-declines", "tool-call-marker-in-user-declines", "ooba-mode-declines", "reverse-proxy-no-url-declines",
-    "reverse-proxy-userinfo-declines", "other-format-declines",
+const REQUEST_CASES: usize = 73;
+const REQUEST_DECLINED: [&str; 5] = [
+    "image-on-user-declines", "ooba-mode-declines", "reverse-proxy-no-url-declines", "reverse-proxy-userinfo-declines", "other-format-declines",
 ];
 
 #[test]
@@ -131,7 +148,7 @@ fn request_bytes_match_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, native with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, failed, declined), (62, 3, 0, 7));
+    assert_eq!((sent, thrown, failed, declined), (65, 3, 0, 5));
 }
 
 fn json_text(value: &Jv) -> String {
@@ -220,4 +237,107 @@ fn buffered_replies_match_the_typescript_outcomes() {
         compared += 1;
     }
     assert_eq!(compared, RESPONSE_CASES - RESPONSE_DECLINED.len());
+}
+
+struct Stored(Vec<(&'static str, Value)>);
+
+impl Source for Stored {
+    fn get(&self, name: &str) -> Option<&Value> { self.0.iter().find(|(key, _)| *key == name).map(|(_, value)| value) }
+    fn default(&self, _: &str) -> Option<&Value> { None }
+}
+
+fn project_and_build(stored: &Stored, entry: &Jv, b: &Budget) -> Result<(Projected, BuiltRequest), BuildError> {
+    let projected = project(stored, b)?;
+    let messages = entry.need("messages").list().iter().map(|item| message(item, b)).collect();
+    let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), b)?;
+    let call = ProviderCall { model: projected.model_copy(b)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: t("model", b) };
+    let decodings = entry.get("decodings").map(|table| table.entries().to_vec()).unwrap_or_default();
+    let built = build_request(&call, &projected.inputs(), &mut |marker| decoded(&decodings, marker, b), b)?;
+    Ok((projected, built))
+}
+
+#[test]
+fn projected_stored_settings_build_the_typescript_requests() {
+    let b = budget();
+    let fixture = parse(CASES[0], &b);
+    let expected = parse(EXPECTED[0], &b);
+    let (mut sent, mut thrown, mut declined) = (0, 0, 0);
+    for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
+        let id = entry.need("id").string();
+        // Custom models and request arguments are not stored settings of the main model.
+        if ["customModels", "maxTokens", "mode"].iter().any(|field| entry.has(field)) { continue; }
+        let db = Db::new(&fixture, entry);
+        let mut fields: Vec<(&'static str, Value)> = FIELDS.iter().filter(|name| **name != "aiModel")
+            .filter_map(|&name| db.get(name).map(|value| (name, to_value(value, &b)))).collect();
+        fields.push(("aiModel", to_value(entry.need("model"), &b)));
+        let result = record.need("result");
+        let preview = result.need("preview");
+        match (preview.need("type").string().as_str(), project_and_build(&Stored(fields), entry, &b)) {
+            (_, Err(BuildError::Unsupported(_))) if entry.has("declines") => declined += 1,
+            ("thrown", Err(BuildError::Thrown(text))) => {
+                assert!(preview.need("error").string().ends_with(&format!(": {}", s(&text))), "{id}: threw `{}`", s(&text));
+                thrown += 1;
+            }
+            ("success", Ok((projected, built))) => {
+                assert_request(&id, &built.spec, &result.need("requests").list()[0]);
+                let model = prepare(&fixture, entry, result.need("model"), &b).unwrap().call.model;
+                assert_eq!(projected.descriptor.format, model.format, "{id}");
+                assert_eq!(projected.descriptor.flags, model.flags, "{id}");
+                assert_eq!(projected.descriptor.parameters.iter().map(s).collect::<Vec<_>>(), model.parameters.iter().map(s).collect::<Vec<_>>(), "{id}");
+                assert_eq!(projected.descriptor.internal_id.as_ref().map(s), model.internal_id.as_ref().map(s), "{id}");
+                sent += 1;
+            }
+            (kind, other) => panic!("{id}: TypeScript ended with {kind}, the projection with {other:?}"),
+        }
+    }
+    assert_eq!((sent, thrown, declined), (42, 3, 5));
+}
+
+#[test]
+fn stock_mistral_records_match_the_typescript_catalog() {
+    let b = budget();
+    let expected = parse(EXPECTED[0], &b);
+    let models: Vec<&Jv> = expected.need("cases").list().iter().map(|record| record.need("result").need("model")).collect();
+    for (id, name, short_name) in [("mistral-small-latest", "Mistral Small Latest", "Mistral S"), ("mistral-medium-latest", "Mistral Medium Latest", "Mistral M"),
+        ("mistral-large-2411", "Mistral Large 2411", "Mistral L 2411"), ("open-mistral-nemo", "Mistral Nemo", "Mistral Nemo"),
+        ("mistral-large-latest", "Mistral Large Latest", "Mistral L")] {
+        assert!(crate::catalog::is_direct_mistral(id));
+        let model = models.iter().find(|model| model.need("id").string() == id).unwrap();
+        let record = crate::catalog::model_record(&t(id, &b), &Stored(Vec::new()), &b).unwrap();
+        assert_eq!(s(&json::stringify(&record, &b).unwrap().unwrap()), format!(
+            r#"{{"id":"{id}","name":"{name}","shortName":"{short_name}","internalID":"{}","provider":{},"format":{},"flags":[7,10,9],"tokenizer":3}}"#,
+            model.need("internalID").string(), model.need("provider").num(), model.need("format").num()));
+    }
+    assert!(!crate::catalog::is_direct_mistral("reverse_proxy") && !crate::catalog::is_direct_mistral("mistral-tiny"));
+}
+
+#[test]
+fn an_absent_mistral_key_is_spelled_in_the_header_and_never_a_credential() {
+    let b = budget();
+    let model = || ("aiModel", Value::Text(t("mistral-small-latest", &b)));
+    for (key, header, credential) in [
+        (None, "Bearer undefined", None),
+        (Some(Value::Null), "Bearer null", None),
+        (Some(Value::Text(t("synthetic-mistral-key", &b))), "Bearer synthetic-mistral-key", Some("synthetic-mistral-key")),
+    ] {
+        let stored = Stored(std::iter::once(model()).chain(key.map(|key| ("mistralKey", key))).collect());
+        let projected = project(&stored, &b).unwrap();
+        assert_eq!(projected.credential().map(s).as_deref(), credential, "{header}");
+        let call = ProviderCall { model: projected.model_copy(&b).unwrap(), messages: Vec::new(), sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: t("model", &b) };
+        let built = build_request(&call, &projected.inputs(), &mut |_| Ok(None), &b).unwrap();
+        assert_eq!(built.spec.headers, [("Content-Type".to_owned(), "application/json".to_owned()), ("Authorization".to_owned(), header.to_owned())]);
+        assert!(!format!("{projected:?}").contains("synthetic-mistral-key"));
+    }
+    let proxy = Stored(vec![("aiModel", Value::Text(t("reverse_proxy", &b))), ("customAPIFormat", Value::Number(4.0)),
+        ("proxyKey", Value::Text(t("synthetic-proxy-key", &b))), ("forceReplaceUrl", Value::Text(t("https://proxy.invalid/v1?k=synthetic-url", &b))),
+        ("customProxyRequestModel", Value::Text(t("synthetic-proxy-model", &b)))]);
+    let projected = project(&proxy, &b).unwrap();
+    assert_eq!(projected.credential().map(s).as_deref(), Some("synthetic-proxy-key"));
+    assert_eq!(s(&projected.label), "custom-synthetic-proxy-model");
+    let debug = format!("{projected:?}");
+    assert!(!debug.contains("synthetic-proxy-key") && !debug.contains("synthetic-url"), "{debug}");
+    for (model, format, name) in [("reverse_proxy", 0.0, "format"), ("reverse_proxy", 2.0, "format"), ("gpt4o", 4.0, "model"), ("mistral-tiny", 4.0, "model")] {
+        let stored = Stored(vec![("aiModel", Value::Text(t(model, &b))), ("customAPIFormat", Value::Number(format))]);
+        assert!(matches!(project(&stored, &b), Err(BuildError::Unsupported(found)) if found == name), "{model} {format}");
+    }
 }

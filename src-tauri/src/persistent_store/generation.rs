@@ -21,7 +21,7 @@ const MAX_RESERVED: usize = 64;
 const MAX_ACTIVE: usize = 16;
 const MAX_TERMINAL: usize = 64;
 const MAX_HISTORY_MESSAGES: i64 = 4096;
-pub(crate) const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_WINDOW_MESSAGES: usize = 4096;
 const MAX_WINDOW_BYTES: usize = 8 * 1024 * 1024;
 
@@ -50,8 +50,10 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 // The Ollama label starts with a fixed prefix, then a setting already bounded by preparation.
 const MAX_STREAM_MODEL_UNITS: usize = crate::native_generation::prepare::PREPARATION_LIMITS.max_text_units
     + crate::native_generation::owner::OLLAMA_MODEL_LABEL_PREFIX.len();
+// The serialized `promptInfo` a stream partial keeps.
+const MAX_PROMPT_INFO_BYTES: usize = crate::native_generation::prepare::PREPARATION_LIMITS.max_json_bytes;
 // JSON can use six bytes to encode a single UTF-16 code unit.
-const MAX_STREAM_PARTIAL_BYTES: usize = 6 * (MAX_OUTPUT_BYTES + MAX_STREAM_MODEL_UNITS) + 512;
+const MAX_STREAM_PARTIAL_BYTES: usize = 6 * (MAX_OUTPUT_BYTES + MAX_STREAM_MODEL_UNITS) + MAX_PROMPT_INFO_BYTES + 512;
 const MAX_PROTECTION_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROJECTION_ROWS: usize = 128;
 // Definite revision conflicts that left the target unchanged; each retry is a new frozen request.
@@ -349,6 +351,9 @@ pub(crate) struct OutputInfo {
     // Completion starts after response application and ends at the final ownership check, before the row freezes.
     #[serde(skip)]
     pub(crate) stage4_started: Option<std::time::Instant>,
+    // `promptInfo` as the send started; `None` writes `{}`. A partial saved without it reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt_info: Option<serde_json::Value>,
 }
 
 #[derive(Clone)]
@@ -373,7 +378,8 @@ impl StreamPartial<'_> {
     fn validate(&self) -> StoreResult<()> {
         let model = &self.info.model;
         if self.sequence == 0 || self.text.len() > MAX_OUTPUT_BYTES
-            || (model.len() > MAX_STREAM_MODEL_UNITS && model.encode_utf16().count() > MAX_STREAM_MODEL_UNITS) {
+            || (model.len() > MAX_STREAM_MODEL_UNITS && model.encode_utf16().count() > MAX_STREAM_MODEL_UNITS)
+            || self.info.prompt_info.as_ref().is_some_and(|info| serde_json::to_vec(info).map_or(true, |json| json.len() > MAX_PROMPT_INFO_BYTES)) {
             return Err(invalid("stream-partial-limit"));
         }
         Ok(())
@@ -1864,21 +1870,6 @@ impl PersistentStore {
         Ok((ticket, admission.streaming, admission.local_embedding))
     }
 
-    // The reservation's reads and static admission for a preview, which writes nothing: the snapshot an owned run of
-    // the same send would prepare from.
-    pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent) -> Result<PreparationSnapshot, GenerationError> {
-        let (mut snapshot, _, _) = self.generation_reservation_snapshot(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map_err(|error| match error {
-            GenerationError::Store(error) => history_read_decline(error),
-            error => error,
-        })?;
-        send_mode::admit(&snapshot, intent.mode, false)?;
-        normalized_history_fits(&snapshot.history.messages, MAX_HISTORY_BYTES).map_err(history_read_decline)?;
-        let admission = crate::native_generation::prepare::admit_preview(&snapshot)?;
-        snapshot.streaming = Some(admission.streaming);
-        snapshot.defer_streaming_display = Some(admission.streaming && snapshot.streaming_display_deferred());
-        Ok(snapshot)
-    }
-
     // The service registers this exact owner/lifecycle before this Reserved-only acknowledgement.
     pub(crate) fn generation_begin_preparing(&mut self, owner: &Owner, lifecycle_id: &str) -> StoreResult<Start> {
         self.generation_begin_preparing_limited(owner, lifecycle_id, MAX_PROTECTION_JOURNAL_BYTES)
@@ -2994,7 +2985,7 @@ impl PersistentStore {
                     message["generationInfo"] = json!({ "model": info.model, "generationId": previous.message_id,
                         "inputTokens": info.input_tokens, "outputTokens": info.output_tokens, "maxContext": info.max_context,
                         "stageTiming": { "stage1": stage1, "stage2": 0, "stage3": info.stage3, "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) } });
-                    message["promptInfo"] = json!({});
+                    message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
                 }
             } else {
                 message["data"] = Value::String(checkpoint.text.clone());

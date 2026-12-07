@@ -181,13 +181,23 @@ fn script_error(error: StageError) -> StageError {
     }
 }
 
-impl ScriptRunner for RouteScripts {
-    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
-        let output = match self.0.run(request, budget) {
+impl RouteScripts {
+    /// Hands each run's text to the `editprocess` handlers the reservation sampled: the WebView runs the whole chain
+    /// as one host request, as `processScriptFull` loops over `pluginV2.editprocess`.
+    pub(super) fn with_process_hooks(mut self, host: Option<&super::cbs::HostCapture>) -> Self {
+        if host.is_some_and(super::cbs::HostCapture::has_edit_process) {
+            self.0.config_mut().expect("prompt script runner has not started").plugin_hooks.edit_process = 1;
+        }
+        self
+    }
+
+    fn finish(&mut self, step: Result<Step<ScriptOutput>, StageError>) -> Result<Step<ScriptOutput>, StageError> {
+        let output = match step {
             Ok(Step::Done(output)) => output,
             // The route does not read the conversation for a `@@repeat_back` source.
             Ok(Step::NeedsHost(HostRequest::Conversation(_))) => return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))),
-            // Prompt regex does not have any live script or plugin callbacks.
+            Ok(Step::NeedsHost(request @ HostRequest::PluginHook { .. })) => return Ok(Step::NeedsHost(request)),
+            // Prompt regex does not have any live script callbacks.
             Ok(Step::NeedsHost(_)) => return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))),
             Err(error) => return Err(script_error(error)),
         };
@@ -202,7 +212,17 @@ impl ScriptRunner for RouteScripts {
         }
         Ok(Step::Done(output))
     }
-    fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<ScriptOutput>, StageError> { Err(StageError::Invalid(Cow::Borrowed("resume"))) }
+}
+
+impl ScriptRunner for RouteScripts {
+    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        let step = self.0.run(request, budget);
+        self.finish(step)
+    }
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        let step = self.0.resume(reply, budget);
+        self.finish(step)
+    }
 }
 
 impl ScriptRunner for ResponseScripts {

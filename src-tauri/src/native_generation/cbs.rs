@@ -113,8 +113,12 @@ impl HostCapture {
         !streaming && self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
     }
 
+    pub(super) fn has_edit_process(&self) -> bool {
+        self.plugins.as_ref().is_some_and(|report| report.settled && report.edit_process != 0)
+    }
+
     pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
-        self.has_before_request() || self.has_after_request(streaming)
+        self.has_before_request() || self.has_after_request(streaming) || self.has_edit_process()
     }
 }
 
@@ -132,6 +136,9 @@ pub(crate) struct PluginCapture {
     pub(crate) replacer_after_request: u32,
     pub(crate) chat_output: u32,
     pub(crate) body_intercepters: u32,
+    /// The `plugin:` MCP ids registered in the page, in the form the store keeps text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) mcp_ids: Vec<String>,
 }
 
 /// The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next one, in
@@ -272,7 +279,9 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
                 || risunest_providers::catalog::is_direct_openai_chat(id)
                 || risunest_providers::catalog::is_direct_openai_responses(id)
                 || risunest_providers::catalog::is_direct_deepseek(id)
-                || risunest_providers::catalog::is_direct_gemini(id)) => {
+                || risunest_providers::catalog::is_direct_deepinfra(id)
+                || risunest_providers::catalog::is_direct_gemini(id)
+                || risunest_providers::catalog::is_direct_mistral(id)) => {
             let source = super::profile::ProviderSource::new(&settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
             use risunest_providers::openai_compatible::BuildError;
             Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {
