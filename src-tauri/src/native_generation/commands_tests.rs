@@ -388,7 +388,7 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
         request["conversationId"] = json!(conversation_id);
         request["host"] = host.clone();
         let reserved = bounded(harness.reserve_request_value(request)).await.unwrap();
-        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop } = reserved
+        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop, .. } = reserved
             else { panic!("MiniLM must reserve: {reserved:?}") };
         assert_eq!(finish_local_embedding_on_stop, drains_on_stop);
         let consumer = uuid::Uuid::new_v4().to_string();

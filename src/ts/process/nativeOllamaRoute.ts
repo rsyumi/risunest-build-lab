@@ -231,6 +231,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 ['conversation', target.characterId, target.conversationId, 'lastMemory'],
                 ['conversation', target.characterId, target.conversationId, 'supaMemoryData'],
             ].map(key => JSON.stringify(key))
+            // The character, persona and local lorebook units the send's triggers and Lua can write.
+            effectKeys.push(...reservation.recordKeys ?? [])
             runtime.installNativeGenerationGuard(ticket, target, effectKeys)
             guarded = true
             original = await store.acquireRevision(token.revision)

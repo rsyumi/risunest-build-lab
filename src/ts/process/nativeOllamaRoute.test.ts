@@ -149,6 +149,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     let executionFinished = false
     const options = { holdCancellation: false, unsupported: '', lostExecuteReply: false, proofFailure: false, rejectExecute: false, preparationFailure: false,
         triggerStop: false, cancelBeforeExecution: false, failure: undefined as NativeGenerationFailure | undefined,
+        // The record units the reservation names, which the send's triggers and Lua can write.
+        recordKeys: [] as string[],
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
         onEmbeddingPreparation: undefined as undefined | (() => Promise<void>),
         // Runs while the native preparation is in progress, before its commit.
@@ -221,6 +223,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     effectsCommitted = outputCommitted = rerollOutputCommitted = executionFinished = false
                 }
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
+                    ...(options.recordKeys.length > 0 && { recordKeys: options.recordKeys }),
                     ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }) }
             case 'native_generation_preview':
                 previewRequests.push(args.request)
@@ -1793,14 +1796,17 @@ describe('ordinary native Send', () => {
         expect(await h.storedReply()).toBe('Synthetic native reply')
     })
 
-    it('cancels the native send when a write to its effects lands during preparation', async () => {
+    it.each(['statics', 'description'] as const)('cancels the native send when a write to its effects (%s) lands during preparation', async (effect) => {
         const h = await fixture({ messageCount: 2 })
         const provider = h.stubProvider()
         let flushed: Promise<unknown> | undefined
         const preparing = deferred<void>()
+        // A record unit the reservation names is guarded as the send's other effects are.
+        if (effect === 'description') h.options.recordKeys = [JSON.stringify(['character', characterId, 'desc'])]
         h.options.onPreparation = async () => {
             const database = h.current.database.getDatabase()
-            database.statics = { ...database.statics, messages: 5 }
+            if (effect === 'statics') database.statics = { ...database.statics, messages: 5 }
+            else database.characters.find(character => character.chaId === characterId)!.desc = 'Synthetic page description'
             h.runtime.markPersistentDataDirty(1)
             flushed = h.runtime.flushPendingDataLocally('synthetic-effect-write').catch((error: unknown) => error)
             await preparing.promise

@@ -140,8 +140,7 @@ export function installCommandWitness(internals) {
             if (detail) openedModules.push({ command, ...detail })
             return result
         }
-        // The native input stage's port delivers the `editinput` plugin handler call the same way.
-        if (command === 'native_generation_host_exchange' || command === 'native_script_input_host_exchange') {
+        if (command === 'native_generation_host_exchange') {
             const result = await original(command, args, options)
             if (result?.state === 'call') {
                 pluginCalls.count++

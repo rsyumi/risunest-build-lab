@@ -77,6 +77,9 @@ pub(crate) enum Reservation {
         local_embedding: bool,
         #[serde(rename = "finishLocalEmbeddingOnStop", skip_serializing_if = "std::ops::Not::not")]
         finish_local_embedding_on_stop: bool,
+        /// The record unit keys the send can write, which the page guards beside the target.
+        #[serde(rename = "recordKeys", skip_serializing_if = "Vec::is_empty")]
+        record_keys: Vec<String>,
     },
     Unsupported { unsupported: String },
 }
@@ -721,8 +724,9 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         if local_embedding.is_some() {
             operation.preparation_host_port = Some(PreparationPort { port: Arc::default(), renderer_reset });
         }
+        let record_keys = store.generation_record_units(&ticket)?;
         Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(),
-            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop) })
+            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop), record_keys })
     }).await
 }
 

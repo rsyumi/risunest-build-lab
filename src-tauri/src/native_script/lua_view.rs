@@ -13,7 +13,7 @@ use risunest_native_lua_experimental::{Scalar, ValueLimits, VariableValue, Value
 use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use risunest_records::modules::strict_equals;
 use serde_json::{Map, Value as Json};
-use std::{cell::{Cell, RefCell}, collections::HashMap, sync::Arc, rc::Rc};
+use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, sync::Arc, rc::Rc};
 
 /// The stored records a Lua request reads, as the preparation snapshot holds them.
 #[derive(Debug, Default)]
@@ -243,6 +243,10 @@ pub(super) trait Conversation {
     fn finish_variables(&self, finish: VariableFinish) -> Result<Vec<Effect>, String>;
     fn record_field(&self, record: &str, field: &str) -> Result<Option<Json>, String>;
     fn read_records(&self, budget: &Budget, read: &mut dyn FnMut(&dyn RecordValues) -> Result<(), String>) -> Result<(), String>;
+    /// Whether the source takes Lua's character and local lorebook writes, which only a send's preparation stores.
+    fn writes_records(&self) -> bool { false }
+    /// A Lua write of `character` `field` or of the conversation's `localLore`, which later reads of the call see.
+    fn set_record_field(&self, _record: &str, _field: &str, _value: Value) -> Result<(), String> { Err("lua-view-record".into()) }
     fn refresh_persona_history(&self, _processor: &PersonaProcessor, _budget: &Budget) -> Result<(), String> { Ok(()) }
     fn persona_description(&self, _effects: &[Effect]) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String>;
@@ -403,6 +407,8 @@ struct State {
     chat_fields: Vec<(String, Value)>,
     character_fields: Vec<(String, Value)>,
     live: Option<OwnedVec<(Text,Option<Assigned>)>>,
+    /// The persona prompt a trigger stored in the root and the selected persona (`v2SetPersonaDesc`).
+    persona: Option<Value>,
 }
 
 enum StoredVariable<'a> { Missing, Value(&'a Value), Json(&'a Json) }
@@ -414,6 +420,7 @@ pub(super) struct Overlay {
     state: RefCell<State>,
     processor: Option<PersonaProcessor>,
     processor_generation: Cell<u64>,
+    record_writes: bool,
 }
 
 impl Overlay {
@@ -435,7 +442,8 @@ impl Overlay {
     }
     /// Replays `view` over `snapshot` in list order: within each kind of effect that is the order the send made them.
     pub(super) fn new(snapshot: Arc<ConversationSnapshot>, view: &LuaView, trigger: bool, budget: &Budget) -> Result<Self, String> {
-        let overlay = Self { snapshot, budget: RefCell::new(budget.clone()), state: RefCell::new(State::default()), processor: None, processor_generation: Cell::new(0) };
+        let overlay = Self { snapshot, budget: RefCell::new(budget.clone()), state: RefCell::new(State::default()), processor: None,
+            processor_generation: Cell::new(0), record_writes: false };
         {
             let mut state = overlay.state.borrow_mut();
             for effect in &view.effects {
@@ -455,6 +463,11 @@ impl Overlay {
                     Effect::CharacterField { field, value } => {
                         upsert(&mut state.character_fields, unicode(field, "lua-view-field")?, Value::Text(value.copy(budget).map_err(ir_error)?));
                     }
+                    // A trigger's write of the stored character, which the Lua getters read.
+                    Effect::CharacterValue { field, value } => {
+                        upsert(&mut state.character_fields, unicode(field, "lua-view-field")?, copy_value(value, budget).map_err(ir_error)?);
+                    }
+                    Effect::PersonaPrompt { value } => state.persona = Some(copy_value(value, budget).map_err(ir_error)?),
                     Effect::Message(edit) => overlay.apply(&mut state, edit)?,
                     _ => return Err("lua-view-effect".into()),
                 }
@@ -503,6 +516,12 @@ impl Overlay {
     pub(super) fn with_processor(mut self, processor: PersonaProcessor) -> Self {
         self.processor_generation.set(self.state.borrow().history_generation);
         self.processor = Some(processor);
+        self
+    }
+
+    /// Takes Lua's character and local lorebook writes, as a send's preparation stores them.
+    pub(super) fn with_record_writes(mut self) -> Self {
+        self.record_writes = true;
         self
     }
 
@@ -849,6 +868,31 @@ fn process_persona(source: &dyn Conversation, processor: Option<&PersonaProcesso
         Ok(Some(Value::Text(result)))
 }
 
+// The persona a root without a usable `selectedPersona` selects, as a load selects it (`inputs::selected_persona`).
+fn selected_persona(root: &Json, personas: &[Json]) -> Option<usize> {
+    let index = match root.get("selectedPersona") {
+        None | Some(Json::Null) => Some(0),
+        Some(Json::String(id)) => Some(personas.iter().position(|persona| persona["id"] == *id).unwrap_or(0)),
+        Some(Json::Number(index)) => index.as_f64().filter(|value| *value >= 0.0 && value.fract() == 0.0).map(|value| value as usize),
+        _ => None,
+    };
+    index.filter(|&index| personas.get(index).is_some_and(Json::is_object))
+}
+
+// A root field as the send's `v2SetPersonaDesc` left it: `personaPrompt` and the selected persona's prompt hold the value.
+fn root_field<'a>(snapshot: &'a ConversationSnapshot, persona: Option<&Value>, field: &str) -> Result<Option<Cow<'a, Json>>, String> {
+    let stored_field = || snapshot.root.get(field).map(Cow::Borrowed);
+    let Some(persona) = persona.filter(|_| field == "personaPrompt" || field == "personas") else { return Ok(stored_field()) };
+    let prompt = stored(persona)?;
+    if field == "personaPrompt" { return Ok(prompt.map(Cow::Owned)); }
+    let Some(Json::Array(personas)) = snapshot.root.get("personas") else { return Ok(stored_field()) };
+    let mut personas = personas.clone();
+    if let Some(Json::Object(entry)) = selected_persona(&snapshot.root, &personas).and_then(|index| personas.get_mut(index)) {
+        match prompt { Some(prompt) => { entry.insert("personaPrompt".into(), prompt); } None => { entry.remove("personaPrompt"); } }
+    }
+    Ok(Some(Cow::Owned(Json::Array(personas))))
+}
+
 struct OverlayRecords<'a> { snapshot: &'a ConversationSnapshot, state: &'a State, budget: &'a Budget }
 
 impl RecordValues for OverlayRecords<'_> {
@@ -856,7 +900,8 @@ impl RecordValues for OverlayRecords<'_> {
         let (changes, record) = match record {
             "character" => (&self.state.character_fields, &self.snapshot.character),
             "conversation" => (&self.state.chat_fields, &self.snapshot.conversation),
-            "root" => return self.snapshot.root.get(field).map(|value| ir_value(value, self.budget)).transpose(),
+            "root" => return root_field(self.snapshot, self.state.persona.as_ref(), field)?
+                .map(|value| ir_value(value.as_ref(), self.budget)).transpose(),
             _ => return Err("lua-view-record".into()),
         };
         match changes.iter().find(|(name, _)| name == field) {
@@ -949,7 +994,7 @@ impl Conversation for Overlay {
         let (changes, record) = match record {
             "character" => (&state.character_fields, &self.snapshot.character),
             "conversation" => (&state.chat_fields, &self.snapshot.conversation),
-            "root" => return Ok(self.snapshot.root.get(field).cloned()),
+            "root" => return Ok(root_field(&self.snapshot, state.persona.as_ref(), field)?.map(Cow::into_owned)),
             _ => return Err("lua-view-record".into()),
         };
         match changes.iter().find(|(name, _)| name == field) {
@@ -961,6 +1006,16 @@ impl Conversation for Overlay {
     fn read_records(&self, budget: &Budget, read: &mut dyn FnMut(&dyn RecordValues) -> Result<(), String>) -> Result<(), String> {
         let state = self.state.borrow();
         read(&OverlayRecords { snapshot: &self.snapshot, state: &state, budget })
+    }
+
+    fn writes_records(&self) -> bool { self.record_writes }
+
+    fn set_record_field(&self, record: &str, field: &str, value: Value) -> Result<(), String> {
+        if !self.record_writes { return Err("lua-view-record".into()); }
+        let mut state = self.state.borrow_mut();
+        let fields = match record { "character" => &mut state.character_fields, "conversation" => &mut state.chat_fields, _ => return Err("lua-view-record".into()) };
+        upsert(fields, field.to_owned(), value);
+        Ok(())
     }
 
     fn refresh_persona_history(&self, processor: &PersonaProcessor, budget: &Budget) -> Result<(), String> {

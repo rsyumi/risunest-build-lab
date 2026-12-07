@@ -1,6 +1,6 @@
 use super::cbs::{Draws, HostCapture};
 use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, LocalEmbedding, PreparationError, PreparationSnapshot};
-use super::preparation_effects::{preparation_variables, saved_text, PreparedVariablePlan};
+use super::preparation_effects::{preparation_variables, saved_text, selected_persona_id, PreparedVariablePlan, RecordUnit};
 use super::modules::Evaluation;
 use super::{memory_http::Operation, rng::Dependency};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
@@ -94,9 +94,10 @@ pub(crate) struct PreparationAttempt {
     pub(super) stoppable_embedding_failure: bool,
 }
 
-/// The admission that reserves a send: whether it streams, and the local embedding its memory needs.
+/// The admission that reserves a send: whether it streams, the local embedding its memory needs, and the record units its
+/// start trigger and Lua can write.
 #[derive(Debug)]
-pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding> }
+pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding>, pub record_units: Vec<RecordUnit> }
 
 // Request and streamed output triggers stay on the TS route, as does a trigger whose first
 // effect is `triggercode`, which TS runs in every mode (it has no effect case for `triggercode`, so that effect does
@@ -503,11 +504,11 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
 // meets them: building its stages, the records and messages it reads before its first host request, then the
 // `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
-// start trigger can reach a MiniLM similarity search.
+// start trigger can reach a MiniLM similarity search, and the record fields it can write.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<bool, PreparationError> {
+    -> Result<(bool, Vec<&'static str>), PreparationError> {
     profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<bool, StageError> {
+    let check = || -> Result<(bool, Vec<&'static str>), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
@@ -515,11 +516,12 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         admit_stored_messages(snapshot, input, budget)?;
         super::triggers::admit_start(&trigger, budget)?;
+        let records = super::triggers::record_writes(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget).map(|()| search == Some(super::trigger_similarity::Model::MiniLm))
+        super::memory::admit_summary(snapshot, db, budget).map(|()| (search == Some(super::trigger_similarity::Model::MiniLm), records))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -774,7 +776,7 @@ pub(super) fn lower_machine(snapshot: &PreparationSnapshot, budget: &Budget, mem
 // answers it.
 #[cfg(test)]
 fn serve_to_completion(mut progress: CoreYield, snapshot: &PreparationSnapshot, budget: &Budget) -> RawMachineCompletion {
-    let mut records = super::lua_admission::LuaRecords::default();
+    let mut records = super::lua_admission::LuaRecords::preparation();
     loop {
         progress = match progress {
             CoreYield::Done(completion) => return completion,
@@ -887,10 +889,22 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
-    let local_search = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    let (local_search, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding })
+    Ok(Admission { streaming, local_embedding, record_units: record_units(snapshot, &records)? })
+}
+
+// The units of the start trigger's record fields and of each writer the card's Lua names. A persona write needs the
+// selected persona's ID, the unit the page's guard holds.
+fn record_units(snapshot: &PreparationSnapshot, trigger: &[&'static str]) -> Result<Vec<RecordUnit>, PreparationError> {
+    let persona = selected_persona_id(&snapshot.root, &snapshot.history.conversation);
+    let mut units = Vec::new();
+    for field in trigger.iter().chain(&super::lua_admission::record_writes(&snapshot.history.character)) {
+        let unit = RecordUnit::of(field, persona).ok_or_else(|| unsupported("triggers"))?;
+        if !units.contains(&unit) { units.push(unit); }
+    }
+    Ok(units)
 }
 
 // A preview cannot fill nullish history IDs before its run, so it refuses them as the owned start does.

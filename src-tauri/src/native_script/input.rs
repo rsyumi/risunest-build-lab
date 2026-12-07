@@ -1,10 +1,8 @@
-//! `native_script_input`: the input stage of a chat-screen send. For a character whose input runs no trigger or Lua
-//! listener it does what `processScript(char, input, 'editinput')` and the append of `sendMain` do: the `editinput`
-//! plugin handlers, CBS over the input, the `editinput` regex scripts, then the user row, or the `*says nothing*` row
+//! `native_script_input`: the input stage of a chat-screen send. For a character whose input runs no trigger, Lua
+//! listener or `editinput` plugin hook it does what `processScript(char, input, 'editinput')` and the append of
+//! `sendMain` do: CBS over the input, the `editinput` regex scripts, then the user row, or the `*says nothing*` row
 //! for a blank input, in one commit fenced by the revision the WebView saved. A replay of a request id returns the
-//! reply of its first call and commits nothing more. With plugin handlers the stage takes two calls: `handlers`
-//! admits the input and runs the handlers through the WebView (`input_host`), and `chained` runs the rest over their
-//! text.
+//! reply of its first call and commits nothing more.
 
 use crate::native_generation::cbs::{OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationSnapshot, SendMode};
@@ -34,11 +32,13 @@ use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use tauri::{AppHandle, Manager};
 
 /// Every name a request declines with. Each is decided before any effect, and the TypeScript input stage then runs.
-pub(crate) const DECLINES: [&str; 9] = [
+pub(crate) const DECLINES: [&str; 10] = [
     // Input that starts with `/` runs `processMultiCommand` first.
     "command",
     // A plugin is still starting, so its hooks are unknown (plugins D2).
     "plugins-starting",
+    // An `editinput` plugin hook (unit I4).
+    "plugin-editinput",
     // A `triggerlua`-first trigger, whose `onInput` and `editInput` listeners TypeScript runs for every input (unit I3).
     "lua",
     // A trigger that runs for input: an `input` trigger, or a `triggercode`-first trigger of any type (unit I2).
@@ -91,22 +91,6 @@ pub(crate) struct InputHost {
     pub plugins: InputPlugins,
 }
 
-/// The part of the stage a call runs. An input the `editinput` plugin handlers see takes `handlers`, then `chained`
-/// over their text, or `stopped` when the send stopped or left the conversation while they ran.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum InputPhase {
-    /// The whole stage, for an input no plugin handler sees.
-    #[default]
-    Whole,
-    /// The declines, then the handlers through the WebView. Nothing is written.
-    Handlers,
-    /// The stage after the handlers, over their text: an empty text is not a blank input.
-    Chained,
-    /// As `chained`, without the commit: only the `@@emo` matches the WebView records.
-    Stopped,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InputRequest {
@@ -125,13 +109,6 @@ pub(crate) struct InputRequest {
     #[serde(default)]
     pub history_window: Option<HistoryWindowRequest>,
     pub host: InputHost,
-    #[serde(default)]
-    pub phase: InputPhase,
-}
-
-impl InputRequest {
-    /// A blank composer. The empty text the plugin handlers return is not one.
-    fn blank(&self) -> bool { self.phase == InputPhase::Whole && self.text.is_empty() }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -146,17 +123,12 @@ pub(crate) enum InputReply {
     Declined { name: Cow<'static, str> },
     /// The target moved past the request's revision, or a native generation owns it.
     Stale { reason: String },
-    /// Found while running: nothing was written. `message` is the text TypeScript shows in place of the name.
-    Failed { name: String, #[serde(skip_serializing_if = "Option::is_none")] message: Option<String> },
-    /// The `handlers` call's result: the text the handlers returned.
-    Chained { text: String },
-    /// The send stopped: nothing was written. `emotions` are as in `Committed`.
-    Cancelled { emotions: Vec<(String, String)> },
+    /// Found while running: nothing was written.
+    Failed { name: String },
 }
 
 fn declined(name: &'static str) -> InputReply { InputReply::Declined { name: Cow::Borrowed(name) } }
 fn stale(reason: &str) -> InputReply { InputReply::Stale { reason: reason.to_owned() } }
-pub(crate) fn failed(name: impl Into<String>) -> InputReply { InputReply::Failed { name: name.into(), message: None } }
 
 /// What the stage commits.
 #[derive(Debug, Clone, PartialEq)]
@@ -413,8 +385,8 @@ fn truthy(value: Option<&Value>) -> bool {
 }
 
 /// What the stage commits for `text` over `records`: the window rows without an ID get one, then the user row, or for
-/// a `blank` input the `*says nothing*` row when the setting is on and the last row is not the user's.
-pub(crate) fn prepare<R: Rng + Send>(records: &mut Records, host: &InputHost, text: &str, blank: bool, rng: R,
+/// a blank input the `*says nothing*` row when the setting is on and the last row is not the user's.
+pub(crate) fn prepare<R: Rng + Send>(records: &mut Records, host: &InputHost, text: &str, rng: R,
     clock: Arc<dyn Clock + Send + Sync>, new_id: &mut dyn FnMut() -> String, budget: &Budget) -> Result<Prepared, StageError> {
     let mut edits = BTreeMap::new();
     if let Some(start) = records.input.history_start {
@@ -426,7 +398,7 @@ pub(crate) fn prepare<R: Rng + Send>(records: &mut Records, host: &InputHost, te
         }
         if !edits.is_empty() { set_rows(&mut records.input, &records.rows, budget)?; }
     }
-    if blank {
+    if text.is_empty() {
         let say_nothing = match records.input.root.get(b"useSayNothing", budget)? {
             None | Some(Ir::Null | Ir::Undefined) => true,
             Some(value) => value.truthy(),
@@ -502,7 +474,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
                 history: StoredHistory { revision: request.expected_revision, character: character.clone(), conversation: metadata.conversation.clone(),
                     messages: Vec::new(), window: None },
                 hypa_v3_window: None, root: root.clone(), preset: preset.value.clone(), mode: SendMode::Ordinary, streaming: None,
-                defer_streaming_display: None, selected_preset_id: None, host: None,
+                defer_streaming_display: None, selected_preset_id: None, host: None, record_units: None,
             };
             if !window.multiplier.is_finite() || window.multiplier < 1.0 { return Err(ReadError::Reply(declined("history-window"))); }
             let selected = history_window_selector(&snapshot, total, window.multiplier).map_err(|_| ReadError::Reply(declined("history-window")))?;
@@ -539,7 +511,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     let (rows, window) = match rows_and_window {
         Some((rows, window)) => (rows, Some(window)),
         // A blank input runs no CBS and reads only the last row's role.
-        None if request.blank() =>(if total == 0 { Vec::new() } else { page(store, request, lease, total - 1, 1)? }, None),
+        None if request.text.is_empty() => (if total == 0 { Vec::new() } else { page(store, request, lease, total - 1, 1)? }, None),
         None => {
             if total > MAX_HISTORY_ROWS { return Err(ReadError::Reply(declined("history-limit"))); }
             let mut rows = Vec::with_capacity(total);
@@ -597,14 +569,9 @@ pub(crate) enum Outcome {
 /// One request through admission, the run and the commit, with the stage's clock, `Math.random()` and message IDs.
 pub(crate) fn run_request<R: Rng + Send>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
     new_id: &mut dyn FnMut() -> String) -> Result<Outcome, StoreError> {
-    // A call after the handlers was admitted by the `handlers` call.
-    if matches!(request.phase, InputPhase::Whole | InputPhase::Handlers) {
-        if request.text.starts_with('/') { return Ok(Outcome::Reply(declined("command"))); }
-        if !request.host.plugins.settled { return Ok(Outcome::Reply(declined("plugins-starting"))); }
-        // TypeScript calls the handlers for an input that is not blank.
-        let handled = request.host.plugins.edit_input > 0 && !request.text.is_empty();
-        if handled != (request.phase == InputPhase::Handlers) { return Ok(Outcome::Reply(failed("invalid.phase"))); }
-    }
+    if request.text.starts_with('/') { return Ok(Outcome::Reply(declined("command"))); }
+    if !request.host.plugins.settled { return Ok(Outcome::Reply(declined("plugins-starting"))); }
+    if request.host.plugins.edit_input > 0 { return Ok(Outcome::Reply(declined("plugin-editinput"))); }
     let target = Target { character_id: request.character_id.clone(), conversation_id: request.conversation_id.clone(),
         library_identity: request.library_identity.clone(), binding_authority: request.binding_authority };
     let view = match store.script_read_view(&target) { Ok(view) => view, Err(error) => return reply_for(error) };
@@ -626,12 +593,10 @@ pub(crate) fn run_request<R: Rng + Send>(store: &mut PersistentStore, request: &
         Ok(Some(name)) => return Ok(Outcome::Reply(declined(name))),
         Err(_) => return Ok(Outcome::Reply(declined("records"))),
     }
-    if request.phase == InputPhase::Handlers { return Ok(Outcome::Reply(InputReply::Chained { text: request.text.clone() })); }
-    let prepared = match prepare(&mut records, &request.host, &request.text, request.blank(), rng, clock, new_id, &budget) {
+    let prepared = match prepare(&mut records, &request.host, &request.text, rng, clock, new_id, &budget) {
         Ok(prepared) => prepared,
-        Err(error) => return Ok(Outcome::Reply(failed(failure_name(&error)))),
+        Err(error) => return Ok(Outcome::Reply(InputReply::Failed { name: failure_name(&error) })),
     };
-    if request.phase == InputPhase::Stopped { return Ok(Outcome::Reply(InputReply::Cancelled { emotions: prepared.emotions })); }
     let splices: Vec<Splice> = prepared.row.into_iter()
         .map(|row| Splice { start: records.total as i64, delete_count: 0, messages: vec![row] }).collect();
     let staged = match store.script_prepare(&target, &existence, Some(&fence), &prepared.edits, &splices, &[]) {
@@ -751,9 +716,6 @@ pub(crate) fn input_in<R: Rng + Send>(store: &mut PersistentStore, request: &Inp
 
 #[tauri::command(async)]
 pub(crate) async fn native_script_input(app: AppHandle, request: InputRequest) -> StoreResult<InputReply> {
-    if request.phase == InputPhase::Handlers {
-        return crate::native_log::logged("native_script_input", Box::pin(super::input_host::run(app, request)).await);
-    }
     let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<PersistentStoreState>();

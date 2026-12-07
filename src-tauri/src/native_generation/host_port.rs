@@ -320,16 +320,6 @@ impl HostPort {
         state.call = None;
         self.changed.notify_waiters();
     }
-
-    /// Cancels `cancel`, the cancellation of the call this port serves next, unless a document has already received
-    /// that call. Returns whether it cancelled; a received call runs to its answer.
-    pub(crate) fn withdraw(&self, cancel: &Cancellation) -> bool {
-        let mut state = self.state();
-        if state.call.as_ref().is_some_and(|call| call.parts.is_some()) { return false; }
-        cancel.cancel();
-        state.observe_cancellation(&self.changed);
-        true
-    }
 }
 
 #[cfg(test)]
@@ -608,42 +598,5 @@ mod tests {
         port.close();
         assert!(matches!(timeout(TEST_DEADLINE, waiting).await.unwrap().unwrap(), HostExchange::Closed));
         assert!(matches!(step(&port, DOCUMENT, true, None, None).await, HostExchange::Closed));
-    }
-
-    #[tokio::test]
-    async fn withdrawing_cancels_a_call_no_document_received_and_leaves_a_received_one() {
-        // Before the call is offered: the offer itself ends Cancelled and nothing is delivered.
-        let port = HostPort::default();
-        let cancel = Cancellation::new();
-        let charges = budget(&cancel);
-        let offered = call(&charges);
-        assert!(port.withdraw(&cancel));
-        assert!(matches!(port.call(offered, &cancel, &charges).await, HostAnswer::Cancelled));
-        assert!(matches!(step(&port, DOCUMENT, true, None, None).await, HostExchange::Idle));
-
-        // Offered but not delivered: the waiting caller and a later exchange see the cancellation.
-        let port = HostPort::default();
-        let cancel = Cancellation::new();
-        let charges = budget(&cancel);
-        let owner = port.call(call(&charges), &cancel, &charges);
-        tokio::pin!(owner);
-        started(owner.as_mut());
-        assert!(port.withdraw(&cancel));
-        assert!(matches!(owner.await, HostAnswer::Cancelled));
-        assert!(matches!(step(&port, DOCUMENT, true, None, None).await, HostExchange::Cancelled { .. }));
-
-        // Delivered: the withdrawal is refused and the answer still settles the call.
-        let port = HostPort::default();
-        let cancel = Cancellation::new();
-        let charges = budget(&cancel);
-        let owner = port.call(call(&charges), &cancel, &charges);
-        tokio::pin!(owner);
-        started(owner.as_mut());
-        let (id, _) = take(&port, DOCUMENT).await;
-        assert!(!port.withdraw(&cancel));
-        assert!(!cancel.is_cancelled());
-        let answer = part(id, 0, true, r#"{"ok":true,"value":"received"}"#);
-        assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(answer)).await, HostExchange::Idle));
-        assert!(matches!(owner.await, HostAnswer::Value(Value::Text(value)) if value.as_unicode() == Some("received")));
     }
 }

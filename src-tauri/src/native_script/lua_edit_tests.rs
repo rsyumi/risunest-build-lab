@@ -454,7 +454,7 @@ fn the_host_table_follows_every_lua_declaration() {
         Gate::Served if ["setChatVar", "setChatVarChanged"].contains(name) => "safe-or-display",
         Gate::Served if ["setChat", "setChatRole", "getDescription"].contains(name) || EDIT_API.contains(name) => "safe",
         Gate::Served | Gate::Always | Gate::Log => "none",
-        Gate::Safe | Gate::Stop => "safe",
+        Gate::Safe | Gate::Stop | Gate::Record => "safe",
         Gate::LowLevel => "low-level",
         Gate::ParsedPrompt => "parsed-low-level",
     })).collect::<Vec<_>>();

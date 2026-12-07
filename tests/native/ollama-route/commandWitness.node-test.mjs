@@ -268,11 +268,6 @@ test('plugin exchange reports only a bounded delivery summary and returns the or
     assert.deepEqual(pluginCalls.delivered, Array(8).fill({ id: '1', kind: 'replacerBeforeRequest', mode: 'model' }))
     witness.begin()
     assert.deepEqual(witness.end().pluginCalls, { count: 0, delivered: [] })
-    const input = { state: 'call', id: '1', call: { kind: 'script', mode: 'editinput', text: 'synthetic composer' } }
-    const { witness: inputWitness } = boundary(async () => input)
-    inputWitness.begin()
-    assert.equal(await inputWitness.invoke('native_script_input_host_exchange', { operation: 'synthetic', answer: null }), input)
-    assert.deepEqual(inputWitness.end().pluginCalls, { count: 1, delivered: [{ id: '1', kind: 'script', mode: 'editinput' }] })
 })
 
 test('before-execute holds the real witness reply until the driver releases it', async () => {

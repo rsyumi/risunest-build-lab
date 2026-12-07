@@ -457,6 +457,16 @@ fn reachable(program: &Program, matches: fn(&Op) -> bool) -> bool {
 // `v2Tokenize` counts with the counter, and so do the system prompts at the end of every invocation that sets one.
 fn counts(op: &Op) -> bool { matches!(op, Op::Tokenize { .. } | Op::SystemPrompt { .. }) }
 
+// The record writes a Lua call returns: `setName`, `setDescription`, `setCharacterFirstMessage`,
+// `setBackgroundEmbedding` and `upsertLocalLoreBook`.
+fn lua_record(effect: &Effect) -> bool {
+    match effect {
+        Effect::CharacterField { field, .. } => ["name", "desc", "firstMessage", "backgroundHTML"].iter().any(|name| field.equals_ascii(name.as_bytes())),
+        Effect::ChatField { field, .. } => field.equals_ascii(b"localLore"),
+        _ => false,
+    }
+}
+
 // The lorebook, character, persona and global-note effects.
 fn records(op: &Op) -> bool {
     matches!(op, Op::ModifyLore { .. } | Op::GetLore { .. } | Op::LoreCount { .. } | Op::LoreEntry { .. } | Op::SetLoreActivation { .. }
@@ -549,6 +559,25 @@ pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, pat
 /// admission gives from the request and the stored triggers alone.
 pub fn reaches_counts(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
     Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, counts)))
+}
+
+/// The record fields a run of `request` can write, as its [`Effect::CharacterValue`] names them and `personaPrompt` for
+/// the selected persona's [`Effect::PersonaPrompt`], in the order the program first names each.
+pub fn record_writes(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<Vec<&'static str>, StageError> {
+    let Some(compiled) = compile(input, request, budget)? else { return Ok(Vec::new()) };
+    let mut fields = Vec::new();
+    for effect in compiled.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
+        let field = match &effect.op {
+            Op::ModifyLore { .. } | Op::SetLoreActivation { .. } | Op::CreateLore { .. } | Op::ModifyLoreAt { .. }
+                | Op::DeleteLoreAt { .. } | Op::SetLoreAlwaysActive { .. } => "globalLore",
+            Op::SetDesc { .. } => "desc",
+            Op::SetGlobalNote { .. } => "replaceGlobalNote",
+            Op::SetPersona { .. } => "personaPrompt",
+            _ => continue,
+        };
+        if !fields.contains(&field) { fields.push(field); }
+    }
+    Ok(fields)
 }
 
 impl<P, C, E, R, I> TriggerRunner for TriggerRun<P, C, E, R, I>
@@ -1391,7 +1420,13 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                     self.edit_chat(&edit)?;
                     self.emit(Effect::Message(edit))?;
                 }
-                // Lua writes no chat field, and the character setters are not served yet.
+                // Lua's character setters write the stored character and `upsertLocalLoreBook` the chat's local lorebook,
+                // not this invocation's copy of the character, which the trigger's CBS reads (`cloneTriggerCharacter`).
+                effect @ (Effect::CharacterField { .. } | Effect::ChatField { .. }) if !self.buffered_output && lua_record(&effect) => {
+                    self.sync()?;
+                    self.effects.push(effect);
+                    self.applied += 1;
+                }
                 _ => return Err(unsupported("trigger-lua-effect")),
             }
         }
