@@ -2347,7 +2347,7 @@ fn lore_variable(name: &str, budget: &risunest_ir::Budget) -> risunest_ir::stage
 
 #[test]
 fn variable_plan_keeps_assignment_order_and_original_presence() {
-    use crate::native_generation::preparation_effects::preparation_variables;
+    use crate::native_generation::preparation_effects::{preparation_plan, preparation_variables};
     let (_directory, mut store, intent) = stored(&database(&json!({"conversation":{"scriptstate":{
         "$__internal_ka_null":null,"$__internal_da_value":{"nested":[1,false]},"unrelated":"preserved"}}})));
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -2379,6 +2379,7 @@ fn variable_plan_keeps_assignment_order_and_original_presence() {
         assert_eq!(plan.assignments, names.map(|name| (name.to_owned(), json!("true"))));
         assert!(plan.original.values().all(Option::is_none));
         assert_eq!(plan.malformed_scriptstate.as_ref(), snapshot.history.conversation.get("scriptstate"));
+        assert_eq!(preparation_plan(&snapshot, &effects), (plan, Ok(())));
     }
 }
 
