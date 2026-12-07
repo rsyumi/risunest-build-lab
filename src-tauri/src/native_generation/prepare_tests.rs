@@ -482,17 +482,16 @@ fn escape_output_reserves_a_buffered_send_on_every_family() {
     // A streamed send refuses these; the escaped one runs them as a buffered send does.
     let output_trigger = json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"v2StopTrigger"}]}]}});
     let continuing = SendMode::Continue { used_continue_tokens: 0 };
-    for (patch, mode, edit_output, refused) in [
-        (output_trigger, SendMode::Ordinary, 0, "triggers"),
-        (json!({"root":{"autoContinueChat":true}}), SendMode::Ordinary, 0, "autoContinueChat"),
-        (json!({}), SendMode::Ordinary, 1, "plugins.editOutput"),
-        (json!({}), continuing, 0, "useStreaming"),
+    for (patch, mode, refused) in [
+        (output_trigger, SendMode::Ordinary, "triggers"),
+        (json!({"root":{"autoContinueChat":true}}), SendMode::Ordinary, "autoContinueChat"),
+        (json!({}), continuing, "useStreaming"),
     ] {
         for escape in [false, true] {
             let (_directory, mut store, mut intent) = stored(&card(&patch, escape));
             intent.mode = mode;
             let mut host = lore_host();
-            host.plugins = Some(PluginCapture { settled: true, edit_output, ..Default::default() });
+            host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
             intent.host = Some(host);
             let reserved = store.generation_reserve_ollama(&intent, None).map(|(_, streaming, ..)| streaming);
             if escape {

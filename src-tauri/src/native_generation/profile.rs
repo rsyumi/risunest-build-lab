@@ -607,7 +607,7 @@ fn cohere_routes_count_with_the_cohere_model() {
             let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
             for (input, tokens) in &counts {
                 let text = Text::from_str(input, &budget).unwrap();
-                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, *tokens, "{model}: {input}");
+                assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, *tokens, "{model}: {input}");
             }
         }
     });
