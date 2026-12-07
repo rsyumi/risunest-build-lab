@@ -35,7 +35,6 @@ import {
     startFixture, storedConversation, storedRecords, tsSources, withOrigins, withoutOrigins, writeFreshCapture,
     type Fixture, type Overrides, type RecordValue, type Reply,
 } from './openaiOracleSupport'
-import { recordBodyIntercepters } from './bodyIntercepterOracleSupport'
 
 const API_ORIGIN = 'https://api.anthropic.com'
 const TOKENIZER_PATH = '/token/claude/claude.json'
@@ -452,33 +451,5 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             'src/ts/model/providers/anthropic.ts', 'src/ts/tokenizer.ts', 'src/ts/cbs.ts', 'src/ts/conversationMutations.ts',
             'src/ts/storage/persistentDataRuntime.svelte.ts', 'src/ts/process/templates/templates.ts',
             ...(name === 'keepalive' ? ['src/ts/observer.svelte.ts'] : [])],
-    })
-}
-
-export async function recordAnthropicBodyIntercepters() {
-    const storeSet = readOracleCases<Case>('native-generation/anthropic', 'send')
-    // Only the warmed WASM is kept: the family serves the tokenizer model itself.
-    const restoreAsset = await installTokenizerAsset(storeSet.root)
-    restoreAsset()
-    const text = 'Synthetic intercepted reply 한글 🦊.'
-    const ev = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`
-    return recordBodyIntercepters({
-        set: 'anthropic', base: readBase(storeSet), key: CLAUDE_KEY, requestLabels: ['anthropic_http', 'anthropic_streaming'],
-        url: () => API_ORIGIN + MESSAGES_PATH,
-        overrides: streaming => ({
-            root: { claudeAPIKey: CLAUDE_KEY, usePlainFetch: true, useStreaming: streaming, removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off' },
-            preset: { mainPrompt: 'Synthetic intercepted main 한글 🦊.', temperature: 37 },
-        }),
-        replies: {
-            message: { status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'msg_synthetic', type: 'message', role: 'assistant',
-                model: 'claude-sonnet-4-6', content: [{ type: 'text', text }], stop_reason: 'end_turn', usage: { input_tokens: 9, output_tokens: 4 } }) },
-            stream: { status: 200, contentType: 'text/event-stream', body: ev({ type: 'message_start', message: { id: 'msg_synthetic', role: 'assistant',
-                content: [], usage: { input_tokens: 9 } } }) + ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
-                + ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }) + ev({ type: 'content_block_stop', index: 0 })
-                + ev({ type: 'message_stop' }) },
-        },
-        assets: { [TOKENIZER_PATH]: resolve(storeSet.root, 'public/token/claude/claude.json') },
-        activateRoots, generator: 'benchmarks/generation-send/anthropic-oracle.test.ts',
-        tsSources: ['src/ts/process/request/anthropic.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
     })
 }

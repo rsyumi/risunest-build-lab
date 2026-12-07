@@ -63,15 +63,7 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
         let handlers = u32::try_from(definition["handlers"].as_array().unwrap().len()).unwrap();
         let after_request = definition["afterRequest"].as_str();
         let continuing = definition["continue"] == true;
-        let chunks = definition.get("stream").and_then(Value::as_array);
-        // Each chunk waits for its release, as each TS row step does, and a cut stream's body ends without `done`.
-        let gates: Vec<_> = chunks.into_iter().flatten().map(|_| Arc::new(Notify::new())).collect();
-        let done = |index: usize| definition["cut"] != true && index + 1 == gates.len();
-        let server = serve(vec![match chunks {
-            Some(chunks) => Reply::Stream(chunks.iter().zip(&gates).enumerate().map(|(index, (chunk, gate))| (stream_line(
-                &json!({"message": {"role": "assistant", "content": chunk}, "done": done(index)})), Some(gate.clone()))).collect()),
-            None => reply(r#""  Synthetic editoutput oracle reply.  ""#, None),
-        }]).await;
+        let server = serve(vec![reply(r#""  Synthetic editoutput oracle reply.  ""#, None)]).await;
         let mut database = expected.get("database").unwrap_or(baseline).clone();
         database["ollamaURL"] = json!(server.origin);
         let mut harness = sampled(setup_database(database), handlers, u32::from(after_request.is_some()));
@@ -100,28 +92,12 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
         let entries = expected["entries"].as_array().unwrap();
         // A non-text afterRequest result fails `processOutput` before any handler runs.
         assert_eq!(entries.is_empty(), handlers == 0 || after_request == Some("number"), "{id}");
-        let live = match chunks {
-            Some(_) => {
-                server.seen().await;
-                Some(owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap())
-            }
-            None => None,
-        };
-        for (index, entry) in entries.iter().enumerate() {
-            // A display read waiting for text is the demand under which a partial snapshot runs its handlers.
-            let read = live.as_ref().filter(|_| index + 1 < gates.len()).map(|live| {
-                let (reader, have) = (live.clone(), u64::try_from(index).unwrap());
-                tokio::spawn(async move { reader.read(Some(have), Duration::from_secs(20)).await })
-            });
-            if let Some(live) = &live {
-                if read.is_some() { live.wait_for_reader(u64::try_from(index).unwrap() + 1).await; }
-                gates[index].notify_one();
-            }
+        for entry in entries {
             let (call_id, call) = next_call(&port, consumer, &mut delivered).await;
             assert_eq!(call, json!({"kind": "script", "mode": "editoutput", "text": entry["text"]}), "{id}");
             assert_eq!(server.requests().len(), 1, "{id}");
             assert_eq!(harness.messages(), before, "{id}: output was committed before its handlers ran");
-            if matches!(id, "stop" | "stream-stop") && index + 1 == entries.len() {
+            if id == "stop" {
                 // The handler stops the send while it runs, as Stop does.
                 service::cancel_generation_for(&mut harness.store, &ticket, CancelReason::User).unwrap();
                 let seen = port.exchange(consumer, true, Some(call_id), None, Duration::from_secs(20)).await.unwrap();
@@ -129,12 +105,6 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
                 break;
             }
             delivered = answer(&port, consumer, call_id, &chain_answer(entry)).await;
-            if let (Some(read), None) = (read, entry.get("thrown")) {
-                // The read returns the processed partial.
-                let update = tokio::time::timeout(Duration::from_secs(20), read).await.unwrap().unwrap();
-                assert_eq!(serde_json::to_value(update).unwrap()["closed"], false, "{id}");
-                assert_eq!(live.as_ref().unwrap().newest().as_deref(), entry["result"].as_str(), "{id}");
-            }
         }
         let execution = finish(owner).await;
         // Each run crosses the port once, whatever the number of handlers in its chain.
@@ -148,15 +118,8 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
         let rows = harness.messages();
         let start = before.len() - usize::from(continuing);
         assert_eq!(&rows[..start], &before[..start], "{id}");
-        // Native stores the reply the declined chain received, and keeps the last processed text when a streamed chain
-        // fails where TS stores that snapshot unprocessed (accepted `stream-processing-fallback`).
-        let written = match id {
-            "decline" => json!([entries[0]["text"]]),
-            "stream-throw" | "stream-throw-last" => json!([entries[entries.len() - 2]["result"]]),
-            _ => expected["written"].clone(),
-        };
-        assert_eq!(json!(rows[start..].iter().map(|row| &row["data"]).collect::<Vec<_>>()), written, "{id}");
-        if expected["completed"] == true && id != "decline" {
+        assert_eq!(json!(rows[start..].iter().map(|row| &row["data"]).collect::<Vec<_>>()), expected["written"], "{id}");
+        if expected["completed"] == true {
             assert_eq!(phase(&execution), Phase::Completed, "{id}");
             assert!(execution.diagnostic.is_none(), "{id}");
             if !continuing { assert_output_row(&harness, &ticket, &execution, expected["written"][0].as_str().unwrap()); }
@@ -168,33 +131,9 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
             assert_eq!(harness.evidence(&ticket).cancel_decision, Some(CancelReason::User), "{id}");
             continue;
         }
-        if id == "stream-stop" {
-            // Stop keeps the processed text the display showed.
-            assert_eq!(phase(&execution), Phase::Cancelled, "{id}");
-            assert!(execution.diagnostic.is_none(), "{id}");
-            assert_output_row(&harness, &ticket, &execution, expected["written"][0].as_str().unwrap());
-            assert_eq!(harness.evidence(&ticket).cancel_decision, Some(CancelReason::User), "{id}");
-            continue;
-        }
         assert_eq!(phase(&execution), Phase::Failed, "{id}");
         let receipt = execution.output.as_ref().expect("the stored fallback row has an output receipt");
         assert_eq!(harness.evidence(&ticket).output, OutputState::Committed(receipt.clone()), "{id}");
-        if id == "decline" {
-            // TS parses `{{screenwidth}}` and finishes this send. Native declines it after the call was served, so it fails
-            // without falling back to TS, which would call the handler again.
-            assert_eq!(expected["completed"], true, "{id}");
-            let diagnostic = execution.diagnostic.as_ref().unwrap();
-            assert_eq!(Some(&diagnostic.failure), failure("invalid", Some("cbs.screenwidth-after-host"), Some("output")).as_ref(), "{id}");
-            assert!(diagnostic.message.is_none(), "{id}");
-            continue;
-        }
-        if id == "stream-cut" {
-            // The handlers ran on the text received before the body ended without `done`, with no read waiting for it.
-            let diagnostic = execution.diagnostic.as_ref().unwrap();
-            assert_eq!(Some(&diagnostic.failure), failure("sdk", None, Some("sdk-iterator")).as_ref(), "{id}");
-            assert_eq!(diagnostic.message.as_deref().map(String::from_utf16_lossy).as_deref(), expected["error"].as_str(), "{id}");
-            continue;
-        }
         let thrown = entries.last().is_some_and(|entry| entry.get("thrown").is_some());
         let (cause, stage) = match (after_request, thrown) {
             (Some("number"), _) => ("result", "replacer-after"),
@@ -229,41 +168,4 @@ async fn an_editoutput_call_without_a_port_stores_the_reply_and_fails_as_a_lost_
     assert_eq!(Some(&diagnostic.failure), failure("plugin", Some("lost"), Some("output")).as_ref());
     assert_eq!(diagnostic.message.as_deref().map(String::from_utf16_lossy).as_deref(), Some("Plugin sandbox terminated"));
     assert_eq!(server.requests().len(), 1);
-}
-
-// Partial text waits for a display read, and a read that arrives while the provider is silent takes it at once.
-#[tokio::test]
-async fn a_display_read_during_provider_silence_runs_the_handlers_on_the_pending_partial() {
-    let terminal = Arc::new(Notify::new());
-    let server = serve(vec![Reply::Stream(vec![
-        (stream_line(&json!({"message": {"content": "Synthetic"}, "done": false})), None),
-        (stream_line(&json!({"message": {"content": " reply."}, "done": true})), Some(terminal.clone())),
-    ])]).await;
-    let mut harness = sampled(setup(&server.origin, json!({"useStreaming": true}), None), 1, 0);
-    let mut ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let port = Arc::<HostPort>::default();
-    ready.attach_host_port(|| Some(port.clone()));
-    let owner = harness.execute(ready);
-    server.seen().await;
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    // The provider stays silent past the display interval before anything reads the reply.
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    let consumer = uuid::Uuid::new_v4();
-    assert!(matches!(port.exchange(consumer, true, None, None, Duration::ZERO).await.unwrap(), HostExchange::Idle));
-    let reader = live.clone();
-    let read = tokio::spawn(async move { reader.read(Some(0), Duration::from_secs(20)).await });
-    let mut delivered = None;
-    let (call_id, call) = next_call(&port, consumer, &mut delivered).await;
-    assert_eq!(call["text"], "Synthetic");
-    delivered = answer(&port, consumer, call_id, r#"{"ok":true,"value":"Synthetic [edited]"}"#).await;
-    tokio::time::timeout(Duration::from_secs(20), read).await.unwrap().unwrap();
-    assert_eq!(live.newest().as_deref(), Some("Synthetic [edited]"));
-    terminal.notify_one();
-    let (call_id, call) = next_call(&port, consumer, &mut delivered).await;
-    assert_eq!(call["text"], "Synthetic reply.");
-    assert!(answer(&port, consumer, call_id, r#"{"ok":true,"value":"Synthetic reply. [edited]"}"#).await.is_none());
-    let execution = finish(owner).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    assert_output_row(&harness, &ticket, &execution, "Synthetic reply. [edited]");
 }

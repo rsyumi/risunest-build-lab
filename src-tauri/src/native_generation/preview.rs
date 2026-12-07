@@ -112,9 +112,8 @@ fn ollama_source(root: &Value) -> Value {
     }
 }
 
-// `db.useStreaming && arg.useStreaming` as `requestChatDataMain` sets it. `escapeOutput` turns `arg.useStreaming` off, but
-// admission takes it only when the stored value is falsy, so this is the stored value when it is falsy, otherwise true;
-// none when it is not stored.
+// `db.useStreaming && arg.useStreaming` as `requestChatDataMain` sets it for a send without `escapeOutput`, which admission
+// refuses: the stored value when it is falsy, otherwise true; none when it is not stored.
 fn ollama_stream(root: &Value) -> Option<Value> {
     root.get("useStreaming").map(|value| if truth(value) { Value::Bool(true) } else { value.clone() })
 }

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/input-stage.oracle.test.ts",
-  "fixtureSha256": "d58d2dc282ee352bbbaadad619e6a51831a3feecd17a72486088a839a37942b5",
+  "fixtureSha256": "3079f713399ca338d1d3fe580769672417b95099d9f71fc40e504c6a069def29",
   "tsSourceSha256": {
     "src/lib/ChatScreens/defaultChatInput.ts": "daec465ae78da6c8624aedc8b7c68ca27199daf413f10ea9c4c7128024dca25f",
     "src/ts/conversationMutations.ts": "0352b03cf7e88f86de97b24789884bc0f4d295bdddc7392b9a785468c6bc24c8",
@@ -10,7 +10,7 @@
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
-    "src/ts/process/index.svelte.ts": "0190774043c32db038207c6afeb08db4a99f39a791eb98a2bd82cb30bd4cb1ea",
+    "src/ts/process/index.svelte.ts": "30fef03e01762efd3c3d5978bf0bdc42ae37dcf5821707b7426070f05d260922",
     "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d",
     "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b"
   },
@@ -854,6 +854,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -1009,6 +1010,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -1164,6 +1166,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -1319,6 +1322,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -1474,6 +1478,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -1638,6 +1643,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -1802,6 +1808,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -2008,6 +2015,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -2214,6 +2222,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -2378,6 +2387,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -2551,6 +2561,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [
           [
             "happy",
@@ -2729,6 +2740,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -2909,6 +2921,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -3073,6 +3086,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -3262,6 +3276,7 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
         "emotions": [],
         "errors": []
       }
@@ -3461,6 +3476,1930 @@
           }
         ],
         "scriptstate": null,
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-variables",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "a",
+                    "value": "1"
+                  },
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "b",
+                    "value": "{{getvar::a}}2"
+                  },
+                  {
+                    "type": "v2SetAuthorNote",
+                    "value": "Trigger note.",
+                    "valueType": "value",
+                    "indent": 0
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "window": null,
+        "rows": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a"
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b"
+          },
+          {
+            "data": "[1] [12]",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$a": "1",
+          "$b": "12"
+        },
+        "note": "Trigger note.",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-chat-edits",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "impersonate",
+                    "role": "char",
+                    "value": "Impersonated."
+                  },
+                  {
+                    "type": "cutchat",
+                    "start": "1",
+                    "end": "3"
+                  },
+                  {
+                    "type": "modifychat",
+                    "index": "0",
+                    "value": "Edited."
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "window": null,
+        "rows": [
+          {
+            "data": "Edited.",
+            "role": "char",
+            "chatId": "message-b"
+          },
+          {
+            "data": "Impersonated.",
+            "role": "char",
+            "chatId": {
+              "new": true
+            }
+          },
+          {
+            "data": "After edits.",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": null,
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-start-not-run",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "start",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "s",
+                    "value": "start"
+                  }
+                ]
+              },
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "i",
+                    "value": "input"
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "window": null,
+        "rows": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a"
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b"
+          },
+          {
+            "data": "[null] [input]",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$i": "input"
+        },
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-code-first",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "output",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "triggercode",
+                    "code": ""
+                  },
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "c",
+                    "value": "code"
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "window": null,
+        "rows": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a"
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b"
+          },
+          {
+            "data": "[code]",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$c": "code"
+        },
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-stop-sending",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "v2StopPromptSending",
+                    "indent": 0
+                  },
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "after",
+                    "value": "yes"
+                  },
+                  {
+                    "type": "stop"
+                  },
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "later",
+                    "value": "too"
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "window": null,
+        "rows": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a"
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b"
+          },
+          {
+            "data": "[yes]",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$after": "yes",
+          "$later": "too"
+        },
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-module",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "modules": [
+                {
+                  "name": "Synthetic module-b",
+                  "description": "",
+                  "id": "module-b",
+                  "regex": [],
+                  "lorebook": [],
+                  "trigger": [
+                    {
+                      "comment": "",
+                      "type": "input",
+                      "conditions": [],
+                      "effect": [
+                        {
+                          "type": "setvar",
+                          "operator": "=",
+                          "var": "m",
+                          "value": "module"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "enabledModules": [
+                "module-b"
+              ]
+            },
+            "removed": []
+          }
+        },
+        "window": null,
+        "rows": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a"
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b"
+          },
+          {
+            "data": "[module]",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$m": "module"
+        },
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-model-calls-noop",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "runLLM",
+                    "value": "Prompt.",
+                    "inputVar": "out"
+                  },
+                  {
+                    "type": "v2RunLLM",
+                    "value": "Prompt.",
+                    "valueType": "value",
+                    "model": "model",
+                    "outputVar": "out",
+                    "indent": 0
+                  },
+                  {
+                    "type": "checkSimilarity",
+                    "source": "a",
+                    "value": "b",
+                    "inputVar": "out"
+                  },
+                  {
+                    "type": "systemprompt",
+                    "location": "start",
+                    "value": "Discarded."
+                  },
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "after",
+                    "value": "continued"
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "window": null,
+        "rows": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a"
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b"
+          },
+          {
+            "data": "[null] [continued]",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$after": "continued"
+        },
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-record-write",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "v2SetCharacterDesc",
+                    "value": "Written.",
+                    "valueType": "value",
+                    "indent": 0
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "window": null,
+        "rows": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a"
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b"
+          },
+          {
+            "data": "Hello.",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": null,
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-history-option-off",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "v2GetMessageCount",
+                    "outputVar": "count",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2GetMessageAtIndex",
+                    "index": "0",
+                    "indexType": "value",
+                    "outputVar": "first",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2GetLastMessage",
+                    "outputVar": "last",
+                    "indent": 0
+                  },
+                  {
+                    "type": "modifychat",
+                    "index": "5",
+                    "value": "Edited recent answer."
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+                "chatId": "history-a"
+              },
+              {
+                "role": "char",
+                "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+              },
+              {
+                "role": "user",
+                "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+                "chatId": "history-c"
+              },
+              {
+                "role": "char",
+                "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+              },
+              {
+                "role": "user",
+                "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+                "chatId": "history-e"
+              },
+              {
+                "role": "char",
+                "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "window": null,
+        "rows": [
+          {
+            "role": "user",
+            "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": "history-a"
+          },
+          {
+            "role": "char",
+            "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+          },
+          {
+            "role": "user",
+            "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": "history-c"
+          },
+          {
+            "role": "char",
+            "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+          },
+          {
+            "role": "user",
+            "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": "history-e"
+          },
+          {
+            "data": "Edited recent answer.",
+            "role": "char"
+          },
+          {
+            "data": "[6] [Old question. word word word word word word word word word word word word word word word word word word word word word word word word] [Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word]",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$count": "6",
+          "$first": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "$last": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "trigger-history-option-on",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 100,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "v2GetMessageCount",
+                    "outputVar": "count",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2GetMessageAtIndex",
+                    "index": "0",
+                    "indexType": "value",
+                    "outputVar": "first",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2GetLastMessage",
+                    "outputVar": "last",
+                    "indent": 0
+                  },
+                  {
+                    "type": "modifychat",
+                    "index": "5",
+                    "value": "Edited recent answer."
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+                "chatId": "history-a"
+              },
+              {
+                "role": "char",
+                "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+              },
+              {
+                "role": "user",
+                "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+                "chatId": "history-c"
+              },
+              {
+                "role": "char",
+                "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+              },
+              {
+                "role": "user",
+                "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+                "chatId": "history-e"
+              },
+              {
+                "role": "char",
+                "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "maxContext": 100
+            },
+            "removed": []
+          }
+        },
+        "window": {
+          "start": 2
+        },
+        "rows": [
+          {
+            "role": "user",
+            "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": "history-a"
+          },
+          {
+            "role": "char",
+            "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+          },
+          {
+            "role": "user",
+            "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": "history-c"
+          },
+          {
+            "role": "char",
+            "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": {
+              "new": true
+            }
+          },
+          {
+            "role": "user",
+            "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": "history-e"
+          },
+          {
+            "role": "char",
+            "data": "Edited recent answer.",
+            "chatId": {
+              "new": true
+            }
+          },
+          {
+            "role": "user",
+            "data": "[6] [null] [Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word]",
+            "time": 1765000000123,
+            "name": null,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$count": "6",
+          "$first": "null",
+          "$last": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        "note": "",
         "emotions": [],
         "errors": []
       }

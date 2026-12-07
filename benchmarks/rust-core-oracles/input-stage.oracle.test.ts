@@ -39,6 +39,7 @@ import { runTrigger } from '../../src/ts/process/triggers'
 import { captureConversationMutationTarget, isConversationMutationTargetCurrent } from '../../src/ts/conversationMutations'
 import { appendDefaultChatInput } from '../../src/lib/ChatScreens/defaultChatInput'
 import { createSelectedConversationOperations } from '../../src/ts/selectedConversationOperations'
+import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 
 type RecordValue = Record<string, unknown>
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
@@ -225,6 +226,7 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             database: view, window: start === null ? null : { start },
             rows: saved.message.map(row => storedRow(row, given)),
             scriptstate: saved.scriptstate ?? null,
+            note: saved.note ?? null,
             emotions: (get(CharEmotion).character ?? []).map(([name, image]) => [name, image]),
             errors: [...errors],
         }))
@@ -237,4 +239,43 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             'src/ts/process/index.svelte.ts', 'src/ts/process/historyWindowSelection.ts', 'src/ts/storage/database.svelte.ts',
         ],
     })).toMatch(/written|matched/)
+}, 600_000)
+
+// A script step that throws after the `input` trigger wrote: what the next save of the TypeScript stage stores. The
+// native command stores nothing in that case.
+it('records what TypeScript stores when the script step throws after the input trigger', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'debug').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const entry: Case = { id: 'script-step-throws', text: 'Hello.', character: { triggerscript: [{ comment: '', type: 'input', conditions: [], effect: [
+        { type: 'setvar', operator: '=', var: 'a', value: '1' }, { type: 'modifychat', index: '0', value: 'Edited.' },
+    ] }] } }
+    const failure = () => { throw new Error('Synthetic script step failure') }
+    const observed: Record<string, unknown> = {}
+    pluginV2.editinput.add(failure)
+    try {
+        for (const windowed of [false, true]) {
+            const label = `input-stage-throws-${windowed}`
+            await activate(prepared(databaseFor(entry)), label)
+            const { store, runtime } = await activate(await getPersistentDataStore().materializeDatabase(), `${label}-reload`)
+            const total = (await store.readConversation('character', 'conversation'))!.value.message.length
+            const previous = getDeviceSettings()
+            if (windowed) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1 })
+            try {
+                const stage = windowed ? windowedStage(entry.text, total) : completeStage(runtime, entry.text)
+                await expect(stage).rejects.toThrow('Synthetic script step failure')
+            } finally {
+                updateDeviceSettings({ generationHistoryLimitEnabled: previous.generationHistoryLimitEnabled,
+                    generationHistoryLimitMultiplier: previous.generationHistoryLimitMultiplier })
+            }
+            await runtime.flushPendingDataLocally(`${label}-after`)
+            const saved = (await store.readConversation('character', 'conversation'))!.value
+            observed[windowed ? 'windowed' : 'complete'] = json({ rows: saved.message.map((row: Message) => row.data), scriptstate: saved.scriptstate ?? null })
+        }
+    } finally {
+        pluginV2.editinput.delete(failure)
+    }
+    // The trigger's row edit and variable write are stored without the user row on both paths.
+    const kept = { rows: ['Edited.', 'First answer.'], scriptstate: { $a: '1' } }
+    expect(observed).toEqual({ complete: kept, windowed: kept })
 }, 600_000)

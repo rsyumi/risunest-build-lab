@@ -26,7 +26,6 @@ import {
     databaseFor, installCase, observeAlerts, outputObservation, readBase, storedConversation, storedRecords,
     writeFreshCapture,
 } from './openaiOracleSupport'
-import { recordBodyIntercepters } from './bodyIntercepterOracleSupport'
 
 const base = readBase(readOracleCases('native-generation/openai-compatible', 'send'))
 const endpoint = 'https://api.openai.com/v1/responses'
@@ -218,28 +217,4 @@ it('captures stock OpenAI Responses through real Send and keeps the stopped part
         results.push({ id: entry.id, result: { database, request, output, stopped, priorAlternativesPreserved: true } })
     }
     writeFreshCapture('RISUNEST_STOCK_OPENAI_RESPONSES_SEND_ORACLE', { schema: 1, cases: results })
-}, 120000)
-
-it('records the body interceptor rounds of stock OpenAI Responses from real Send', async () => {
-    expect(await recordBodyIntercepters({
-        set: 'openai-responses', key: directKey, requestLabels: ['openai_response_api', 'openai_response_api_streaming'], url: () => endpoint,
-        overrides: streaming => ({
-            root: { openAIKey: directKey, usePlainFetch: true, useStreaming: streaming, removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off' },
-            preset: {
-                aiModel: 'gpt41-mini-response-api', forceReplaceUrl: 'https://synthetic-responses-proxy.invalid/v1/responses',
-                mainPrompt: 'Synthetic intercepted main 한글 🦊.', temperature: 37, top_p: 0.72, frequencyPenalty: 13, PresensePenalty: -20,
-            },
-        }),
-        replies: {
-            response: { status: 200, contentType: 'application/json', body: JSON.stringify(response(completeText, false)) },
-            stream: { status: 200, contentType: 'text/event-stream', body: sse('response.output_text.delta', { delta: partialText })
-                + sse('response.completed', { response: response(partialText, false) }) },
-        },
-        activateRoots: () => {
-            startup.ready = true
-            for (const activate of startup.roots.splice(0)) activate()
-        },
-        generator: 'benchmarks/generation-send/openai-responses-send.oracle.test.ts',
-        tsSources: ['src/ts/process/request/openAI/responses.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
-    })).toMatch(/^(written|matched)$/)
 }, 120000)

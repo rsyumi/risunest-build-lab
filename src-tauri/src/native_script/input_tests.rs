@@ -221,6 +221,106 @@ fn a_failed_run_names_its_cause_and_writes_nothing() {
     let request = request(&store, "{{lorebook}}");
     assert_eq!(run(&mut store, &request).unwrap(), InputReply::Failed { name: "cbs.lorebook".into() });
     assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+
+    // The input trigger's writes go with the user row or not at all.
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+            {"type": "setvar", "operator": "=", "var": "a", "value": "1"}, {"type": "cutchat", "start": "1", "end": "3"},
+            {"type": "v2SetAuthorNote", "value": "Trigger note.", "valueType": "value", "indent": 0},
+        ]))]);
+    });
+    let revision = store.revision().unwrap();
+    let request = request(&store, "{{lorebook}}");
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Failed { name: "cbs.lorebook".into() });
+    let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+    assert_eq!((store.revision().unwrap(), conversation["message"].as_array().unwrap().len()), (revision, 3));
+    assert_eq!((conversation.get("scriptstate"), &conversation["note"]), (None, &json!("")));
+}
+
+fn stored_trigger(effects: Value) -> Value { json!({"comment": "", "type": "input", "conditions": [], "effect": effects}) }
+
+fn conversation_key(field: &str) -> String {
+    risunest_sync_wire::unit::UnitKey::new(&["conversation", "char-b", "conv-beta", field]).unwrap().as_str().to_owned()
+}
+
+#[test]
+fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["triggerscript"] = json!([
+            stored_trigger(json!([
+                {"type": "setvar", "operator": "=", "var": "a", "value": "1"},
+                {"type": "impersonate", "role": "char", "value": "Impersonated."},
+                {"type": "cutchat", "start": "1", "end": "4"},
+                {"type": "v2SetAuthorNote", "value": "Trigger note.", "valueType": "value", "indent": 0},
+            ])),
+            // A `start` trigger does not run for input, so its dialog neither runs nor declines.
+            json!({"comment": "", "type": "start", "conditions": [], "effect": [
+                {"type": "setvar", "operator": "=", "var": "s", "value": "start"},
+                {"type": "v2ShowAlert", "value": "Shown.", "valueType": "value", "indent": 0},
+            ]}),
+        ]);
+    });
+    let request = request(&store, "said [{{getvar::a}}]");
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Committed { revision: request.expected_revision + 1,
+        affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"), conversation_key("note")], emotions: Vec::new() });
+    assert_eq!(store.revision().unwrap(), request.expected_revision + 1);
+    let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+    let rows: Vec<_> = conversation["message"].as_array().unwrap().iter()
+        .map(|row| (row["role"].clone(), row["data"].clone(), row["chatId"].clone())).collect();
+    assert_eq!(rows, [(json!("char"), json!("message-001"), json!("msg-001")), (json!("user"), json!("message-002"), json!("msg-002")),
+        (json!("char"), json!("Impersonated."), json!("id-1")), (json!("user"), json!("said [1]"), json!("id-2"))]);
+    assert_eq!(conversation["scriptstate"], json!({"$a": "1"}));
+    assert_eq!(conversation["note"], json!("Trigger note."));
+
+    // A blank input runs no trigger.
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["chats"][0]["message"].as_array_mut().unwrap().pop();
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+            {"type": "setvar", "operator": "=", "var": "a", "value": "1"},
+            {"type": "v2ShowAlert", "value": "Shown.", "valueType": "value", "indent": 0},
+        ]))]);
+    });
+    let request = request(&store, "");
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Committed { revision: request.expected_revision + 1,
+        affected_unit_keys: vec![messages_key()], emotions: Vec::new() });
+    let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+    assert_eq!(conversation["message"][2]["data"], json!("*says nothing*"));
+    assert!(conversation.get("scriptstate").is_none());
+}
+
+#[test]
+fn every_trigger_admission_decline_is_named_before_any_effect() {
+    let value = |kind: &str| json!({"type": kind, "value": "x", "valueType": "value", "outputVar": "out", "indent": 0});
+    let cases: Vec<(&str, bool, Value)> = vec![
+        ("trigger-effect-v2ShowAlert", false, stored_trigger(json!([value("v2ShowAlert")]))),
+        ("trigger-effect-v2GetAlertInput", false, stored_trigger(json!([value("v2GetAlertInput")]))),
+        ("trigger-effect-v2GetAlertSelect", false, stored_trigger(json!([value("v2GetAlertSelect")]))),
+        ("trigger-effect-showAlert", true, stored_trigger(json!([{"type": "showAlert", "value": "x"}]))),
+        ("trigger-effect-runLLM", true, stored_trigger(json!([{"type": "runLLM", "value": "x", "inputVar": "out"}]))),
+        ("trigger-effect-v2RunLLM", true, stored_trigger(json!([value("v2RunLLM")]))),
+        ("trigger-effect-checkSimilarity", true, stored_trigger(json!([{"type": "checkSimilarity", "source": "a", "value": "b", "inputVar": "out"}]))),
+        ("trigger-effect-v2CheckSimilarity", true, stored_trigger(json!([value("v2CheckSimilarity")]))),
+        ("trigger-effect-v2SetCharacterDesc", false, stored_trigger(json!([value("v2SetCharacterDesc")]))),
+        ("trigger-effect-triggerlua", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": ""}]))),
+        ("trigger-effect-v2Tokenize", false, stored_trigger(json!([value("v2Tokenize")]))),
+        // A `triggercode`-first trigger runs for input whatever its type.
+        ("trigger-effect-v2ShowAlert", false, json!({"comment": "", "type": "start", "conditions": [],
+            "effect": [{"type": "triggercode", "code": ""}, value("v2ShowAlert")]})),
+    ];
+    for (name, low_level, trigger) in cases {
+        let (_directory, mut store) = fixture_with(|database| {
+            database["characters"][0]["lowLevelAccess"] = json!(low_level);
+            database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+                {"type": "setvar", "operator": "=", "var": "first", "value": "1"},
+            ])), trigger]);
+        });
+        let revision = store.revision().unwrap();
+        let request = request(&store, "hello");
+        assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed(name) }, "{name}");
+        let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+        assert_eq!((store.revision().unwrap(), conversation["message"].as_array().unwrap().len()), (revision, 3), "{name}");
+        assert!(conversation.get("scriptstate").is_none(), "{name}");
+    }
 }
 
 // The committed input stage oracle (`benchmarks/rust-core-oracles/input-stage.oracle.test.ts`): over the records TS stored for
@@ -277,10 +377,11 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         }).collect();
         assert_eq!(Value::Array(rows), result["rows"], "{id}");
         assert_eq!(conversation.get("scriptstate").cloned().unwrap_or(Value::Null), result["scriptstate"], "{id}");
+        assert_eq!(conversation.get("note").cloned().unwrap_or(Value::Null), result["note"], "{id}");
         assert_eq!(json!(emotions), result["emotions"], "{id}");
         assert_eq!(result["errors"], json!([]), "{id}");
     }
-    assert_eq!(declined, 1);
+    assert_eq!(declined, 2);
 }
 
 #[test]
@@ -297,8 +398,6 @@ fn every_decline_is_decided_before_any_effect() {
         ("plugins-starting", none(), Box::new(|request| request.host.plugins.settled = false)),
         ("plugin-editinput", none(), Box::new(|request| request.host.plugins.edit_input = 1)),
         ("lua", trigger(json!({"comment": "", "type": "manual", "conditions": [], "effect": [{"type": "triggerlua", "code": ""}]})), keep()),
-        ("trigger", trigger(json!({"comment": "", "type": "input", "conditions": [], "effect": []})), keep()),
-        ("trigger", trigger(json!({"comment": "", "type": "manual", "conditions": [], "effect": [{"type": "triggercode", "code": ""}]})), keep()),
         ("character-type", Box::new(|database| database["characters"][0]["type"] = json!("group")), keep()),
         ("preset", none(), Box::new(|request| request.effective_preset_id = "preset-missing".into())),
         ("history-limit", Box::new(|database| {
