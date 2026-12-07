@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "baseDb": {
+    "usePlainFetch": true,
+    "openAIKey": "sk-synthetic-openai",
+    "username": "Mina",
+    "maxResponse": 300,
+    "temperature": 80,
+    "top_k": 40,
+    "repetition_penalty": 1.1,
+    "min_p": 0.05,
+    "top_a": 0.2,
+    "top_p": 0.9,
+    "frequencyPenalty": 20,
+    "PresensePenalty": 30,
+    "thinkingTokens": 1024,
+    "reasoningEffort": 1,
+    "verbosity": 1,
+    "seperateParametersEnabled": false,
+    "seperateParametersByModel": false,
+    "applyAdditionalParamsToAll": false,
+    "additionalParams": [],
+    "systemContentReplacement": "",
+    "systemRoleReplacement": "",
+    "proxyKey": "sk-synthetic-proxy",
+    "forceReplaceUrl": "https://proxy.example.test/v1/completions",
+    "customProxyRequestModel": "my-proxy-model",
+    "customAPIFormat": 1,
+    "enableCustomFlags": false,
+    "customFlags": [],
+    "localNetworkMode": false
+  },
+  "cases": [
+    {
+      "id": "instructgpt35",
+      "model": "instructgpt35"
+    },
+    {
+      "id": "novelai",
+      "model": "novelai"
+    },
+    {
+      "id": "novelai_kayra",
+      "model": "novelai_kayra"
+    },
+    {
+      "id": "echo_model",
+      "model": "echo_model"
+    }
+  ]
+}

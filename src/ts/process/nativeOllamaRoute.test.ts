@@ -2085,7 +2085,7 @@ describe('ordinary native Send', () => {
         { model: 'gpt41-mini-response-api', continuing: false, expected: 'native' },
         { model: 'gpt-unregistered-response-api', continuing: false, expected: 'unavailable' },
         { model: 'gpt-5.5-response-api', continuing: true, expected: 'unavailable' },
-        { model: 'instructgpt35', continuing: false, expected: 'unavailable' },
+        { model: 'instructgpt35', continuing: false, expected: 'native' },
         { model: 'gpt-5.5', continuing: true, expected: 'unavailable' },
         { model: 'gemini-flash-latest', continuing: false, expected: 'native' },
         { model: 'gemini-flash-lite-latest', continuing: false, expected: 'native' },
@@ -2095,6 +2095,12 @@ describe('ordinary native Send', () => {
         { model: 'gemini-flash-latest-vertex', continuing: false, expected: 'unavailable' },
         { model: 'gemini-unregistered-flash', continuing: false, expected: 'unavailable' },
         { model: 'gemini-2.5-flash-image', continuing: false, expected: 'unavailable' },
+        { model: 'instructgpt35', continuing: true, expected: 'unavailable' },
+        { model: 'novelai', continuing: false, expected: 'native' },
+        { model: 'novelai_kayra', continuing: false, expected: 'native' },
+        { model: 'novelai_kayra', continuing: true, expected: 'unavailable' },
+        { model: 'echo_model', continuing: false, expected: 'native' },
+        { model: 'echo_model', continuing: true, expected: 'unavailable' },
     ])('routes bound direct model $model for Continue=$continuing and API count=$remoteCount', async ({ model, continuing, remoteCount, expected }) => {
         const h = await fixture({ messageCount: 2 })
         const { getNativeOllamaSendRoute } = await import('./index.svelte')

@@ -6,6 +6,9 @@ use super::{
     openai_transport::{has_responses_tool_reference, OpenAiConfig},
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
+    echo_transport::{self, EchoConfig},
+    legacy_instruct_transport::LegacyInstructConfig,
+    novelai_transport::NovelAiConfig,
 };
 use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
@@ -14,6 +17,8 @@ use risunest_providers::{
     google::project as gemini,
     mistral::project as mistral,
     openai_compatible::{project as openai, BuildError},
+    legacy_instruct::project as legacy_instruct,
+    novelai::project as novelai,
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
 use risunest_tokenizer::id::{self, ModelTokenizer, TokenizerId, TokenizerSettings};
@@ -21,7 +26,7 @@ use serde_json::Value;
 use std::{sync::{atomic::AtomicBool, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral }
+pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, NovelAi, LegacyInstruct, Echo }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
@@ -47,13 +52,18 @@ impl Profile {
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
             Some(id) if catalog::is_direct_mistral(id) => Ok(Self::Mistral),
+            Some(id) if catalog::is_direct_novelai(id) => Ok(Self::NovelAi),
+            Some(id) if catalog::is_direct_legacy_instruct(id) => Ok(Self::LegacyInstruct),
+            Some(id) if catalog::is_echo(id) => Ok(Self::Echo),
             _ => Err(unsupported("model")),
         }
     }
 
     pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
 
-    pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
+    // `globalFetch` runs the body interceptors only for a request that names one; Ollama, NovelAI, legacy instruct and
+    // Echo name none.
+    pub(super) fn uses_body_interceptors(self) -> bool { !matches!(self, Self::Ollama | Self::NovelAi | Self::LegacyInstruct | Self::Echo) }
 
     pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
@@ -64,6 +74,10 @@ impl Profile {
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         // The Mistral branch sends the buffered request whatever `useStreaming` says.
         if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
+        // So do NovelAI, legacy instruct and Echo.
+        if matches!(self, Self::NovelAi | Self::LegacyInstruct | Self::Echo) {
+            return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) };
+        }
         let streaming = reserved.unwrap_or_else(|| truth(&root["useStreaming"]));
         if mode.is_ordinary() || !streaming { Ok(streaming) } else { Err(unsupported("useStreaming")) }
     }
@@ -85,6 +99,10 @@ impl Profile {
             if db["aiModel"] == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
             if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
             return Ok(());
+        }
+        // `requestNovelAI` sends the bias strings as tokenized `logit_bias_exp` sequences.
+        if self == Self::NovelAi && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
+            return Err(unsupported("logitBias"));
         }
         if self != Self::OpenAiCompatible { return Ok(()); }
         let model = db["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
@@ -126,6 +144,9 @@ impl Profile {
             }
             Self::Gemini => gemini::FIELDS,
             Self::Mistral => mistral::FIELDS,
+            Self::NovelAi => novelai::FIELDS,
+            Self::LegacyInstruct => legacy_instruct::FIELDS,
+            Self::Echo => echo_transport::FIELDS,
         };
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -164,6 +185,22 @@ impl Profile {
                 let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
                 CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_stored_tool_ids(stored_tool_ids(snapshot))))
             }
+            Self::NovelAi => {
+                let projected = novelai::project(&source, &budget).map_err(build_error)?;
+                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                let names = super::prepare::names(snapshot, &super::inputs::effective_settings(snapshot)?, &budget)?;
+                let config = NovelAiConfig::new(projected, retry_count, names.character_name, names.user_name);
+                config.check(&budget).map_err(build_error)?;
+                CompatibleProvider::NovelAi(Box::new(config))
+            }
+            Self::LegacyInstruct => {
+                let projected = legacy_instruct::project(&source, &budget).map_err(build_error)?;
+                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                let config = LegacyInstructConfig::new(projected, retry_count);
+                config.check(&budget).map_err(build_error)?;
+                CompatibleProvider::LegacyInstruct(Box::new(config))
+            }
+            Self::Echo => CompatibleProvider::Echo(Box::new(EchoConfig::capture(&source, &budget)?)),
         };
         Ok(Some(provider))
     }
@@ -323,6 +360,25 @@ fn mistral_routes_send_buffered_whatever_the_streaming_setting() {
     assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, Some(true)), Ok(false));
     assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, None),
         Err(unsupported("sendMode.continue")));
+}
+
+#[cfg(test)]
+#[test]
+fn novelai_legacy_instruct_and_echo_send_buffered_without_continue() {
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let streamed = serde_json::json!({"useStreaming": true});
+    for (id, profile, tokenizer) in [("novelai", Profile::NovelAi, TokenizerId::NovelAi), ("novelai_kayra", Profile::NovelAi, TokenizerId::NovelAi),
+        ("instructgpt35", Profile::LegacyInstruct, TokenizerId::Cl100kBase), ("echo_model", Profile::Echo, TokenizerId::Cl100kBase)] {
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(selected) if selected == profile), "{id}");
+        assert_eq!(route_tokenizer(&serde_json::json!(id), Some("tik"), &budget), Ok(tokenizer), "{id}");
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, None), Ok(false), "{id}");
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, Some(true)), Ok(false), "{id}");
+        assert_eq!(profile.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, None),
+            Err(unsupported("sendMode.continue")), "{id}");
+    }
+    for id in ["novelai_clio", "instructgpt35-response-api", "echo"] {
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Err(_)), "{id}");
+    }
 }
 
 #[cfg(test)]

@@ -856,7 +856,8 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     -> Result<PreparedOllamaTurn, PreparationError>
 {
     let (messages, before_request, buffered_messages) = match profile {
-        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral => (Vec::new(), None, Some(output.messages)),
+        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral | Profile::NovelAi
+            | Profile::LegacyInstruct | Profile::Echo => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
         Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
     };

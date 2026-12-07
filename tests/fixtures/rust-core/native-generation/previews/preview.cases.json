@@ -122,6 +122,24 @@
       "family": "ollama-cloud",
       "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaThinkingMode": "high" },
       "preset": { "aiModel": "ollama-cloud" }
+    },
+    {
+      "id": "novelai",
+      "family": "novelai",
+      "root": { "novelai": { "token": "synthetic-preview-novelai-token-5d8c" } },
+      "preset": { "aiModel": "novelai_kayra" }
+    },
+    {
+      "id": "openai-legacy-instruct",
+      "family": "openai-legacy-instruct",
+      "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e" },
+      "preset": { "aiModel": "instructgpt35" }
+    },
+    {
+      "id": "echo",
+      "family": "echo",
+      "root": { "echoMessage": "{\"echo\":\"Synthetic preview echo\"}", "echoDelay": 0 },
+      "preset": { "aiModel": "echo_model" }
     }
   ]
 }

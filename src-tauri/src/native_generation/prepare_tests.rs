@@ -1214,6 +1214,23 @@ fn ollama_cloud_declines_registered_body_interceptors_before_either_request_mode
     }
 }
 
+// `requestNovelAI`, `requestOpenAILegacyInstruct` and `requestEcho` name no body interceptor, so a registered one does not
+// refuse their sends.
+#[test]
+fn plain_text_routes_admit_registered_body_interceptors() {
+    use crate::native_generation::cbs::PluginCapture;
+    for (model, root) in [("novelai", json!({"novelai": {"token": "synthetic-novelai-token"}})),
+        ("instructgpt35", json!({"openAIKey": "sk-synthetic-legacy-key"})), ("echo_model", json!({}))] {
+        let card = database(&json!({"root": root, "preset": {"aiModel": model}}));
+        let (_directory, mut store, mut intent) = stored(&card);
+        let mut host = lore_host();
+        host.plugins = Some(PluginCapture { settled: true, body_intercepters: 1, ..Default::default() });
+        intent.host = Some(host);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()), "{model}");
+    }
+}
+
 // The model records the CBS stage reads are `getModelInfo` as the TS oracle recorded them.
 #[test]
 fn the_static_model_record_is_the_recorded_typescript_record() {

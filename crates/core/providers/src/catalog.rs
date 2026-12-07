@@ -16,6 +16,8 @@ mod deepseek;
 mod google;
 mod mistral;
 mod openai;
+mod novelai;
+mod echo;
 
 /// The stored database fields a projector reads, by their TS names ([`crate::openai_compatible::project::FIELDS`]).
 pub trait Source {
@@ -30,7 +32,8 @@ pub trait Source {
 /// `LLMProvider` (`src/ts/model/types.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16 }
+pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16,
+    NovelAI = 8, Echo = 14 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
 pub(crate) struct Entry {
@@ -135,7 +138,8 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
     ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::FLASH)
-        .chain(openai::CHAT).chain(mistral::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
+        .chain(openai::CHAT).chain(mistral::ENTRIES).chain(novelai::ENTRIES).chain(openai::LEGACY_INSTRUCT).chain(echo::ENTRIES)
+        .find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
 }
 
@@ -162,6 +166,15 @@ pub fn is_direct_gemini(id: &str) -> bool { google::FLASH.iter().any(|entry| ent
 
 /// Stock models of the Mistral API.
 pub fn is_direct_mistral(id: &str) -> bool { mistral::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// Stock models of the NovelAI text API.
+pub fn is_direct_novelai(id: &str) -> bool { novelai::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// The stock OpenAI model of the legacy Completions API.
+pub fn is_direct_legacy_instruct(id: &str) -> bool { openai::LEGACY_INSTRUCT.iter().any(|entry| entry.id == id) }
+
+/// The developer Echo model.
+pub fn is_echo(id: &str) -> bool { echo::ENTRIES.iter().any(|entry| entry.id == id) }
 
 /// The static model's `LLMTokenizer` number.
 pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }
@@ -281,7 +294,7 @@ mod tests {
         assert_eq!(model.format, LlmFormat::OpenAICompatible);
         assert_eq!(model.flags, [LlmFlag::HasFullSystemPrompt, LlmFlag::HasStreaming]);
         assert_eq!(model.parameters.len(), 9);
-        for id in ["gpt-unregistered-response-api", "instructgpt35", "", "Reverse_proxy", "xcustom:::one"] {
+        for id in ["gpt-unregistered-response-api", "instructgpt35-response-api", "", "Reverse_proxy", "xcustom:::one"] {
             assert!(matches!(describe(&Text::from_str(id, &b).unwrap(), &Fields(Vec::new()), &b), Err(BuildError::Unsupported("model"))), "{id}");
         }
     }

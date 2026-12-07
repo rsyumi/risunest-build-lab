@@ -7,6 +7,9 @@ use super::{
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
+    echo_transport::{self, EchoConfig},
+    legacy_instruct_transport::{self, LegacyInstructConfig},
+    novelai_transport::{self, NovelAiConfig},
     operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Refusal, StreamPreview},
     preparation_effects::{saved_text, PreparedVariablePlan},
@@ -456,6 +459,9 @@ pub(super) enum CompatibleProvider {
     Anthropic(Box<AnthropicConfig>),
     Gemini(Box<GeminiConfig>),
     Mistral(Box<MistralConfig>),
+    NovelAi(Box<NovelAiConfig>),
+    LegacyInstruct(Box<LegacyInstructConfig>),
+    Echo(Box<EchoConfig>),
 }
 
 impl CompatibleProvider {
@@ -463,6 +469,10 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Mistral(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
+            Self::NovelAi(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
+            Self::LegacyInstruct(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
+            // `requestEcho` always succeeds, and a stopped wait is not retried.
+            Self::Echo(_) => BufferedAttempts::OpenAi { remaining: 0 },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
         }
@@ -484,6 +494,10 @@ impl CompatibleProvider {
                 (outcome, overloaded, true)
             }
             Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
+            Self::NovelAi(config) => (Box::pin(novelai_transport::generate(prompt, config, limits, context, sink)).await, false, true),
+            Self::LegacyInstruct(config) =>
+                (Box::pin(legacy_instruct_transport::generate(prompt, config, limits, context, sink)).await, false, true),
+            Self::Echo(config) => (Box::pin(echo_transport::generate(config, limits, context, sink)).await, false, false),
         }
     }
 }
@@ -527,6 +541,8 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Mistral(_), .. } => false,
+            Self::Compatible { provider: CompatibleProvider::NovelAi(_) | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Echo(_), .. } =>
+                false,
         }
     }
 
@@ -541,6 +557,9 @@ impl ReadyConfig {
                 CompatibleProvider::Anthropic(config) => config.model_label(),
                 CompatibleProvider::Gemini(config) => config.model_label(),
                 CompatibleProvider::Mistral(config) => config.model_label(),
+                CompatibleProvider::NovelAi(config) => config.model_label(),
+                CompatibleProvider::LegacyInstruct(config) => config.model_label(),
+                CompatibleProvider::Echo(config) => config.model_label(),
             },
         }
     }
@@ -655,6 +674,22 @@ impl ReadyOllama {
     pub(super) fn set_mistral_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Mistral(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Mistral");
+        };
+        config.set_test_origin(origin);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_novelai_test_origin(&mut self, origin: &str) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::NovelAi(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select NovelAI");
+        };
+        config.set_test_origin(origin);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_legacy_instruct_test_origin(&mut self, origin: &str) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::LegacyInstruct(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select OpenAI legacy instruct");
         };
         config.set_test_origin(origin);
     }

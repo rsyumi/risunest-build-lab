@@ -1,0 +1,1093 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/providers-legacy-instruct.oracle.test.ts",
+  "fixtureSha256": "fc1a3dec7c36928c4aef7df1edf1b52fd3e1b6d2c5c1ae124cd52c8ddafde7d2",
+  "tsSourceSha256": {
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
+    "src/ts/process/request/openAI/requests.ts": "51c962e0f07929efb5a7eb0faaa60dda63e6ab6f5efb2dd4a8b062a407c15ea3",
+    "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
+    "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
+    "src/ts/model/providers/openai.ts": "70d6d03f9c6088de40a5e662c01262a2697ee7f2f9f18ee5ff111f683e8ba00d"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "basic",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "multi-turn",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nYou are a narrator.\\n## User\\nOpen the door.\\n## Assistant\\nThe door creaks open.\\n## User\\nWalk in.\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "system-trimmed",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello there\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "blank-filtered",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHi\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "function-role",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## function\\ntool output\\n## User\\nAgain\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "named-messages",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHi\\n## Assistant\\nHey\\n## User\\nAgain\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "markers-in-content",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## User\\n## Response\\n##\\nkeep\\n## Assistant\\na ##\\nb\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "unicode-and-escapes",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\n日本語 😀\\n## User\\n\\\"quoted\\\" \\\\ back\\nline\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "empty-messages",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "multimodals-ignored",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nLook at this.\\n## Assistant\\nA picture.\\n## User\\nAnd this.\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "max-tokens-argument",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":77,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "temperature-zero",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "penalties-zero",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0,\"frequency_penalty\":0}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "penalties-negative",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":-10,\"frequency_penalty\":-0.5}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "openai-key-empty",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer "
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "additional-not-applied",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "additional-number",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"seed\":7,\"best_of\":2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "additional-nested",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{\"50256\":-100},\"echo\":true}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "additional-removes-prompt",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "additional-header",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer other"
+              ],
+              [
+                "X-Test",
+                "on"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "additional-removes-content-type",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    },
+    {
+      "id": "additional-receiver-declines",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "instructgpt35",
+          "internalID": "gpt-3.5-turbo-instruct",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [],
+        "outcome": {
+          "type": "thrown",
+          "error": "TypeError: Cannot create property 'inner' on string '\n## Instruction\nBe brief.\n## User\nHello\n## Response\n'"
+        }
+      }
+    },
+    {
+      "id": "reverse-proxy-key-and-url",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "reverse_proxy",
+          "internalID": "my-proxy-model",
+          "format": 1,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty",
+            "repetition_penalty",
+            "min_p",
+            "top_a",
+            "top_k",
+            "thinking_tokens"
+          ],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"This model is not supported in preview mode\"}"
+        },
+        "requests": [
+          {
+            "url": "https://proxy.example.test/v1/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-proxy"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## Instruction\\nBe brief.\\n## User\\nHello\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "ok"
+        }
+      }
+    }
+  ]
+}
