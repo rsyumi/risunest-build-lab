@@ -264,7 +264,7 @@ fn caught_failures_return_memory_once_and_other_failures_end_the_run() {
     let log: Log = Arc::default();
     let mut limited_summary = failing(config(&b), None, false, &log, None, Some(StageError::Limit(Cow::Borrowed("probe"))));
     assert!(matches!(limited_summary.run(history(&b), &b), Err(StageError::Limit(name)) if name == "probe"));
-    // A count of newly generated memory can reach a capability that admission could not see.
+    // A count of newly generated memory can fail on a tokenizer capability that only the run reaches.
     let log: Log = Arc::default();
     let mut config_for_owned = config(&b);
     config_for_owned.similar_memory_ratio = 0.0;

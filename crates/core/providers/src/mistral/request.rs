@@ -6,9 +6,10 @@ use crate::common::js::{self, J};
 use crate::common::params;
 use crate::common::settings::SamplingSettings;
 use crate::common::BuildError;
+use crate::openai_compatible::request::DecodedToolCall;
 use risunest_ir::chat::Role;
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall};
-use risunest_ir::{Budget, Text};
+use risunest_ir::{Budget, Error, Text};
 
 const DEFAULT_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 
@@ -66,37 +67,75 @@ fn join(parts: &[&Text], budget: &Budget) -> Result<Text, BuildError> {
     Ok(output)
 }
 
-/// Builds the request. `call.messages` are the messages after `reformat`. Tool-call markers and user images turn the
-/// chat into tool calls or content parts, which this branch does not model; they are declined.
-pub fn build_request(call: &ProviderCall, inputs: &MistralInputs<'_>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+/// `processToolCalls(text, originalMessage)` as the fold reads its result: role, content and whether `newOAIHandle`
+/// keeps the entry when its content is empty (a tool call or a tool reply). `new_chat` is the original memo's
+/// `NewChat` reset, which the assistant entries keep.
+fn process_tool_calls(
+    content: &Text, new_chat: bool, decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget,
+) -> Result<Vec<(&'static str, Text, bool)>, BuildError> {
+    let all = js::units(content);
+    let open = js::utf16("<tool_call>");
+    let close = js::utf16("</tool_call>");
+    let assistant = |units: &[u16]| -> Result<Text, BuildError> { if new_chat { Ok(js::text("", budget)?) } else { Ok(js::from_units(units, budget)?) } };
+    let mut processed = Vec::new();
+    let mut current: Vec<u16> = Vec::new();
+    let mut at = 0;
+    while at < all.len() {
+        let Some(start) = js::find_units(&all, &open, at) else { current.extend_from_slice(&all[at..]); break };
+        let Some(end) = js::find_units(&all, &close, start + open.len()) else { current.extend_from_slice(&all[at..]); break };
+        current.extend_from_slice(&all[at..start]);
+        let inner = js::from_units(&all[start + open.len()..end], budget)?;
+        if let Some(call) = decode(&inner)? {
+            processed.push(("assistant", assistant(&current)?, true));
+            let texts: Vec<&Text> = call.response_texts.iter().collect();
+            processed.push(("tool", js::join(&texts, "\n", budget)?, true));
+            current.clear();
+        }
+        at = end + close.len();
+    }
+    if js::from_units(&current, budget)?.trim(budget)?.len_units() != 0 { processed.push(("assistant", assistant(&current)?, false)); }
+    Ok(processed)
+}
+
+/// Builds the request. `call.messages` are the messages after `reformat`. `decode_tool_call` answers `decodeToolCall`
+/// for a `<tool_call>` marker in message content. User images turn the message into content parts, which this branch
+/// does not model; they are declined.
+pub fn build_request(
+    call: &ProviderCall, inputs: &MistralInputs<'_>, decode_tool_call: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>,
+    budget: &Budget,
+) -> Result<BuiltRequest, BuildError> {
     let settings = inputs.settings;
     if call.model.format != LlmFormat::Mistral { return Err(BuildError::Unsupported("format")); }
     if inputs.ai_model.equals_ascii(b"reverse_proxy") && settings.reverse_proxy_ooba_mode { return Err(BuildError::Unsupported("reverse-proxy-ooba-mode")); }
 
     // The preparation `requestOpenAI` does for every format.
-    let mut chat: Vec<(Role, Text, bool)> = Vec::new();
+    let mut chat: Vec<(&'static str, Text, bool)> = Vec::new();
     for message in &call.messages {
+        let new_chat = settings.new_oai_handle && message.memo.as_ref().is_some_and(|memo| js::starts_with(memo, "NewChat"));
         let marker = js::find_units(&js::units(&message.content), &js::utf16("<tool_call>"), 0).is_some();
-        if message.content.len_units() != 0 && marker { return Err(BuildError::Unsupported("tool-call-marker")); }
+        if message.content.len_units() != 0 && marker {
+            chat.extend(process_tool_calls(&message.content, new_chat, decode_tool_call, budget)?);
+            continue;
+        }
         if message.role == Role::User && message.multimodals.as_ref().is_some_and(|items| !items.is_empty()) {
             return Err(BuildError::Unsupported("multimodal-user-message"));
         }
         let mut content = message.content.copy(budget)?;
         let mut keeps_media = false;
         if message.role != Role::Function {
-            if settings.new_oai_handle && message.memo.as_ref().is_some_and(|memo| js::starts_with(memo, "NewChat")) { content = js::text("", budget)?; }
+            if new_chat { content = js::text("", budget)?; }
         } else {
             keeps_media = message.multimodals.as_ref().is_some_and(|items| !items.is_empty());
         }
-        chat.push((message.role, content, keeps_media));
+        chat.push((role_name(message.role), content, keeps_media));
     }
-    if settings.new_oai_handle { chat.retain(|(_, content, keeps_media)| content.len_units() != 0 || *keeps_media); }
+    if settings.new_oai_handle { chat.retain(|(_, content, kept)| content.len_units() != 0 || *kept); }
     let developer = call.model.flags.contains(&LlmFlag::DeveloperRole);
 
     // The fold into alternating roles.
     let mut folded: Vec<Entry> = Vec::new();
     for (index, (role, content, _)) in chat.iter().enumerate() {
-        let name = if developer && *role == Role::System { "developer" } else { role_name(*role) };
+        let name = if developer && *role == "system" { "developer" } else { *role };
         if index == 0 {
             if name == "user" || name == "system" {
                 folded.push(Entry { role: if name == "user" { "user" } else { "system" }, content: content.copy(budget)? });
@@ -122,7 +161,7 @@ pub fn build_request(call: &ProviderCall, inputs: &MistralInputs<'_>, budget: &B
         } else if name == "function" {
             folded.push(Entry { role: "user", content: content.copy(budget)? });
         } else {
-            folded.push(Entry { role: if name == "user" { "user" } else if name == "assistant" { "assistant" } else { "developer" }, content: content.copy(budget)? });
+            folded.push(Entry { role: name, content: content.copy(budget)? });
         }
     }
 

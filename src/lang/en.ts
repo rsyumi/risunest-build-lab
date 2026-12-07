@@ -2302,6 +2302,10 @@ export const languageEnglish = {
         luaRequestError: 'An error occurred while running the Lua editRequest listener.',
         luaOutputError: 'An error occurred while running the Lua editOutput listener.',
         luaOutputTriggerError: 'An error occurred while running the Lua onOutput trigger.',
+        nativeGeneration: {
+            unsupported: "The reply could not be generated because this chat uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
+            requestHeader: 'The message could not be sent because a request header has a name or value that cannot be sent.',
+        },
         displayRecovery: {
             notice: 'Opened this chat with Modify Display turned off.',
             turnBackOn: 'Turn back on',

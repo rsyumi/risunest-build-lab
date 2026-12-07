@@ -76,6 +76,13 @@ pub enum Effect {
     /// character property TS writes, `name`, `desc`, `firstMessage` or `backgroundHTML`. A producer emits it only when TS
     /// writes, not when that function returns `false`.
     CharacterField { field: Text, value: Text },
+    /// A trigger write of the trigger's character (`src/ts/process/triggers.ts`, `resolveTriggerCharacterOwner` and
+    /// `setCharacterByIndex`): `field` is `globalLore`, `desc` or `replaceGlobalNote`, and `value` the whole value TS
+    /// stores, which for `globalLore` is the invocation's array after the effect, entries as they are.
+    CharacterValue { field: Text, value: Value },
+    /// `v2SetPersonaDesc`: the prompt TS stores in the selected persona and in the root `personaPrompt`. A producer emits
+    /// it only when the selected persona exists.
+    PersonaPrompt { value: Value },
 }
 
 /// One edit of the selected chat's `message` array. Indices count over the whole conversation, loaded or not, as the
@@ -126,6 +133,8 @@ impl Effect {
             Self::ChatField { field, value } => Self::ChatField { field: field.copy(budget)?, value: copy_value(value, 0, budget)? },
             Self::Message(edit) => Self::Message(edit.copy(budget)?),
             Self::CharacterField { field, value } => Self::CharacterField { field: field.copy(budget)?, value: value.copy(budget)? },
+            Self::CharacterValue { field, value } => Self::CharacterValue { field: field.copy(budget)?, value: copy_value(value, 0, budget)? },
+            Self::PersonaPrompt { value } => Self::PersonaPrompt { value: copy_value(value, 0, budget)? },
         })
     }
 }
@@ -681,6 +690,8 @@ mod tests {
             Effect::Message(MessageEdit::Insert { index, role, data, chat_id }) =>
                 format!("insert {} {role:?} {} {}", bits(*index), value(data), units(chat_id)),
             Effect::Message(MessageEdit::Replace { messages }) => format!("replace {}", value(messages)),
+            Effect::CharacterValue { field, value: item } => format!("character-value {} {}", units(field), value(item)),
+            Effect::PersonaPrompt { value: item } => format!("persona-prompt {}", value(item)),
         }
     }
 
@@ -702,6 +713,8 @@ mod tests {
             Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(text("x")), chat_id: text("id-1") }),
             Effect::Message(MessageEdit::Insert { index: 0.0, role: MessageRole::User, data: json("[1,{}]"), chat_id: text("id-2") }),
             Effect::Message(MessageEdit::Replace { messages: json(r#"[{"role":"user","data":"y","chatId":"id-3"}]"#) }),
+            Effect::CharacterValue { field: text("globalLore"), value: json(r#"[["k","v",true],{"0":"o","comment":"c"}]"#) },
+            Effect::PersonaPrompt { value: Value::Number(5.0) },
         ];
         for original in &effects { assert_eq!(effect(&original.copy(&budget).unwrap()), effect(original)); }
     }

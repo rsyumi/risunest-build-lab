@@ -505,6 +505,16 @@ impl<R: Rng + Send> TextProcessor for Processor<R> {
                 let host = self.context.host.as_deref_mut().ok_or_else(|| StageError::Unsupported("snapshot".into()))?;
                 host::apply_message(host, edit, budget)
             }
+            Effect::CharacterValue { field, value } if field.equals_ascii(b"desc") || field.equals_ascii(b"globalLore") => {
+                let host = self.context.host.as_deref_mut().ok_or_else(|| StageError::Unsupported("snapshot".into()))?;
+                host::apply_character_value(host, field.equals_ascii(b"desc"), value, budget)
+            }
+            // No registration reads the character's global note replacement.
+            Effect::CharacterValue { field, .. } if field.equals_ascii(b"replaceGlobalNote") => Ok(()),
+            Effect::PersonaPrompt { value } => {
+                let host = self.context.host.as_deref_mut().ok_or_else(|| StageError::Unsupported("snapshot".into()))?;
+                host::apply_persona_prompt(host, value, budget)
+            }
             _ => Err(StageError::Unsupported(Cow::Borrowed("effect"))),
         }
     }

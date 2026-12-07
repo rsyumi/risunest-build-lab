@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({ command: vi.fn(), trigger: vi.fn(), generate: 
     translate: vi.fn(), chatsProps: null as any, confirm: vi.fn(async () => false), session: null as ActiveConversationSession | null,
     viewport: { jumpTo: async () => true, jumpToTop: vi.fn(async () => true), jumpToBottom: vi.fn(async () => true), navigateMessage: vi.fn(async () => true) },
     target: { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' },
+    nativeInputAvailable: false, nativeInput: vi.fn(),
 }))
 vi.mock('src/ts/stores.svelte', () => {
     const DBState = $state({ db: {} })
@@ -67,6 +68,7 @@ vi.mock('src/ts/storage/androidSafBridge', () => ({}))
 vi.mock('src/ts/process/modules', () => ({ getModuleRegexScripts: () => [], getModuleTriggers: () => [] }))
 vi.mock('src/ts/gui/colorscheme', () => ({ ColorSchemeTypeStore: writable('dark') }))
 vi.mock('src/ts/plugins/plugins.svelte', () => ({ pluginV2: { editdisplay: new Set() } }))
+vi.mock('src/ts/storage/nativeInput', () => ({ nativeInputAvailable: () => mocks.nativeInputAvailable, submitNativeInput: mocks.nativeInput }))
 vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
 vi.mock('./Suggestion.svelte', () => ({ default: () => {} }))
 vi.mock('./Chats.svelte', () => ({ default: (_anchor: unknown, props: unknown) => {
@@ -100,6 +102,7 @@ beforeEach(async () => {
     mocks.bounded = false
     mocks.native = false
     mocks.historyLimit = false
+    mocks.nativeInputAvailable = false
     mocks.targetCaptures = 0
     mocks.session = null
     mocks.target = { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' }
@@ -353,6 +356,57 @@ it('runs the input step over a history window when the loading limit is on', asy
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
     expect(DBState.db.characters[0].chats[0].message).toEqual([])
     expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('')
+})
+
+it('sends a natively stored input under the reserved generation without the TypeScript input stage', async () => {
+    mocks.bounded = true
+    mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue({ kind: 'stored' })
+    type('{{user}} says hi')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), { target: mocks.target, character: DBState.db.characters[0],
+        text: '{{user}} says hi', historyWindow: false })
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ nativeIntent: 'ordinary', continue: false }), expect.objectContaining({ isCurrent: expect.any(Function) }))
+    expect(mocks.trigger).not.toHaveBeenCalled()
+    expect(mocks.process).not.toHaveBeenCalled()
+    expect(mocks.appended).toEqual([])
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('')
+})
+
+it.each([
+    ['keeps the composer and reports a failed or stale run', { kind: 'ended', stored: false, message: 'Native generation input: cbs.lorebook' }, 'kept'],
+    ['clears the composer without sending when the stored input waits for a refresh', { kind: 'ended', stored: true, message: null }, 'cleared'],
+] as const)('%s', async (_name, outcome, composer) => {
+    mocks.bounded = true
+    mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue(outcome)
+    type('{{user}} says hi')
+    send()
+    const input = document.querySelector<HTMLTextAreaElement>('textarea.input-text')!
+    await vi.waitFor(() => expect(mocks.nativeInput).toHaveBeenCalledOnce())
+    await vi.waitFor(() => composer === 'kept' ? expect(mocks.error).toHaveBeenCalled() : expect(input.value).toBe(''))
+    expect(input.value).toBe(composer === 'kept' ? '{{user}} says hi' : '')
+    expect(mocks.error.mock.calls).toEqual(outcome.message ? [[outcome.message]] : [])
+    expect(mocks.generate).not.toHaveBeenCalled()
+    expect(mocks.trigger).not.toHaveBeenCalled()
+    expect(mocks.process).not.toHaveBeenCalled()
+})
+
+it('runs the TypeScript input stage over the window when native declines the input', async () => {
+    mocks.historyLimit = true
+    mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue({ kind: 'declined', name: 'trigger' })
+    const store = stored(4)
+    mocks.openWindow.mockResolvedValue(windowOver(store, 2))
+    mocks.trigger.mockResolvedValue(null)
+    mocks.process.mockImplementation(async (_character, value) => `${value} processed`)
+    type('Hello')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text: 'Hello', historyWindow: true }))
+    expect(mocks.process).toHaveBeenCalledWith(DBState.db.characters[0], 'Hello', 'editinput', {}, { promptOperationScope: mocks.scope })
+    expect(store.at(-1)).toEqual(expect.objectContaining({ role: 'user', data: 'Hello processed' }))
 })
 
 it('appends the says-nothing message over the window for an empty send', async () => {

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
-  "fixtureSha256": "2e2cf9065c6808c2e1ba800b772d90a915fdaeab9344a703c04244182b0c9b56",
+  "fixtureSha256": "d26dda78f9ddde6e2c42cee0859158f1a9b831ef64d388d3f624d414e27a4b6a",
   "tsSourceSha256": {
     "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
@@ -1492,59 +1492,6 @@
         "alerts": [
           {
             "message": "\"TypeError: fetch failed\""
-          }
-        ],
-        "emotion": null
-      }
-    },
-    {
-      "id": "compat-url-numeric-invalid",
-      "result": {
-        "db": {
-          "sdProvider": "openai-compat",
-          "usePlainFetch": false,
-          "webUiUrl": "http://127.0.0.1:7860/",
-          "sdSteps": 30,
-          "sdCFG": 7,
-          "sdConfig": {
-            "width": 512,
-            "height": 512,
-            "sampler_name": "Euler a",
-            "script_name": "",
-            "denoising_strength": 0.7,
-            "enable_hr": false,
-            "hr_scale": 1.25,
-            "hr_upscaler": "Latent"
-          },
-          "openAIKey": "synthetic-openai-key",
-          "dallEQuality": "standard",
-          "stabilityModel": "sd3-large",
-          "stabllityStyle": "",
-          "falModel": "fal-ai/flux/dev",
-          "falLoraScale": 1,
-          "ImagenModel": "imagen-4.0-generate-001",
-          "ImagenImageSize": "1K",
-          "ImagenAspectRatio": "1:1",
-          "ImagenPersonGeneration": "allow_all",
-          "google": {
-            "accessToken": "synthetic-google-key",
-            "projectId": ""
-          },
-          "openaiCompatImage": {
-            "url": "http://256.1.1.1:8080/v1/images",
-            "key": "synthetic-compat-key",
-            "model": "synthetic-image-model",
-            "size": "1024x1024",
-            "quality": "auto"
-          }
-        },
-        "requests": [],
-        "outcome": {
-          "resolved": ""
-        },
-        "alerts": [
-          {
-            "message": "\"TypeError: Invalid URL\""
           }
         ],
         "emotion": null

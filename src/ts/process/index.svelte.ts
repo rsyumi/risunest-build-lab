@@ -779,10 +779,15 @@ function hasNativeSendProfile(
     if (aiModel === 'reverse_proxy') {
         return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
             || customAPIFormat === LLMFormat.Anthropic
+            || (!continuing && customAPIFormat === LLMFormat.Mistral)
     }
     if (aiModel === 'openrouter') return !continuing && !useInstructPrompt && openrouterRequestModel !== 'risu/free'
     if (aiModel === 'nanogpt') return !continuing
     if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {
+        return !continuing
+    }
+    if (aiModel === 'mistral-small-latest' || aiModel === 'mistral-medium-latest' || aiModel === 'mistral-large-2411'
+        || aiModel === 'open-mistral-nemo' || aiModel === 'mistral-large-latest') {
         return !continuing
     }
     if (aiModel?.startsWith('deepinfra_')) {
@@ -801,7 +806,8 @@ function hasNativeSendProfile(
             && model.flags.includes(LLMFlags.hasStreaming) && model.flags.includes(LLMFlags.hasFirstSystemPrompt)
             && !model.flags.includes(LLMFlags.hasImageOutput) && !model.flags.includes(LLMFlags.hasAudioOutput)))
         || AnthropicModels.some(model => model.id === aiModel
-            && model.provider === LLMProvider.Anthropic && model.format === LLMFormat.Anthropic)
+            && model.provider === LLMProvider.Anthropic
+            && (model.format === LLMFormat.Anthropic || model.format === LLMFormat.AnthropicLegacy))
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {

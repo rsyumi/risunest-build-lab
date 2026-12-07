@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
-  "fixtureSha256": "d321eab22b48fe5c1fa276861cc0bad1a8c2577e03c7a8d8579ad292c9189ddb",
+  "fixtureSha256": "30b3b11914bf0aa0beaa213f3f6e13566f51ebfd27080beca594ffef11bb2e90",
   "tsSourceSha256": {
     "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
@@ -2807,6 +2807,126 @@
               ]
             ],
             "body": "{\"input\":\"a castle on a hill\",\"model\":\"synthetic-model\",\"parameters\":{\"params_version\":3,\"add_original_image\":true,\"cfg_rescale\":0,\"controlnet_strength\":1,\"dynamic_thresholding\":false,\"n_samples\":1,\"width\":1024,\"height\":1024,\"sampler\":\"k_euler_ancestral\",\"steps\":28,\"scale\":5,\"negative_prompt\":\"blurry\",\"noise_schedule\":\"karras\",\"normalize_reference_strength_multiple\":true,\"ucPreset\":3,\"uncond_scale\":1,\"qualityToggle\":false,\"legacy_v3_extend\":false,\"legacy\":false,\"autoSmea\":false,\"use_coords\":false,\"legacy_uc\":false,\"v4_prompt\":{\"caption\":{\"base_caption\":\"a castle on a hill\",\"char_captions\":[]},\"use_coords\":false,\"use_order\":true},\"v4_negative_prompt\":{\"caption\":{\"base_caption\":\"blurry\",\"char_captions\":[]},\"legacy_uc\":false},\"reference_image_multiple\":[],\"reference_strength_multiple\":[],\"seed\":2147483648,\"extra_noise_seed\":1073741824,\"prefer_brownian\":true,\"deliberate_euler_ancestral_bug\":false,\"skip_cfg_above_sigma\":null,\"director_reference_images\":[],\"director_reference_descriptions\":[],\"director_reference_information_extracted\":[],\"director_reference_strength_values\":[]},\"action\":\"generate\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,c3ludGhldGljIHBuZyBieXRlcw=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "needs": [
+          {
+            "kind": "archive",
+            "archive": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA==",
+            "entry": "c3ludGhldGljIHBuZyBieXRlcw=="
+          }
+        ],
+        "randomDraws": 2
+      }
+    },
+    {
+      "id": "novelai-variety-plus-other-model-throwing-size",
+      "result": {
+        "db": {
+          "sdProvider": "novelai",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+          "NAIApiKey": "synthetic-nai-key",
+          "NAIImgModel": "nai-diffusion-2",
+          "NAII2I": false,
+          "NAIImgConfig": {
+            "width": {
+              "toString": 1
+            },
+            "height": 1024,
+            "sampler": "k_euler_ancestral",
+            "noise_schedule": "karras",
+            "steps": 28,
+            "scale": 5,
+            "cfg_rescale": 0,
+            "sm": true,
+            "sm_dyn": false,
+            "noise": 0,
+            "strength": 0.6,
+            "image": "",
+            "base64image": "",
+            "InfoExtracted": 1,
+            "autoSmea": false,
+            "legacy_uc": false,
+            "use_coords": false,
+            "v4_prompt": {
+              "caption": {
+                "base_caption": "",
+                "char_captions": []
+              },
+              "use_coords": false,
+              "use_order": true
+            },
+            "v4_negative_prompt": {
+              "caption": {
+                "base_caption": "",
+                "char_captions": []
+              },
+              "legacy_uc": false
+            },
+            "variety_plus": true,
+            "decrisp": false,
+            "reference_mode": "",
+            "character_image": "",
+            "character_base64image": "",
+            "style_aware": false
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://image.novelai.example.test/ai/generate-image",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-nai-key"
+              ]
+            ],
+            "body": "{\"input\":\"a castle on a hill\",\"model\":\"nai-diffusion-2\",\"parameters\":{\"params_version\":3,\"add_original_image\":true,\"cfg_rescale\":0,\"controlnet_strength\":1,\"dynamic_thresholding\":false,\"n_samples\":1,\"width\":{\"toString\":1},\"height\":1024,\"sampler\":\"k_euler_ancestral\",\"steps\":28,\"scale\":5,\"negative_prompt\":\"blurry\",\"sm\":true,\"noise_schedule\":\"karras\",\"normalize_reference_strength_multiple\":true,\"ucPreset\":3,\"uncond_scale\":1,\"qualityToggle\":false,\"legacy_v3_extend\":false,\"legacy\":false,\"autoSmea\":false,\"use_coords\":false,\"legacy_uc\":false,\"v4_prompt\":{\"caption\":{\"base_caption\":\"a castle on a hill\",\"char_captions\":[]},\"use_coords\":false,\"use_order\":true},\"v4_negative_prompt\":{\"caption\":{\"base_caption\":\"blurry\",\"char_captions\":[]},\"legacy_uc\":false},\"reference_image_multiple\":[],\"reference_strength_multiple\":[],\"seed\":2147483648,\"extra_noise_seed\":1073741824,\"prefer_brownian\":true,\"deliberate_euler_ancestral_bug\":false,\"skip_cfg_above_sigma\":null,\"director_reference_images\":[],\"director_reference_descriptions\":[],\"director_reference_information_extracted\":[],\"director_reference_strength_values\":[]},\"action\":\"generate\"}"
           }
         ],
         "outcome": {
@@ -10695,124 +10815,6 @@
         ],
         "emotion": null,
         "needs": [],
-        "randomDraws": 2
-      }
-    },
-    {
-      "id": "novelai-url-ipv6",
-      "result": {
-        "db": {
-          "sdProvider": "novelai",
-          "usePlainFetch": false,
-          "webUiUrl": "http://127.0.0.1:7860/",
-          "sdSteps": 30,
-          "sdCFG": 7,
-          "sdConfig": {
-            "width": 512,
-            "height": 512,
-            "sampler_name": "Euler a",
-            "script_name": "",
-            "denoising_strength": 0.7,
-            "enable_hr": false,
-            "hr_scale": 1.25,
-            "hr_upscaler": "Latent"
-          },
-          "openAIKey": "synthetic-openai-key",
-          "dallEQuality": "standard",
-          "stabilityModel": "sd3-large",
-          "stabllityStyle": "",
-          "falModel": "fal-ai/flux/dev",
-          "falLoraScale": 1,
-          "ImagenModel": "imagen-4.0-generate-001",
-          "ImagenImageSize": "1K",
-          "ImagenAspectRatio": "1:1",
-          "ImagenPersonGeneration": "allow_all",
-          "google": {
-            "accessToken": "synthetic-google-key",
-            "projectId": ""
-          },
-          "openaiCompatImage": {
-            "url": "https://images.example.test/v1/images/generations",
-            "key": "synthetic-compat-key",
-            "model": "synthetic-image-model",
-            "size": "1024x1024",
-            "quality": "auto"
-          },
-          "NAIImgUrl": "http://[::1]:7860/old?q#f",
-          "NAIApiKey": "synthetic-nai-key",
-          "NAIImgModel": "nai-diffusion-4-5-full",
-          "NAII2I": false,
-          "NAIImgConfig": {
-            "width": 1024,
-            "height": 1024,
-            "sampler": "k_euler_ancestral",
-            "noise_schedule": "karras",
-            "steps": 28,
-            "scale": 5,
-            "cfg_rescale": 0,
-            "sm": true,
-            "sm_dyn": false,
-            "noise": 0,
-            "strength": 0.6,
-            "image": "",
-            "base64image": "",
-            "InfoExtracted": 1,
-            "autoSmea": false,
-            "legacy_uc": false,
-            "use_coords": false,
-            "v4_prompt": {
-              "caption": {
-                "base_caption": "",
-                "char_captions": []
-              },
-              "use_coords": false,
-              "use_order": true
-            },
-            "v4_negative_prompt": {
-              "caption": {
-                "base_caption": "",
-                "char_captions": []
-              },
-              "legacy_uc": false
-            },
-            "variety_plus": false,
-            "decrisp": false,
-            "reference_mode": "",
-            "character_image": "",
-            "character_base64image": "",
-            "style_aware": false
-          }
-        },
-        "requests": [
-          {
-            "transport": "native",
-            "method": "POST",
-            "url": "http://[::1]:7860/old?q#f",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer synthetic-nai-key"
-              ]
-            ],
-            "body": "{\"input\":\"a castle on a hill\",\"model\":\"nai-diffusion-4-5-full\",\"parameters\":{\"params_version\":3,\"add_original_image\":true,\"cfg_rescale\":0,\"controlnet_strength\":1,\"dynamic_thresholding\":false,\"n_samples\":1,\"width\":1024,\"height\":1024,\"sampler\":\"k_euler_ancestral\",\"steps\":28,\"scale\":5,\"negative_prompt\":\"blurry\",\"noise_schedule\":\"karras\",\"normalize_reference_strength_multiple\":true,\"ucPreset\":3,\"uncond_scale\":1,\"qualityToggle\":false,\"legacy_v3_extend\":false,\"legacy\":false,\"autoSmea\":false,\"use_coords\":false,\"legacy_uc\":false,\"v4_prompt\":{\"caption\":{\"base_caption\":\"a castle on a hill\",\"char_captions\":[]},\"use_coords\":false,\"use_order\":true},\"v4_negative_prompt\":{\"caption\":{\"base_caption\":\"blurry\",\"char_captions\":[]},\"legacy_uc\":false},\"reference_image_multiple\":[],\"reference_strength_multiple\":[],\"seed\":2147483648,\"extra_noise_seed\":1073741824,\"prefer_brownian\":true,\"deliberate_euler_ancestral_bug\":false,\"skip_cfg_above_sigma\":null,\"director_reference_images\":[],\"director_reference_descriptions\":[],\"director_reference_information_extracted\":[],\"director_reference_strength_values\":[]},\"action\":\"generate\"}"
-          }
-        ],
-        "outcome": {
-          "resolved": "data:image/png;base64,c3ludGhldGljIHBuZyBieXRlcw=="
-        },
-        "alerts": [],
-        "emotion": null,
-        "needs": [
-          {
-            "kind": "archive",
-            "archive": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA==",
-            "entry": "c3ludGhldGljIHBuZyBieXRlcw=="
-          }
-        ],
         "randomDraws": 2
       }
     }

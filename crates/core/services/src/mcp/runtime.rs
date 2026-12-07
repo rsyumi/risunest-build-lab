@@ -632,6 +632,7 @@ impl Runtime {
     pub(super) fn http(url: &Text, rng: Box<dyn Rng + Send>, budget: &Budget) -> Result<Self, ServiceError> {
         let url: Units = url.units().collect();
         budget.work(url.len() + 1)?;
+        if crate::url::href(&crate::js::lossy(&url)).is_err() { return Err(ServiceError::Unsupported("mcp-url-form")); }
         Self::new(url, None, rng, budget)
     }
 

@@ -3875,6 +3875,24 @@ fn interaction_conflict_retries_with_a_new_request_within_a_bound_and_counts_onc
 }
 
 #[test]
+fn interaction_retry_counts_once_over_the_statics_a_local_commit_stored_while_it_planned() {
+    let (_directory, mut store, intent) = effects_fixture(json!({}));
+    let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+    let mut racer = store.open_native_job_store().unwrap();
+    // The effect has read its view and planned; this commit lands before the effect's admission.
+    lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |commit| {
+        assert!(commit.unit_mutations.as_ref().is_some_and(|units| units.iter().any(|unit| unit.key().as_str() == r#"["root","statics"]"#)));
+        let expected_revision = racer.revision().unwrap();
+        racer.commit(&WorkingSetCommit { expected_revision, root_mutations: Some(vec![RootMutation::Set {
+            key: "statics".into(), value: json!({"messages":9,"imports":0}) }]), ..Default::default() }).unwrap();
+    })));
+    let result = service::prepare_reserved_ollama(&mut store, &ticket);
+    lww::BEFORE_COMMIT_ADMISSION.with(|hook| hook.borrow_mut().take());
+    assert!(matches!(result.unwrap(), PreparedGeneration::Ready { .. }));
+    assert_eq!(statics(&store), json!({"messages":10,"imports":0}));
+}
+
+#[test]
 fn rejected_effect_admission_leaves_no_unknown_attempt_and_retries_once() {
     // Refused at admission, or inside the reservation once the checks before it passed.
     for refusal in ["admission", "record-changed", "hard-cancel"] {

@@ -100,6 +100,13 @@ test('allows input and display work while recording processing modes as JS engin
     assert.equal(allowed.counts.script['allowed-webview'], 2)
     assert.equal(allowed.counts.trigger['allowed-webview'], 2)
     assert.equal(assertNoJsProcessing(allowed, manifest), allowed)
+    // A scenario whose input stage runs natively requires the allowed input modes to stay unused.
+    assert.deepEqual(structuredClone(allowed.modes), { script: { editinput: 1, editdisplay: 1 }, trigger: { input: 1, display: 1 } })
+    assert.throws(() => assertNoJsProcessing(allowed, manifest, { nativeModes: ['editinput', 'input'] }), /js-processing:script:editinput/)
+    const displayOnly = structuredClone(allowed)
+    displayOnly.modes = { script: { editdisplay: 1 }, trigger: { display: 1 } }
+    assert.equal(assertNoJsProcessing(displayOnly, manifest, { nativeModes: ['editinput', 'input'] }), displayOnly)
+    assert.throws(() => assertNoJsProcessing({ ...displayOnly, modes: undefined }, manifest, { nativeModes: ['input'] }), /mode-counts/)
     observer.begin(manifest.identity)
     subject.sendChat(true)
     subject.script('editprocess')

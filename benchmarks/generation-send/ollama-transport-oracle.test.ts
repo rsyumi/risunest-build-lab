@@ -156,11 +156,12 @@ function assertObservation(entry: FixtureCase, observation: Observation) {
     if (Object.hasOwn(expected, 'sdkError')) expect(observation.error?.sdkError).toEqual(expected.sdkError)
 }
 
-function prerequisites(): string {
+// Without RISUNEST_OLLAMA_TRANSPORT_ORACLE the cases still run and assert; only the oracle file is not written.
+function prerequisites(): string | undefined {
     if (sdkPackage.version !== fixture.sdkVersion || fixture.sdkVersion !== '0.6.4') throw new Error('Expected installed browser SDK 0.6.4')
     if (fixture.schema !== 1) throw new Error('Unexpected transport fixture schema')
     if (new Set(fixture.cases.map(entry => entry.id)).size !== fixture.cases.length) throw new Error('Duplicate transport fixture IDs')
-    if (!output) throw new Error('Set RISUNEST_OLLAMA_TRANSPORT_ORACLE to a file under .tmp/native-ollama-transport')
+    if (!output) return undefined
     const path = relative(outputRoot, resolve(output))
     if (!path || isAbsolute(path) || path === '..' || path.startsWith(`..${sep}`) || resolve(output) === outputRoot) throw new Error('Oracle output must be a file under .tmp/native-ollama-transport')
     return resolve(output)
