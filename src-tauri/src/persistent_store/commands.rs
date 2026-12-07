@@ -51,15 +51,7 @@ pub(crate) struct PersistentStoreState {
     // How long a renderer command waits for another connection's commit to release device admission.
     admission_wait: AdmissionWait,
     renderer_documents: Mutex<RendererDocuments>,
-    // Set by the first store open of the process, before any native generation of the process can run.
-    opened_in_process: &'static AtomicBool,
 }
-
-#[cfg(not(test))]
-static STORE_OPENED_IN_PROCESS: AtomicBool = AtomicBool::new(false);
-// Tests open many stores in one process; only a test that supplies its own flag sees a first open.
-#[cfg(test)]
-static STORE_OPENED_IN_PROCESS: AtomicBool = AtomicBool::new(true);
 
 /// Page documents name themselves when they open sessions that outlive a
 /// command. A document that a later one replaced in `pds_open` gets no new
@@ -597,21 +589,7 @@ impl PersistentStoreState {
         let mut store = lock_store(&self.store).map_err(|error| StoreError::Store {
             message: format!("persistent store mutex poisoned: {error}"),
         })?;
-        let opening = store.is_none();
-        open_persistent_store(app_data_dir, &mut store)?;
-        if opening { self.opened_store(&mut store, false); }
-        Ok(())
-    }
-
-    /// The first store open of the process resets a native generation journal that does not decode,
-    /// when the renderer opens it: no run of this process can exist yet.
-    fn opened_store(&self, store: &mut Option<PersistentStore>, renderer: bool) {
-        if self.opened_in_process.swap(true, Ordering::AcqRel) || !renderer { return; }
-        if let Some(store) = store.as_mut() {
-            if let Err(error) = store.generation_reset_undecodable_journal() {
-                crate::nlog!("warn", "The native generation journal was not checked at the first store open: {error}");
-            }
-        }
+        open_persistent_store(app_data_dir, &mut store).map(|_| ())
     }
 
     /// Starts the reset for a new main document without waiting, since a page
@@ -756,7 +734,6 @@ impl Default for PersistentStoreState {
             retired_purge_started: AtomicBool::new(false),
             admission_wait: AdmissionWait::DEFAULT,
             renderer_documents: Mutex::new(RendererDocuments::default()),
-            opened_in_process: &STORE_OPENED_IN_PROCESS,
         }
     }
 }
@@ -836,11 +813,6 @@ impl PersistentStoreState {
     /// A store the renderer has not opened yet, whose opening starts no purge.
     pub(crate) fn unopened_without_purge() -> Self {
         Self { retired_purge_started: AtomicBool::new(true), ..Self::default() }
-    }
-
-    /// An unopened store whose process has not opened a store before, per `flag`.
-    pub(crate) fn unopened_in_fresh_process(flag: &'static AtomicBool) -> Self {
-        Self { retired_purge_started: AtomicBool::new(true), opened_in_process: flag, ..Self::default() }
     }
 }
 
@@ -1106,9 +1078,7 @@ fn open_renderer_persistent_store_admitted(
         message: format!("persistent store mutex poisoned: {error}"),
     })?;
     let opening = store.is_none();
-    let opened = open_persistent_store(app_data_dir, &mut store)?;
-    if opening { state.opened_store(&mut store, true); }
-    Ok((opened, opening))
+    open_persistent_store(app_data_dir, &mut store).map(|opened| (opened, opening))
 }
 
 /// Compacts the store files before the renderer opens the store when the
@@ -4859,7 +4829,6 @@ mod tests {
             retired_purge_started: AtomicBool::new(false),
             admission_wait: AdmissionWait::DEFAULT,
             renderer_documents: Mutex::new(RendererDocuments::default()),
-            opened_in_process: &STORE_OPENED_IN_PROCESS,
         });
         let barrier = Arc::new(Barrier::new(3));
         let active = Arc::new(AtomicUsize::new(0));

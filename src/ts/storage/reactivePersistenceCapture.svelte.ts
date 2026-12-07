@@ -70,7 +70,6 @@ function normalize(value: unknown, markVolatile: () => never): unknown {
 function fieldCapture(
     read: () => unknown,
     takeStringSeed?: () => readonly [string, string] | undefined,
-    digestOnly = false,
 ) {
     const capture = () => {
         try {
@@ -78,13 +77,12 @@ function fieldCapture(
                 throw volatileValue
             })
             const seed = takeStringSeed?.()
-            const text = typeof value === 'string' && seed?.[0] === value
-                ? seed[1]
-                : (JSON.stringify(value) as string | undefined)
             return {
                 value,
-                // A digest compares as the text does without holding a copy of it.
-                json: digestOnly && text !== undefined ? canonicalJsonDigest(text) : text,
+                json:
+                    typeof value === 'string' && seed?.[0] === value
+                        ? seed[1]
+                        : (JSON.stringify(value) as string | undefined),
                 volatile: false,
             }
         } catch (error) {
@@ -96,13 +94,11 @@ function fieldCapture(
     return () => cached
 }
 
-/** With `digestOnly`, each field keeps its owned value and the digest of its text, and the object has no joined text. */
 function objectCapture(
     read: () => Record<string, unknown> | null,
     omit: ReadonlySet<string>,
     ordered: boolean,
     stringSeeds?: Map<string, readonly [string, string]>,
-    digestOnly = false,
 ) {
     const fields = new Map<string, ReturnType<typeof fieldCapture>>()
     let previous:
@@ -151,7 +147,6 @@ function objectCapture(
                             stringSeeds?.delete(key)
                             return seed
                         },
-                        digestOnly,
                     ),
                 )
                 fields.set(key, field)
@@ -178,7 +173,6 @@ function objectCapture(
         previous = {
             volatile: false as const,
             get json() {
-                if (digestOnly) throw new Error('A digest-only capture keeps no field text')
                 return (json ??=
                     '{' +
                     entries.map(([key, json]) => JSON.stringify(key) + ':' + json).join(',') +
@@ -323,7 +317,7 @@ export function createPersistenceCanonicalCapture(read: {
     const characterCaptures = new Map<string, { value: character; capture: () => CharacterCapture }>()
     const ownedValue = (captured: NonNullable<ReturnType<ReturnType<typeof objectCapture>>>) =>
         captured.values ? Object.fromEntries(captured.values) : JSON.parse(captured.json)
-    const shellDetail = objectCapture(() => read.character() as Record<string, unknown> | null, new Set(['chats']), false, undefined, true)
+    const shellDetail = objectCapture(() => read.character() as Record<string, unknown> | null, new Set(['chats']), false)
     const shellChats = new Map<Chat, ReturnType<typeof objectCapture>>()
     let previousShellParts: unknown[] = []
     let previousShell: NonNullable<ReturnType<NonNullable<PersistenceCanonicalCapture['characterShell']>>> | null = null
@@ -344,7 +338,7 @@ export function createPersistenceCanonicalCapture(read: {
         const chats = character.chats.map((chat) => {
             let capture = shellChats.get(chat)
             if (!capture) {
-                const fields = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message']), false, undefined, true))
+                const fields = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message']), false))
                 let previous: ReturnType<typeof fields>
                 capture = () => {
                     if (!requiresWholeObjectCapture(chat, new Set(['message']))) return fields()
@@ -369,7 +363,7 @@ export function createPersistenceCanonicalCapture(read: {
         for (const value of read.characters?.() ?? []) {
             let entry = characterCaptures.get(value.chaId)
             if (!entry || entry.value !== value) {
-                const detail = untrack(() => objectCapture(() => value as unknown as Record<string, unknown>, new Set(['chats']), false, undefined, true))
+                const detail = untrack(() => objectCapture(() => value as unknown as Record<string, unknown>, new Set(['chats']), false))
                 const chats = new Map<Chat, () => Chat>()
                 let previous: CharacterCapture | undefined
                 let previousDetail: unknown
@@ -386,7 +380,7 @@ export function createPersistenceCanonicalCapture(read: {
                     const chatValues = value.chats.map((chat) => {
                         let captureChat = chats.get(chat)
                         if (!captureChat) {
-                            const metadata = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message']), false, undefined, true))
+                            const metadata = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message']), false))
                             const messages = new Map<object, () => Chat['message'][number]>()
                             const messageHooks = new Map<object, { json: string; value: Chat['message'][number] }>()
                             let previousMetadata: unknown

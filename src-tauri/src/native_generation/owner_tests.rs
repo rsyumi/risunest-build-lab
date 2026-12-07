@@ -3789,22 +3789,12 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 20);
+    assert_eq!(cases.len(), 17);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
     module_only["output"] = json!("Parsed module reply. [module-post]");
     cases.push(module_only);
-    // Seven named images match; a name past 256 UTF-16 units is dropped and the last five of the rest stay.
-    let mut last_five = cases.iter().find(|case| case["id"] == "script-emo").unwrap().clone();
-    let long = "L".repeat(257);
-    let names = ["One", "Two", "Missing", "Three", "Four", "Five", long.as_str(), "Six"];
-    last_five["id"] = json!("script-emo-last-five");
-    last_five["character"]["emotionImages"] = names.iter().filter(|name| **name != "Missing")
-        .map(|name| json!([name, "assets/emotion.png"])).collect();
-    last_five["character"]["customscript"] = names.iter().map(|name| output_rule("smile", &format!("@@emo {name}"))).collect();
-    last_five["emotions"] = json!(["Two", "Three", "Four", "Five", "Six"]);
-    cases.push(last_five);
     for case in &cases {
         let server = serve(vec![reply(&case["content"].to_string(), None)]).await;
         let mut harness = output_harness(&server.origin, case);
@@ -3824,7 +3814,6 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", case["id"], execution.diagnostic);
         assert_output_row(&harness, &ticket, &execution, case["output"].as_str().unwrap());
-        assert_eq!(json!(execution.emotions), case.get("emotions").cloned().unwrap_or(json!([])), "{}", case["id"]);
         if case["id"] == "output-trigger-parsed-reply" {
             let conversation = harness.conversation();
             assert_eq!(conversation["scriptstate"], json!({"$mood":"bright","$requestComparison":"left < right","$parsedFlag":"yes","$triggerSaw":"bright",
@@ -3957,17 +3946,6 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
     assert_eq!(harness.evidence(&ticket).failure, failure("type", Some("trim"), Some("output")));
     assert_output_row(&harness, &ticket, &execution, "alpha ,,7,nested,tail");
     assert_eq!(server.requests().len(), 1);
-    // Escaping calls `text.replace`, which fails on the same reply before anything is stored.
-    let server = serve(vec![reply(r#"[" alpha ",null,7,["nested","tail"]]"#, None)]).await;
-    let mut harness = output_harness(&server.origin, &json!({"character":{"escapeOutput":true}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Failed);
-    assert_eq!(harness.evidence(&ticket).failure, failure("type", Some("replace"), Some("request")));
-    assert_eq!(harness.messages().len(), harness.message_count);
-    assert!(execution.output.is_none());
-    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -3994,7 +3972,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 31);
+    assert_eq!(scoped.len(), 28);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -4068,7 +4046,6 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
                 assert_eq!(harness.evidence(&ticket).failure, failure("invalid", Some("trigger-extract-null"), Some("output")));
             }
             assert_output_row(&harness, &ticket, &execution, reply["data"].as_str().unwrap());
-            assert_eq!(json!(execution.emotions), observed["emotions"], "{}", case.id);
             assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
             assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
             if post_parser_lua {
@@ -4104,7 +4081,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 31);
+    assert_eq!(compared, 28);
 }
 
 #[test]

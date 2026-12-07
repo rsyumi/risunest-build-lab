@@ -153,8 +153,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         finishLocalEmbeddingOnStop: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
-        /** The `@@emo` names a terminal status with a committed reply carries. */
-        emotions: undefined as string[] | undefined,
         onProof: undefined as undefined | (() => Promise<void>),
         onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
         onHostExchange: undefined as undefined | ((request: { serve: boolean; preparation: boolean; releasePreparation: boolean;
@@ -342,7 +340,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 status = { ...status, output: 'committed', committedRevision: revision }
             }
             status = { ...status, phase: failed ? 'failed' : 'completed', followUp,
-                ...(withOutput && options.emotions && { emotions: options.emotions }),
                 failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
@@ -1722,6 +1719,7 @@ describe('ordinary native Send', () => {
         const locale = await import('src/lang')
         if (lost) locale.changeLanguage('ko')
         const hanuraiContextLimitError = locale.language.errors.toomuchtoken
+        const httpErrorPrefix = locale.language.errors.httpError
         const sending = run.capture(() => h.sendChat({ nativeIntent: 'ordinary' }))
         try { await h.pending() } finally {
             if (lost) locale.changeLanguage('en')
@@ -1736,6 +1734,7 @@ describe('ordinary native Send', () => {
             timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
             hanuraiContextLimitError,
+            httpErrorPrefix,
             localMiniLM: true,
             plugins: {
                 settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
@@ -2009,45 +2008,6 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe(withOutput ? 'Synthetic native reply' : undefined)
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         expect(events).toEqual([])
-    })
-
-    it.each([
-        { name: 'keeps the last five', emotions: ['Sad', 'Missing', 'Happy', 'Sad', 'Happy'], failed: false,
-            recorded: ['Calm', 'Sad', 'Happy', 'Sad', 'Happy'] },
-        { name: 'skips a name without an image', emotions: ['Missing'], failed: false, recorded: ['Calm', 'Calm'] },
-        { name: 'records a failed send that kept its reply', emotions: ['Sad'], failed: true, recorded: ['Calm', 'Calm', 'Sad'] },
-    ])('records the output emotions of an adopted native reply ($name)', async ({ emotions, failed, recorded }) => {
-        const images: [string, string][] = [['Calm', 'assets/calm.png'], ['Happy', 'assets/happy.png'], ['Sad', 'assets/sad.png']]
-        const h = await fixture({ messageCount: 2, emotionImages: images })
-        const { CharEmotion } = h.current.stores
-        const earlier: [string, string, number][] = [['Calm', 'assets/calm.png', 1], ['Calm', 'assets/calm.png', 2]]
-        CharEmotion.set({ [characterId]: structuredClone(earlier) })
-        let updates = 0
-        const unsubscribe = CharEmotion.subscribe(() => { updates++ })
-        const settle = h.runtime.settleNativeGeneration.bind(h.runtime)
-        const atAdoption: unknown[] = []
-        vi.spyOn(h.runtime, 'settleNativeGeneration').mockImplementation(async status => {
-            atAdoption.push(structuredClone(get(CharEmotion)))
-            return settle(status)
-        })
-        h.options.emotions = emotions
-        try {
-            const sending = h.sendChat({ nativeIntent: 'ordinary' })
-            const settled = failed ? expect(sending).rejects.toThrow('Synthetic provider failure') : expect(sending).resolves.toBe(true)
-            await h.pending()
-            await h.finish(failed)
-            await settled
-            expect(atAdoption).toEqual([{ [characterId]: earlier }])
-            const history = get(CharEmotion)[characterId]
-            expect(history.map(([name]) => name)).toEqual(recorded)
-            expect(history.map(([name, image]) => [name, image]))
-                .toEqual(recorded.map(name => images.find(([imageName]) => imageName === name)))
-            expect(updates).toBe(recorded.length === earlier.length ? 1 : 2)
-            expect(await h.storedReply()).toBe('Synthetic native reply')
-        } finally {
-            unsubscribe()
-            if (h.status().phase === 'running') await h.finish(true, false)
-        }
     })
 
     it.each([true, false])('Stop cancels without fallback (before execute=%s)', async before => {

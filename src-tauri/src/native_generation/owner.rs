@@ -1,5 +1,6 @@
 use super::{
     anthropic_transport::{self, AnthropicConfig},
+    aux_request::BufferedAttempts,
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
@@ -19,7 +20,7 @@ use crate::persistent_store::{
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use async_trait::async_trait;
 use risunest_ir::{self as ir, chat::PromptMessage, Budget, Error as CompatError, Text};
-use risunest_providers::common::attempts::{AttemptRule, Next};
+use risunest_providers::common::attempts::Next;
 use std::{sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
 use tokio::task::JoinHandle;
 
@@ -456,7 +457,7 @@ pub(super) enum CompatibleProvider {
 }
 
 impl CompatibleProvider {
-    fn attempts(&self) -> BufferedAttempts {
+    pub(super) fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
@@ -464,7 +465,7 @@ impl CompatibleProvider {
         }
     }
 
-    async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
+    pub(super) async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
         sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
         match self {
             Self::OpenAiCompatible(config) if config.is_streaming() => {
@@ -479,37 +480,6 @@ impl CompatibleProvider {
                 let (outcome, overloaded) = Box::pin(anthropic_transport::generate(prompt, config, limits, context, sink)).await;
                 (outcome, overloaded, true)
             }
-        }
-    }
-}
-
-enum BufferedAttempts {
-    OpenAi { remaining: u32 },
-    Anthropic { rule: AttemptRule, tries: f64 },
-    Gemini { rule: AttemptRule, tries: f64 },
-}
-
-impl BufferedAttempts {
-    fn may_retry(&self) -> bool {
-        match *self {
-            Self::OpenAi { remaining } => remaining != 0,
-            // Overloads spend the smallest possible share of the remaining budget.
-            Self::Anthropic { rule, mut tries } | Self::Gemini { rule, mut tries } =>
-                matches!(rule.after_failure(&mut tries, true), Next::Retry { .. }),
-        }
-    }
-
-    fn after_failure(&mut self, failure: &Failure, overloaded: bool, offered: bool) -> Next {
-        if offered { return Next::Stop; }
-        match self {
-            Self::OpenAi { remaining } if *remaining != 0 && openai_transport::retryable(failure) => {
-                *remaining -= 1;
-                Next::Retry { wait_ms: 0 }
-            }
-            Self::Anthropic { rule, tries } if anthropic_transport::retryable(failure) => rule.after_failure(tries, overloaded),
-            Self::Gemini { rule, .. } if overloaded && rule.half_on_overload => Next::Retry { wait_ms: 0 },
-            Self::Gemini { rule, tries } => rule.after_failure(tries, false),
-            _ => Next::Stop,
         }
     }
 }
@@ -676,8 +646,6 @@ pub(crate) struct OwnerExecution {
     pub(crate) dispatch_id: Option<String>,
     pub(crate) output: Option<OutputReceipt>,
     pub(crate) diagnostic: Option<Diagnostic>,
-    // The `@@emo` names of the committed reply, for the WebView's `CharEmotion`; never journaled.
-    pub(crate) emotions: Vec<String>,
 }
 
 fn token(value: &str) -> Option<String> {
@@ -801,7 +769,6 @@ struct CheckpointSink {
     // The row's generation metadata; stage 3 runs from the dispatch claim to each offer.
     info: OutputInfo,
     dispatched: Instant,
-    emotions: Vec<String>,
 }
 
 struct StreamingOutput {
@@ -975,14 +942,8 @@ impl OutputSink for CheckpointSink {
             };
         }
         let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };
-        let escaped = if snapshot.buffered {
-            match response.escape_reply(&snapshot.value, &self.budget) {
-                Ok(escaped) => escaped,
-                Err(error) => return self.refuse(error),
-            }
-        } else { None };
         let replacement = if snapshot.buffered && self.after_request {
-            match replace_after_request(escaped.as_ref().unwrap_or(&snapshot.value), self.host_port.as_deref(), &self.cancel, &self.budget).await {
+            match replace_after_request(&snapshot.value, self.host_port.as_deref(), &self.cancel, &self.budget).await {
                 Ok(replacement) => replacement,
                 Err(ReplacerFailure::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
                 Err(ReplacerFailure::Failed { detail, message }) => {
@@ -1005,7 +966,7 @@ impl OutputSink for CheckpointSink {
                 return response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum);
             }
             match replacement {
-                AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel, maximum),
+                AfterRequest::Unchanged => response.apply(current, time, &snapshot.value, &budget, &cancel, maximum),
                 AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum),
                 AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
             }
@@ -1015,7 +976,6 @@ impl OutputSink for CheckpointSink {
             Err(error) => return self.refuse(error),
         };
         self.follow_up = storage.follow_up;
-        self.emotions = storage.emotions;
         if self.stream.is_some() && self.cancel.is_cancelled() {
             return OfferResult::Rejected(ConsumerStop::Cancelled);
         }
@@ -1310,7 +1270,7 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
     let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, .. } = ready;
     let data = PreparedData { variables, prepared, config, response, retention: preparation_retention };
-    let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None, emotions: Vec::new() };
+    let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None };
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
     let checked = preflight(&limits, &data.config, &lifecycle.cancel);
     let can_dispatch = checked.is_ok();
@@ -1394,7 +1354,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, follow_up: None, refusal: None, after_request,
-        host_port: if after_request { host_port.clone() } else { None }, info, dispatched, emotions: Vec::new() };
+        host_port: if after_request { host_port.clone() } else { None }, info, dispatched };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
             if let Some(messages) = prepared.before_request.take() {
@@ -1459,9 +1419,10 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 if !allow_retry { break outcome; }
                 let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
                 let offered = sink.response.is_none() || outcome.last_accepted.is_some() || outcome.in_flight.is_some();
-                if overloaded && matches!(attempts, BufferedAttempts::Gemini { rule, .. } if !rule.half_on_overload) {
+                let overload_wait = attempts.overload_wait_ms(overloaded);
+                if overload_wait != 0 {
                     // requestChatData waits even if this overload exhausts the outer retry count.
-                    if let Err(error) = wait_for_retry(&context.cancel, 1000).await {
+                    if let Err(error) = wait_for_retry(&context.cancel, overload_wait).await {
                         break transport::Delivery::new(&context, &mut sink).settle(Err(error));
                     }
                 }
@@ -1520,7 +1481,6 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let decision = match std::mem::replace(&mut sink.state, OfferState::Idle) {
         OfferState::Committed { sequence, output_hash, receipt, failure } => {
             execution.output = Some(receipt);
-            execution.emotions = std::mem::take(&mut sink.emotions);
             match failure {
                 // Policy A: the fallback row is retained and the operation still fails.
                 Some(failure) => fail(Diagnostic { failure, message: None, prefix: None }),
