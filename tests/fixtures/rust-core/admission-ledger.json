@@ -15,7 +15,6 @@
     "cbs": { "lane": "L03/L07", "reason": "A CBS function or form the native CBS engine does not evaluate yet, or a host-state registration no Send oracle case covers." },
     "cbs.local-time": { "lane": "L03/L07", "reason": "Local time and date forms without a valid capture of the time zone at reservation, or at an instant outside the captured span (from December two years back to 30 days after the send)." },
     "cbs.metadata": { "lane": "L03/L07", "reason": "{{metadata}} reads an uncaptured field or has no captured model descriptor." },
-    "cbs.random-draws": { "lane": "L03/L07", "reason": "A send whose CBS draws `Math.random()` more than 4096 times." },
     "cbs.screenheight": { "lane": "L03/L07", "reason": "{{screenheight}}, which reads the window height." },
     "cbs.screenwidth": { "lane": "L03/L07", "reason": "{{screenwidth}}, which reads the window width." },
     "cbs.trigger_id": { "lane": "L10", "reason": "{{trigger_id}}, which reads the trigger ID store." },
