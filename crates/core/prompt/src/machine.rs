@@ -197,6 +197,36 @@ pub fn admit_selected_modules(modules: &SelectedModules, budget: &Budget) -> Res
     notes::admit_selected_modules(modules, budget)
 }
 
+// The settings the run reads: the stored root under the preset the send uses.
+fn settings<'a>(input: &'a PromptInput, budget: &Budget) -> Result<Settings<'a>, StageError> {
+    let preset = input.preset.as_ref().filter(|preset| preset.object().is_some()).map(Preset::new).transpose()?;
+    Settings::derive(Root::new(&input.root)?, preset, budget)
+}
+
+/// The declines the run gives from the stored settings, character, chat and modules before it reads the history,
+/// without running it.
+pub fn admit_records(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<(), StageError> {
+    let db = settings(input, budget)?;
+    notes::admit_records(&db, Character::new(&input.character)?, Conversation::new(&input.conversation)?, Some(modules), budget)
+        .map(|_| ())
+}
+
+/// `promptInfo` as `sendChat` builds it from these records before it prepares the request; `None` while
+/// `promptInfoInsideChat` is off.
+pub fn prompt_info(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<Option<Value>, StageError> {
+    let db = settings(input, budget)?;
+    notes::prompt_info(&db, input.preset.as_ref(), Conversation::new(&input.conversation)?, modules, budget)
+}
+
+/// The `prebuiltAssetCommand` decline of the template the run reads, without running it.
+pub fn admit_template(input: &PromptInput, budget: &Budget) -> Result<(), StageError> {
+    let db = settings(input, budget)?;
+    let character = Character::new(&input.character)?;
+    let empty = Value::Object(OwnedVec::new(budget)?);
+    let prompt_settings = db.object("promptSettings", budget)?.unwrap_or(Fields::new(&empty, "promptSettings")?);
+    items::Template::read(&db, character, prompt_settings, budget)?.admit(&db, character, budget)
+}
+
 pub(crate) fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 pub(crate) fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
@@ -560,8 +590,7 @@ fn start_trigger() -> TriggerRequest {
 
 async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModules>) -> Result<PromptOutcome, StageError> {
     let budget = ctx.budget();
-    let preset = input.preset.as_ref().filter(|preset| preset.object().is_some()).map(Preset::new).transpose()?;
-    let db = Settings::derive(Root::new(&input.root)?, preset, &budget)?;
+    let db = settings(input, &budget)?;
     let character = Character::new(&input.character)?;
     let conversation = Conversation::new(&input.conversation)?;
     let rows = conversation.messages(&budget)?;
@@ -2243,8 +2272,7 @@ pub(crate) mod tests {
     #[test]
     fn captured_modules_admit_only_supported_contributions_before_lore() {
         use risunest_records::modules::ModuleSources;
-        for contribution in [r#""trigger":[{}]"#, r#""assets":[["name","path","ext"]]"#,
-            r#""customModuleToggle":"toggle""#, r#""mcp":{"url":"https://example.invalid"}"#] {
+        for contribution in [r#""trigger":[{}]"#, r#""assets":[["name","path","ext"]]"#, r#""mcp":{"url":5}"#] {
             let (mut replay, budget) = base_replay(|_, _, _| {});
             set(&mut replay.input.root, "modules", &format!(r#"[{{"id":"selected",{contribution}}}]"#), &budget);
             set(&mut replay.input.character, "modules", r#"["selected"]"#, &budget);
@@ -2256,7 +2284,8 @@ pub(crate) mod tests {
             assert!(matches!(machine.start(&budget).unwrap(), Step::Done(PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), effects }) if name == "modules" && effects.is_empty()));
         }
         let (mut replay, budget) = base_replay(|_, _, _| {});
-        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":{},"assets":true,"customModuleToggle":"","mcp":{},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
+        // The app classifies a text MCP URL by tool kind before the machine runs.
+        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":{},"assets":true,"customModuleToggle":"toggle=Toggle","mcp":{"url":"https://example.invalid"},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
         set(&mut replay.input.character, "modules", "[7]", &budget);
         let sources = ModuleSources::for_conversation(&replay.input.root, &replay.input.character, &replay.input.conversation, &budget).unwrap();
         let modules = SelectedModules::capture(&sources, None, &budget).unwrap();

@@ -5,7 +5,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::PreparedVariablePlan;
-use crate::native_generation::{cbs::{Entropy, HostCapture}, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ const MAX_RESERVED: usize = 64;
 const MAX_ACTIVE: usize = 16;
 const MAX_TERMINAL: usize = 64;
 const MAX_HISTORY_MESSAGES: i64 = 4096;
-const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_WINDOW_MESSAGES: usize = 4096;
 const MAX_WINDOW_BYTES: usize = 8 * 1024 * 1024;
 
@@ -50,8 +50,10 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 // The Ollama label starts with a fixed prefix, then a setting already bounded by preparation.
 const MAX_STREAM_MODEL_UNITS: usize = crate::native_generation::prepare::PREPARATION_LIMITS.max_text_units
     + crate::native_generation::owner::OLLAMA_MODEL_LABEL_PREFIX.len();
+// The serialized `promptInfo` a stream partial keeps.
+const MAX_PROMPT_INFO_BYTES: usize = crate::native_generation::prepare::PREPARATION_LIMITS.max_json_bytes;
 // JSON can use six bytes to encode a single UTF-16 code unit.
-const MAX_STREAM_PARTIAL_BYTES: usize = 6 * (MAX_OUTPUT_BYTES + MAX_STREAM_MODEL_UNITS) + 512;
+const MAX_STREAM_PARTIAL_BYTES: usize = 6 * (MAX_OUTPUT_BYTES + MAX_STREAM_MODEL_UNITS) + MAX_PROMPT_INFO_BYTES + 512;
 const MAX_PROTECTION_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROJECTION_ROWS: usize = 128;
 // Definite revision conflicts that left the target unchanged; each retry is a new frozen request.
@@ -318,11 +320,8 @@ fn pin_preparation_end(record: &mut Record, end: PreparationEnd) -> StoreResult<
     }
     match end {
         PreparationEnd::Failed(_) => preparation.error = error,
-        // Only the stop the reservation's admission reached ends a send this way.
-        PreparationEnd::Stopped if !preparation.admitted_stop => return Err(invalid("stop-unadmitted")),
         PreparationEnd::Stopped => preparation.stopped = true,
     }
-    preparation.entropy = None;
     preparation.host = None;
     Ok(())
 }
@@ -352,6 +351,9 @@ pub(crate) struct OutputInfo {
     // Completion starts after response application and ends at the final ownership check, before the row freezes.
     #[serde(skip)]
     pub(crate) stage4_started: Option<std::time::Instant>,
+    // `promptInfo` as the send started; `None` writes `{}`. A partial saved without it reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt_info: Option<serde_json::Value>,
 }
 
 #[derive(Clone)]
@@ -376,7 +378,8 @@ impl StreamPartial<'_> {
     fn validate(&self) -> StoreResult<()> {
         let model = &self.info.model;
         if self.sequence == 0 || self.text.len() > MAX_OUTPUT_BYTES
-            || (model.len() > MAX_STREAM_MODEL_UNITS && model.encode_utf16().count() > MAX_STREAM_MODEL_UNITS) {
+            || (model.len() > MAX_STREAM_MODEL_UNITS && model.encode_utf16().count() > MAX_STREAM_MODEL_UNITS)
+            || self.info.prompt_info.as_ref().is_some_and(|info| serde_json::to_vec(info).map_or(true, |json| json.len() > MAX_PROMPT_INFO_BYTES)) {
             return Err(invalid("stream-partial-limit"));
         }
         Ok(())
@@ -435,10 +438,6 @@ struct Preparation {
     normalized_at: Option<u64>,
     #[serde(default)]
     ready_at: Option<u64>,
-    // The clock reading and random draws of the reservation's admission, which later admissions and the preparation
-    // replay; a record without them draws afresh.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    entropy: Option<Entropy>,
     // The WebView's host capture of the reservation, which the preparation reads; a record without it declines what
     // reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -454,10 +453,6 @@ struct Preparation {
     hypa_v2_written: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     hypa_v3_written: bool,
-    // The reservation's admission stopped at a start trigger's `stopSending`, where the owned run must stop as well; a
-    // record without it was admitted to send.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    admitted_stop: bool,
     // The owned run stopped there: the Variables write keeps the trigger's writes and the record ends Cancelled with no
     // request, as a pinned `error` ends it Failed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -872,8 +867,8 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 || record.attempt.as_ref().is_some_and(|attempt| !matches!(attempt.kind, AttemptKind::Effect { effect: SendEffect::Variables }))) {
                 return Err(invalid("protection-preparation"));
             }
-            // A stop ends only a send whose admission stopped, and never with an error as well.
-            if preparation.stopped && (preparation.error.is_some() || !preparation.admitted_stop) { return Err(invalid("protection-preparation")); }
+            // A stop never ends a send with an error as well.
+            if preparation.stopped && preparation.error.is_some() { return Err(invalid("protection-preparation")); }
             if record.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_some())
                 && [SendEffect::Interaction, SendEffect::Variables, SendEffect::Memory].into_iter().any(|effect| !effect_settled(record, effect)) {
                 return Err(invalid("protection-effects"));
@@ -1770,8 +1765,8 @@ impl PersistentStore {
     {
         let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
-        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, entropy: None, host: intent.host.clone(),
-            admitted_stop: false, hypa_v3_window: None }, fence))
+        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
+            hypa_v3_window: None }, fence))
     }
 
     fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
@@ -1870,14 +1865,29 @@ impl PersistentStore {
             hypa_v3_window, streaming: admission.streaming,
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
-            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: Some(admission.entropy),
+            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None,
             host: intent.host.clone().map(|mut host| {
                 host.local_mini_lm = admission.local_embedding.is_some();
                 host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
                 host
-            }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, admitted_stop: admission.stops, stopped: false,
+            }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, stopped: false,
         }), parent_ticket)?;
         Ok((ticket, admission.streaming, admission.local_embedding))
+    }
+
+    // The reservation's reads and static admission for a preview, which writes nothing: the snapshot an owned run of
+    // the same send would prepare from.
+    pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent) -> Result<PreparationSnapshot, GenerationError> {
+        let (mut snapshot, _, _) = self.generation_reservation_snapshot(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map_err(|error| match error {
+            GenerationError::Store(error) => history_read_decline(error),
+            error => error,
+        })?;
+        send_mode::admit(&snapshot, intent.mode, false)?;
+        normalized_history_fits(&snapshot.history.messages, MAX_HISTORY_BYTES).map_err(history_read_decline)?;
+        let admission = crate::native_generation::prepare::admit_preview(&snapshot)?;
+        snapshot.streaming = Some(admission.streaming);
+        snapshot.defer_streaming_display = Some(admission.streaming && snapshot.streaming_display_deferred());
+        Ok(snapshot)
     }
 
     // The service registers this exact owner/lifecycle before this Reserved-only acknowledgement.
@@ -2055,7 +2065,6 @@ impl PersistentStore {
         if !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         preparation.ready = true;
         preparation.ready_at = Some(now_millis()?);
-        preparation.entropy = None;
         preparation.host = None;
         next.preparing = None;
         next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None });
@@ -2124,7 +2133,6 @@ impl PersistentStore {
         let mut next = previous.clone();
         next.phase = phase;
         if let Some(preparation) = next.preparation.as_mut() {
-            preparation.entropy = None;
             preparation.host = None;
         }
         self.generation_replace_record(ticket, previous, &next)?;
@@ -2195,7 +2203,7 @@ impl PersistentStore {
                 snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: memos.into_effective_memos() });
             }
             Ok((PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
-                entropy: preparation.entropy.clone(), admitted_stop: preparation.admitted_stop, ..snapshot }, fence))
+                ..snapshot }, fence))
         })();
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
@@ -2212,7 +2220,9 @@ impl PersistentStore {
         Ok(next)
     }
 
-    // The current preparation view under the record's fence, admitted for this route; a changed target ends Stale.
+    // The current preparation view under the record's fence, with a history the store can read back whole; a changed
+    // target ends Stale. Admission ran at the reservation: the Interaction commit after it writes only root `statics`
+    // and the character's `lastInteraction`, which admission does not read.
     fn generation_admitted_snapshot(&mut self, ticket: &Ticket, previous: &Record) -> Result<Result<PreparationSnapshot, Status>, GenerationError> {
         let (snapshot, fence) = match self.generation_preparation_for_record(previous) {
             Ok(value) => value,
@@ -2220,7 +2230,6 @@ impl PersistentStore {
             Err(error) => return Err(error.into()),
         };
         if fence != previous.fence { return Ok(Err(self.generation_stale(ticket, previous)?)); }
-        admit_ollama(&snapshot)?;
         normalized_history_fits(&snapshot.history.messages, MAX_HISTORY_BYTES)?;
         Ok(Ok(snapshot))
     }
@@ -2594,9 +2603,7 @@ impl PersistentStore {
         let preparation = next.preparation.as_mut().ok_or_else(|| invalid("preparation-required"))?;
         if end.is_none() && !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         if lifecycle.is_some() && preparation.ready { return Err(invalid("ready-unowned")); }
-        if matches!(end, Some(PreparationEnd::Stopped)) && !preparation.admitted_stop { return Err(invalid("stop-unadmitted")); }
         preparation.ready = end.is_none();
-        preparation.entropy = None;
         preparation.host = None;
         if preparation.ready { preparation.ready_at = Some(now_millis()?); }
         preparation.error = end.and_then(PreparationEnd::durable_error);
@@ -3001,7 +3008,7 @@ impl PersistentStore {
                     message["generationInfo"] = json!({ "model": info.model, "generationId": previous.message_id,
                         "inputTokens": info.input_tokens, "outputTokens": info.output_tokens, "maxContext": info.max_context,
                         "stageTiming": { "stage1": stage1, "stage2": 0, "stage3": info.stage3, "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) } });
-                    message["promptInfo"] = json!({});
+                    message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
                 }
             } else {
                 message["data"] = Value::String(checkpoint.text.clone());
@@ -3256,58 +3263,56 @@ impl PersistentStore {
     /// Drops the attempt of an earlier process's record that can no longer resolve: same library and binding,
     /// neither an intent nor a receipt for its request, and an Effect attempt or a HistoryIds attempt whose target
     /// changed or no longer reads. Nothing is settled or reissued and no library row changes; a record that has not
-    /// ended ends Stale. Only the first renderer open of a process calls this, after the reset. A record that
-    /// fails is logged and the next one is still checked.
+    /// ended ends Stale. Only the first renderer open of a process calls this, after the reset.
     pub(super) fn generation_drop_unresolvable_attempts(&mut self) -> StoreResult<()> {
-        let Some(journal) = read_journal(self.device_store()?.connection())? else { return Ok(()) };
+        let journal = match read_journal(self.device_store()?.connection()) {
+            Ok(Some(journal)) => journal,
+            Ok(None) => return Ok(()),
+            Err(error) if error == invalid("journal-newer") => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let (library_identity, authority) = (self.library_identity()?, self.lww_binding_authority()?);
-        let mut dropped = Vec::new();
+        let mut unresolvable = Vec::new();
         for (sequence, record) in journal.records {
             let Some(attempt) = &record.attempt else { continue };
             if record.session.as_deref() == Some(runtime_session_id())
                 || record.target.library_identity != library_identity || record.target.binding_authority != authority {
                 continue;
             }
-            let request = risunest_sync_wire::hash(attempt.request_id.as_bytes());
             let changed = match attempt.kind {
-                AttemptKind::Effect { .. } => Ok(true),
+                AttemptKind::Effect { .. } => true,
                 AttemptKind::HistoryIds => match self.generation_snapshot(&record.target, false) {
-                    Ok((_, fence)) => Ok(fence != record.fence),
-                    Err(StoreError::Validation { .. }) => Ok(true),
-                    Err(error) => Err(error),
+                    Ok((_, fence)) => fence != record.fence,
+                    Err(StoreError::Validation { .. }) => true,
+                    Err(error) => return Err(error),
                 },
-                AttemptKind::Output { .. } => Ok(false),
+                AttemptKind::Output { .. } => false,
             };
-            match changed.and_then(|changed| if changed { self.generation_drop_unresolvable_attempt(sequence, &record) } else { Ok(false) }) {
-                Ok(true) => dropped.push(request),
-                Ok(false) => {}
-                Err(error) => crate::nlog!("warn", "native generation attempt with request id sha256 {request} was not checked at the first store open: {error}"),
-            }
+            if changed { unresolvable.push((sequence, record)); }
         }
-        if !dropped.is_empty() {
-            crate::nlog!("warn", "native generation attempts dropped at the first store open: {}, sha256 of their request ids {}",
-                dropped.len(), dropped.join(","));
-        }
-        Ok(())
-    }
-
-    // One device transaction per record: its intent, its receipt and the record itself are read again under the lock.
-    fn generation_drop_unresolvable_attempt(&mut self, sequence: u64, previous: &Record) -> StoreResult<bool> {
-        let Some(attempt) = &previous.attempt else { return Ok(false) };
+        if unresolvable.is_empty() { return Ok(()); }
         let library = &self.connection;
         let tx = self.device_store.as_mut().map_err(|error| super::unavailable_device_store(error))?.transaction()?;
-        let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
-        let intent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",
-            [&attempt.request_id], |row| row.get(0))?;
-        let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
-            [&attempt.request_id], |row| row.get(0))?;
-        if intent || receipt || journal.records.get(&sequence) != Some(previous) { return Ok(false); }
-        let mut next = previous.clone();
-        next.attempt = None;
-        if !next.phase.terminal() { next.phase = Phase::Stale; }
-        store_record(&tx, &mut journal, sequence, &next)?;
+        let Some(mut journal) = read_journal(&tx)? else { return Ok(()) };
+        let mut dropped = Vec::new();
+        for (sequence, previous) in unresolvable {
+            let Some(attempt) = &previous.attempt else { continue };
+            let intent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",
+                [&attempt.request_id], |row| row.get(0))?;
+            let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
+                [&attempt.request_id], |row| row.get(0))?;
+            if intent || receipt || journal.records.get(&sequence) != Some(&previous) { continue; }
+            let mut next = previous.clone();
+            next.attempt = None;
+            if !next.phase.terminal() { next.phase = Phase::Stale; }
+            store_record(&tx, &mut journal, sequence, &next)?;
+            dropped.push(risunest_sync_wire::hash(attempt.request_id.as_bytes()));
+        }
+        if dropped.is_empty() { return Ok(()); }
         tx.commit()?;
-        Ok(true)
+        crate::nlog!("warn", "native generation attempts dropped at the first store open: {}, sha256 of their request ids {}",
+            dropped.len(), dropped.join(","));
+        Ok(())
     }
 
     pub(crate) fn generation_recover(&mut self, ticket: &Ticket) -> StoreResult<Status> {
@@ -3595,20 +3600,17 @@ impl PersistentStore {
 
     pub(crate) fn generation_reconcile_orphans(&mut self) -> StoreResult<Vec<Status>> {
         let Some(journal) = read_journal(self.device_store()?.connection())? else { return Ok(Vec::new()) };
-        let orphans: Vec<_> = journal.records.into_iter().filter(|(_, record)| {
+        let tickets: Vec<_> = journal.records.iter().filter(|(_, record)| {
             record.phase == Phase::Running && record.session.as_deref() != Some(runtime_session_id())
-        }).map(|(sequence, record)| (Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() }, record)).collect();
+        }).map(|(sequence, _)| Ticket { epoch: journal.epoch.clone(), sequence: (*sequence).into() }).collect();
         let mut recovered = Vec::new();
         let mut failure = None;
-        for (ticket, record) in orphans {
+        for ticket in tickets {
             match self.generation_recover(&ticket) {
                 Ok(status) => recovered.push(status),
                 // A record whose attempt cannot resolve stays as it is, protected, and holds back no other run.
                 Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket"
                     || message == "native-generation:receipt-missing" => {},
-                // So does a HistoryIds attempt whose target no longer reads.
-                Err(StoreError::Validation { .. }) if matches!(record.attempt.as_ref().map(|attempt| &attempt.kind), Some(AttemptKind::HistoryIds))
-                    && matches!(self.generation_snapshot(&record.target, false), Err(StoreError::Validation { .. })) => {},
                 Err(error) => if failure.is_none() { failure = Some(error); },
             }
         }

@@ -156,6 +156,16 @@ pub(crate) struct FrozenAttempt {
     database_path: PathBuf,
 }
 
+impl FrozenAttempt {
+    /// The same attempt under the caller's `request_id`, so a replay of that request resolves to this commit.
+    pub(crate) fn with_request_id(mut self, request_id: String) -> StoreResult<Self> {
+        self.commit.request_id = Some(request_id);
+        self.digest = super::lww::commit_intent_digest(&self.commit)?;
+        self.retained_bytes = commit_bytes(&self.commit).saturating_add(self.digest.capacity()).saturating_add(self.database_path.capacity());
+        Ok(self)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecoveryIssue { Busy, Failed, Quarantined, Integrity, StoreMismatch }
 
@@ -284,6 +294,34 @@ impl PersistentStore {
         let resolved = self.script_resolve(attempt)?;
         if resolved == Resolution::NotCommitted { result?; }
         Ok(resolved)
+    }
+
+    /// `script_issue` for a commit that must not land in a conversation a native generation of this library owns: the
+    /// device journal stays locked from the check until the library commit ends, and an owned target refuses as
+    /// `protected-target` without a commit.
+    pub(crate) fn script_issue_unprotected(&mut self, attempt: &FrozenAttempt, target: &Target) -> StoreResult<Resolution> {
+        if self.database_path != attempt.database_path { return Ok(Resolution::Unresolved(RecoveryIssue::StoreMismatch)); }
+        if super::lww::commit_intent_digest(&attempt.commit)? != attempt.digest { return Err(error("attempt-integrity")); }
+        let result = self.commit_holding(&attempt.commit, |store| store.script_journal_barrier(target));
+        let resolved = self.script_resolve(attempt)?;
+        if resolved == Resolution::NotCommitted { result?; }
+        Ok(resolved)
+    }
+
+    fn script_journal_barrier(&self, target: &Target) -> StoreResult<Connection> {
+        use rusqlite::OpenFlags;
+        let path = self.device_store()?.connection().path().filter(|path| !path.is_empty()).ok_or_else(|| error("device-path"))?;
+        let db = crate::sqlite_open::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(std::time::Duration::ZERO)?;
+        db.execute_batch("BEGIN IMMEDIATE").map_err(|failure| match failure {
+            rusqlite::Error::SqliteFailure(ref code, _) if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => StoreError::CommitBusy,
+            failure => failure.into(),
+        })?;
+        let owned = super::generation::protected_conversations(&db, &self.connection)?;
+        if owned.iter().any(|owned| owned.character_id == target.character_id && owned.conversation_id == target.conversation_id) {
+            return Err(error("protected-target"));
+        }
+        Ok(db)
     }
 
     pub(crate) fn script_resolve(&mut self, attempt: &FrozenAttempt) -> StoreResult<Resolution> {

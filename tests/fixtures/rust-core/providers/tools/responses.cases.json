@@ -1,0 +1,5103 @@
+{
+  "schema": 1,
+  "baseDb": {
+    "usePlainFetch": true,
+    "openAIKey": "sk-synthetic-openai",
+    "proxyKey": "sk-synthetic-proxy",
+    "nanogptKey": "sk-synthetic-nanogpt",
+    "OaiCompAPIKeys": {
+      "deepseek": "sk-synthetic-deepseek"
+    },
+    "requestRetrys": 0,
+    "genTime": 1,
+    "useStreaming": false,
+    "applyAdditionalParamsToAll": false,
+    "additionalParams": [],
+    "maxResponse": 300,
+    "temperature": 80,
+    "top_k": 40,
+    "repetition_penalty": 1.1,
+    "min_p": 0.05,
+    "top_a": 0.2,
+    "top_p": 0.9,
+    "frequencyPenalty": 20,
+    "PresensePenalty": 30,
+    "thinkingTokens": 1024,
+    "reasoningEffort": 1,
+    "verbosity": 1,
+    "newOAIHandle": true,
+    "gptVisionQuality": "low",
+    "jsonSchemaEnabled": false,
+    "jsonSchema": "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"]}",
+    "strictJsonSchema": true,
+    "extractJson": "",
+    "seperateParametersEnabled": false,
+    "seperateParametersByModel": false,
+    "simplifiedToolUse": false,
+    "modelTools": [],
+    "autofillRequestUrl": false,
+    "systemContentReplacement": "",
+    "systemRoleReplacement": "",
+    "forceReplaceUrl": "",
+    "proxyRequestModel": "",
+    "customProxyRequestModel": "gpt-4.1",
+    "customAPIFormat": 18,
+    "enableCustomFlags": false,
+    "customFlags": [],
+    "localNetworkMode": false
+  },
+  "cases": [
+    {
+      "id": "one-call",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Let me look.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Cats are synthetic.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "two-calls-one-round",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              },
+              {
+                "type": "function_call",
+                "id": "fc_2",
+                "call_id": "call_2",
+                "name": "synthetic_clock",
+                "arguments": "{}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Both done.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "Noon."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "three-rounds",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "First.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"a\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Second.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_2",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"b\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Third.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_3",
+                "name": "synthetic_clock",
+                "arguments": "{}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Done after three.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "A"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "B"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "C"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "tool-error",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Recovered.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        {
+          "throws": "Synthetic tool failure."
+        }
+      ]
+    },
+    {
+      "id": "tool-error-then-second-call",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              },
+              {
+                "type": "function_call",
+                "id": "fc_2",
+                "call_id": "call_2",
+                "name": "synthetic_clock",
+                "arguments": "{}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Partly.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        {
+          "throws": "First failed."
+        },
+        [
+          {
+            "type": "text",
+            "text": "Noon."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "result-non-ascii-and-json-looking",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"고양이 😀\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Read it.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "{\"답\":\"값 \\\"인용\\\" é\",\"2\":[1.50,1e2,-0,12345678901234567890],\"1\":null,\"b\":{\"__proto__\":{\"x\":1}},\"a\":true}"
+          },
+          {
+            "type": "text",
+            "text": "평문 😀 \"quoted\" \\n and a line break"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "result-image-only",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"picture\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Saw it.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "image",
+            "mimeType": "image/png",
+            "data": "QUJD"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "result-empty",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"nothing\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Nothing.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        []
+      ]
+    },
+    {
+      "id": "unknown-tool",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_missing",
+                "arguments": "{\"query\":\"x\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "No such tool.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "remember-off",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": false,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Done.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "simplified-tool-use",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "db": {
+        "simplifiedToolUse": true
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Hidden text.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Done.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "follow-up-retried",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "db": {
+        "requestRetrys": 1
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Second try.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "follow-up-retries-exhausted",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "db": {
+        "requestRetrys": 1
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Never sent.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "retry-bound-per-round",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "db": {
+        "requestRetrys": 2
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "First.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"a\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Second.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_2",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"b\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Not reached.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "A"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "B"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "first-request-fails",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "db": {
+        "requestRetrys": 1
+      },
+      "replies": [
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Not reached.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "history-round-trip",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find it."
+        },
+        {
+          "role": "assistant",
+          "content": "Earlier.<tool_call>hist_1synthetic_lookup</tool_call>\n\nFound it."
+        },
+        {
+          "role": "user",
+          "content": "Again."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "history": {
+        "hist_1": {
+          "call": {
+            "id": "hist_1",
+            "name": "synthetic_lookup",
+            "arg": "{\"query\":\"old\"}"
+          },
+          "response": [
+            {
+              "type": "text",
+              "text": "Old fact."
+            }
+          ]
+        }
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"new\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "New fact.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "New fact."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "history-from-other-family",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find it."
+        },
+        {
+          "role": "assistant",
+          "content": "<tool_call>hist_2synthetic_lookup</tool_call>Found it."
+        },
+        {
+          "role": "user",
+          "content": "Again."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "history": {
+        "hist_2": {
+          "call": {
+            "id": "hist_2",
+            "name": "synthetic_lookup",
+            "arg": {
+              "query": "old"
+            }
+          },
+          "response": [
+            {
+              "type": "text",
+              "text": "Old fact."
+            }
+          ]
+        }
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "From history.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "history-marker-unknown-id",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find it."
+        },
+        {
+          "role": "assistant",
+          "content": "Before <tool_call>missingsynthetic_lookup</tool_call> after"
+        },
+        {
+          "role": "user",
+          "content": "Again."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Nothing decoded.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "stream-one-round",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Let me look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Cats are synthetic.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-two-calls-two-rounds",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"First. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"a\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"call_2\",\"name\":\"synthetic_clock\",\"arguments\":\"{}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Second. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_3\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"b\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "A"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "Noon."
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "B"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-tool-error",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Recovered.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        {
+          "throws": "Synthetic tool failure."
+        }
+      ]
+    },
+    {
+      "id": "stream-simplified",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "db": {
+        "simplifiedToolUse": true
+      },
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hidden. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-follow-up-retried",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "db": {
+        "requestRetrys": 1
+      },
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "status": 503,
+          "contentType": "application/json",
+          "text": "{\"error\":\"busy\"}"
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Second try.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-follow-up-fails",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "db": {
+        "requestRetrys": 1
+      },
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "status": 503,
+          "contentType": "application/json",
+          "text": "{\"error\":\"busy\"}"
+        },
+        {
+          "status": 503,
+          "contentType": "application/json",
+          "text": "{\"error\":\"busy\"}"
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Never sent.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-remember-off",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": false,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "arguments-not-json",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "not json",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Bad arguments.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "reasoning-item-not-sent-back",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "reasoning",
+                "id": "rs_1",
+                "summary": [
+                  {
+                    "type": "summary_text",
+                    "text": "Plan."
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Done.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "nested-failure-retried-by-outer-level",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "db": {
+        "requestRetrys": 1
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "First.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"a\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Second.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_2",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"b\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "status": 500,
+          "json": {
+            "error": {
+              "message": "Synthetic outage."
+            }
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Outer retry.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "A"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "B"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-arguments-in-deltas",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"call_id\":\"call_1\",\"delta\":\"{\\\"query\\\":\"}\n\n"
+            },
+            {
+              "utf8": "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"call_id\":\"call_1\",\"delta\":\"\\\"cats\\\"}\"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "arguments-isolated-surrogate",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"\ud83d cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Odd arguments.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "tools-empty",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "No tools.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "follow-up-not-json",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "text": "<html>",
+          "contentType": "text/html"
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Not reached.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "first-request-transport-throw",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "throws": "Synthetic network failure."
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Not reached.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "follow-up-transport-throw",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "throws": "Synthetic network failure."
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "After the failure.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "abort-after-first-send",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          },
+          "abortAfterSend": true
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Not reached.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "arguments-unterminated-string",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"ca",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Cut off.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "arguments-missing-brace",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Cut off.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "arguments-array-cut",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"ids\":[1,2",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Cut off.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "arguments-second-call-single-quoted",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              },
+              {
+                "type": "function_call",
+                "id": "fc_2",
+                "call_id": "call_2",
+                "name": "synthetic_lookup",
+                "arguments": "{'query':'dogs'}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "One ran.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-first-request-throws",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "throws": "Synthetic network failure."
+        }
+      ]
+    },
+    {
+      "id": "stream-follow-up-throws",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "throws": "Synthetic network failure."
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-read-error",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial.\"}\n\n"
+            },
+            {
+              "error": "Synthetic read failure."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stream-follow-up-read-error",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial.\"}\n\n"
+            },
+            {
+              "error": "Synthetic read failure."
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-error-body-read-fails",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "status": 500,
+          "contentType": "application/json",
+          "chunks": [
+            {
+              "utf8": "{\"error\":"
+            },
+            {
+              "error": "Synthetic read failure."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stream-empty-follow-up",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": []
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"After the re-run.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "Again."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-follow-up-no-content-type",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Typeless.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ],
+          "contentType": null
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Not reached.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-follow-up-wrong-content-type",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Wrong type.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ],
+          "contentType": "application/json"
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Retried.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "follow-up-status-failed",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "failed",
+            "error": {
+              "code": "server_error",
+              "message": "Synthetic failure."
+            },
+            "output": []
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Retried.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "follow-up-status-incomplete",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "incomplete",
+            "incomplete_details": {
+              "reason": "max_output_tokens"
+            },
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Cut",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "store-absent-keeps-items",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "db": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "store",
+            "{{none}}"
+          ]
+        ]
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "reasoning",
+                "id": "rs_1",
+                "summary": [
+                  {
+                    "type": "summary_text",
+                    "text": "Plan."
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "synthetic_lookup",
+                "arguments": "{\"query\":\"cats\"}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Kept.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "history-from-other-family-json-clone",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find it."
+        },
+        {
+          "role": "assistant",
+          "content": "<tool_call>hist_2synthetic_lookup</tool_call>Found it."
+        },
+        {
+          "role": "user",
+          "content": "Again."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "noStructuredClone": true,
+      "history": {
+        "hist_2": {
+          "call": {
+            "id": "hist_2",
+            "name": "synthetic_lookup",
+            "arg": {
+              "query": "old"
+            }
+          },
+          "response": [
+            {
+              "type": "text",
+              "text": "Old fact."
+            }
+          ]
+        }
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "From history.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "stream-deltas-keyed-by-item-id",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\\\"query\\\":\"}\n\n"
+            },
+            {
+              "utf8": "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"\\\"cats\\\"}\"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-deltas-keyed-by-output-index",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_9\",\"delta\":\"{\\\"query\\\":\\\"z\\\"}\"}\n\n"
+            },
+            {
+              "utf8": "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{}\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stream-calls-only-in-completed",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Lead. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Lead. \",\"annotations\":[]}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}]}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-response-failed",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"Synthetic failure.\"}}}\n\n"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "call-name-not-primitive",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "replies": [
+        {
+          "json": {
+            "id": "resp_1",
+            "status": "completed",
+            "output": [
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": {
+                  "toString": 1
+                },
+                "arguments": "{}",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Odd name.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "stream-follow-up-error-body-read-fails",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "status": 500,
+          "contentType": "application/json",
+          "chunks": [
+            {
+              "utf8": "{\"error\":"
+            },
+            {
+              "error": "Synthetic read failure."
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    }
+  ]
+}

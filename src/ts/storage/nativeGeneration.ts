@@ -54,12 +54,15 @@ export interface NativePluginParticipation {
     replacerAfterRequest: number
     chatOutput: number
     bodyIntercepters: number
+    /** The `plugin:` MCP identifiers plugins registered, omitted when there are none. */
+    mcpIds?: string[]
 }
 
 export type NativeHostCall =
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
     | { kind: 'embed'; model: 'MiniLM'; texts: string[] }
+    | { kind: 'script'; mode: 'editprocess' | 'editoutput'; text: string }
 
 export interface NativeHostAnswerPart {
     id: NativeGenerationDecimal
@@ -229,6 +232,22 @@ export async function nativeGenerationReserveOllama(
     return invoke<NativeGenerationReservation>('native_generation_reserve_ollama', { request })
 }
 
+export type NativeGenerationPreviewRequest = Omit<NativeGenerationReserveRequest, 'historyWindow'> & { kind: 'prompt' | 'body' }
+
+/** `prompt` is the formatted prompt, `body` the provider's preview string, which holds its key as the TS preview does. */
+export type NativeGenerationPreview =
+    | { prompt: OpenAIChat[] }
+    | { body: string }
+    | { stopped: true }
+    | { failure: NativeGenerationFailure }
+    | { unsupported: string }
+
+/** Prepares the send a reservation would make, without a ticket or a store write. */
+export async function nativeGenerationPreview(request: NativeGenerationPreviewRequest): Promise<NativeGenerationPreview> {
+    requireTauri()
+    return invoke<NativeGenerationPreview>('native_generation_preview', { request })
+}
+
 export async function nativeGenerationExecute(
     ticket: NativeGenerationTicket,
 ): Promise<NativeGenerationStatus> {
@@ -348,8 +367,7 @@ export function createNativeGenerationPort(
         handoffRestoredHost,
         reportRestoredHostFailure: reportError && ((status: NativeGenerationRouteStatus & { failure?: NativeGenerationFailure | null }) => {
             const failure = status.failure
-            if (status.phase !== 'failed' || failure?.category !== 'plugin' || failure.field !== 'lost'
-                || (failure.stage !== 'replacer-before' && failure.stage !== 'replacer-after')) return
+            if (status.phase !== 'failed' || failure?.category !== 'plugin' || failure.field !== 'lost') return
             const message = nativeGenerationFailureMessage(failure)
             if (message) reportError(message)
         }),

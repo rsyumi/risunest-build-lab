@@ -53,7 +53,7 @@ pub(super) fn with_modules(snapshot: &PreparationSnapshot, base: &[&Value], modu
 }
 
 /// The prompt machine's CBS processor, which the script runner shares: TS runs every `risuChatParser` of a send
-/// against one chat, so the runner's CBS takes the next recorded draw and reads what the machine's CBS wrote.
+/// against one chat, so the runner's CBS takes the next draw and reads what the machine's CBS wrote.
 #[derive(Clone)]
 pub(super) struct SharedText(Arc<Mutex<Box<dyn TextProcessor + Send>>>);
 
@@ -128,10 +128,45 @@ impl RouteScripts {
                 _ => replacement(&entry.replacement)?,
             }
             Ok(())
-        }).map_err(|error| match &error {
-            StageError::Unsupported(name) if name.starts_with("regex.") => error,
-            _ => script_error(error),
-        })
+        }).map_err(static_error)
+    }
+
+    /// The `editprocess` declines a history message's run meets from the stored rules alone, whether or not a rule
+    /// matches: a pattern the native engine does not compile, `@@inject`, `@@repeat_back`, and `@@emo` naming a stored
+    /// emotion image. `scripts` and `character` are what [`RouteScripts::new`] takes.
+    pub(super) fn admit_process(scripts: &[Ir], character: &Ir, budget: &Budget) -> Result<(), StageError> {
+        let mut screen = Self::new(scripts, character, SharedText::new(Box::new(NoText)), budget)?;
+        let emotions = emotion_images(character, budget)?;
+        screen.0.admit_static(ScriptMode::EditProcess, 0, budget, |entry| {
+            if directives::repeats_back(entry, 0) { return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))); }
+            match directives::on_match(entry, 0) {
+                Directive::Emotion => {
+                    let name = directives::emotion_name(entry, budget)?;
+                    if emotions.iter().flatten().any(|(candidate, _)| candidate.equals(&name)) {
+                        return Err(StageError::Unsupported(Cow::Borrowed("regex.emo")));
+                    }
+                }
+                Directive::Inject => return Err(StageError::Unsupported(Cow::Borrowed("regex.inject"))),
+                _ => {}
+            }
+            Ok(())
+        }).map_err(static_error)
+    }
+}
+
+// `Runner::admit_static` parses no CBS.
+struct NoText;
+impl TextProcessor for NoText {
+    fn process(&mut self, _: &Text, _: &TextContext, _: &Budget) -> Result<TextOutput, StageError> {
+        Err(StageError::Invalid(Cow::Borrowed("script-screen")))
+    }
+    fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
+}
+
+fn static_error(error: StageError) -> StageError {
+    match &error {
+        StageError::Unsupported(name) if name.starts_with("regex.") => error,
+        _ => script_error(error),
     }
 }
 
@@ -146,13 +181,23 @@ fn script_error(error: StageError) -> StageError {
     }
 }
 
-impl ScriptRunner for RouteScripts {
-    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
-        let output = match self.0.run(request, budget) {
+impl RouteScripts {
+    /// Hands each run's text to the `editprocess` handlers the reservation sampled: the WebView runs the whole chain
+    /// as one host request, as `processScriptFull` loops over `pluginV2.editprocess`.
+    pub(super) fn with_process_hooks(mut self, host: Option<&super::cbs::HostCapture>) -> Self {
+        if host.is_some_and(super::cbs::HostCapture::has_edit_process) {
+            self.0.config_mut().expect("prompt script runner has not started").plugin_hooks.edit_process = 1;
+        }
+        self
+    }
+
+    fn finish(&mut self, step: Result<Step<ScriptOutput>, StageError>) -> Result<Step<ScriptOutput>, StageError> {
+        let output = match step {
             Ok(Step::Done(output)) => output,
             // The route does not read the conversation for a `@@repeat_back` source.
             Ok(Step::NeedsHost(HostRequest::Conversation(_))) => return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))),
-            // Prompt regex does not have any live script or plugin callbacks.
+            Ok(Step::NeedsHost(request @ HostRequest::PluginHook { .. })) => return Ok(Step::NeedsHost(request)),
+            // Prompt regex does not have any live script callbacks.
             Ok(Step::NeedsHost(_)) => return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))),
             Err(error) => return Err(script_error(error)),
         };
@@ -167,7 +212,17 @@ impl ScriptRunner for RouteScripts {
         }
         Ok(Step::Done(output))
     }
-    fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<ScriptOutput>, StageError> { Err(StageError::Invalid(Cow::Borrowed("resume"))) }
+}
+
+impl ScriptRunner for RouteScripts {
+    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        let step = self.0.run(request, budget);
+        self.finish(step)
+    }
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        let step = self.0.resume(reply, budget);
+        self.finish(step)
+    }
 }
 
 impl ScriptRunner for ResponseScripts {
@@ -183,6 +238,12 @@ impl ScriptRunner for ResponseScripts {
 impl ResponseScripts {
     pub(super) fn enable_lua_output(&mut self) {
         self.0.config_mut().expect("response script runner has not started").lua_listeners = true;
+    }
+
+    /// Hands each run's text to the sampled `editoutput` handlers: the WebView runs the whole chain as one host
+    /// request, as `processScriptFull` loops over `pluginV2.editoutput`.
+    pub(super) fn enable_plugin_output(&mut self) {
+        self.0.config_mut().expect("response script runner has not started").plugin_hooks.edit_output = 1;
     }
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::native_generation::{cbs::HostCapture, memory_http::OPENAI_MEMORY_LOOPBACK, prepare::route_admission_host_requests};
+use crate::native_generation::{cbs::HostCapture, memory_http::OPENAI_MEMORY_LOOPBACK, prepare::admit_ollama};
 
 const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
 const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
@@ -58,7 +58,7 @@ fn response(step: &Value) -> Reply {
     Reply::Respond { status, body: serde_json::to_vec(&body).unwrap() }
 }
 
-// The production owner uses fresh entropy in admission. This fixture's equally sized
+// The production owner draws fresh random numbers. This fixture's equally sized
 // summaries permit three of the four candidates; TS can pick them in any order, then
 // sends the chosen summaries in conversation order.
 fn qualify_random_fill(observation: &mut Value, conversation: &Value) {
@@ -128,7 +128,7 @@ fn verify_requests(requests: &[loopback::Request], expected: &[Value], steps: &[
 
 fn verify_admission(harness: &mut Harness, expected: Result<(), PreparationError>, id: &str) {
     let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
-    assert_eq!(route_admission_host_requests(&snapshot), (expected, 0), "{id}: no outbound host requests in admission");
+    assert_eq!(admit_ollama(&snapshot).map(|_| ()), expected, "{id}");
 }
 
 fn verify_refusal(server: &loopback::Server, mut harness: Harness, name: &str, id: &str) {
@@ -143,6 +143,16 @@ fn verify_refusal(server: &loopback::Server, mut harness: Harness, name: &str, i
     assert_eq!(harness.conversation(), before, "{id}");
     assert!(server.requests().is_empty(), "{id}");
     assert_eq!(harness.cache_opens(), 0, "{id}: refusal does not open the cache");
+}
+
+// A decline the run meets ends the reserved send Failed with its name, before any request.
+async fn verify_run_failure(server: &loopback::Server, mut harness: Harness, name: &str, id: &str) {
+    verify_admission(&mut harness, Ok(()), id);
+    let ticket = harness.reserve();
+    let expected = PreparationError::Unsupported(name.into());
+    let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("{id}: {name} did not fail the send") };
+    assert_eq!((error, status.phase, status.preparation_error), (expected.clone(), Phase::Failed, Some(expected)), "{id}");
+    assert!(server.requests().is_empty(), "{id}");
 }
 
 async fn prepare_completion(harness: &Harness, ticket: &Ticket, server: &loopback::Server) -> ReadyPreparation {
@@ -464,7 +474,7 @@ async fn compare_hypav2_send(base: &Value, entry: &Value, observation: &Value, f
     assert_eq!(harness.conversation(), before);
     let origin = url::Url::parse(&server.origin).unwrap();
     let preparing = tokio::spawn(OPENAI_MEMORY_LOOPBACK.scope(origin,
-        service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(), Arc::default(), None)));
+        service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(), Arc::default(), None, None)));
     for index in 0..auxiliary {
         while server.requests().len() <= index { server.seen().await; }
         assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
@@ -534,7 +544,7 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
     let observations = expected["cases"].as_array().unwrap();
     assert_eq!(entries.len(), 24);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 20);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 18);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
         if let Some(reason) = entry["nativeDecline"].as_str() {
@@ -543,6 +553,14 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
             verify_refusal(&server, harness, reason, entry["id"].as_str().unwrap());
         } else if entry["id"] == "hanurai-remote-embedding" {
             compare_hanurai_send(&cases["base"], entry, &observation["result"]).await;
+        } else if entry["id"] == "decline-memory-card-draws" {
+            // A memory card that draws is admitted, and the send draws for itself: with the word TS drew, it matches TS.
+            let server = serve(Vec::new()).await;
+            let mut harness = setup_database(database(&cases["base"], entry, &server.origin));
+            verify_admission(&mut harness, Ok(()), "memory card draws");
+            let mut drawn = entry.clone();
+            drawn["preset"]["promptTemplate"][1]["innerFormat"] = json!("amber memory: {{slot}}");
+            compare_send(&cases["base"], &drawn, &observation["result"]).await;
         } else if entry["id"] == "hypav2-remote-embedding" {
             compare_hypav2_send(&cases["base"], entry, &observation["result"], false, false).await;
         } else {
@@ -689,16 +707,23 @@ async fn memory_send_hypav2_uses_legacy_completions_then_remote_embeddings() {
     compare_hypav2_send(&cases["base"], &entry, &observation, false, false).await;
 }
 
+// HypaV2 without documents queries the recent chats without summarizing. The summary policy is checked all the same,
+// so a local summarizer or an unsupported memory fallback refuses the send before reservation.
 #[tokio::test]
-async fn memory_send_hypav2_with_no_documents_queries_without_a_summarizer_or_cache() {
+async fn memory_send_hypav2_with_no_documents_queries_without_summarizing_or_a_cache() {
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let id = "hypav2-remote-embedding";
     let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
     let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
-    entry["root"]["supaModelType"] = json!("distilbart");
     entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
     entry["preset"]["fallbackModels"] = cases["base"]["preset"]["fallbackModels"].clone();
-    entry["preset"]["fallbackModels"]["memory"] = json!(["unsupported-summary"]);
+    let refuse = serve(Vec::new()).await;
+    let mut local = entry.clone();
+    local["root"]["supaModelType"] = json!("distilbart");
+    verify_refusal(&refuse, setup_database(database(&cases["base"], &local, &refuse.origin)), "memory-local-summary", id);
+    let mut fallback = entry.clone();
+    fallback["preset"]["fallbackModels"]["memory"] = json!(["unsupported-summary"]);
+    verify_refusal(&refuse, setup_database(database(&cases["base"], &fallback, &refuse.origin)), "memory-model", id);
     let steps = &entry["steps"].as_array().unwrap()[2..];
     let server = serve(steps.iter().map(response).collect()).await;
     let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
@@ -868,40 +893,43 @@ async fn memory_send_lost_variables_reply_resolves_the_same_summary_without_redi
     assert_eq!(server.requests()[0].body, observation["trace"][0]["body"].as_str().unwrap().as_bytes());
 }
 
+// The summary policy is checked whenever memory is active: without the default auxiliary model the send is refused
+// before reservation, whether or not it would summarize.
 #[tokio::test]
-async fn memory_send_does_not_require_the_default_auxiliary_model_until_it_summarizes() {
-    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+async fn memory_send_requires_the_default_auxiliary_model_whenever_memory_is_active() {
+    let (cases, _) = buffered_oracle(CASES, CAPTURE);
     let id = "decline-memory-model-separate";
     let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
-    let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
     let mut base = cases["base"].clone();
     base["preset"].as_object_mut().unwrap().remove("subModel");
     entry["preset"] = json!({});
-    compare_send(&base, &entry, observation).await;
-
-    entry["preset"]["maxContext"] = json!(280);
-    let server = serve(Vec::new()).await;
-    let harness = setup_database(database(&base, &entry, &server.origin));
-    verify_refusal(&server, harness, "memory-model", "default auxiliary model");
+    for summarizes in [false, true] {
+        if summarizes { entry["preset"]["maxContext"] = json!(280); }
+        let server = serve(Vec::new()).await;
+        let harness = setup_database(database(&base, &entry, &server.origin));
+        verify_refusal(&server, harness, "memory-model", &format!("default auxiliary model, summarizes: {summarizes}"));
+    }
 }
 
 #[tokio::test]
-async fn memory_send_legacy_hypa_qualifies_only_needed_remote_memory_work() {
+async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only_when_needed() {
     let (cases, _) = buffered_oracle(CASES, CAPTURE);
     let id = "legacy-hypa-ranked-stored-resume";
     let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
     let refuse = serve(Vec::new()).await;
     let mut remote = database(&cases["base"], &entry, &refuse.origin);
     remote["hypaCustomSettings"]["url"] = json!(format!("{}/v1", refuse.origin));
+    // Ranking the stored records needs a remote embedding, and a summary prompt the ranked text can reach must not use
+    // ChatML: the run meets both when it ranks, and the send fails before any request.
     let mut local = remote.clone();
     local["hypaModel"] = json!("MiniLM");
-    verify_refusal(&refuse, setup_database(local), "memory-local-embedding", id);
+    verify_run_failure(&refuse, setup_database(local), "memory-local-embedding", id).await;
+    let mut chatml = remote.clone();
+    chatml["supaMemoryPrompt"] = json!("<|im_start|>system<|im_sep|>{{random::x::y}}<|im_end|>");
+    verify_run_failure(&refuse, setup_database(chatml), "memory", id).await;
     let mut unsupported_summary = remote.clone();
     unsupported_summary["botPresets"][0]["subModel"] = json!("gpt4om");
     verify_refusal(&refuse, setup_database(unsupported_summary), "memory-model", id);
-    let mut chatml = remote.clone();
-    chatml["supaMemoryPrompt"] = json!("<|im_start|>system<|im_sep|>{{random::x::y}}<|im_end|>");
-    verify_refusal(&refuse, setup_database(chatml), "memory", id);
     let mut hooks = setup_database(remote);
     let stamp = i64::try_from(now_millis()).unwrap();
     let mut host = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
@@ -914,8 +942,12 @@ async fn memory_send_legacy_hypa_qualifies_only_needed_remote_memory_work() {
     let main = entry["steps"].as_array().unwrap().last().unwrap();
     let server = serve(vec![response(main)]).await;
     entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
-    entry["preset"]["subModel"] = json!("gpt4om");
     entry["root"]["hypaModel"] = json!("MiniLM");
+    // Under the limit the send neither summarizes nor retrieves: the embedding model goes unchecked, the summary model
+    // does not.
+    let mut under_limit_summary = entry.clone();
+    under_limit_summary["preset"]["subModel"] = json!("gpt4om");
+    verify_refusal(&refuse, setup_database(database(&cases["base"], &under_limit_summary, &refuse.origin)), "memory-model", id);
     let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
     let before = harness.conversation();
     verify_admission(&mut harness, Ok(()), id);

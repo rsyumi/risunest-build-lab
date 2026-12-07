@@ -1,12 +1,11 @@
 //! Card and selected-module Lua triggers and edit listeners on the Send route:
-//! the static screen that runs before reservation, the admission probe's neutral replies, and the owned run's answers
-//! through the one Lua thread of the process.
+//! the static screen that runs before reservation and the owned run's answers through the one Lua thread of the process.
 
 use super::inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot};
-use crate::native_script::lua_thread::{history_projection, most_escapes, ConversationSnapshot, Deadlines, Gate, LuaFailure, LuaJob, LuaResponse,
+use crate::native_script::lua_thread::{history_projection, ConversationSnapshot, Deadlines, Gate, LuaFailure, LuaJob, LuaResponse,
     LuaThread, LuaThreadConfig, RequestListenerNoticeSink, HOST_API, MODULES, PROCESSOR_API, WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
-use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaReply, LuaTrigger, LuaView, ScriptMode, StageError};
+use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, ScriptMode, StageError};
 use risunest_ir::{Budget, Charge, Error as IrError, Text, Value as Ir};
 use risunest_native_lua_experimental::Limits;
 use serde_json::Value;
@@ -473,8 +472,6 @@ fn edit_effects(character: &Value) -> impl Iterator<Item = &Value> {
         .filter(|effect| effect["type"] == "triggerlua")
 }
 
-pub(super) fn has_edit_triggers(character: &Value) -> bool { edit_effects(character).next().is_some() }
-
 // The declaration screen uses the same conservative source identifiers as the other Lua listener guards.
 pub(super) fn screen_live_display(character: &Value) -> Result<(), PreparationError> {
     for code in edit_effects(character).map(code_text) {
@@ -488,39 +485,6 @@ pub(super) fn screen_live_display(character: &Value) -> Result<(), PreparationEr
 
 fn edit_triggers(character: &Value) -> Vec<String> {
     edit_effects(character).map(|effect| code_text(effect).into_owned()).collect()
-}
-
-fn idle() -> HostReply { HostReply::Lua(LuaReply { value: Ir::Undefined, effects: Vec::new(), stop_sending: false }) }
-
-// The wrapper decodes and re-encodes the assembled prompt even with no editRequest listeners.
-fn edit_request_fits(payload: &Ir, budget: &Budget) -> Result<bool, IrError> {
-    let Ir::Array(rows) = payload else { return Ok(false) };
-    let Some(json) = risunest_ir::json::stringify(payload, budget)? else { return Ok(false) };
-    let json = json.as_unicode().ok_or(IrError::Invariant("lua-edit-request-json"))?;
-    let limits = Limits::default();
-    // JSON.stringify escapes NULs and unpaired surrogates. The other arguments are the mode, UUID key and empty meta.
-    let bytes = json.len();
-    let args = bytes.saturating_add("editRequest".len() + uuid::fmt::Hyphenated::LENGTH + "{}".len());
-    if args > limits.values.utf8_bytes { return Ok(false); }
-    // Budget for the input, decoded strings, encoded output and escape parts. Keep half the heap for the engine
-    // and transient strings and buffers as json.lua encodes nested tables.
-    let roundtrip = bytes.saturating_mul(3).saturating_add(rows.as_slice().len().saturating_mul(ROW_BYTES))
-        .saturating_add(most_escapes(json).saturating_mul(ESCAPE_BYTES));
-    Ok(roundtrip <= limits.memory_bytes / 2)
-}
-
-/// The admission probe's reply to a Lua request; it never runs Lua. A trigger call reads as a handler that returned and
-/// wrote nothing, and an edit request the host can pass keeps the prompt.
-pub(super) fn neutral(request: &HostRequest, budget: &Budget) -> Option<HostReply> {
-    match request {
-        HostRequest::Lua { mode: LuaMode::EditRequest, payload, .. } => Some(match edit_request_fits(payload, budget) {
-            Ok(true) => idle(),
-            Err(IrError::Cancelled) => HostReply::Cancelled,
-            _ => HostReply::Unsupported(Cow::Borrowed("lua-host:edit-request-limit")),
-        }),
-        HostRequest::Lua { trigger: LuaTrigger::Effect { .. }, mode: LuaMode::Trigger(_), .. } => Some(idle()),
-        _ => None,
-    }
 }
 
 /// The records the owned run's Lua requests read: the send's stored records, copied once for the Lua thread.
@@ -895,7 +859,7 @@ mod tests {
         assert_eq!(history_fits(&card("getFullChat(id)"), &[], &[Value::Null], nodes), Ok(()));
     }
 
-    // The admission probe does not compile Lua. The owned run compiles empty code for containers and null,
+    // Static admission does not compile Lua. The owned run compiles empty code for containers and null,
     // and attempts to compile the string forms of numbers and booleans.
     #[test]
     fn start_lua_admits_and_normalizes_stored_non_text_code() {

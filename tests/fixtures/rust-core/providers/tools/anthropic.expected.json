@@ -1,0 +1,3177 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/providers-tools.oracle.test.ts",
+  "fixtureSha256": "7d3a1338762ca678623321eb81d75dea7904bdfd0fb63080fbfb25e9a7a06e82",
+  "tsSourceSha256": {
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
+    "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
+    "src/ts/process/mcp/mcp.ts": "a5d0acd79e3ecf5d9b6303f5d5eb8eabe2bea8bf15bd7a000ea369259908bc06",
+    "src/ts/process/mcp/pluginmcp.ts": "a02510a459221c40031e8ec5979834c9df0ef83ce65b01304757414eaf0e709e",
+    "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/process/request/anthropic.ts": "b7afab1fa2a40ef3b86550db13f4d234b588ea143e3f03503d66cb8722367ff1"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "one-call",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me look.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nCats are synthetic."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "two-calls-one-round",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_clock",
+              "args": {}
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}},{\"type\":\"tool_use\",\"id\":\"call_2\",\"name\":\"synthetic_clock\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]},{\"type\":\"tool_result\",\"tool_use_id\":\"call_2\",\"content\":[{\"type\":\"text\",\"text\":\"Noon.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\n<tool_call>call_2synthetic_clock</tool_call>\n\nBoth done."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          },
+          "call_2": {
+            "call": {
+              "id": "call_2",
+              "name": "synthetic_clock",
+              "arg": {}
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Noon."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "three-rounds",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "a"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"First.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"A\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "b"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"First.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"A\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Second.\"},{\"type\":\"tool_use\",\"id\":\"call_2\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"b\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_2\",\"content\":[{\"type\":\"text\",\"text\":\"B\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_clock",
+              "args": {}
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"First.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"A\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Second.\"},{\"type\":\"tool_use\",\"id\":\"call_2\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"b\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_2\",\"content\":[{\"type\":\"text\",\"text\":\"B\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Third.\"},{\"type\":\"tool_use\",\"id\":\"call_3\",\"name\":\"synthetic_clock\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_3\",\"content\":[{\"type\":\"text\",\"text\":\"C\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\n<tool_call>call_2synthetic_lookup</tool_call>\n\n<tool_call>call_3synthetic_clock</tool_call>\n\nDone after three."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "a"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "A"
+              }
+            ]
+          },
+          "call_2": {
+            "call": {
+              "id": "call_2",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "b"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "B"
+              }
+            ]
+          },
+          "call_3": {
+            "call": {
+              "id": "call_3",
+              "name": "synthetic_clock",
+              "arg": {}
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "C"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tool-error",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          }
+        ],
+        "outcome": {
+          "type": "thrown",
+          "error": "Error: Synthetic tool failure."
+        },
+        "stored": null
+      }
+    },
+    {
+      "id": "tool-error-then-second-call",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          }
+        ],
+        "outcome": {
+          "type": "thrown",
+          "error": "Error: First failed."
+        },
+        "stored": null
+      }
+    },
+    {
+      "id": "result-non-ascii-and-json-looking",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "고양이 😀"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"고양이 😀\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"답\\\":\\\"값 \\\\\\\"인용\\\\\\\" é\\\",\\\"2\\\":[1.50,1e2,-0,12345678901234567890],\\\"1\\\":null,\\\"b\\\":{\\\"__proto__\\\":{\\\"x\\\":1}},\\\"a\\\":true}\"},{\"type\":\"text\",\"text\":\"평문 😀 \\\"quoted\\\" \\\\n and a line break\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nRead it."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "고양이 😀"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "{\"답\":\"값 \\\"인용\\\" é\",\"2\":[1.50,1e2,-0,12345678901234567890],\"1\":null,\"b\":{\"__proto__\":{\"x\":1}},\"a\":true}"
+              },
+              {
+                "type": "text",
+                "text": "평문 😀 \"quoted\" \\n and a line break"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "result-image-only",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "picture"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"picture\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nSaw it."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "picture"
+              }
+            },
+            "response": [
+              {
+                "type": "image",
+                "mimeType": "image/png",
+                "data": "QUJD"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "result-empty",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "nothing"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"nothing\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nNothing."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "nothing"
+              }
+            },
+            "response": []
+          }
+        }
+      }
+    },
+    {
+      "id": "unknown-tool",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_missing\",\"input\":{\"query\":\"x\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Tool synthetic_missing not found on any MCP\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_missing</tool_call>\n\nNo such tool."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_missing",
+              "arg": {
+                "query": "x"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Tool synthetic_missing not found on any MCP"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "remember-off",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "Done."
+        },
+        "stored": null
+      }
+    },
+    {
+      "id": "simplified-tool-use",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Hidden text.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nDone."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "follow-up-retried",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "fail",
+          "result": "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Synthetic outage.\"}}",
+          "failByServerError": false
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "follow-up-retries-exhausted",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "fail",
+          "result": "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Synthetic outage.\"}}",
+          "failByServerError": false
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "retry-bound-per-round",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "a"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"First.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"A\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "fail",
+          "result": "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Synthetic outage.\"}}",
+          "failByServerError": false
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "a"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "A"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "first-request-fails",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "fail",
+          "result": "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Synthetic outage.\"}}",
+          "failByServerError": false
+        },
+        "stored": null
+      }
+    },
+    {
+      "id": "history-round-trip",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find it.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"hist_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"old\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"hist_1\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Earlier.\\n\\nFound it.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Again.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "new"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find it.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"hist_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"old\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"hist_1\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Earlier.\\n\\nFound it.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Again.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"new\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"New fact.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nNew fact."
+        },
+        "stored": {
+          "hist_1": {
+            "call": {
+              "id": "hist_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "old"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Old fact."
+              }
+            ]
+          },
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "new"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "New fact."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "history-from-other-family",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find it.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"hist_2\",\"name\":\"synthetic_lookup\",\"input\":\"{\\\"query\\\":\\\"old\\\"}\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"hist_2\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Found it.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Again.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "From history."
+        },
+        "stored": {
+          "hist_2": {
+            "call": {
+              "id": "hist_2",
+              "name": "synthetic_lookup",
+              "arg": "{\"query\":\"old\"}"
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Old fact."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "history-marker-unknown-id",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find it.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Before  after\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Again.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "Nothing decoded."
+        },
+        "stored": null
+      }
+    },
+    {
+      "id": "stream-tool-use-is-not-run",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "show": ""
+          },
+          {
+            "show": "Let me look. "
+          },
+          {
+            "show": "Let me look. "
+          },
+          {
+            "show": "Let me look. "
+          },
+          {
+            "show": "Let me look. "
+          },
+          {
+            "show": "Let me look. "
+          }
+        ],
+        "outcome": {
+          "type": "streaming"
+        },
+        "stored": null
+      }
+    },
+    {
+      "id": "call-id-missing",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "x"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"x\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>00000000-0000-4000-8000-000000000001synthetic_lookup</tool_call>\n\nNo id."
+        },
+        "stored": {
+          "00000000-0000-4000-8000-000000000001": {
+            "call": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "x"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "result-mixed-parts",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}},{\"type\":\"text\",\"text\":\"Unsupported tool response type: resource\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nMixed."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "one"
+              },
+              {
+                "type": "image",
+                "mimeType": "image/png",
+                "data": "QUJD"
+              },
+              {
+                "type": "resource",
+                "uri": "synthetic://r"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "thinking-block-kept",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Plan.\",\"signature\":\"sig_1\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nThought."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tools-empty",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Tool synthetic_lookup not found on any MCP\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nNo tools."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Tool synthetic_lookup not found on any MCP"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "follow-up-not-json",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "fail",
+          "result": "\"SyntaxError: Unexpected token '<', \\\"<html>\\\" is not valid JSON\"",
+          "failByServerError": false
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "first-request-transport-throw",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "fail",
+          "result": "\"TypeError: Synthetic network failure.\"",
+          "failByServerError": false
+        },
+        "stored": null
+      }
+    },
+    {
+      "id": "follow-up-transport-throw",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "fail",
+          "result": "\"TypeError: Synthetic network failure.\"",
+          "failByServerError": false
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "abort-after-first-send",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nNot reached."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "prefill-merge",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Prefill.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Prefill.\"},{\"type\":\"text\",\"text\":\"Continuing.\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nMerged."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "redacted-thinking-kept",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://api.anthropic.com/v1/messages",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "x-api-key",
+                  "sk-ant-synthetic"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "anthropic-dangerous-direct-browser-access",
+                  "true"
+                ]
+              ],
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"redacted_thinking\",\"data\":\"opaque\"},{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"cats\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":[{\"type\":\"text\",\"text\":\"Fact one.\"}]}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<tool_call>call_1synthetic_lookup</tool_call>\n\nRedacted."
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

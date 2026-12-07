@@ -1,6 +1,7 @@
 import { afterAll, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
+import { readFileSync } from 'node:fs'
 
 const startup = vi.hoisted(() => ({ roots: [] as (() => void)[], ready: false, dispose: [] as (() => void)[] }))
 vi.mock('svelte/internal/client', async original => {
@@ -13,6 +14,11 @@ vi.mock('svelte/internal/client', async original => {
     } }
 })
 vi.mock('../../src/ts/process/luaRuntime', async original => (await import('./happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
+
+vi.mock('@mlc-ai/web-tokenizers', async original => {
+    await original()
+    return { ...(globalThis as { tokenizers?: object }).tokenizers }
+})
 
 import { generationCancellation, reserveGeneration } from '../../src/ts/process/generationState'
 import { sendChat } from '../../src/ts/process/index.svelte'
@@ -39,10 +45,12 @@ const tail = ' Synthetic final segment.'
 const thought = 'Synthetic OpenRouter reasoning.'
 const withThought = (text: string) => '<Thoughts>\n' + thought + '\n</Thoughts>\n' + text
 const priorAlternate = 'Synthetic unselected alternative.'
+const glm5Path = '/token/glm5/tokenizer.json'
 
 type Profile = {
     id: string
     model: string
+    customTokenizer?: 'glm5'
     streaming?: boolean
     stopped?: boolean
     fallback?: boolean
@@ -60,6 +68,7 @@ const profiles: Profile[] = [
         routing: { order: [], only: ['anthropic'], ignore: [] } },
     { id: 'instruct-fallback', model: selectedModel, bound: true, decline: 'openrouter-instruct-prompt' },
     { id: 'free-fallback', model: 'risu/free', decline: 'openrouter-free-model-unresolved' },
+    { id: 'glm5-tokenizer-buffered', model: selectedModel, customTokenizer: 'glm5' },
 ]
 
 afterAll(() => {
@@ -100,12 +109,25 @@ function fixtureResponse(reply: Reply, signal?: AbortSignal | null) {
 
 it('captures OpenRouter Send requests, routing, reasoning and reopened results from TypeScript', async () => {
     for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
+    const glm5 = new Uint8Array(readFileSync('public' + glm5Path))
+    const { Tokenizer } = await import('@mlc-ai/web-tokenizers')
+    // Happy DOM does not supply a Node path for loading the tokenizer library's WASM.
+    const node = Object.getOwnPropertyDescriptor(process.versions, 'node')!
+    Object.defineProperty(process.versions, 'node', { ...node, value: undefined })
+    try {
+        const warm = await Tokenizer.fromJSON(glm5.buffer)
+        warm.dispose()
+    } finally {
+        Object.defineProperty(process.versions, 'node', node)
+    }
+    const tokenizerLoads: string[] = []
     const cases = []
     for (const profile of profiles) {
         const { id } = profile
         const effectivePresetId = profile.bound ? boundPreset : 'preset-a'
         const database = databaseFor(base, {
             root: {
+                ...(profile.customTokenizer ? { customTokenizer: profile.customTokenizer } : {}),
                 openrouterKey: key, openrouterRequestModel: 'synthetic/untouched-root',
                 openrouterFallback: profile.fallback ?? false, openrouterMiddleOut: profile.middleOut ?? false,
                 usePlainFetch: true, useStreaming: profile.streaming ?? false, requestRetrys: 0,
@@ -148,6 +170,10 @@ it('captures OpenRouter Send requests, routing, reasoning and reopened results f
         let transportSignal: AbortSignal | null | undefined
         const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            if (url === glm5Path) {
+                tokenizerLoads.push(id)
+                return new Response(glm5)
+            }
             if (url === catalog && profile.model === 'risu/free') {
                 catalogRequests.push(url)
                 return Response.json({ data: [
@@ -239,5 +265,7 @@ it('captures OpenRouter Send requests, routing, reasoning and reopened results f
         cases.push({ id, database: { root: records.root, presets, character: records.character },
             effectivePresetId, requests, output, stopped: profile.stopped ?? false, decline: profile.decline })
     }
+    // Only the profile that names the GLM5 tokenizer counts with its model.
+    expect(tokenizerLoads).toEqual(['glm5-tokenizer-buffered'])
     writeFreshCapture('RISUNEST_STOCK_OPENROUTER_SEND_ORACLE', { schema: 1, cases })
 }, 120_000)

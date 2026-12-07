@@ -54,6 +54,8 @@ struct Character {
     additional_assets: Option<Vec<Json>>,
     prebuilt_asset_command: bool,
     prebuilt_asset_exclude: Option<Vec<Option<Json>>>,
+    // How many entries of `lore` are the character's own.
+    global_count: usize,
 }
 
 struct Module {
@@ -110,6 +112,16 @@ struct Note {
     _held: Charge,
 }
 
+// A trigger's writes of its character copy and of the persona prompt, read in place of the captured values.
+#[derive(Clone, Default)]
+struct Written {
+    // `desc`; the inner None is undefined.
+    description: Option<Arc<(Option<Units>, Charge)>>,
+    // `globalLore`, listed before the chat's lore.
+    global_lore: Option<Arc<(Vec<Option<Json>>, Charge)>>,
+    persona_prompt: Option<Arc<(Units, Charge)>>,
+}
+
 // The matcherArg fields a process() call sets.
 #[derive(Clone, Default)]
 pub(super) struct Flags {
@@ -140,6 +152,7 @@ pub struct Host {
     call: Arc<Invocation>,
     history: Option<Arc<Access>>,
     note: Option<Arc<Note>>,
+    written: Written,
 }
 impl Host {
     pub fn has_character(&self) -> bool {
@@ -263,6 +276,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
                 additional_assets: c.additional_assets.map(entries),
                 prebuilt_asset_command: c.prebuilt_asset_command,
                 prebuilt_asset_exclude: c.prebuilt_asset_exclude.map(|values| values.iter().map(defined).collect()),
+                global_count: c.global_lore.len(),
             })
         }
     };
@@ -283,6 +297,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
         call: Arc::default(),
         history: None,
         note: None,
+        written: Written::default(),
     };
     Context { variables, unreadable, defaults, globals: global_variables, user, host: Some(Box::new(host)), ..Context::default() }
 }
@@ -570,6 +585,46 @@ pub(super) fn apply_note(host: &mut Host, value: &Value, budget: &StageBudget) -
     Ok(())
 }
 
+// A trigger's write of `desc` (`description`) or `globalLore` of its character copy, which `{{description}}` and
+// `{{lorebook}}` read from then on.
+pub(super) fn apply_character_value(host: &mut Host, description: bool, value: &Value, budget: &StageBudget) -> Result<(), StageError> {
+    if host.data.character.is_none() { return Err(unsupported("character")); }
+    let overhead = size_of::<Charge>().saturating_add(2 * size_of::<usize>());
+    if description {
+        let text = written_text(value);
+        budget.work(1)?;
+        let len = text.as_ref().map_or(0, Vec::len);
+        let held = budget.reserve_owned(overhead.saturating_add(size_of::<Option<Units>>()).saturating_add(unit_count_bytes(len, budget)?))?;
+        host.written.description = Some(Arc::new((text, held)));
+        return Ok(());
+    }
+    let entries = value.stored_list();
+    let mut bytes = overhead.saturating_add(entries.len().saturating_mul(size_of::<Option<Json>>()));
+    for entry in entries { bytes = bytes.saturating_add(value_json_bytes(entry, budget)?); }
+    let held = budget.reserve_owned(bytes)?;
+    host.written.global_lore = Some(Arc::new((entries.iter().map(defined).collect(), held)));
+    Ok(())
+}
+
+// `v2SetPersonaDesc` where `getPersonaPrompt()` reads the prompt it stores.
+pub(super) fn apply_persona_prompt(host: &mut Host, value: &Value, budget: &StageBudget) -> Result<(), StageError> {
+    let text = written_text(value).unwrap_or_default();
+    budget.work(1)?;
+    let held = budget.reserve_owned(size_of::<Charge>().saturating_add(2 * size_of::<usize>())
+        .saturating_add(unit_count_bytes(text.len(), budget)?))?;
+    host.written.persona_prompt = Some(Arc::new((text, held)));
+    Ok(())
+}
+
+// A written value as text: a primitive in its string form, an array or object as empty text, None for a nullish one.
+fn written_text(value: &Value) -> Option<Units> {
+    match value {
+        Value::Undefined | Value::Null => None,
+        Value::Array(_) | Value::Object(_) => Some(Vec::new()),
+        other => Some(note_text(Some(other))),
+    }
+}
+
 // A note as `authornote` reads it: the stored note read as text, and a nullish one as an empty note.
 fn note_text(value: Option<&Value>) -> Units {
     match value {
@@ -842,6 +897,9 @@ pub(super) fn personality(c: &mut Call) -> Result<Out, String> {
     character_text(c, |c| c.personality.as_ref())
 }
 pub(super) fn description(c: &mut Call) -> Result<Out, String> {
+    if let Some(written) = host(c)?.written.description.clone() {
+        return reparse(c, written.0.as_deref());
+    }
     character_text(c, |c| c.description.as_ref())
 }
 pub(super) fn scenario(c: &mut Call) -> Result<Out, String> {
@@ -851,6 +909,9 @@ pub(super) fn exampledialogue(c: &mut Call) -> Result<Out, String> {
     character_text(c, |c| c.example_message.as_ref())
 }
 pub(super) fn persona(c: &mut Call) -> Result<Out, String> {
+    if let Some(written) = host(c)?.written.persona_prompt.clone() {
+        return reparse(c, Some(&written.0));
+    }
     let data = data(c)?;
     reparse(c, Some(&data.persona_prompt))
 }
@@ -1247,8 +1308,10 @@ fn namespace_is(module: &Module, arg: Option<&Units>) -> bool {
 pub(super) fn lorebook(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
     let Some(character) = &data.character else { return Ok(Out::Preserve) };
+    let written = host(c)?.written.global_lore.clone();
+    let global = written.as_ref().map_or(&character.lore[..character.global_count], |written| &written.0[..]);
     let mut values = Vec::new();
-    for entry in character.lore.iter().chain(&data.module_lorebooks) {
+    for entry in global.iter().chain(&character.lore[character.global_count..]).chain(&data.module_lorebooks) {
         c.env.budget.tick()?;
         values.push(entry.as_ref().map_or(Json::Null, |entry| Json::Str(json_string(entry))));
     }

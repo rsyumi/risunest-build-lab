@@ -3,6 +3,7 @@ use super::{
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
+    mistral_transport::{self, MistralConfig},
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
@@ -131,6 +132,7 @@ impl ReadyOllamaConfig {
     pub(crate) fn captured(&self) -> CapturedOllamaConfig<'_> {
         CapturedOllamaConfig { host: &self.host, model: &self.model, streaming: self.streaming, think: self.think, browser_user_agent: &self.user_agent }
     }
+    pub(super) fn cloud(&self) -> Option<&CloudRequest> { self.cloud.as_ref() }
 }
 
 // The admitted store access. Each call runs on a blocking thread and holds nothing across HTTP.
@@ -453,20 +455,14 @@ pub(super) enum CompatibleProvider {
     OpenAiCompatible(Box<OpenAiConfig>),
     Anthropic(Box<AnthropicConfig>),
     Gemini(Box<GeminiConfig>),
+    Mistral(Box<MistralConfig>),
 }
 
 impl CompatibleProvider {
-    pub(super) fn dry_check(&self, messages: Vec<PromptMessage>) -> Result<(), super::inputs::PreparationError> {
-        match self {
-            Self::OpenAiCompatible(config) => openai_transport::dry_check(messages, config),
-            Self::Anthropic(config) => anthropic_transport::dry_check(messages, config),
-            Self::Gemini(config) => gemini_transport::dry_check(messages, config),
-        }
-    }
-
     fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
+            Self::Mistral(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
         }
@@ -487,6 +483,7 @@ impl CompatibleProvider {
                 let (outcome, overloaded) = Box::pin(anthropic_transport::generate(prompt, config, limits, context, sink)).await;
                 (outcome, overloaded, true)
             }
+            Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
         }
     }
 }
@@ -529,6 +526,7 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
+            Self::Compatible { provider: CompatibleProvider::Mistral(_), .. } => false,
         }
     }
 
@@ -542,6 +540,7 @@ impl ReadyConfig {
                 CompatibleProvider::OpenAiCompatible(config) => config.model_label(),
                 CompatibleProvider::Anthropic(config) => config.model_label(),
                 CompatibleProvider::Gemini(config) => config.model_label(),
+                CompatibleProvider::Mistral(config) => config.model_label(),
             },
         }
     }
@@ -558,6 +557,7 @@ pub(crate) struct ReadyOllama {
     after_request: bool,
     preparation_retention: Option<super::preparation_owner::PreparationRetention>,
     host_port: Option<Arc<HostPort>>,
+    edit_output: bool,
 }
 
 impl std::fmt::Debug for ReadyOllama {
@@ -575,8 +575,10 @@ impl ReadyOllama {
         snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
         let streaming = config.is_streaming();
         let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(streaming));
+        let edit_output = snapshot.host.as_ref().is_some_and(|host| host.has_edit_output(streaming));
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
-        Self { variables, owner, lifecycle, prepared, config, status, response, after_request, preparation_retention: None, host_port: None }
+        Self { variables, owner, lifecycle, prepared, config, status, response, after_request, preparation_retention: None, host_port: None,
+            edit_output }
     }
     #[cfg(test)]
     pub(super) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }
@@ -584,7 +586,7 @@ impl ReadyOllama {
     pub(super) fn set_prepared_variables(&mut self, variables: super::preparation_effects::PreparedVariablePlan) { self.variables = variables; }
     pub(super) fn attach_host_port(&mut self, port: impl FnOnce() -> Option<Arc<HostPort>>) {
         if self.after_request || self.prepared.before_request.is_some()
-            || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) {
+            || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) || self.edit_output {
             self.host_port = port();
         }
     }
@@ -629,6 +631,11 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
+    pub(super) fn set_deepinfra_test_origin(&mut self, origin: &str) {
+        self.set_openai_direct_test_url(format!("{origin}/v1/openai/chat/completions"));
+    }
+
+    #[cfg(test)]
     pub(super) fn set_anthropic_test_url(&mut self, url: String) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Anthropic");
@@ -640,6 +647,14 @@ impl ReadyOllama {
     pub(super) fn set_gemini_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Gemini");
+        };
+        config.set_test_origin(origin);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_mistral_test_origin(&mut self, origin: &str) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::Mistral(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select Mistral");
         };
         config.set_test_origin(origin);
     }
@@ -719,7 +734,7 @@ fn decode_detail(error: &DecodeError) -> &'static str {
 fn units(text: &Text) -> Vec<u16> { text.units().take(MAX_DIAGNOSTIC_UNITS).collect() }
 
 // The journal keeps the typed class; the live message stays in this result only.
-fn transport_failure(failure: &Failure) -> Diagnostic {
+pub(super) fn transport_failure(failure: &Failure) -> Diagnostic {
     let classified = |category: &str, detail: Option<&str>, stage: Option<Stage>| FailureDescriptor {
         category: category.into(), detail: detail.and_then(token), stage: stage.map(|stage| stage_token(stage).into()), http_status: None };
     if let Failure::Provider { category, stage, detail, status, message, prefix } = failure {
@@ -807,6 +822,8 @@ struct CheckpointSink {
     // The row's generation metadata; stage 3 runs from the dispatch claim to each offer.
     info: OutputInfo,
     dispatched: Instant,
+    // The plugin message of a committed fallback row's failure.
+    failure_message: Option<Vec<u16>>,
 }
 
 struct StreamingOutput {
@@ -997,15 +1014,15 @@ impl OutputSink for CheckpointSink {
             stream.preview = None;
             stream.latest.newest()
         });
-        let (access, owner) = (self.access.clone(), self.owner.clone());
+        let (access, owner, port) = (self.access.clone(), self.owner.clone(), self.host_port.clone());
         let storage = self.response_worker(move || {
             let (current, time) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
             if let Some(previous) = stream_previous {
                 return response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum);
             }
             match replacement {
-                AfterRequest::Unchanged => response.apply(current, time, &snapshot.value, &budget, &cancel, maximum),
-                AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum),
+                AfterRequest::Unchanged => response.apply(current, time, &snapshot.value, &budget, &cancel, maximum, port.as_deref()),
+                AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum, port.as_deref()),
                 AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
             }
         }).await;
@@ -1014,6 +1031,7 @@ impl OutputSink for CheckpointSink {
             Err(error) => return self.refuse(error),
         };
         self.follow_up = storage.follow_up;
+        self.failure_message = storage.message;
         if self.stream.is_some() && self.cancel.is_cancelled() {
             return OfferResult::Rejected(ConsumerStop::Cancelled);
         }
@@ -1306,7 +1324,7 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
 }
 
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
-    let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, .. } = ready;
+    let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, edit_output, .. } = ready;
     let data = PreparedData { variables, prepared, config, response, retention: preparation_retention };
     let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None };
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
@@ -1333,7 +1351,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     }
     let data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
-        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None };
+        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
+        prompt_info: data.prepared.prompt_info.clone() };
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let live_output = data.config.is_streaming().then(|| lifecycle.start_stream(info.clone()));
     let (data, claim) = {
@@ -1392,7 +1411,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, follow_up: None, refusal: None, after_request,
-        host_port: if after_request { host_port.clone() } else { None }, info, dispatched };
+        host_port: if after_request || edit_output { host_port.clone() } else { None }, info, dispatched, failure_message: None };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
             if let Some(messages) = prepared.before_request.take() {
@@ -1520,7 +1539,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             execution.output = Some(receipt);
             match failure {
                 // Policy A: the fallback row is retained and the operation still fails.
-                Some(failure) => fail(Diagnostic { failure, message: None, prefix: None }),
+                Some(failure) => fail(Diagnostic { failure, message: sink.failure_message.take(), prefix: None }),
                 None if interrupted => cancelled,
                 None => match &outcome.settlement {
                     Settlement::Normal | Settlement::Failed(Failure::DeliveryUnknown) => TerminalDecision::Normal { sequence, output_hash, follow_up: sink.follow_up },

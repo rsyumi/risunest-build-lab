@@ -299,6 +299,113 @@
         "jsonSchemaEnabled": true,
         "fallbackWhenBlankResponse": true
       }
+    },
+    {
+      "id": "adaptive-redacted-thinking",
+      "preset": {
+        "aiModel": "claude-opus-4-7"
+      },
+      "followUp": "Please continue the synthetic explanation.",
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Synthetic first thought."
+              },
+              {
+                "type": "redacted_thinking",
+                "data": "synthetic-opaque-block"
+              },
+              {
+                "type": "text",
+                "text": "Synthetic visible reply."
+              },
+              {
+                "type": "thinking",
+                "thinking": "Synthetic late thought."
+              },
+              {
+                "type": "text",
+                "text": " Synthetic ending."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-claude-2-1",
+      "preset": {
+        "aiModel": "claude-2.1",
+        "promptTemplate": [
+          {
+            "type": "plain",
+            "type2": "normal",
+            "role": "system",
+            "text": "Prefill={{prefill_supported}} Model={{metadata::modelname}} Format={{metadata::modelformat}}."
+          },
+          {
+            "type": "chat",
+            "rangeStart": 0,
+            "rangeEnd": "end"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct-additional-params",
+      "root": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "header::x-synthetic-trace",
+            "synthetic-trace-value"
+          ],
+          [
+            "metadata",
+            "json::{\"user_id\":\"synthetic-user\"}"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "custom-thinking",
+      "preset": {
+        "aiModel": "reverse_proxy",
+        "customAPIFormat": 2,
+        "customProxyRequestModel": "synthetic-proxy-claude",
+        "forceReplaceUrl": "{origin}/fixture/custom"
+      },
+      "root": {
+        "autofillRequestUrl": false,
+        "additionalParams": [
+          [
+            "thinking.type",
+            "adaptive"
+          ]
+        ]
+      },
+      "expectPath": "/fixture/custom",
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Synthetic proxy thought."
+              },
+              {
+                "type": "text",
+                "text": "Synthetic proxy reply."
+              }
+            ]
+          }
+        }
+      ]
     }
   ]
 }

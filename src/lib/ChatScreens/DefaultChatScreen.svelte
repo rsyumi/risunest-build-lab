@@ -55,6 +55,7 @@
         type ConversationMutationTarget,
     } from '../../ts/conversationMutations';
     import { appendDefaultChatInput } from './defaultChatInput';
+    import { nativeInputAvailable, submitNativeInput } from '../../ts/storage/nativeInput';
 
     import {
         LatestChatScrollRequestGuard,
@@ -444,6 +445,28 @@
                     updateInputSizeAll()
                     return await sendChatMainRaw(continueResponse, generation)
                 }
+            }
+            const inputTarget = nativeInputAvailable() ? persistentRuntime.captureSelectedConversationTarget() : null
+            const nativeInputText = submittedInput + submittedFiles.map((file) => `{{inlayed::${file}}}`).join('')
+            // A blank continue over a history window keeps the tail read the TypeScript stage gives the native send.
+            const nativeInput = inputTarget && currentCharacter && !(nativeInputText === '' && continueResponse && useInputWindow)
+                ? await submitNativeInput(persistentRuntime, { target: inputTarget, character: currentCharacter, text: nativeInputText, historyWindow: useInputWindow })
+                : null
+            if (inputTarget && nativeInput && nativeInput.kind !== 'declined') {
+                if (nativeInput.kind === 'stored' || nativeInput.stored) {
+                    chatScreenState.clearSubmittedComposer(submittedComposer)
+                    for (const file of submittedFiles) {
+                        const index = fileInput.indexOf(file)
+                        if (index >= 0) fileInput.splice(index, 1)
+                    }
+                }
+                if (nativeInput.kind === 'ended') {
+                    if (nativeInput.message && isSelectedConversationTarget(inputTarget)) alertError(nativeInput.message)
+                    return
+                }
+                if (!isSelectedConversationTarget(inputTarget)) return
+                updateInputSizeAll()
+                return await sendChatMainReserved(continueResponse, generation)
             }
             if (useInputWindow) {
                 windowed = true
@@ -885,16 +908,21 @@
         const generation = reserveChatGeneration()
         if (!generation) return
         try {
-            if (historyLimitApplies() || getSelectedBoundedGenerationFallbackReason() === null) {
-                return await sendChatMainRaw(continued, generation)
-            }
-            return await runSelectedConversationOperation(
-                continued ? 'continue-generation' : 'generate-response',
-                (context) => sendChatMainComplete(context, continued, generation),
-            )
+            return await sendChatMainReserved(continued, generation)
         } finally {
             generation.release()
         }
+    }
+
+    // The send after the input is stored, under a generation the caller reserved.
+    async function sendChatMainReserved(continued: boolean, generation: ChatGeneration) {
+        if (historyLimitApplies() || getSelectedBoundedGenerationFallbackReason() === null) {
+            return await sendChatMainRaw(continued, generation)
+        }
+        return await runSelectedConversationOperation(
+            continued ? 'continue-generation' : 'generate-response',
+            (context) => sendChatMainComplete(context, continued, generation),
+        )
     }
 
     async function sendChatMainComplete(

@@ -29,6 +29,23 @@ vi.mock('../../src/ts/process/stableDiff', async () => (await import('../../src/
 vi.mock('../../src/ts/process/files/inlays', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).inlaysModule())
 vi.mock('../../src/ts/process/memory/hypamemory', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).hypamemoryModule())
 vi.mock('../../src/ts/process/command', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).commandModule())
+// The similarity runs build the real `HypaProcesser`: its MiniLM inference and the embedding cache's native commands are
+// the boundaries, answered from each case.
+const searchBoundary = vi.hoisted(() => ({ cache: null as unknown, embed: null as unknown }))
+vi.mock('../../src/ts/storage/hypaEmbeddingCache', async (original) => ({
+    ...await original<typeof import('../../src/ts/storage/hypaEmbeddingCache')>(),
+    getHypaEmbeddingCache: () => {
+        if (!searchBoundary.cache) throw new Error('Unplanned embedding cache')
+        return searchBoundary.cache as import('../../src/ts/storage/hypaEmbeddingCache').HypaEmbeddingCache
+    },
+}))
+vi.mock('../../src/ts/process/transformers', async (original) => ({
+    ...await original<typeof import('../../src/ts/process/transformers')>(),
+    runEmbedding: (async (...args) => {
+        if (!searchBoundary.embed) throw new Error('Unplanned embedding')
+        return (searchBoundary.embed as typeof import('../../src/ts/process/transformers')['runEmbedding'])(...args)
+    }) satisfies typeof import('../../src/ts/process/transformers')['runEmbedding'],
+}))
 vi.mock('../../src/ts/process/scriptings', async (original) => ({
     ...await original<typeof import('../../src/ts/process/scriptings')>(),
     runScripted: vi.fn(async (code: string, options: LuaOptions) => {
@@ -151,9 +168,10 @@ function databaseFor(entry: TriggerCase): Fields {
     return structuredClone({ ...base.root, ...entry.root, characters: [character] })
 }
 
-const characterFields = ['chaId', 'triggerscript', 'lowLevelAccess', 'defaultVariables', 'firstMessage', 'alternateGreetings', 'modules']
+const characterFields = ['chaId', 'triggerscript', 'lowLevelAccess', 'defaultVariables', 'firstMessage', 'alternateGreetings', 'modules',
+    'globalLore', 'desc', 'replaceGlobalNote']
 const rootFields = ['templateDefaultVariables', 'modules', 'enabledModules', 'moduleIntergration', 'personas', 'aiModel',
-    'currentPluginProvider', 'useTokenizerCaching']
+    'currentPluginProvider', 'useTokenizerCaching', 'personaPrompt', 'selectedPersona']
 // What the trigger reads must be what the case wrote, so the Rust replay can read the case directly.
 function triggerView(database: Fields): Fields {
     const character = (database.characters as Fields[])[0]
@@ -161,8 +179,20 @@ function triggerView(database: Fields): Fields {
     return {
         root: Object.fromEntries(rootFields.map(field => [field, database[field]])),
         character: Object.fromEntries(characterFields.map(field => [field, character[field]])),
-        chat: { message: chat.message, scriptstate: chat.scriptstate, note: chat.note, fmIndex: chat.fmIndex, modules: chat.modules },
+        chat: { message: chat.message, scriptstate: chat.scriptstate, note: chat.note, fmIndex: chat.fmIndex, modules: chat.modules,
+            bindedPersona: chat.bindedPersona },
     }
+}
+
+/** The records the record effects write, as the database holds them. */
+function records(): unknown {
+    const database = getDatabase({ snapshot: true }) as unknown as Fields
+    const character = (database.characters as Fields[])[0]
+    const persona = (database.personas as Fields[] | undefined)?.[database.selectedPersona as number]
+    return JSON.parse(JSON.stringify({
+        globalLore: character.globalLore, desc: character.desc, replaceGlobalNote: character.replaceGlobalNote,
+        personaPrompt: database.personaPrompt, persona: persona?.personaPrompt,
+    }))
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -243,6 +273,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         // Let the store effects settle before the tape starts.
         await immediate()
         expect(triggerView(getDatabase({ snapshot: true }) as unknown as Fields), entry.id).toEqual(expectedView)
+        const recordsBefore = records()
         const prefix = entry.historyStart === undefined ? [] : Array.from({ length: entry.historyStart }, (_, index) => ({
             role: 'user' as const, data: `unloaded ${index}`, chatId: `prefix-${index}`,
         }))
@@ -314,6 +345,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
             if (!known) expect(message.chatId, entry.id).toMatch(uuid)
             return [message.role, message.data, known ? message.chatId : 'new']
         }) ?? chat.message
+        const recordsAfter = records()
         results.push({
             returned: result === undefined ? 'undefined' : result === null ? 'null' : 'result',
             ...(result ? {
@@ -329,6 +361,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
             tokenizer: tokenizer.slice(),
             console: logged,
             hosts: runtime.hosts.slice(),
+            ...(JSON.stringify(recordsAfter) !== JSON.stringify(recordsBefore) ? { records: recordsAfter } : {}),
             ...(error ? { error } : {}),
         })
     }
@@ -337,10 +370,10 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         generator: import.meta.url,
         tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/scriptConversationAccess.ts', 'src/ts/process/historyWindowIndex.ts',
             'src/ts/process/historyWindowController.ts', 'src/ts/process/outputScriptConversation.ts',
-            'src/ts/process/regexOperations.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts',
+            'src/ts/process/regexOperations.ts', 'src/ts/process/regexExecutor.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts',
             'src/ts/storage/database.svelte.ts', 'src/ts/storage/effectiveIdentityState.ts'],
     })
-})
+}, 60000)
 
 type RouteCase = TriggerCase & { route: Fields }
 
@@ -354,4 +387,134 @@ it('records the route declines of the native trigger runner', () => {
         ? { contract: 'route', decline: null }
         : { contract: 'route', decline: entry.native.slice('unsupported-'.length), phase: entry.admitted ? 'running' : 'admission' })
     expect(settleOracle(contracts, results, { generator: import.meta.url, tsSources: [] })).toMatch(/^(written|matched)$/)
+})
+
+type SimilarityCase = TriggerCase & {
+    embeddings: ({ vectors: number[][] } | { failure: string })[]
+    seeds?: { text: string; vector: number[] }[]
+}
+type CacheRow = { key: string; producer: string; model: string; endpoint: string | null; preprocessVersion: number; dimensions: number; byteLength: number; metadata: string | null; bytes: Uint8Array }
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+// The frames of `pds_read_hypa_embeddings` and `pds_write_hypa_embeddings`: a little-endian header length, a JSON
+// header, then the vector bytes in header order.
+function readFrame(rows: CacheRow[]): Uint8Array {
+    const header = new TextEncoder().encode(JSON.stringify({ entries: rows.map(({ key, dimensions, byteLength }) => ({ key, dimensions, byteLength })) }))
+    const frame = new Uint8Array(4 + header.length + rows.reduce((count, row) => count + row.bytes.length, 0))
+    new DataView(frame.buffer).setUint32(0, header.length, true)
+    frame.set(header, 4)
+    let offset = 4 + header.length
+    for (const row of rows) { frame.set(row.bytes, offset); offset += row.bytes.length }
+    return frame
+}
+function writtenRows(frame: Uint8Array): CacheRow[] {
+    const size = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, true)
+    const header = JSON.parse(new TextDecoder().decode(frame.subarray(4, 4 + size))) as { entries: Omit<CacheRow, 'bytes'>[] }
+    let offset = 4 + size
+    return header.entries.map(row => {
+        const bytes = frame.slice(offset, offset + row.byteLength)
+        offset += row.byteLength
+        return { ...row, bytes }
+    })
+}
+const shownRows = (rows: CacheRow[]) => rows.map(({ bytes, byteLength: _, ...row }) => ({ ...row, bytes: hex(bytes) }))
+const byKey = (rows: Iterable<CacheRow>) => [...rows].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+
+// `checkSimilarity` and `v2CheckSimilarity` through the real `HypaProcesser`: the cache keys and identity, the documents
+// each MiniLM call embeds, the order of the scored results, and what the run stores and writes to the cache.
+it('records real runTrigger similarity searches through the real HypaProcesser', async () => {
+    vi.stubGlobal('Worker', undefined)
+    const actual = await vi.importActual<typeof import('../../src/ts/process/memory/hypamemory')>('../../src/ts/process/memory/hypamemory')
+    vi.mocked(HypaProcesser).mockImplementation(function () { return new actual.HypaProcesser() } as never)
+    const { HYPA_PREPROCESS_VERSION, hypaCacheKeys, hypaEmbeddingIdentity } = await import('../../src/ts/process/memory/hypaCacheKey')
+    const { createNativeHypaEmbeddingCache, resilientHypaEmbeddingCache } = await import('../../src/ts/storage/hypaEmbeddingCache')
+    const searches = readOracleCases<SimilarityCase>('triggers', 'similarity')
+    expect((JSON.parse(readFileSync(searches.casesPath, 'utf8')) as { base: Base }).base).toEqual(base)
+    const results: unknown[] = []
+    for (const entry of searches.cases) {
+        const database = databaseFor(entry)
+        expect(database.hypaModel, entry.id).toBeUndefined()
+        const provider = String(database.currentPluginProvider)
+        pluginV2.providerOptions.set(provider, { tokenizer: 'custom', tokenizerFunc: (text: string) => new Array<number>(Math.ceil(text.length / 4)).fill(0) })
+        const char = (database.characters as Fields[])[0] as never as Parameters<typeof runTrigger>[0]
+        const chat = char.chats[0]
+        setDatabase(database as unknown as Database)
+        selectedCharID.set(0)
+        if (!startup.ready) {
+            startup.ready = true
+            for (const activate of startup.roots.splice(0)) activate()
+        }
+        await immediate()
+        runtime.session = new ActiveConversationSession({ characterId: char.chaId, conversationId: chat.id!, conversation: chat, storeRevision: 1 })
+        runtime.hosts.splice(0)
+        CurrentTriggerIdStore.set(null)
+        // The cache rows stored before the run, keyed and written as `HypaProcesser` writes its own.
+        const identity = hypaEmbeddingIdentity('MiniLM', '', undefined)
+        const seeds = entry.seeds ?? []
+        const seedKeys = await hypaCacheKeys(seeds.map(seed => ({ producer: 'hypa-v1-text' as const, content: seed.text, identity })))
+        const stored = new Map<string, CacheRow>(seeds.map((seed, index) => {
+            const bytes = new Uint8Array(Float32Array.from(seed.vector).buffer)
+            return [seedKeys[index], { key: seedKeys[index], producer: 'hypa-v1-text', model: identity.model, endpoint: null,
+                preprocessVersion: HYPA_PREPROCESS_VERSION, dimensions: seed.vector.length, byteLength: bytes.length, metadata: null, bytes }]
+        }))
+        const seeded = shownRows(byKey(stored.values()))
+        const cacheWrites: unknown[] = []
+        searchBoundary.cache = resilientHypaEmbeddingCache(createNativeHypaEmbeddingCache(async <T>(command: string, args?: unknown): Promise<T> => {
+            if (command === 'pds_read_hypa_embeddings') {
+                return readFrame((args as { keys: string[] }).keys.flatMap(key => stored.has(key) ? [stored.get(key)!] : [])) as T
+            }
+            if (command !== 'pds_write_hypa_embeddings') throw new Error(`Unplanned cache command: ${command}`)
+            const rows = writtenRows(args as Uint8Array)
+            cacheWrites.push(shownRows(rows))
+            for (const row of rows) stored.set(row.key, row)
+            return undefined as T
+        }, false))
+        const calls: unknown[] = []
+        const tape = structuredClone(entry.embeddings)
+        searchBoundary.embed = (async (texts, model, device) => {
+            calls.push({ texts: [...texts], model, device })
+            const next = tape.shift()
+            if (!next) throw new Error('embedding-tape exhausted')
+            if ('failure' in next) throw new Error(next.failure)
+            return next.vectors.map(row => Float32Array.from(row))
+        }) satisfies typeof import('../../src/ts/process/transformers')['runEmbedding']
+        const writes: [string, string | number | boolean | null][] = []
+        const setVariable = ScriptConversationAccess.prototype.setVariable
+        vi.spyOn(ScriptConversationAccess.prototype, 'setVariable').mockImplementation(function (this: ScriptConversationAccess, key: string, value: string) {
+            const changed = setVariable.call(this, key, value)
+            if (changed) writes.push([key, value === undefined ? null : value])
+            return changed
+        })
+        vi.spyOn(Math, 'random').mockImplementation(() => { throw new Error('rng-tape exhausted') })
+        let result: Awaited<ReturnType<typeof runTrigger>> | undefined
+        let error: { name: string; message: string } | undefined
+        try {
+            result = await runTrigger(char, 'start', { chat })
+        } catch (thrown) {
+            error = { name: (thrown as Error).name, message: (thrown as Error).message }
+        }
+        vi.mocked(Math.random).mockRestore()
+        vi.mocked(ScriptConversationAccess.prototype.setVariable).mockRestore()
+        pluginV2.providerOptions.delete(provider)
+        runtime.session = null
+        searchBoundary.cache = null
+        searchBoundary.embed = null
+        expect(tape, entry.id).toEqual([])
+        expect(runtime.hosts, entry.id).toEqual([])
+        results.push({
+            returned: result === undefined ? 'undefined' : result === null ? 'null' : 'result',
+            writes,
+            scriptstate: Object.entries(chat.scriptstate ?? {}).map(([key, value]) => [key, value === undefined ? null : value]),
+            calls,
+            seeded,
+            cacheWrites,
+            durable: shownRows(byKey(stored.values())),
+            ...(error ? { error } : {}),
+        })
+    }
+    expect(settleOracle(searches, results, {
+        generator: import.meta.url,
+        tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/memory/hypamemory.ts', 'src/ts/process/memory/hypaCacheKey.ts',
+            'src/ts/storage/hypaEmbeddingCache.ts', 'src/ts/process/scriptConversationAccess.ts'],
+    })).toMatch(/^(written|matched)$/)
 })
