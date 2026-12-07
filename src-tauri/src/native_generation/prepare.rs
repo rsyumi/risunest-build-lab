@@ -700,7 +700,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?;
         let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), false);
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone());
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
