@@ -40,8 +40,6 @@ mod nanogpt_send;
 mod deepseek_send;
 #[path = "direct_reroll_commands_tests.rs"]
 mod direct_reroll;
-#[path = "tool_replay_send_tests.rs"]
-mod tool_replay_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -2118,10 +2116,13 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         database(&patch)
     };
     let custom = |extra: Value, url: &str| proxy(extra, url, None);
+    let tool_history = proxy(json!([]), &fixture, Some(json!([{"role":"char","chatId":"m","data":"<tool_call>synthetic</tool_call>"},
+        {"role":"user","chatId":"u","data":"What happened?"}])));
     let unsupported = |name: &str| failure("unsupported", Some(name), Some("request"));
     let cases = [
         ("openai prototype key", openai(json!([["constructor.x","true"]])), unsupported("additional-parameter-prototype-key")),
         ("openai receiver", openai(json!([["model.x","true"]])), unsupported("additional-parameter-receiver")),
+        ("custom tool history", tool_history, unsupported("toolCallHistory")),
         ("custom prototype key", custom(json!([["constructor.flag","true"]]), &fixture), unsupported("additional-parameter-prototype-key")),
         ("custom receiver", custom(json!([["model.label","true"]]), &fixture), unsupported("additional-parameter-receiver")),
         ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), unsupported("header-name-non-ascii")),

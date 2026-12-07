@@ -54,6 +54,7 @@ mod native_script;
 mod network_log;
 mod native_media;
 mod native_tokenizer;
+mod native_mcp;
 #[cfg(desktop)]
 mod opened_files;
 #[cfg(any(windows, target_os = "linux", target_os = "ios", target_os = "macos", target_os = "android"))]
@@ -360,6 +361,9 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
                 error.code
             );
         }
+    }
+    if let Some(owner) = app.try_state::<native_mcp::McpOwner>() {
+        owner.reset();
     }
     let reset = match persistent_reset {
         // The earlier start's reset clears these sessions once its document's operations end.
@@ -740,6 +744,7 @@ fn builder_with_main_window(
         .manage(render_display::RenderDisplaySessions::default())
         .manage(external_storage::connection_commands::ConnectionCommandState::default())
         .manage(external_storage::job_store::JobCommandState::default())
+        .manage(native_mcp::McpOwner::default())
         .plugin(tauri_plugin_http::init_with_client_builder(platform_tls::apply))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_process::init())
@@ -1172,6 +1177,14 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_working_set_change_window,
         persistent_store::commands::pds_working_set_change_page,
         persistent_store::commands::pds_commit_working_set_change_cursor,
+        native_mcp::native_mcp_open,
+        native_mcp::native_mcp_connect,
+        native_mcp::native_mcp_list_tools,
+        native_mcp::native_mcp_call_tool,
+        native_mcp::native_mcp_close,
+        native_mcp::native_mcp_order,
+        native_mcp::native_mcp_page_next,
+        native_mcp::native_mcp_page_answer,
     ]);
     #[cfg(all(test, target_os = "windows"))]
     let verification_handler = ollama_ui_verification::controller::handler();

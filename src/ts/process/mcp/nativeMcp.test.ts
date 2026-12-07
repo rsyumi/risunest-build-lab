@@ -1,0 +1,146 @@
+// @vitest-environment happy-dom
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@tauri-apps/api/core', async () => (await import('src/ts/globalApi.testSupport')).tauriCoreModule())
+
+const initialize = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'Remote', version: '1.0.0' } }
+const tools = [{ name: 'lookup', description: 'Lookup', inputSchema: { type: 'object' } }]
+const content = [{ type: 'text', text: 'found' }, { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }]
+// What `MCPClient.callTool` returns for a JSON-RPC error.
+const toolError = [{ type: 'text', text: 'Error calling broken: {"code":-32601,"message":"Method not found"}' }]
+
+/** The page as the app starts it: in the WebView or not, with remote entries on the native client or not. */
+async function load({ tauri, gate }: { tauri: boolean, gate: boolean }) {
+    vi.resetModules()
+    if (tauri) Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
+    localStorage.setItem('risuNestNativeOllamaGeneration', gate ? 'true' : 'false')
+    const markers = await import('src/ts/storage/deviceMarkers')
+    markers.installDeviceMarkers(markers.createLocalDeviceMarkers(localStorage))
+    const { invoke } = await import('@tauri-apps/api/core')
+    vi.mocked(invoke).mockReset()
+    return { invoke: vi.mocked(invoke), native: await import('./nativeMcp') }
+}
+
+type Command = { command: string, args: Record<string, unknown> }
+
+/** A native owner whose client answers as the remote server above does. */
+function owner(invoke: Awaited<ReturnType<typeof load>>['invoke'], answer: (sent: Command) => unknown) {
+    const sent: Command[] = []
+    invoke.mockImplementation(async (command: string, args?: unknown) => {
+        const call = { command, args: (args ?? {}) as Record<string, unknown> }
+        sent.push(call)
+        if (command === 'native_mcp_page_next') return { state: 'closed' }
+        return answer(call)
+    })
+    return sent
+}
+
+function standard({ command, args }: Command): unknown {
+    switch (command) {
+        case 'native_mcp_open': return { state: 'opened', instance: 7 }
+        case 'native_mcp_connect': return { state: 'returned', value: initialize, serverInfo: initialize }
+        case 'native_mcp_list_tools': return { state: 'returned', value: tools, serverInfo: initialize }
+        case 'native_mcp_call_tool': {
+            const { name } = JSON.parse(args.call as string)
+            if (name === 'broken') return { state: 'returned', value: toolError, serverInfo: initialize }
+            if (name === 'unsupported') return { state: 'threw', error: 'Error: MCP Server does not support tools', serverInfo: initialize }
+            return { state: 'returned', value: content, serverInfo: initialize }
+        }
+        default: return undefined
+    }
+}
+
+afterEach(() => {
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
+    localStorage.clear()
+})
+
+describe('native MCP forwarding', () => {
+    it('returns what the client returned and throws what it threw', async () => {
+        const { invoke, native } = await load({ tauri: true, gate: true })
+        const sent = owner(invoke, standard)
+        const client = await native.openRemoteMCP('entry-a', 'https://remote.test/mcp', () => { throw new Error('TypeScript client') })
+        expect(client).toBeInstanceOf(native.NativeMCPClient)
+        expect(client.serverInfo).toBeUndefined()
+
+        await expect(client.checkHandshake()).resolves.toEqual(initialize)
+        expect(client.serverInfo).toEqual(initialize)
+        await expect(client.getToolList()).resolves.toEqual(tools)
+        await expect(client.callTool('lookup', { q: 'x' })).resolves.toEqual(content)
+        await expect(client.callTool('broken', undefined)).resolves.toEqual(toolError)
+        const unsupported = client.callTool('unsupported', {})
+        await expect(unsupported).rejects.toBeInstanceOf(Error)
+        await expect(unsupported).rejects.toThrow('MCP Server does not support tools')
+        client.destroy()
+
+        expect(sent.filter(({ command }) => command !== 'native_mcp_page_next')).toEqual([
+            { command: 'native_mcp_open', args: { entry: 'entry-a', url: 'https://remote.test/mcp' } },
+            { command: 'native_mcp_connect', args: { instance: 7 } },
+            { command: 'native_mcp_list_tools', args: { instance: 7 } },
+            { command: 'native_mcp_call_tool', args: { instance: 7, call: '{"name":"lookup","arguments":{"q":"x"}}' } },
+            { command: 'native_mcp_call_tool', args: { instance: 7, call: '{"name":"broken"}' } },
+            { command: 'native_mcp_call_tool', args: { instance: 7, call: '{"name":"unsupported","arguments":{}}' } },
+            { command: 'native_mcp_close', args: { instance: 7 } },
+        ])
+    })
+
+    it('rethrows what TypeScript threw as it was', async () => {
+        const { invoke, native } = await load({ tauri: true, gate: true })
+        const thrown = ['MCP Handshake Failed', 'TypeError: Failed to fetch', 'AbortError: The operation was aborted.']
+        owner(invoke, ({ command }) => command === 'native_mcp_open'
+            ? { state: 'opened', instance: 1 }
+            : { state: 'threw', error: thrown.shift() })
+        const client = await native.openRemoteMCP('entry-b', 'https://remote.test/mcp', () => null)
+        await expect(client!.checkHandshake()).rejects.toBe('MCP Handshake Failed')
+        const failed = await client!.checkHandshake().catch((error: unknown) => error)
+        expect(failed).toBeInstanceOf(TypeError)
+        expect(String(failed)).toBe('TypeError: Failed to fetch')
+        const aborted = await client!.checkHandshake().catch((error: unknown) => error)
+        expect(String(aborted)).toBe('AbortError: The operation was aborted.')
+    })
+
+    it('replaces a client the native owner stopped', async () => {
+        const { invoke, native } = await load({ tauri: true, gate: true })
+        let instance = 0
+        const sent = owner(invoke, (call) => {
+            if (call.command === 'native_mcp_open') return { state: 'opened', instance: ++instance }
+            if (call.args.instance === 1) return { state: 'gone' }
+            return standard(call)
+        })
+        const client = await native.openRemoteMCP('entry-c', 'https://remote.test/mcp', () => null)
+        await expect(client!.getToolList()).resolves.toEqual(tools)
+        await expect(client!.callTool('lookup', {})).resolves.toEqual(content)
+        expect(sent.filter(({ command }) => command !== 'native_mcp_page_next').map(({ command, args }) => [command, args.instance])).toEqual([
+            ['native_mcp_open', undefined], ['native_mcp_list_tools', 1], ['native_mcp_open', undefined],
+            ['native_mcp_list_tools', 2], ['native_mcp_call_tool', 2],
+        ])
+    })
+
+    it('keeps the TypeScript client on a decline, on the web build and with the native route off', async () => {
+        const typescript = { kind: 'TypeScript client' }
+        const declining = await load({ tauri: true, gate: true })
+        const sent = owner(declining.invoke, () => ({ state: 'declined' }))
+        await expect(declining.native.openRemoteMCP('https://[::1]/mcp', 'https://[::1]/mcp', () => typescript)).resolves.toBe(typescript)
+        expect(sent.map(({ command }) => command)).toEqual(['native_mcp_open'])
+
+        for (const shape of [{ tauri: false, gate: true }, { tauri: true, gate: false }]) {
+            Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
+            const { invoke, native } = await load(shape)
+            await expect(native.openRemoteMCP('entry-d', 'https://remote.test/mcp', () => typescript)).resolves.toBe(typescript)
+            expect(invoke).not.toHaveBeenCalled()
+        }
+    })
+
+    it('orders the clients as the native registry orders the selected entries', async () => {
+        const { invoke, native } = await load({ tauri: true, gate: true })
+        owner(invoke, ({ args }) => ['internal:dice', 'https://b.test/mcp', 'https://a.test/mcp', 'internal:risuai']
+            .filter((entry) => (args.selected as string[]).includes(entry)))
+        const clients: Record<string, unknown> = { 'https://a.test/mcp': 'a', 'internal:dice': 'dice', 'https://b.test/mcp': 'b' }
+        await native.orderNativeMCPs(clients, ['https://a.test/mcp', 'internal:dice', 'https://b.test/mcp', 'internal:risuai'], ['internal:risuai'])
+        expect(Object.entries(clients)).toEqual([['internal:dice', 'dice'], ['https://b.test/mcp', 'b'], ['https://a.test/mcp', 'a']])
+        expect(invoke).toHaveBeenCalledWith('native_mcp_order', {
+            selected: ['https://a.test/mcp', 'internal:dice', 'https://b.test/mcp', 'internal:risuai'], callOnly: ['internal:risuai'],
+        })
+    })
+})
