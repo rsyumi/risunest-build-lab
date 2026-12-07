@@ -58,8 +58,6 @@ pub(crate) struct PreparationSnapshot {
     pub defer_streaming_display: Option<bool>,
     /// The revision-scoped GUI selection, separate from the send's captured preset override.
     pub selected_preset_id: Option<String>,
-    /// The clock reading and random draws the reservation's admission recorded, which every later run replays.
-    pub entropy: Option<super::cbs::Entropy>,
     /// The WebView's host capture the reservation carried, which every run reads.
     pub host: Option<super::cbs::HostCapture>,
 }

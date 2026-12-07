@@ -169,8 +169,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     boundary.invoke.mockImplementation(async (command: string, args: Record<string, any> = {}) => {
         // The tokenizer's own command, answered as the device answers it and kept out of the route's log.
         if (command === 'tokenize_batch') return nativeTokenizeAnswer(args.request)
-        // The MCP registry orders the entries a TypeScript request selects; no remote entry is selected here.
-        if (command === 'native_mcp_order') return args.selected
         commands.push(command)
         switch (command) {
             case 'desktop_notify': return undefined
