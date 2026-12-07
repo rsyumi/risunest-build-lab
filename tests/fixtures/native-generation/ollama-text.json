@@ -3425,6 +3425,58 @@
       ]
     },
     {
+      "id": "lua-sleep-awaited",
+      "outcome": "success",
+      "observeTriggers": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onStart = async(function(id)\n  setChatVar(id, \"beforeSleep\", \"kept\")\n  local slept = sleep(id, 5):await()\n  local unkeyed = sleep(\"not-the-key\", 5)\n  setChatVar(id, \"slept\", tostring(slept) .. \"|\" .. tostring(unkeyed) .. \"|\" .. type(sleep(id, 30)))\nend)\n"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedIdAssignments": [
+        0,
+        1,
+        4,
+        6
+      ]
+    },
+    {
+      "id": "lua-sleep-order",
+      "outcome": "success",
+      "observeTriggers": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onStart = async(function(id)\n  setChatVar(id, \"order\", \"start\")\n  local function later(label, time)\n    return async(function()\n      sleep(id, time):await()\n      setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">\" .. label)\n    end)()\n  end\n  local pending = { later(\"slow\", 160), later(\"fast\", 20), later(\"hex\", \"0x50\"), later(\"negative\", -30), later(\"text\", \" 40 \") }\n  sleep(id, 320)\n  for _, waiting in ipairs(pending) do waiting:await() end\n  setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">end\")\nend)\n"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedIdAssignments": [
+        0,
+        1,
+        4,
+        6
+      ]
+    },
+    {
       "id": "lua-init-error",
       "outcome": "trigger-error",
       "observeTriggers": true,

@@ -23,8 +23,6 @@ pub(super) struct OpenAiConfig {
     streaming: bool,
     local_idle: Option<Duration>,
     tool_records: ToolRecords,
-    mode: &'static str,
-    no_multi_gen: bool,
     #[cfg(test)]
     direct_test_url: Option<String>,
 }
@@ -37,14 +35,7 @@ impl std::fmt::Debug for OpenAiConfig {
 
 impl OpenAiConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(), mode: "model",
-            no_multi_gen: false, #[cfg(test)] direct_test_url: None }
-    }
-
-    pub(super) fn with_mode(mut self, mode: &'static str, no_multi_gen: bool) -> Self {
-        self.mode = mode;
-        self.no_multi_gen = no_multi_gen;
-        self
+        Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(), #[cfg(test)] direct_test_url: None }
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool, idle_timeout: Option<Duration>) -> Self {
@@ -140,15 +131,15 @@ impl OpenAiConfig {
     }
 }
 
-pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
-    if !config.is_responses() && projected.provider_is_openai && projected.multi_gen(false, config.no_multi_gen) {
+    if !config.is_responses() && projected.provider_is_openai && projected.multi_gen(false, false) {
         return Err(BuildError::Unsupported("multiGen"));
     }
     let messages = reformat(messages, &projected.model.flags, &projected.settings, budget)?;
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
-        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str(config.mode, budget)?,
+        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
     };
     let records = &config.tool_records;
     let built = if config.is_responses() {

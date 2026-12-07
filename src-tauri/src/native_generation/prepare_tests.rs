@@ -613,7 +613,7 @@ fn matches_real_typescript_ollama_oracle() {
             // The start trigger's writes belong to the owner, which stores them with the request or the failure.
             let prepared = service::prepare_ready_ollama(&mut store, &ticket, &owner_host).unwrap();
             match (case["outcome"].as_str().unwrap(), &prepared) {
-                ("provider-failure", ReadyPreparation::Ready(_)) | ("context-failure", ReadyPreparation::Failed { error: PreparationError::ContextLimit, .. }) => {}
+                ("success" | "provider-failure", ReadyPreparation::Ready(_)) | ("context-failure", ReadyPreparation::Failed { error: PreparationError::ContextLimit, .. }) => {}
                 // A stopping start trigger ends the send before the request, Cancelled and without an error.
                 ("stop", ReadyPreparation::Existing(status)) => assert_eq!((&status.phase, &status.preparation_error),
                     (&crate::native_generation::operation::Phase::Cancelled, &None), "{}", case["id"]),
@@ -1528,12 +1528,9 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert!(snapshot.history.window.is_none());
     let refuse = |name: &str| Err(PreparationError::Unsupported(name.to_owned()));
 
-    // A preset without a sub-model keeps the root's, and a root without one has the default Gemini model TS loads;
-    // an unwired one refuses below the summary threshold as well.
+    // A missing or inherited default sub-model refuses below the summary threshold as well.
     snapshot.preset.as_object_mut().unwrap().remove("subModel");
     snapshot.root.as_object_mut().unwrap().remove("subModel");
-    assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.root["subModel"] = json!("novelai");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(280);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1541,7 +1538,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
-    snapshot.preset["seperateModels"]["memory"] = json!("novelai");
+    snapshot.preset["seperateModels"]["memory"] = json!("gpt4om");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(4000);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1559,11 +1556,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.root["additionalParams"] = json!([["temperature","1"]]);
     snapshot.preset["aiModel"] = json!("reverse_proxy");
     snapshot.preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
-    assert_eq!(admitted(&snapshot), refuse("additionalParams"));
-    // The parameters are sent with a summary from a model whose request takes them.
-    snapshot.preset["seperateModels"]["memory"] = json!("reverse_proxy");
-    assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.preset["seperateModels"]["memory"] = json!("ollama-hosted");
+    assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory".into())));
     snapshot.preset["aiModel"] = json!("ollama-hosted");
     snapshot.root["applyAdditionalParamsToAll"] = json!(false);
 
@@ -1599,7 +1592,7 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
         if mode == "HypaV2" {
             // The summary model and its hooks refuse whether or not the history reaches a summary.
             snapshot.preset["maxContext"] = json!(280);
-            snapshot.preset["subModel"] = json!("novelai");
+            snapshot.preset["subModel"] = json!("gpt4om");
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["maxContext"] = json!(4000);
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
@@ -1898,7 +1891,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (41, 6));
+    assert_eq!((native, declined), (43, 6));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and

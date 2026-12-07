@@ -6,7 +6,8 @@
 //! TLS, follows at most ten redirects, uses the system proxy and decodes gzip, as the plugin's does. Header values leave
 //! with one byte per character.
 //!
-//! The body is charged to the session as it grows, and a body the need does not read is left unread.
+//! The body is charged to the session as it grows, and a body the need does not read is left unread. A request fails
+//! after the silence its family's policy allows, from sending it to its response head and between body chunks.
 
 use super::{too_large, Stop};
 use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -22,8 +23,6 @@ use std::time::Duration;
 /// The `User-Agent` the HTTP plugin sends when the caller gives none: its crate name and version.
 pub(crate) const PLUGIN_USER_AGENT: &str = "tauri-plugin-http/2.8.0";
 const MAX_REDIRECTIONS: usize = 10;
-/// Silence allowed between response events, as TypeScript allows its streamed native requests.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Default)]
 pub(crate) struct NativeHttp {
@@ -72,21 +71,22 @@ impl NativeHttp {
         url
     }
 
-    fn idle_timeout(&self) -> Duration {
+    fn idle_timeout(&self, idle: Option<Duration>) -> Option<Duration> {
         #[cfg(test)]
         if let Some(timeout) = self.seams.as_ref().and_then(|seams| seams.idle_timeout) {
-            return timeout;
+            return Some(timeout);
         }
-        IDLE_TIMEOUT
+        idle
     }
 
     /// Sends the request, answering with the response and the charge for its body, `Reply::Failed` with the error text
-    /// the plugin gives, or `Reply::Cancelled` once the session is stopped.
-    pub(crate) async fn send(&self, need: HttpNeed, stop: &Stop, budget: &Budget) -> Result<(Reply, Option<Charge>), risunest_ir::Error> {
+    /// the plugin gives, or `Reply::Cancelled` once the session is stopped. `idle` is the silence the request may keep;
+    /// `None` waits as long as the server takes.
+    pub(crate) async fn send(&self, need: HttpNeed, idle: Option<Duration>, stop: &Stop, budget: &Budget) -> Result<(Reply, Option<Charge>), risunest_ir::Error> {
         let exchanged = tokio::select! {
             biased;
             () = stop.stopped() => return Ok((Reply::Cancelled, None)),
-            exchanged = self.exchange(need, budget) => exchanged,
+            exchanged = self.exchange(need, idle, budget) => exchanged,
         };
         match exchanged {
             Ok((response, held)) => Ok((Reply::Http(response), held)),
@@ -95,7 +95,7 @@ impl NativeHttp {
         }
     }
 
-    async fn exchange(&self, need: HttpNeed, budget: &Budget) -> Result<(HttpResponse, Option<Charge>), Unanswered> {
+    async fn exchange(&self, need: HttpNeed, idle: Option<Duration>, budget: &Budget) -> Result<(HttpResponse, Option<Charge>), Unanswered> {
         let HttpNeed { request, max_response_bytes, read_body, .. } = need;
         let method = match request.method {
             HttpMethod::Get => Method::GET,
@@ -106,11 +106,11 @@ impl NativeHttp {
         };
         let has_body = method != Method::GET && !request.body.is_empty();
         let headers = request_headers(&request.headers, &method, has_body)?;
-        let client = crate::platform_tls::client_builder()
-            .redirect(Policy::limited(MAX_REDIRECTIONS))
-            .read_timeout(self.idle_timeout())
-            .build()
-            .map_err(|error| error.to_string())?;
+        let mut client = crate::platform_tls::client_builder().redirect(Policy::limited(MAX_REDIRECTIONS));
+        if let Some(idle) = self.idle_timeout(idle) {
+            client = client.read_timeout(idle);
+        }
+        let client = client.build().map_err(|error| error.to_string())?;
         let url = self.url(request.url);
         let mut builder = client.request(method, url.as_str()).headers(headers);
         if has_body {

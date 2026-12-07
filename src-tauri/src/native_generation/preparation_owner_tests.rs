@@ -437,8 +437,8 @@ fn supa_core(snapshot: &PreparationSnapshot, state: Arc<PersistentStoreState>, o
         char_name: Text::from_str("Synthetic character", budget).unwrap(), user_name: Text::from_str("Synthetic user", budget).unwrap() },
         None, counter(), retrieval(state, Arc::new(|| {}), origin, &operation), summary);
     let core = prepare::lower_machine(snapshot, budget, Box::new(stage)).ok().unwrap();
-    let config = MemoryConfig::new(&Text::from_str("Synthetic user", budget).unwrap(),
-        AuxPlan::ollama(origin, "owned-submodel", "synthetic owner"), budget).unwrap();
+    let config = MemoryConfig::capture("ollama-hosted", &Text::from_str("Synthetic user", budget).unwrap(), CapturedOllamaConfig {
+        host: origin, model: "owned-submodel", streaming: false, think: None, browser_user_agent: "synthetic owner" }, budget).unwrap();
     (core, config)
 }
 
@@ -452,8 +452,7 @@ async fn whole_core_supa_uses_real_summary_subrequest_and_returns_actual_effects
         let server = serve(|_, _| (0..24).map(|_| respond("200 OK", &[("Content-Type","application/json")],
             vec![serde_json::to_vec(&json!({"message":{"content":"OWNED_SUMMARY"}})).unwrap()], End::Finish)).collect()).await;
         let (operation, slots, weak) = operation_fixture();
-        let mut snapshot = memory_snapshot(false);
-        snapshot.root["subModel"] = json!("novelai");
+        let snapshot = memory_snapshot(false);
         assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory-model".into()));
         let (core, config) = supa_core(&snapshot, state, &server.origin, &operation);
         let user = Cancellation::new();

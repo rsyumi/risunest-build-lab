@@ -5,7 +5,7 @@
 -- entered JS until it reaches Lua again, where `into_lua` converts it as Wasmoon's pushValue would. A Lua function
 -- JS calls runs here as a protected call on the calling thread; a yield inside one fails as it does across
 -- Wasmoon's pcall.
-local make_metatable, new_userdata, new_array, js_text, decline, is_entry, is_memory, loaders = ...
+local make_metatable, new_userdata, new_array, js_text, decline, is_entry, is_memory, loaders, wait_until = ...
 local type, rawequal, rawget, select, tostring, error, next, setmetatable =
     type, rawequal, rawget, select, tostring, error, next, setmetatable
 local math_type, tointeger, floor, huge = math.type, math.tointeger, math.floor, math.huge
@@ -365,6 +365,31 @@ end
 
 local function fulfilled_nil() return wrap(resolved(nil)) end
 
+-- The timers `sleep` started in this invocation, each with its due time and the promise it settles with true.
+local timers, timer_count = {}, 0
+local function timer(due)
+    local record = new_record()
+    timer_count = timer_count + 1
+    timers[timer_count] = { due = due, record = record }
+    return wrap(record)
+end
+
+-- Runs the earliest timer, equal ones in start order, as the JS event loop does once no job is left; false when none
+-- is pending.
+local function run_timer()
+    local earliest
+    for index, entry in next, timers do
+        local current = earliest and timers[earliest]
+        if not current or entry.due < current.due or (entry.due == current.due and index < earliest) then earliest = index end
+    end
+    if not earliest then return false end
+    local entry = timers[earliest]
+    timers[earliest] = nil
+    wait_until(entry.due)
+    settle(entry.record, 'fulfilled', true)
+    return true
+end
+
 local function run_job()
     local job = queue[head]
     queue[head] = nil
@@ -377,10 +402,11 @@ local function drain_trailing()
     while head <= tail do run_job() end
     trailing = false
     queue, head, tail = {}, 1, 0
+    timers, timer_count = {}, 0
 end
 
 -- TS `await` of what `call_from_js` returned: the await reaction joins the job queue at the call's return, and the
--- invocation ends when it runs. `pending` declines a promise the queue never settles.
+-- invocation ends when it runs. `pending` declines a promise neither the queue nor a timer settles.
 local function awaited(pending, ok, result)
     local done, state, outcome = false
     if ok then
@@ -391,8 +417,8 @@ local function awaited(pending, ok, result)
             enqueue(function() done, state, outcome = true, 'fulfilled', result end)
         end
         while not done do
-            if head > tail then decline(pending) end
-            run_job()
+            if head > tail and not run_timer() then decline(pending) end
+            if head <= tail then run_job() end
         end
     end
     drain_trailing()
@@ -428,4 +454,4 @@ local function handle(name, ...)
     return nil
 end
 
-return listen, handle, fulfilled_nil
+return listen, handle, fulfilled_nil, timer

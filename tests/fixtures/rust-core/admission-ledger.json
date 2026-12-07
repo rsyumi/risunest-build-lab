@@ -49,7 +49,7 @@
     "memory-local-embedding": { "lane": "L22", "reason": "Memory retrieval or a start trigger similarity search needs an embedding model that runs in the WebView, or MiniLM where the page cannot run it." },
     "memory-local-summary": { "lane": "L22", "reason": "Memory requires a summarizer that runs in the WebView." },
     "memory-request-hooks": { "lane": "L25", "reason": "An auxiliary memory request needs per-request plugin replacement callbacks." },
-    "memory-model": { "lane": "L06/L13/L17", "reason": "A memory summary whose sub-model family has no native request, an Ollama Cloud or non-text sub-model, or a nonempty fallbackModels.memory list." },
+    "memory-model": { "lane": "L06/L13/L17", "reason": "A memory sub-request whose mode is not memory or whose model has no native Ollama sub-request profile." },
     "message-edit": { "lane": "L10", "reason": "A message edit kind the stored conversation does not apply yet." },
     "messageIdNormalization": { "lane": "route", "reason": "A missing message ID, or a falsy or duplicate one inside the prompt, which TS replaces with a stored change." },
     "model": { "lane": "L06/L17/L18", "reason": "This model or hosting variant has no supported native Send profile. Ordinary Send supports eligible Ollama models, Custom API Chat Completions, Anthropic Messages and Mistral, and stock direct OpenAI Chat Completions, OpenAI Responses, Anthropic Messages (current and legacy Claude models), Google AI Studio Gemini Flash models, Mistral models and Chat Completions for stock direct DeepSeek, stock DeepInfra, NanoGPT and explicitly selected OpenRouter models or openrouter/auto." },

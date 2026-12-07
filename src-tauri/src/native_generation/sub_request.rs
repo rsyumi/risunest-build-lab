@@ -7,8 +7,9 @@ use risunest_ir::{chat::Role, provider::{FailureCategory, FailureStage, OutputSh
     stage::{HostReply, StageError, SubRequest}, Budget, Error, OwnedVec, Text, Value};
 use std::borrow::Cow;
 
-// Resolved from the admitted Ollama sub-model and the send's captured effective user identity.
+// Resolved from the admitted memory model and the send's captured effective user identity.
 pub(crate) struct MemoryRequestConfig<'a> {
+    pub model_id: &'a str,
     pub user_name: Text,
     pub ollama: CapturedOllamaConfig<'a>,
 }
@@ -41,7 +42,7 @@ fn body(request: &SubRequest, config: &MemoryRequestConfig<'_>, budget: &Budget)
     Ok(Value::Object(body))
 }
 
-pub(super) fn returned_cancelled(message: Text) -> HostReply {
+fn returned_cancelled(message: Text) -> HostReply {
     HostReply::Llm(Err(ProviderFailure { category: FailureCategory::Cancelled, stage: Some(FailureStage::Request),
         sdk_message: Some(message), http_status: None, body_failure: None }))
 }
@@ -92,6 +93,9 @@ fn failure(failure: Failure, aborted: Text, hypa_v3: bool, budget: &Budget) -> R
 // The operation budget belongs to the host; caller cancellation is a separate dependency outcome.
 pub(crate) async fn execute(request: &SubRequest, config: &MemoryRequestConfig<'_>, limits: TransportLimits,
     budget: &Budget, cancel: &Cancellation, hypa_v3: bool) -> Result<HostReply, StageError> {
+    if !request.mode.equals_ascii(b"memory") || config.model_id != "ollama-hosted" {
+        return Ok(HostReply::Unsupported(Cow::Borrowed("memory-model")));
+    }
     let returned_abort = Text::from_str("Aborted", budget)?;
     if cancel.is_cancelled() { return Ok(returned_cancelled(returned_abort)); }
     let thrown_abort = Text::from_str("This operation was aborted", budget)?;
