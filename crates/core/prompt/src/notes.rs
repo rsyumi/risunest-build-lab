@@ -69,8 +69,11 @@ pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget)
         if module.get(b"customModuleToggle", budget)?.is_some_and(Value::truthy) {
             return Err(unsupported("modules"));
         }
+        // The app classifies a text `mcp.url` by tool kind; `mcp.startsWith` throws on a truthy URL that is not text.
         if let Some(mcp) = module.get(b"mcp", budget)? {
-            if mcp.get(b"url", budget)?.is_some_and(Value::truthy) { return Err(unsupported("modules")); }
+            if mcp.get(b"url", budget)?.is_some_and(|url| url.truthy() && !matches!(url, Value::Text(_))) {
+                return Err(unsupported("modules"));
+            }
         }
         if let Some(triggers) = module.get(b"trigger", budget)?.and_then(Value::array) {
             let low_level = module.get(b"lowLevelAccess", budget)?.is_some_and(Value::truthy);
