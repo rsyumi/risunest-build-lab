@@ -63,15 +63,6 @@ impl AnthropicConfig {
     #[cfg(test)]
     pub(super) fn set_direct_test_url(&mut self, url: String) { self.direct_url = Some(url); }
 
-    #[cfg(test)]
-    pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
-        let url = self.projected.custom_url.as_mut().expect("an Ollama Cloud request URL");
-        assert_eq!(url.as_unicode(), Some("https://ollama.com/v1/messages"));
-        assert!(origin.starts_with("http://127.0.0.1:"));
-        let budget = Budget::new(super::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
-        *url = Text::from_str(&format!("{origin}/v1/messages"), &budget).unwrap();
-    }
-
     fn key(&self) -> impl Iterator<Item = &str> {
         self.projected.key.as_ref().and_then(Text::as_unicode).into_iter().flat_map(raw_and_trimmed)
     }
@@ -142,12 +133,6 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
     Ok(request)
 }
 
-// A test sends Ollama Cloud requests only to its loopback origin; a preview may show the ollama.com URL.
-#[cfg(test)]
-fn assert_test_origin(built: &BuiltRequest) {
-    assert!(!built.spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
-}
-
 fn build_failure(error: BuildError, config: &AnthropicConfig, budget: &Budget) -> Failure {
     let (category, detail, text) = match error {
         BuildError::Fail(text) => ("decode", "request-rejected", text),
@@ -170,8 +155,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits:
     overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
-    #[cfg(test)]
-    assert_test_origin(&built);
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     let opened = http::exchange(built.spec, limits, context, "native-generation-anthropic").await?;
@@ -225,8 +208,6 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
-    #[cfg(test)]
-    assert_test_origin(&built);
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;

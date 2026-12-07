@@ -523,7 +523,7 @@ impl GenerationCounter {
         }
     }
 
-    pub(crate) fn evaluate(&self, text: &Text, budget: &Budget, count: bool, screen: bool) -> Result<u32, GenerationCountError> {
+    pub(crate) fn evaluate(&self, text: &Text, budget: &Budget, screen: bool) -> Result<u32, GenerationCountError> {
         use GenerationCountError::{Stage, Tokenizer};
         let too_long = || Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit")));
         match self {
@@ -539,11 +539,9 @@ impl GenerationCounter {
                         return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))));
                     }
                 }
-                if !count { return Ok(0); }
                 count_tiktoken(*encoding, input).map_err(|error| Tokenizer(error.code))
             }
             Self::Model(model) => {
-                if !count && !screen { return Ok(0); }
                 if text.utf8_accounting_len(budget).map_err(|error| Stage(error.into()))? > MAX_AGGREGATE_INPUT_BYTES {
                     return Err(too_long());
                 }
@@ -552,7 +550,7 @@ impl GenerationCounter {
                     StageError::Invalid(_) => Tokenizer("tokenizer_failed".into()),
                     error => Stage(error),
                 })?;
-                Ok(if count { ids.len() as u32 } else { 0 })
+                Ok(ids.len() as u32)
             }
         }
     }
@@ -825,7 +823,7 @@ pub(crate) mod tests {
                         Text::from_units(&units, &budget).unwrap()
                     }
                 };
-                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, expected.as_array().unwrap().len(), "{id}");
+                assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, expected.as_array().unwrap().len(), "{id}");
             }
         };
         check(&counter);

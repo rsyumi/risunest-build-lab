@@ -24,7 +24,7 @@ fn follow_up(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Re
     if minimum <= 0.0 && !unfinished { return Ok(None); }
     budget.work(text.len_units()).map_err(|error| compat(error, "auto-continue"))?;
     let counter = GenerationCounter::Tiktoken(risunest_tokenizer::tiktoken::Encoding::Cl100kBase);
-    let tokens = counter.evaluate(text, budget, true, false).map_err(|error| match error {
+    let tokens = counter.evaluate(text, budget, false).map_err(|error| match error {
         GenerationCountError::Stage(error) => stage_error(error),
         GenerationCountError::Tokenizer(code) => Refusal::Failed(descriptor("tokenizer", Some(&code), Some("auto-continue"))),
     })?;

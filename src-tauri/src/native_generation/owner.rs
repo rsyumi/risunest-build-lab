@@ -667,12 +667,7 @@ impl ReadyOllama {
 
     #[cfg(test)]
     pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
-        let config = match &mut self.config {
-            ReadyConfig::Ollama(config) => config,
-            ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => return config.set_cloud_test_origin(origin),
-            ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => return config.set_cloud_test_origin(origin),
-            ReadyConfig::Compatible { .. } => panic!("expected an Ollama Cloud configuration"),
-        };
+        let ReadyConfig::Ollama(config) = &mut self.config else { panic!("expected Ollama configuration"); };
         config.cloud.as_mut().expect("expected captured Cloud configuration").use_loopback(origin, None);
         config.host = origin.to_owned();
     }
