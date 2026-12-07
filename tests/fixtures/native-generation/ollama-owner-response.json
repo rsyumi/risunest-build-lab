@@ -107,9 +107,6 @@
         "characterDefaultVariables": "fallback=new-character",
         "presetTemplateDefaultVariables": "templ=new-template"
       }
-    },
-    {"id":"script-emo","oracleScope":"owner-output","content":"I smile, then I cry.","route":"success","output":"I smile, then I cry.","emotions":["Sad","Happy"],"character":{"emotionImages":[["Calm","assets/calm.png"],["Happy","assets/happy.png"],["Sad","assets/sad.png"]],"customscript":[{"type":"editoutput","in":"cry","out":"@@emo Sad"},{"type":"editoutput","in":"absent","out":"@@emo Calm"},{"type":"editoutput","in":"smile","out":"@@emo Missing"},{"type":"editoutput","in":"smile","out":"@@emo Happy"}]}},
-    {"id":"output-escaped-reply","oracleScope":"owner-output","content":"Use {{char}} (today).","route":"success","adapterOutput":"Use char today.","output":"Use char today.","character":{"escapeOutput":true,"customscript":[{"type":"editoutput","in":"\\(","out":"[paren]"}]}},
-    {"id":"output-incomplete-trim","oracleScope":"owner-output","content":"Done. And then","route":"success","scriptOutput":"Done. And then! More","output":"Done. And then! ","root":{"removeIncompleteResponse":true},"character":{"customscript":[{"type":"editoutput","in":"then$","out":"then! More"}]}}
+    }
   ]
 }

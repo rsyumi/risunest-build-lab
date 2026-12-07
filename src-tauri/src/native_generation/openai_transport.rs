@@ -1,7 +1,6 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
-    tool_records::ToolRecords,
 };
 use risunest_ir::{chat::PromptMessage, json, provider::{FailureCategory, HttpRequestSpec, LlmFormat, ProviderCall}, Budget, Text, Value};
 use risunest_providers::openai_compatible::{
@@ -22,7 +21,7 @@ pub(super) struct OpenAiConfig {
     retry_count: u32,
     streaming: bool,
     local_idle: Option<Duration>,
-    tool_records: ToolRecords,
+    stored_tool_ids: Vec<String>,
     #[cfg(test)]
     direct_test_url: Option<String>,
 }
@@ -35,7 +34,7 @@ impl std::fmt::Debug for OpenAiConfig {
 
 impl OpenAiConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(), #[cfg(test)] direct_test_url: None }
+        Self { projected, retry_count, streaming: false, local_idle: None, stored_tool_ids: Vec::new(), #[cfg(test)] direct_test_url: None }
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool, idle_timeout: Option<Duration>) -> Self {
@@ -60,8 +59,9 @@ impl OpenAiConfig {
         self.projected.ai_model.as_unicode().is_some_and(risunest_providers::catalog::is_direct_deepinfra)
     }
 
-    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self {
-        self.tool_records = records;
+    pub(super) fn with_stored_tool_ids(mut self, mut ids: Vec<String>) -> Self {
+        ids.sort_unstable();
+        self.stored_tool_ids = ids;
         self
     }
 
@@ -131,6 +131,29 @@ impl OpenAiConfig {
     }
 }
 
+fn responses_tool_id(inner: &str) -> Option<&str> {
+    let inner = inner.trim_matches(|character: char| u16::try_from(character as u32).is_ok_and(risunest_ir::text::is_whitespace));
+    if inner.starts_with("<tool_call>") { return None; }
+    inner.split('\u{f100}').next().filter(|id| !id.is_empty())
+}
+
+pub(super) fn references_stored_tool(marker: &Text, sorted_ids: &[String]) -> bool {
+    let has_id = |inner: &str| responses_tool_id(inner).is_some_and(|id| sorted_ids.binary_search_by(|stored| stored.as_str().cmp(id)).is_ok());
+    match marker.as_unicode() {
+        Some(marker) => has_id(marker),
+        None => has_id(&String::from_utf16_lossy(&marker.units().collect::<Vec<_>>())),
+    }
+}
+
+pub(super) fn has_responses_tool_reference(mut text: &str, mut stored: impl FnMut(&str) -> bool) -> bool {
+    while let Some((_, tail)) = text.split_once("<tool_call>") {
+        let Some((inner, tail)) = tail.split_once("</tool_call>") else { break; };
+        if responses_tool_id(inner).is_some_and(&mut stored) { return true; }
+        text = tail;
+    }
+    false
+}
+
 fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     if !config.is_responses() && projected.provider_is_openai && projected.multi_gen(false, false) {
@@ -141,16 +164,20 @@ fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
         bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
     };
-    let records = &config.tool_records;
+    let mut remembered = false;
+    let mut observe_marker = |marker: &Text| {
+        remembered |= references_stored_tool(marker, &config.stored_tool_ids);
+    };
     let built = if config.is_responses() {
-        projected.build_stock_responses_request(&call, &mut |marker| records.decode(marker, budget), budget)?
+        projected.build_stock_responses_request(&call, &mut |marker| { observe_marker(marker); Ok(None) }, budget)?
     } else {
-        let built = build_request(&call, &projected.inputs(&[], false), &mut |marker| records.chat(marker, budget), budget)?;
+        let built = build_request(&call, &projected.inputs(&[], false), &mut |marker| { observe_marker(marker); Ok(None) }, budget)?;
         if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() || config.is_deepinfra() {
             check_ordinary_direct_reply(&built)?;
         }
         built
     };
+    if remembered { return Err(BuildError::Unsupported("toolCallHistory")); }
     Ok(built)
 }
 
