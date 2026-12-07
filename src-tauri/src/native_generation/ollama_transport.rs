@@ -201,7 +201,9 @@ fn redact_output(value: Value, secrets: &DiagnosticSecrets, budget: &Budget) -> 
     }
 }
 
-pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, pub terminal: bool, pub(super) buffered: bool, _charge: Charge }
+pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, pub terminal: bool, pub(super) buffered: bool, _charge: Charge,
+    /// `value` is the array of texts of a `multiline` result.
+    pub(super) multiline: bool }
 impl std::fmt::Debug for Snapshot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.debug_struct("Snapshot").field("sequence", &self.sequence).finish_non_exhaustive() }
 }
@@ -209,10 +211,15 @@ impl std::fmt::Debug for Snapshot {
 pub(crate) enum ConsumerStop { Cancelled, Failed }
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum OfferResult { Observed, Accepted, Rejected(ConsumerStop), Unknown }
+pub(crate) type StreamReady = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 #[async_trait]
 pub(crate) trait OutputSink: Send {
     // A paced sink takes whole-read batches. The default keeps frame-by-frame transport clients.
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { None }
+    // Resolves when a paced sink takes the pending batch, also while the body is silent.
+    fn stream_ready(&self) -> Option<StreamReady> {
+        self.stream_ready_at().map(|at| Box::pin(tokio::time::sleep_until(at)) as StreamReady)
+    }
     async fn credit(&mut self) -> Result<(), ConsumerStop>;
     // Observed is volatile and valid only for a non-terminal offer.
     // Accepted may be returned only after the consumer's own durable receipt.
@@ -289,7 +296,25 @@ impl<'a> Delivery<'a> {
 
     pub(super) fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.sink.stream_ready_at() }
 
-    pub(super) async fn publish_snapshot(&mut self, mut value: Value, limits: TransportLimits, buffered: bool, terminal: bool) -> Result<(), Failure> {
+    pub(super) fn stream_ready(&self) -> Option<StreamReady> { self.sink.stream_ready() }
+
+    pub(super) async fn publish_snapshot(&mut self, value: Value, limits: TransportLimits, buffered: bool, terminal: bool) -> Result<(), Failure> {
+        self.publish_value(value, limits, buffered, terminal, false).await
+    }
+
+    /// The buffered `multiline` result: its texts in order, each bounded as a text reply is.
+    pub(super) async fn publish_multiline(&mut self, texts: Vec<Text>, limits: TransportLimits) -> Result<(), Failure> {
+        let mut lines = ir::OwnedVec::new(self.budget).map_err(|error| at(Stage::Transform, error))?;
+        for text in texts {
+            if text.utf8_accounting_len(self.budget).map_err(|error| at(Stage::Transform, error))? > limits.max_output_bytes {
+                return Err(Failure::Limit("formatted-output-bytes"));
+            }
+            lines.push(Value::Text(text)).map_err(|error| at(Stage::Transform, error))?;
+        }
+        self.publish_value(Value::Array(lines), limits, true, true, true).await
+    }
+
+    async fn publish_value(&mut self, mut value: Value, limits: TransportLimits, buffered: bool, terminal: bool, multiline: bool) -> Result<(), Failure> {
         self.budget.check().map_err(|error| at(Stage::Credit, error))?;
         if let Some(secrets) = &self.output_secrets {
             value = redact_output(value, secrets, self.budget)?;
@@ -301,7 +326,7 @@ impl<'a> Delivery<'a> {
             }
         }
         let charge = self.budget.reserve_owned(size_of::<Snapshot>() + 2 * size_of::<usize>()).map_err(|error| at(Stage::Credit, error))?;
-        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, _charge: charge });
+        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, _charge: charge, multiline });
         tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
             result = self.sink.credit() => match result {
@@ -858,10 +883,7 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
         let part = {
             let pull = body.pull(delivery.cancel);
             tokio::pin!(pull);
-            if let (Some(prefix), Some(ready_at)) = (pending, delivery.sink.stream_ready_at()) {
-                let ready = async {
-                    if ready_at > tokio::time::Instant::now() { tokio::time::sleep_until(ready_at).await; }
-                };
+            if let (Some(prefix), Some(ready)) = (pending, pending.and_then(|_| delivery.sink.stream_ready())) {
                 tokio::select! { biased;
                     _ = ready => {
                         pending = None;
@@ -1125,7 +1147,7 @@ mod tests {
     }
     fn prepared() -> PreparedOllamaTurn {
         PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
-            character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None }
+            character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None, tools: Default::default() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }
     fn string(value: &Value) -> Option<&str> { match value { Value::Text(value) => value.as_unicode(), _ => None } }

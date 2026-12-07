@@ -4,6 +4,7 @@ use crate::native_generation::{
     ollama_transport::{ConsumerStop, OfferResult, Settlement, Snapshot},
     ollama_transport_tests::generation::loopback::{respond, serve, End, Reply, Server},
     owner::OwnerLimits,
+    provider_http::BufferedResponse,
 };
 use async_trait::async_trait;
 use risunest_ir::{chat::Role, provider::{HttpMethod, HttpRequestSpec, ResponseKind}, Value};
@@ -393,7 +394,6 @@ fn direct_chat_preparation_declines_advanced_additional_parameters_only_for_dire
     let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
     let budget = &context.budget;
     for (parameter, value, reason) in [
-        ("n", "2", "multiGen"),
         ("tools", r#"json::[{"type":"function","function":{"name":"synthetic"}}]"#, "tools"),
         ("response_format.type", "json_object", "jsonSchema"),
         ("logit_bias", r#"json::{"1":10}"#, "logitBias"),
@@ -407,8 +407,52 @@ fn direct_chat_preparation_declines_advanced_additional_parameters_only_for_dire
         }
     }
     let cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":"gpt41-mini",
-        "applyAdditionalParamsToAll":true,"additionalParams":[["n","1"],["tools","json::[]"],["response_format.type","text"]]}), budget);
+        "applyAdditionalParamsToAll":true,"additionalParams":[["n","2"],["tools","json::[]"],["response_format.type","text"]]}), budget);
     assert!(build(messages(budget), &cfg, budget).is_ok());
+}
+
+// `genTime` above 1 on a direct `gpt` chat model asks for that many choices. A buffered reply hands over every choice's
+// text as a `multiline` result, and a streamed one keeps choice 0 as TS stores it. A Continue asks for one choice.
+#[tokio::test]
+async fn direct_chat_multiple_choices_send_n_and_keep_every_buffered_choice() {
+    for (streaming, continuing) in [(false, false), (true, false), (false, true)] {
+        let server = serve(move |_, _| if streaming {
+            let frames = [
+                json!({"choices":[{"index":1,"delta":{"content":"Second "}}]}),
+                json!({"choices":[{"index":0,"delta":{"content":format!("First {DIRECT_KEY}")}}]}),
+                json!({"choices":[{"index":1,"delta":{"content":"choice."}}]}),
+                json!({"choices":[{"index":0,"delta":{"content":" choice."}}]}),
+            ];
+            let body = frames.iter().map(|frame| format!("data: {frame}\n\n")).collect::<String>() + "data: [DONE]\n\n";
+            vec![stream_reply(vec![body.into_bytes()], End::Finish)]
+        } else {
+            vec![reply("200 OK", json!({"choices":[
+                {"index":0,"message":{"role":"assistant","content":format!("First {DIRECT_KEY} choice.")}},
+                {"index":1,"message":{"role":"assistant","content":"Second choice."}}]}).to_string().into_bytes())]
+        }).await;
+        let limits = OwnerLimits::production();
+        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+        let budget = &context.budget;
+        let mut model = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":"gpt-5.5","openAIKey":DIRECT_KEY,"genTime":2}), budget)
+            .with_streaming(streaming, None).with_continue(continuing);
+        model.set_direct_test_url(format!("{}{PATH}", server.origin));
+        let mut sink = Sink::default();
+        let outcome = if streaming {
+            generate_streamed(messages(budget), &model, limits.transport, &context, &mut sink).await.0
+        } else { generate(messages(budget), &model, limits.transport, &context, &mut sink).await };
+        assert!(matches!(outcome.settlement, Settlement::Normal), "{streaming} {continuing}: {outcome:?}");
+        let requests = server.requests();
+        let body: Json = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body.get("n").cloned(), (!continuing).then(|| json!(2)), "{streaming} {continuing}");
+        let terminal = sink.0.last().unwrap();
+        assert_eq!(terminal.multiline, !streaming && !continuing);
+        if terminal.multiline {
+            let lines: Vec<_> = terminal.value.array().unwrap().iter().map(text_value).collect();
+            assert_eq!(lines, [Some("First [redacted] choice."), Some("Second choice.")]);
+        } else {
+            assert_eq!(text_value(&terminal.value), Some("First [redacted] choice."), "{streaming} {continuing}");
+        }
+    }
 }
 
 fn failure(outcome: &Outcome) -> (&str, Option<u16>, Option<&str>, String) {

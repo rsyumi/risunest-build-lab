@@ -47,18 +47,34 @@ describe('replies to the app core', () => {
     it('sends a response body as raw bytes after its session and head, read to one byte past what the need accepts', async () => {
         const { services, sent } = await load(command => command === 'native_asset_bytes_probe' ? true : { done: 'raw' })
         const release = vi.fn()
+        const stopped = vi.fn()
+        const pulled: string[] = []
+        const long = () => new ReadableStream({
+            pull(controller) {
+                const chunk = ['abc', 'def', 'ghi'][pulled.length]
+                if (chunk === undefined) return controller.close()
+                pulled.push(chunk)
+                controller.enqueue(new TextEncoder().encode(chunk))
+            },
+            cancel: stopped,
+        }, { highWaterMark: 0 })
         vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/refused')
             ? new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('refused')) }, cancel: release }), { status: 429 })
+            : url.endsWith('/long') ? new Response(long())
             : new Response('audio bytes', { status: 201, headers: { 'X-Synthetic': 'yes' } })))
 
         await expect(services.resumeWithAnswer(commands, 0x01020304, fetchNeed(5))).resolves.toEqual({ done: 'raw' })
         await services.resumeWithAnswer(commands, 2, { ...fetchNeed(1024, 'whenOk'), url: 'https://synthetic.invalid/refused' })
+        // A longer body is not read past the chunk that passes what the need accepts.
+        await services.resumeWithAnswer(commands, 3, { ...fetchNeed(4), url: 'https://synthetic.invalid/long' })
         expect(of(sent, 'synthetic_resume_raw').map(unframe)).toEqual([
             { session: 0x01020304, head: { status: 201, headers: expect.arrayContaining([['x-synthetic', 'yes']]) }, body: 'audio ' },
             { session: 2, head: { status: 429, headers: expect.any(Array) }, body: '' },
+            { session: 3, head: { status: 200, headers: expect.any(Array) }, body: 'abcde' },
         ])
         expect(release).toHaveBeenCalledOnce()
-        expect(sent.map(([command]) => command)).toEqual(['native_asset_bytes_probe', 'synthetic_resume_raw', 'synthetic_resume_raw'])
+        expect([pulled, stopped.mock.calls.length]).toEqual([['abc', 'def'], 1])
+        expect(sent.map(([command]) => command)).toEqual(['native_asset_bytes_probe', ...Array(3).fill('synthetic_resume_raw')])
     })
 
     it('sends a reply that is not a response, and every reply where raw bodies do not arrive, as JSON', async () => {

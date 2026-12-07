@@ -9,10 +9,10 @@
 //! Admission compiles every trigger the run can reach, through `v2RunTrigger` included, and declines what this stage
 //! does not run before anything else happens. The triggers then run with CBS through the scoped processor, regular
 //! expressions through the pattern engine and `Math.random` through the runner's source. The host is reached for token
-//! counts, a `v2RunLLM` or `runLLM` model request, a `v2CheckSimilarity` or `checkSimilarity` search and the Lua call of
-//! a `triggerlua` effect, where the run waits with its state held by the runner, and for the system prompt counts TS
-//! makes at the end of every invocation. The model request, the search's embeddings and the Lua call commit
-//! (`HostKind::commits`).
+//! counts, a `v2RunLLM` or `runLLM` model request, a `v2CheckSimilarity` or `checkSimilarity` search, the Lua call of
+//! a `triggerlua` effect, the dialog of an alert effect and the timer of `v2Wait`, where the run waits with its state
+//! held by the runner, and for the system prompt counts TS makes at the end of every invocation. The model request, the
+//! search's embeddings, the Lua call and the dialog commit (`HostKind::commits`).
 //!
 //! The lorebook, character, persona and global-note effects read and write each invocation's copy of the character,
 //! as `runTrigger` clones it. Their writes leave as [`Effect::CharacterValue`] and [`Effect::PersonaPrompt`] for an
@@ -48,7 +48,7 @@ use crate::js::{
     number_index, number_of, own_entries, parse, parse_float, property, relative, same_value_zero, split, strict, stringify,
     text, text_array, to_string, units, unsupported, Property,
 };
-use crate::script::{self, bracketed, Body, Condition, Left, Location, Op, Program, Selector, Src, VarType};
+use crate::script::{self, bracketed, Alert, Body, Condition, Left, Location, Op, Program, Selector, Src, VarType};
 use crate::vars::{identical, Locals, Var, Variables};
 use risunest_cbs_experimental::cbs::{self, calc_string, js_string};
 use risunest_ir::budget::{Budget, Error, OwnedVec};
@@ -58,7 +58,7 @@ use risunest_ir::num::{number_to_text, to_number};
 use risunest_ir::provider::OutputShape;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PatternEngine,
+    Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, PatternEngine,
     ScopedTextProcessor, StageError, Step, SubRequest, TextContext, TextScope, TextVariables, TokenCounter, TokenInput,
     TriggerCbsVariables, TriggerMode, TriggerOutput, TriggerRequest, TriggerRunner,
 };
@@ -98,10 +98,14 @@ pub struct Dependencies {
     /// The owner stores the [`Effect::CharacterValue`] and [`Effect::PersonaPrompt`] writes. Without it each of the nine
     /// lorebook, character, persona and global-note writes declines as `trigger-effect-<type>`.
     pub records: bool,
+    /// The owner answers [`HostRequest::Page`]. Without it `v2ShowAlert`, `v2GetAlertInput`, `v2GetAlertSelect` and a
+    /// low-level v1 `showAlert` of a known `alertType` decline (`trigger-effect-<type>`). Every owner answers the
+    /// [`HostRequest::Wait`] of `v2Wait`.
+    pub page: bool,
 }
 
 impl Default for Dependencies {
-    fn default() -> Self { Self { tokenizer: None, similarity: false, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, records: false } }
+    fn default() -> Self { Self { tokenizer: None, similarity: false, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, records: false, page: false } }
 }
 
 /// One `runTrigger` call over a [`TriggerInput`]: build it per run, call [`TriggerRunner::run`] once and drive it
@@ -132,6 +136,7 @@ pub struct TriggerRun<P, C, E, R, I> {
     running: Option<Running>,
     tokens: Option<Tokens>,
     records: bool,
+    page: bool,
 }
 
 /// A run between its start and the end of its effects, kept by the runner while an effect waits for the host.
@@ -159,10 +164,15 @@ enum Waiting {
     Similarity { output: Text, legacy: bool },
     /// A `triggerlua` call, whose writes go through the trigger's `setVar` and chat once it returns.
     Lua,
+    /// A notice, which stores nothing, or the timer of `v2Wait`.
+    Page,
+    /// A dialog's answer, stored as it is under `output`, which `parse` says TS parses once the answer is in; v1
+    /// `showAlert` parsed it before.
+    Dialog { output: Text, parse: bool },
 }
 
 #[derive(Clone, Copy)]
-enum Wait { Count, Llm, Similarity, Lua }
+enum Wait { Count, Llm, Similarity, Lua, Page }
 
 impl Waiting {
     fn wait(&self) -> Wait {
@@ -171,12 +181,13 @@ impl Waiting {
             Self::Llm { .. } => Wait::Llm,
             Self::Similarity { .. } => Wait::Similarity,
             Self::Lua => Wait::Lua,
+            Self::Page | Self::Dialog { .. } => Wait::Page,
         }
     }
 }
 
 /// The host's answer to a waiting effect.
-enum Answer { Count(u32), Llm(HostReply), Similarity(Vec<Text>), Lua(HostReply) }
+enum Answer { Count(u32), Llm(HostReply), Similarity(Vec<Text>), Lua(HostReply), Page(HostReply) }
 
 /// What the interpreter carries from one call to the next.
 struct State {
@@ -208,7 +219,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
         Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
             committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
-            tokens: None, records: false }
+            tokens: None, records: false, page: false }
     }
 
     /// The search `v2CheckSimilarity` runs.
@@ -260,9 +271,15 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         self
     }
 
+    /// The owner answers the [`HostRequest::Page`] an alert effect makes.
+    pub fn with_page_calls(mut self) -> Self {
+        self.page = true;
+        self
+    }
+
     fn dependencies(&self) -> Dependencies {
         Dependencies { tokenizer: self.counter.decline(), similarity: self.similarity.is_some(), llm: self.llm, lua: self.lua,
-            stop_sending: self.stop_sending, send_ai_prompt: self.send_ai_prompt, records: self.records }
+            stop_sending: self.stop_sending, send_ai_prompt: self.send_ai_prompt, records: self.records, page: self.page }
     }
 
     /// The values `v2ConsoleLog` passes to `console.log`, in order. The stage IR has no log channel, so the owner prints
@@ -457,6 +474,16 @@ fn reachable(program: &Program, matches: fn(&Op) -> bool) -> bool {
 // `v2Tokenize` counts with the counter, and so do the system prompts at the end of every invocation that sets one.
 fn counts(op: &Op) -> bool { matches!(op, Op::Tokenize { .. } | Op::SystemPrompt { .. }) }
 
+// The record writes a Lua call returns: `setName`, `setDescription`, `setCharacterFirstMessage`,
+// `setBackgroundEmbedding` and `upsertLocalLoreBook`.
+fn lua_record(effect: &Effect) -> bool {
+    match effect {
+        Effect::CharacterField { field, .. } => ["name", "desc", "firstMessage", "backgroundHTML"].iter().any(|name| field.equals_ascii(name.as_bytes())),
+        Effect::ChatField { field, .. } => field.equals_ascii(b"localLore"),
+        _ => false,
+    }
+}
+
 // The lorebook, character, persona and global-note effects.
 fn records(op: &Op) -> bool {
     matches!(op, Op::ModifyLore { .. } | Op::GetLore { .. } | Op::LoreCount { .. } | Op::LoreEntry { .. } | Op::SetLoreActivation { .. }
@@ -507,6 +534,11 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     }
     if !dependencies.stop_sending && reaches(|op| matches!(op, Op::StopSending)) { return Err(unsupported("trigger-stop-sending")); }
     if !dependencies.send_ai_prompt && reaches(|op| matches!(op, Op::SendAiPrompt)) { return Err(unsupported("trigger-send-ai-prompt")); }
+    if !dependencies.page {
+        let found = program.triggers.iter().filter_map(|trigger| trigger.body.as_ref())
+            .flat_map(|body| body.effects.iter()).find_map(|effect| page_call(&effect.op));
+        if let Some(name) = found { return Err(unsupported(name)); }
+    }
     let mut vars = Variables::new(&input.scriptstate, &input.default_variables, &input.template_default_variables, budget)?;
     if display { vars.display(request.temp_vars.as_ref(), budget)?; }
     if input.transient_display {
@@ -551,6 +583,50 @@ pub fn reaches_counts(input: &TriggerInput, request: &TriggerRequest, budget: &B
     Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, counts)))
 }
 
+/// The record fields a run of `request` can write, as its [`Effect::CharacterValue`] names them and `personaPrompt` for
+/// the selected persona's [`Effect::PersonaPrompt`], in the order the program first names each.
+pub fn record_writes(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<Vec<&'static str>, StageError> {
+    let Some(compiled) = compile(input, request, budget)? else { return Ok(Vec::new()) };
+    let mut fields = Vec::new();
+    for effect in compiled.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
+        let field = match &effect.op {
+            Op::ModifyLore { .. } | Op::SetLoreActivation { .. } | Op::CreateLore { .. } | Op::ModifyLoreAt { .. }
+                | Op::DeleteLoreAt { .. } | Op::SetLoreAlwaysActive { .. } => "globalLore",
+            Op::SetDesc { .. } => "desc",
+            Op::SetGlobalNote { .. } => "replaceGlobalNote",
+            Op::SetPersona { .. } => "personaPrompt",
+            _ => continue,
+        };
+        if !fields.contains(&field) { fields.push(field); }
+    }
+    Ok(fields)
+}
+
+/// The decline of an effect that makes a [`HostRequest::Page`] when the owner does not answer one.
+fn page_call(op: &Op) -> Option<&'static str> {
+    match op {
+        Op::ShowAlert { alert: Some(_), .. } => Some("trigger-effect-showAlert"),
+        Op::Notice { .. } => Some("trigger-effect-v2ShowAlert"),
+        Op::AlertInput { .. } => Some("trigger-effect-v2GetAlertInput"),
+        Op::AlertSelect { .. } => Some("trigger-effect-v2GetAlertSelect"),
+        _ => None,
+    }
+}
+
+/// Whether `runTrigger(char, mode, arg)` over `input` can show a dialog: a trigger it can reach, through `v2RunTrigger`
+/// and module triggers included, has an alert effect, so its owner has to serve [`HostRequest::Page`]. `Ok(false)` when
+/// no trigger is stored; an error is a decline admission gives from the request and the stored triggers alone.
+pub fn reaches_page_calls(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
+    Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| page_call(op).is_some())))
+}
+
+/// Whether `runTrigger(char, mode, arg)` over `input` can reach a `v2Tokenize`, whose count the run stores, as
+/// [`reaches_counts`] reads the program; the system prompts it also counts are left out. `Ok(false)` when no trigger
+/// is stored.
+pub fn reaches_tokenize(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
+    Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| matches!(op, Op::Tokenize { .. }))))
+}
+
 impl<P, C, E, R, I> TriggerRunner for TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     fn admit(&self, request: &TriggerRequest, budget: &Budget) -> Result<(), StageError> {
@@ -581,6 +657,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             }),
             Some(Wait::Llm) => self.interpret(Some(Answer::Llm(reply)), budget),
             Some(Wait::Lua) => self.interpret(Some(Answer::Lua(reply)), budget),
+            Some(Wait::Page) => self.interpret(Some(Answer::Page(reply)), budget),
             Some(Wait::Similarity) => {
                 let step = match self.similarity.as_mut() {
                     Some(search) => search.resume(reply, budget),
@@ -682,6 +759,14 @@ fn legacy_llm_text(reply: HostReply, budget: &Budget) -> Result<Text, StageError
         },
         reply => thrown(reply),
     }
+}
+
+/// The delay `setTimeout` waits for `milliseconds`: the WebIDL `long` conversion (`NaN` and infinities are 0, the
+/// integer part wraps to a signed 32-bit value), then a negative delay is 0.
+fn timer_delay(milliseconds: f64) -> u32 {
+    if !milliseconds.is_finite() { return 0; }
+    let wrapped = milliseconds.trunc().rem_euclid(4_294_967_296.0);
+    if wrapped >= 2_147_483_648.0 { 0 } else { wrapped as u32 }
 }
 
 /// A request that threw, was cancelled or that the host does not serve.
@@ -1305,6 +1390,13 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             }
             (Waiting::Similarity { output, legacy }, Answer::Similarity(found)) => self.store_similar(frame, &output, legacy, found),
             (Waiting::Lua, Answer::Lua(reply)) => self.lua_reply(frame, reply),
+            (Waiting::Page, Answer::Page(HostReply::Value(_))) => Ok(()),
+            (Waiting::Dialog { output, parse }, Answer::Page(HostReply::Value(value))) => {
+                let key = if parse { self.parse(frame, &output)? } else { output };
+                let value = self.vars.fresh(value);
+                self.set_var(frame, &key, value)
+            }
+            (Waiting::Page | Waiting::Dialog { .. }, Answer::Page(reply)) => thrown(reply),
             _ => Err(invalid("trigger-waiting")),
         }
     }
@@ -1391,7 +1483,13 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                     self.edit_chat(&edit)?;
                     self.emit(Effect::Message(edit))?;
                 }
-                // Lua writes no chat field, and the character setters are not served yet.
+                // Lua's character setters write the stored character and `upsertLocalLoreBook` the chat's local lorebook,
+                // not this invocation's copy of the character, which the trigger's CBS reads (`cloneTriggerCharacter`).
+                effect @ (Effect::CharacterField { .. } | Effect::ChatField { .. }) if !self.buffered_output && lua_record(&effect) => {
+                    self.sync()?;
+                    self.effects.push(effect);
+                    self.applied += 1;
+                }
                 _ => return Err(unsupported("trigger-lua-effect")),
             }
         }
@@ -2297,6 +2395,42 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 | Op::LoreIndexOf { .. } | Op::AllLore { .. } | Op::LoreByName { .. } | Op::LoreByIndex { .. } | Op::CreateLore { .. }
                 | Op::ModifyLoreAt { .. } | Op::DeleteLoreAt { .. } | Op::SetLoreAlwaysActive { .. } | Op::GetDesc { .. } | Op::SetDesc { .. }
                 | Op::GetPersona { .. } | Op::SetPersona { .. } | Op::GetGlobalNote { .. } | Op::SetGlobalNote { .. }) => self.record(frame, op)?,
+            // Both fields are parsed before `effect.alertType` picks the call; the answer goes to the parsed `inputVar`.
+            Op::ShowAlert { value, input, alert } => {
+                let value = self.parse(frame, value)?;
+                let input = self.parse(frame, input)?;
+                let (waiting, call) = match alert {
+                    Some(Alert::Normal) => (Waiting::Page, PageCall::Normal(Value::Text(value))),
+                    Some(Alert::Error) => (Waiting::Page, PageCall::Error(Value::Text(value))),
+                    Some(Alert::Input) => (Waiting::Dialog { output: input, parse: false }, PageCall::Input(Value::Text(value))),
+                    Some(Alert::Select) => {
+                        let options = split(&units(&value), &[0xA7], budget)?.into_iter().map(Value::Text).collect();
+                        (Waiting::Dialog { output: input, parse: false }, PageCall::Select { options, display: Value::Undefined })
+                    }
+                    None => return Ok(here),
+                };
+                self.waiting = Some((waiting, HostRequest::Page(call)));
+            }
+            Op::Notice { value } => {
+                let value = self.src(frame, value)?;
+                self.waiting = Some((Waiting::Page, HostRequest::Page(PageCall::Normal(value.value))));
+            }
+            Op::AlertInput { display, output } => {
+                let display = self.src(frame, display)?;
+                self.waiting = Some((Waiting::Dialog { output: output.copy(budget)?, parse: true }, HostRequest::Page(PageCall::Input(display.value))));
+            }
+            Op::AlertSelect { display, value, output } => {
+                let display = self.src(frame, display)?;
+                let value = self.src(frame, value)?;
+                let options = split(&units(&receiver(value)?), &[0x7C], budget)?.into_iter().map(Value::Text).collect();
+                let call = PageCall::Select { options, display: display.value };
+                self.waiting = Some((Waiting::Dialog { output: output.copy(budget)?, parse: true }, HostRequest::Page(call)));
+            }
+            Op::Wait { value } => {
+                let seconds = self.number(frame, value)?;
+                self.waiting = Some((Waiting::Page, HostRequest::Wait { milliseconds: timer_delay(seconds * 1000.0) }));
+            }
+            Op::Refresh => {}
         }
         Ok(here)
     }

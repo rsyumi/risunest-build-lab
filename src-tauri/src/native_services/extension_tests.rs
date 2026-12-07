@@ -345,6 +345,17 @@ fn a_raw_reply_answers_the_fetch_its_session_waits_for() {
     assert!(matches!(resume(vec![1, 0]), Driven::Failed("services-reply")));
     assert!(family.sessions().waiting.is_empty() && family.sessions().running.is_empty());
 
+    // A family whose page replies raw gives a parked fetch one byte past what it accepts; any other gives the base64
+    // text of that and the bytes it decodes to.
+    let sized = |room: usize| Caps { session_bytes: Budget::context_bytes() + room, response_bytes: 4, ..CAPS };
+    let webview = || Ok(probe(vec![get("https://webview.invalid/", Transport::WebView, None)]));
+    let raw = driver(0usize, sized(5)).replying_raw();
+    let (session, _) = waiting(runtime.block_on(raw.start(move |_| webview())));
+    assert_eq!(done(runtime.block_on(raw.resume_raw(&frame(session, head, b"body")))).seen, ["201 body"]);
+    for tight in [driver(0usize, sized(4)).replying_raw(), driver(0usize, sized(5))] {
+        assert!(matches!(runtime.block_on(tight.start(move |_| webview())), Driven::Declined("services-budget")));
+    }
+
     // Only a raw body is taken; the page sends any other reply as JSON.
     assert_eq!(raw_frame(&tauri::ipc::InvokeBody::Raw(vec![1, 2])), Ok(&[1u8, 2][..]));
     let unavailable = raw_frame(&tauri::ipc::InvokeBody::Json(serde_json::json!([1, 2]))).unwrap_err();

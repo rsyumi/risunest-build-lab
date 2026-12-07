@@ -209,18 +209,27 @@ impl PersistentStore {
 
     pub(crate) fn script_prepare(&self, target: &Target, existence: &ExistenceFence,
         messages: Option<&MessageFence>, edits: &BTreeMap<i64, Value>, splices: &[Splice], variables: &[(String, ScriptVariable)]) -> StoreResult<Prepared> {
-        self.script_prepare_variables(target, existence, messages, edits, splices, variables, None)
+        self.script_prepare_variables(target, existence, messages, edits, splices, variables, None, None)
     }
 
     pub(crate) fn script_prepare_raw(&self, target: &Target, existence: &ExistenceFence,
         messages: Option<&MessageFence>, edits: &BTreeMap<i64, Value>, splices: &[Splice], raw: &RawVariables,
         finish: VariableFinish) -> StoreResult<Prepared> {
-        self.script_prepare_variables(target, existence, messages, edits, splices, &[], Some((raw, finish)))
+        self.script_prepare_variables(target, existence, messages, edits, splices, &[], Some((raw, finish)), None)
     }
 
+    /// [`PersistentStore::script_prepare`] that also stores `note` as the conversation's author note when it differs.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn script_prepare_with_note(&self, target: &Target, existence: &ExistenceFence,
+        messages: Option<&MessageFence>, edits: &BTreeMap<i64, Value>, splices: &[Splice], variables: &[(String, ScriptVariable)],
+        note: Option<&Value>) -> StoreResult<Prepared> {
+        self.script_prepare_variables(target, existence, messages, edits, splices, variables, None, note)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn script_prepare_variables(&self, target: &Target, existence: &ExistenceFence,
         messages: Option<&MessageFence>, edits: &BTreeMap<i64, Value>, splices: &[Splice], variables: &[(String, ScriptVariable)],
-        raw: Option<(&RawVariables, VariableFinish)>) -> StoreResult<Prepared> {
+        raw: Option<(&RawVariables, VariableFinish)>, note: Option<&Value>) -> StoreResult<Prepared> {
         let view = self.script_read_view(target)?;
         if &view.existence != existence { return Err(error("stale-owner")); }
         if messages.is_some_and(|expected| expected != &view.messages) { return Err(error("stale-messages")); }
@@ -265,12 +274,18 @@ impl PersistentStore {
         let messages_changed = !ranges.is_empty();
         let raw_metadata_unchanged = raw.is_some() && view.metadata.get("scriptstate").and_then(Value::as_object)
             .map_or_else(|| scriptstate.is_empty(), |original| original == &scriptstate);
-        let mutations = if changed_keys.is_empty() || raw_metadata_unchanged { None } else {
+        let mut mutations = if changed_keys.is_empty() || raw_metadata_unchanged { None } else {
             Some(vec![super::lww::UnitMutation::Set {
                 key: risunest_sync_wire::unit::UnitKey::new(&["conversation", &target.character_id, &target.conversation_id, "scriptstate"])
                     .map_err(|_| error("invalid-target"))?, value: Value::Object(scriptstate),
             }])
         };
+        if let Some(note) = note.filter(|note| view.metadata.get("note") != Some(*note)) {
+            mutations.get_or_insert_with(Vec::new).push(super::lww::UnitMutation::Set {
+                key: risunest_sync_wire::unit::UnitKey::new(&["conversation", &target.character_id, &target.conversation_id, "note"])
+                    .map_err(|_| error("invalid-target"))?, value: note.clone(),
+            });
+        }
         let attempt = if !messages_changed && mutations.is_none() { None } else {
             let commit = WorkingSetCommit {
                 expected_revision: view.revision, request_id: Some(uuid::Uuid::new_v4().to_string()),

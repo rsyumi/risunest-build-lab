@@ -97,7 +97,7 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Prepared {
     };
     let messages = reformat(messages, &descriptor.flags, &SystemReplacement { content: replacement.as_ref(), role }, b).expect("reformat");
     let tools: Vec<ToolSpec> = entry.get("tools").map(|items| items.list().iter().map(|tool| ToolSpec {
-        name: tool.need("name").text(b), description: tool.need("description").text(b), input_schema: to_value(tool.need("inputSchema"), b),
+        name: risunest_ir::Value::Text(tool.need("name").text(b)), description: risunest_ir::Value::Text(tool.need("description").text(b)), input_schema: to_value(tool.need("inputSchema"), b),
     }).collect()).unwrap_or_default();
     let schema = entry.get("schema").map(|value| json::parse_json(&value.string(), b).expect("schema"));
     let extract_json = entry.get("extractJson").map(|value| value.text(b)).filter(|value| value.len_units() != 0)

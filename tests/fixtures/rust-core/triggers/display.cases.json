@@ -4013,7 +4013,9 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2UpdateGUI",
+        "type": "v2Command",
+        "value": "/pass x",
+        "valueType": "value",
         "indent": 0
        }
       ]
@@ -4050,7 +4052,9 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2UpdateGUI",
+        "type": "v2Command",
+        "value": "/pass x",
+        "valueType": "value",
         "indent": 0
        }
       ]

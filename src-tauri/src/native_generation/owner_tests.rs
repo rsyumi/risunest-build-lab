@@ -54,6 +54,10 @@ mod plugin_editoutput;
 mod tool_replay_send;
 #[path = "body_intercepter_oracle_tests.rs"]
 mod body_intercepter_oracle;
+#[path = "tool_send_chat_tests.rs"]
+mod tool_send_chat;
+#[path = "cloud_send_owner_tests.rs"]
+mod cloud_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -836,6 +840,69 @@ async fn direct_openai_reservation_uses_the_stock_preset_and_persists_its_reply(
     }
 }
 
+// The stored output row with what each run draws replaced, as the TS oracle records it: the message ID, the times and
+// the measured stage times. The candidates keep their stage 3 and 4 times.
+fn multigen_row(row: &Value) -> Value {
+    fn times(value: &mut Value) {
+        match value {
+            Value::Object(fields) => for (key, entry) in fields.iter_mut() {
+                if key == "time" && entry.is_number() { *entry = json!("{time}"); } else { times(entry); }
+            },
+            Value::Array(items) => items.iter_mut().for_each(times),
+            _ => {}
+        }
+    }
+    fn measured(info: &mut Value, keys: &[&str]) {
+        for key in keys {
+            if info["stageTiming"][*key].is_number() { info["stageTiming"][*key] = json!("{measured}"); }
+        }
+    }
+    let id = row["chatId"].as_str().unwrap();
+    let mut value: Value = serde_json::from_str(&row.to_string().replace(id, "{chatId}")).unwrap();
+    times(&mut value);
+    measured(&mut value["generationInfo"], &["stage1", "stage2", "stage3", "stage4"]);
+    if let Some(candidates) = value["responseVariants"]["candidates"].as_array_mut() {
+        for candidate in candidates {
+            for message in candidate["messages"].as_array_mut().unwrap() { measured(&mut message["generationInfo"], &["stage1", "stage2"]); }
+        }
+    }
+    value
+}
+
+// Direct OpenAI chat with several choices sends `n` and stores the first choice with every choice as a response variant.
+#[tokio::test]
+async fn direct_openai_multiple_choices_store_the_typescript_response_variants() {
+    let (definitions, oracle) = buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/multigen.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/multigen.expected.json"),
+    );
+    let first = &oracle["cases"][0]["result"];
+    for (definition, record) in definitions["cases"].as_array().unwrap().iter().zip(oracle["cases"].as_array().unwrap()) {
+        let id = record["id"].as_str().unwrap();
+        let result = &record["result"];
+        let choices: Vec<Value> = definition["choices"].as_array().unwrap().iter().enumerate()
+            .map(|(index, content)| json!({"index":index,"message":{"role":"assistant","content":content},"finish_reason":"stop"})).collect();
+        let server = serve(vec![Reply::Respond { status: "200 OK", body: json!({"choices":choices}).to_string().into_bytes() }]).await;
+        let mut harness = setup_database(buffered_oracle_database(first, result, &server.origin));
+        // The WebView's capture, which a send with stored output scripts carries.
+        harness.intent.host = Some(output_host(false));
+        let mut ready = harness.ready().await;
+        ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{id}");
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(json!({"model":body["model"],"stream":body["stream"],"n":body["n"]}), result["request"], "{id}");
+        let rows = harness.messages();
+        assert_eq!(rows.len(), harness.message_count + 1, "{id}");
+        assert_eq!(multigen_row(rows.last().unwrap()), result["row"], "{id}");
+        let reopened = PersistentStore::open(harness.directory.path()).unwrap();
+        let persisted = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
+        assert_eq!(persisted.value["message"], json!(rows), "{id}");
+    }
+}
+
 #[tokio::test]
 async fn direct_stock_responses_uses_reserved_buffered_and_streaming_owner_paths() {
     const KEY: &str = "synthetic-stock-responses-owner-key";
@@ -1442,6 +1509,34 @@ async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provid
     assert_eq!(server.requests().len(), 1);
 }
 
+// The TS stream oracle's `remove-incomplete` row: each published snapshot is trimmed before the scripts run, so `Sec`
+// never gains the rule's period, and the stored reply is trimmed the same way.
+#[tokio::test]
+async fn streamed_send_trims_each_published_snapshot_before_its_scripts() {
+    let gates: Vec<Arc<Notify>> = (0..4).map(|_| Arc::default()).collect();
+    let frames = [("No stop yet", false), (". Sec", false), ("ond", false), (" part! Tail", true)];
+    let server = serve(vec![Reply::Stream(frames.iter().zip(&gates).map(|((content, done), gate)|
+        (stream_line(&json!({"message":{"content":content},"done":done})), Some(gate.clone()))).collect())]).await;
+    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true,"removeIncompleteResponse":true},
+        "character":{"customscript":[output_rule("Sec$", "Sec.")]}}));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    server.seen().await;
+    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+    for (gate, expected) in gates.iter().zip(["", "No stop yet.", "No stop yet."]) {
+        gate.notify_one();
+        assert_eq!(&*wait_for_live_text(&live, |text| text == expected).await, expected);
+    }
+    gates[3].notify_one();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+    assert_output_row(&harness, &ticket, &execution, "No stop yet. Second part!");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body, ORACLE_REQUEST.replace(r#""stream":false"#, r#""stream":true"#).as_bytes());
+}
+
 #[tokio::test]
 async fn streamed_send_distinguishes_an_empty_preview_from_no_preview_when_stopped() {
     let first = Arc::new(Notify::new());
@@ -1800,7 +1895,7 @@ fn streamed_send_preview_has_a_fresh_work_interval() {
     limits.response.max_work = 128 * 1024;
     let budget = Budget::new(limits.compat, cancel.flag()).unwrap();
     let response = Response::new(pinned, "synthetic-streamed-reply".into());
-    let mut preview = response.preview(current, limits.response, &cancel).unwrap_or_else(|_| panic!("preview context must fit"));
+    let mut preview = response.preview(current, limits.response, &cancel, None).unwrap_or_else(|_| panic!("preview context must fit"));
     let mut cumulative = "x".repeat(1024);
     for frame in 0..192 {
         cumulative.push('x');
@@ -1940,6 +2035,63 @@ async fn streamed_send_owner_matches_the_typescript_ollama_oracle() {
         "provider-error", "eof-without-done", "eof-mid-line"] {
         compare_early_stream_close(cases.iter().find(|entry| entry["id"] == id).unwrap()).await;
     }
+    compare_escaped_stream_setting(cases.iter().find(|entry| entry["id"] == "escape-output").unwrap()).await;
+    for id in ["remove-incomplete", "remove-incomplete-thinking"] {
+        compare_trimmed_stream(cases.iter().find(|entry| entry["id"] == id).unwrap()).await;
+    }
+}
+
+// The character escapes its output, so the send is buffered: no live reply, the buffered request, the escaped row.
+async fn compare_escaped_stream_setting(entry: &Value) {
+    let id = entry["id"].as_str().unwrap();
+    let release = Arc::new(Notify::new());
+    let content = serde_json::to_string(&entry["buffered"]).unwrap();
+    let server = serve(vec![gated(&release, reply(&content, None))]).await;
+    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},
+        "character":{"escapeOutput":true,"customscript":entry["rules"]}}));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    server.seen().await;
+    assert!(owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).is_none(), "{id}");
+    assert_eq!(entry["streamingStates"], json!([]), "{id}");
+    release.notify_one();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{id}: {:?}", execution.diagnostic);
+    assert_output_row(&harness, &ticket, &execution, entry["storedRow"]["text"].as_str().unwrap());
+    assert_stream_request_matches(&server, entry);
+}
+
+// Each step is held until the previous published state is seen, so every TS state after the empty row is compared.
+async fn compare_trimmed_stream(entry: &Value) {
+    let id = entry["id"].as_str().unwrap();
+    let recorded = entry["steps"].as_array().unwrap();
+    let gates: Vec<Arc<Notify>> = recorded.iter().map(|_| Arc::default()).collect();
+    let steps = recorded.iter().zip(&gates).map(|(step, gate)| (stream_step_bytes(step), Some(gate.clone()))).collect();
+    let server = serve(vec![Reply::Stream(steps)]).await;
+    let mut root = entry["root"].clone();
+    root["useStreaming"] = json!(true);
+    let mut harness = output_harness(&server.origin, &json!({"root":root,"character":{"customscript":entry["rules"]}}));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    server.seen().await;
+    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+    let shown = entry["streamingStates"].as_array().unwrap();
+    assert_eq!(shown.len(), recorded.len() + 1, "{id}");
+    // The last state is the terminal step's, which the stored row carries.
+    for (gate, expected) in gates.iter().zip(&shown[1..recorded.len()]) {
+        gate.notify_one();
+        let expected = expected.as_str().unwrap();
+        assert_eq!(&*wait_for_live_text(&live, |current| current == expected).await, expected, "{id}");
+    }
+    gates[recorded.len() - 1].notify_one();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{id}: {:?}", execution.diagnostic);
+    let stored = entry["storedRow"]["text"].as_str().unwrap();
+    assert_eq!(shown.last().unwrap(), stored, "{id}");
+    assert_output_row(&harness, &ticket, &execution, stored);
+    assert_stream_request_matches(&server, entry);
 }
 
 #[tokio::test]
@@ -3919,6 +4071,36 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
             assert_eq!(&harness.messages()[..earlier.len()], &earlier[..]);
         }
         assert_eq!(server.requests().len(), 1, "{}", case["id"]);
+    }
+}
+
+// A buffered response's Lua waits for `sleep` through the owner at both of its Lua sites, the `editOutput` listener and
+// the output trigger: each resumes only once its timer is due, and its edit and writes are stored.
+#[tokio::test]
+async fn buffered_output_lua_waits_for_sleep_at_the_listener_and_the_output_trigger() {
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let wait = std::time::Duration::from_millis(400);
+    for (site, code, output) in [
+        ("listener", r#"listenEdit("editOutput", function(id, value) sleep(id, 400):await() setChatVar(id, "woke", "listener") return value .. " Slept." end)"#,
+            "Synthetic reply. Slept."),
+        ("trigger", r#"onOutput = async(function(id) sleep(id, 400):await() setChatVar(id, "woke", "trigger") end)"#, "Synthetic reply."),
+    ] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""Synthetic reply.""#, None))]).await;
+        let mut harness = output_harness(&server.origin, &json!({"character":{"triggerscript":[{"comment":"","type":"manual",
+            "conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}}));
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        let released = std::time::Instant::now();
+        release.notify_one();
+        let execution = finish(task).await;
+        let waited = released.elapsed();
+        assert_eq!(phase(&execution), Phase::Completed, "{site}: {:?}", execution.diagnostic);
+        assert!(waited >= wait, "{site}: the response ended {waited:?} after the reply");
+        assert_output_row(&harness, &ticket, &execution, output);
+        assert_eq!(harness.conversation()["scriptstate"]["$woke"], site);
     }
 }
 

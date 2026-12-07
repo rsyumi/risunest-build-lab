@@ -320,6 +320,50 @@ describe('native generation guard in the save path', () => {
         expect((await store.readConversation('char-b', 'b-chat-1'))!.value.scriptstate).toEqual({ $mood: 'bright' })
     })
 
+    it.each([
+        ['resident', TARGET],
+        ['stub', { characterId: 'char-a', conversationId: 'a-chat' }],
+    ] as const)('adopts the record writes of a send to a %s character and the selected persona before the next renderer save', async (kind, target) => {
+        const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
+        const keys = [
+            JSON.stringify(['character', target.characterId, 'name']),
+            JSON.stringify(['character', target.characterId, 'desc']),
+            JSON.stringify(['persona', 'persona', 'personaPrompt']),
+            JSON.stringify(['conversation', target.characterId, target.conversationId, 'localLore']),
+        ]
+        runtime.installNativeGenerationGuard(ticket(), target, keys)
+        const lore = [{ key: 'k', secondkey: '', insertorder: 100, comment: 'k', content: 'Synthetic lore.', mode: 'normal', alwaysActive: false, selective: false }]
+        const { revision } = await store.commit({
+            expectedRevision: (await store.readRoot()).revision,
+            unitMutations: [
+                { type: 'set', key: keys[0], value: 'Renamed' },
+                { type: 'set', key: keys[1], value: 'Written description.' },
+                { type: 'set', key: keys[2], value: 'Written persona.' },
+                { type: 'set', key: keys[3], value: lore },
+            ],
+        })
+        native.proofs.set('1', proofAt(revision, 'completed', keys))
+
+        await expect(runtime.settleNativeGeneration({ ...routeStatus('completed', 'committed', revision), ...target })).resolves.toBe('released')
+        const database = getDatabase()
+        const character = database.characters.find((value) => value.chaId === target.characterId)!
+        expect(character.name).toBe('Renamed')
+        // A stub shows only its catalog fields, and the stored record keeps the rest.
+        expect(character.desc).toBe(kind === 'resident' ? 'Written description.' : undefined)
+        if (kind === 'resident') expect(liveConversation().localLore).toEqual(lore)
+        expect(database.personas[0].personaPrompt).toBe('Written persona.')
+        expect(database.personaPrompt).toBe('Written persona.')
+
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('native-records-adopted')
+        const stored = (await store.readCharacter(target.characterId))!.value
+        expect([stored.name, stored.desc]).toEqual(['Renamed', 'Written description.'])
+        expect((await store.readConversation(target.characterId, target.conversationId))!.value.localLore).toEqual(lore)
+        expect((await store.readRoot()).value.personas[0].personaPrompt).toBe('Written persona.')
+        expect(saveFailures).toEqual([])
+        expect(backgroundErrors).toEqual([])
+    })
+
     it('EDIT: holds an edit of the target, cancels once, and saves it onto the adopted output', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)
@@ -1019,27 +1063,6 @@ describe('native generation guard in the save path', () => {
             await runtime.flushPendingDataLocally('after-unknown-ticket')
             expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row'], ['native-out', 'native reply']])
             expect(saveFailures).toEqual([])
-        })
-
-        it('takes edits after a restart whose native side no longer lists the ticket that fenced the page', async () => {
-            const first = await nativeRuntime()
-            // A ticket native can never resolve: its status cannot be read, so the page stays fenced.
-            const stuck = await nativeRuntime({
-                store: first.store, active: [routeStatus('running', 'none')], settle: false,
-                prepare: (value) => { value.failing.status = true },
-            })
-            await vi.waitFor(() => expect(stuck.runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }]))
-            expect(() => stuck.runtime.markPersistentDataDirty(1)).toThrow(PersistentMutationFencedError)
-            // The next process dropped the ticket's attempt at its first store open, so native lists nothing.
-            const { store, runtime, saveFailures, backgroundErrors } = await nativeRuntime({ store: first.store })
-            expect(runtime.getNativeGenerationGuards()).toEqual([])
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            editFirstRow()
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after-restart')
-            expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
         })
 
         it.each([

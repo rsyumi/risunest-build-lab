@@ -168,15 +168,23 @@ pub(super) fn reaches_counts(input: &TriggerInput, budget: &Budget) -> Result<bo
 }
 
 /// The declines the machine's admission of the start trigger gives before the run, with the dependencies [`stage`]
-/// wires: Lua and the similarity search, and no model host.
-pub(super) fn admit_start(input: &TriggerInput, budget: &Budget) -> Result<(), StageError> {
-    runner::admit(input, &start(), Dependencies { lua: true, similarity: true, ..Dependencies::default() }, budget).map_err(route_error)
+/// wires: Lua, the similarity search, the page's dialogs when `page_calls` says the page answers them, the record writes
+/// the send stores, and no model host. `Ok(true)` when the run can reach a dialog.
+pub(super) fn admit_start(input: &TriggerInput, page_calls: bool, budget: &Budget) -> Result<bool, StageError> {
+    runner::admit(input, &start(), Dependencies { lua: true, similarity: true, page: page_calls, records: true, ..Dependencies::default() },
+        budget).map_err(route_error)?;
+    runner::reaches_page_calls(input, &start(), budget).map_err(route_error)
+}
+
+/// The record fields a start trigger run can write, which the reservation's guard holds.
+pub(super) fn record_writes(input: &TriggerInput, budget: &Budget) -> Result<Vec<&'static str>, StageError> {
+    runner::record_writes(input, &start(), budget).map_err(route_error)
 }
 
 /// Whether a start trigger that [`admit_start`] admits can reach a `checkSimilarity` or `v2CheckSimilarity` search:
 /// the same admission without a search declines one.
 pub(super) fn reaches_similarity(input: &TriggerInput, budget: &Budget) -> Result<bool, StageError> {
-    match runner::admit(input, &start(), Dependencies { lua: true, ..Dependencies::default() }, budget) {
+    match runner::admit(input, &start(), Dependencies { lua: true, records: true, ..Dependencies::default() }, budget) {
         Ok(()) => Ok(false),
         Err(StageError::Unsupported(name)) => Ok(matches!(&*name, "trigger-effect-checkSimilarity" | "trigger-effect-v2CheckSimilarity")),
         Err(error) => Err(route_error(error)),
@@ -187,11 +195,13 @@ pub(super) fn reaches_similarity(input: &TriggerInput, budget: &Budget) -> Resul
 /// prompt's draws, the route's token counts, and appended message IDs from operating-system entropy, as TS draws them
 /// with `v4()`. The route answers no model request, so a run that can reach a low-level model call declines before it
 /// starts; a similarity search runs through `search`, which a run that reaches none does not hold. A `triggerlua`
-/// effect asks the owner for its Lua call. A run that sets `stopSending` ends the send with its writes stored.
+/// effect asks the owner for its Lua call, an alert effect asks the page for its dialog when `page_calls` is set, and
+/// `v2Wait` asks the owner for its timer. A run that sets `stopSending` ends the send with its writes stored.
 pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng,
-    search: Option<Box<dyn SimilaritySearch + Send>>) -> Box<dyn TriggerRunner + Send> {
-    let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua();
+    search: Option<Box<dyn SimilaritySearch + Send>>, page_calls: bool) -> Box<dyn TriggerRunner + Send> {
+    let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua().with_records();
     let run = match search { Some(search) => run.with_similarity(search), None => run };
+    let run = if page_calls { run.with_page_calls() } else { run };
     Box::new(StartTrigger { run })
 }
 

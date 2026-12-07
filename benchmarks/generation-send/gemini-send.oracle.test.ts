@@ -63,6 +63,7 @@ const profiles: Profile[] = [
     { id: 'flash-2.5-overload-stream', model: 'gemini-2.5-flash', label: 'Gemini Flash 2.5', mode: 'completed-stream', thinkingBudget: 768, overload: true },
     { id: 'flash-lite-latest-error', model: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite Latest', mode: 'buffered', error: true },
     { id: 'flash-latest-count-api', model: 'gemini-flash-latest', label: 'Gemini Flash Latest', mode: 'buffered', countApi: true },
+    { id: 'flash-lite-latest-count-api-stream', model: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite Latest', mode: 'completed-stream', countApi: true },
 ]
 
 afterAll(() => {

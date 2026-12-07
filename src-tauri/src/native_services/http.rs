@@ -215,155 +215,59 @@ fn request_headers(pairs: &[(String, String)], method: &Method, has_body: bool) 
     Ok(headers)
 }
 
-/// The `data:` rows of the services oracles. Their fixtures hold JavaScript strings, a lone surrogate among them, so they
-/// are read with the core's JSON parser.
+/// A `data:` request the MCP oracle records, with the head and body TypeScript received for it: the HTTP plugin's
+/// answer, which the oracle checks against a data URL processor.
 #[cfg(test)]
-pub(crate) mod recorded {
+pub(crate) struct RecordedData {
+    pub(crate) case: String,
+    pub(crate) url: String,
+    pub(crate) status: u16,
+    pub(crate) status_text: String,
+    /// Header names in lower case.
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+}
+
+#[cfg(test)]
+pub(crate) fn recorded_data_answers() -> Vec<RecordedData> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use risunest_ir::{json, Budget, Value};
-
-    /// A `data:` request the MCP oracle records, with the head and body TypeScript received for it: the HTTP plugin's
-    /// answer, which the oracle checks against a data URL processor.
-    pub(crate) struct McpData {
-        pub(crate) case: String,
-        pub(crate) url: String,
-        pub(crate) status: u16,
-        pub(crate) status_text: String,
-        /// Header names in lower case.
-        pub(crate) headers: Vec<(String, String)>,
-        pub(crate) body: Vec<u8>,
-    }
-
-    /// A native `data:` request the image or speech oracle records, with the reply its case gave, which the oracle checks
-    /// against a data URL processor. The content type is there when the reply names one.
-    pub(crate) struct Replied {
-        pub(crate) case: String,
-        pub(crate) url: String,
-        pub(crate) status: u16,
-        pub(crate) content_type: Option<String>,
-        pub(crate) body: Vec<u8>,
-    }
-
-    fn budget() -> Budget {
-        let limits = risunest_ir::Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 28, max_text_units: 1 << 28, max_values: 1 << 26, max_depth: 100, max_work: 1 << 40 };
-        Budget::new(limits, std::sync::Arc::default()).unwrap()
-    }
-
-    fn get<'a>(value: &'a Value, key: &str, b: &Budget) -> Option<&'a Value> { value.get(key.as_bytes(), b).unwrap() }
-    fn list(value: Option<&Value>) -> &[Value] { value.and_then(Value::array).unwrap_or_default() }
-    fn string(value: Option<&Value>) -> Option<String> {
-        match value {
-            Some(Value::Text(text)) => Some(String::from_utf16_lossy(&text.units().collect::<Vec<u16>>())),
-            _ => None,
-        }
-    }
-    fn number(value: Option<&Value>) -> Option<f64> { match value { Some(Value::Number(number)) => Some(*number), _ => None } }
-    fn status(value: Option<&Value>) -> u16 { number(value).map_or(200, |status| status as u16) }
-    fn is_data(value: &Value, b: &Budget) -> bool { string(get(value, "url", b)).is_some_and(|url| url.starts_with("data:")) }
-
-    /// Each recorded result with its id and the case it records.
-    fn results<'a>(cases: &'a Value, expected: &'a Value, b: &Budget) -> Vec<(String, &'a Value, Option<&'a Value>)> {
-        list(get(expected, "cases", b)).iter().map(|result| {
-            let id = string(get(result, "id", b)).unwrap();
-            let case = list(get(cases, "cases", b)).iter().find(|case| string(get(case, "id", b)).as_ref() == Some(&id)).unwrap();
-            (id, case, get(result, "result", b))
-        }).collect()
-    }
-
-    /// The `kind` steps (`head`, `chunk` or `end`) a case gives for request `request`.
-    fn steps_for<'a>(steps: &'a [Value], kind: &str, request: Option<f64>, b: &Budget) -> Vec<&'a Value> {
-        steps.iter().filter_map(|step| get(step, kind, b)).filter(|entry| number(get(entry, "request", b)) == request).collect()
-    }
-
-    /// The bytes of a reply or a chunk: its `text`, its `base64` or `bytes`, or `JSON.stringify` of its `json`.
-    fn bytes(entry: &Value, b: &Budget) -> Vec<u8> {
-        match (string(get(entry, "text", b)), string(get(entry, "base64", b)).or_else(|| string(get(entry, "bytes", b)))) {
-            (Some(text), _) => text.into_bytes(),
-            (None, Some(encoded)) => STANDARD.decode(encoded).unwrap(),
-            (None, None) => {
-                let text = json::stringify(get(entry, "json", b).unwrap_or(&Value::Null), b).unwrap().unwrap();
-                String::from_utf16_lossy(&text.units().collect::<Vec<u16>>()).into_bytes()
+    use serde_json::Value;
+    let families = [
+        (include_str!("../../../tests/fixtures/rust-core/services/mcp/legacy.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/mcp/legacy.expected.json")),
+        (include_str!("../../../tests/fixtures/rust-core/services/mcp/oauth.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/mcp/oauth.expected.json")),
+        (include_str!("../../../tests/fixtures/rust-core/services/mcp/streamable.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/mcp/streamable.expected.json")),
+    ];
+    let mut rows = Vec::new();
+    for (cases, expected) in families {
+        let (cases, expected): (Value, Value) = (serde_json::from_str(cases).unwrap(), serde_json::from_str(expected).unwrap());
+        for result in expected["cases"].as_array().unwrap() {
+            let id = result["id"].as_str().unwrap();
+            let case = cases["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap();
+            let steps = case["steps"].as_array().unwrap();
+            let sent = result["result"]["steps"].as_array().into_iter().flatten().filter_map(|step| step["sent"].as_array()).flatten();
+            for request in sent.filter(|request| request["url"].as_str().is_some_and(|url| url.starts_with("data:"))) {
+                let number = &request["request"];
+                let of = move |kind: &'static str| steps.iter().filter_map(move |step| step.get(kind)).filter(move |entry| entry["request"] == *number);
+                let head = of("head").next().unwrap_or_else(|| panic!("{id}: no head for a data: request"));
+                let headers = head["headers"].as_array().into_iter().flatten()
+                    .map(|pair| (pair[0].as_str().unwrap().to_ascii_lowercase(), pair[1].as_str().unwrap().to_owned())).collect();
+                let body = of("chunk").flat_map(|chunk| match chunk["text"].as_str() {
+                    Some(text) => text.as_bytes().to_vec(),
+                    None => STANDARD.decode(chunk["base64"].as_str().unwrap()).unwrap(),
+                }).collect();
+                assert_eq!(of("end").count(), 1, "{id}: the body of a data: request ends once");
+                rows.push(RecordedData {
+                    case: id.to_owned(),
+                    url: request["url"].as_str().unwrap().to_owned(),
+                    status: u16::try_from(head["status"].as_u64().unwrap()).unwrap(),
+                    status_text: head["statusText"].as_str().unwrap_or_default().to_owned(),
+                    headers,
+                    body,
+                });
             }
         }
     }
-
-    pub(crate) fn mcp_data() -> Vec<McpData> {
-        let b = budget();
-        let families = [
-            (include_str!("../../../tests/fixtures/rust-core/services/mcp/legacy.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/mcp/legacy.expected.json")),
-            (include_str!("../../../tests/fixtures/rust-core/services/mcp/oauth.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/mcp/oauth.expected.json")),
-            (include_str!("../../../tests/fixtures/rust-core/services/mcp/streamable.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/mcp/streamable.expected.json")),
-        ];
-        let mut rows = Vec::new();
-        for (cases, expected) in families {
-            let (cases, expected) = (json::parse_json(cases, &b).unwrap(), json::parse_json(expected, &b).unwrap());
-            for (id, case, result) in results(&cases, &expected, &b) {
-                let steps = list(get(case, "steps", &b));
-                let sent = list(result.and_then(|result| get(result, "steps", &b))).iter().flat_map(|step| list(get(step, "sent", &b)));
-                for request in sent.filter(|request| is_data(request, &b)) {
-                    let number = number(get(request, "request", &b));
-                    let head = *steps_for(steps, "head", number, &b).first().unwrap_or_else(|| panic!("{id}: no head for a data: request"));
-                    let headers = list(get(head, "headers", &b)).iter().map(|pair| {
-                        let pair = pair.array().unwrap();
-                        (string(pair.first()).unwrap().to_ascii_lowercase(), string(pair.get(1)).unwrap())
-                    }).collect();
-                    let body = steps_for(steps, "chunk", number, &b).into_iter().flat_map(|chunk| bytes(chunk, &b)).collect();
-                    assert_eq!(steps_for(steps, "end", number, &b).len(), 1, "{id}: the body of a data: request ends once");
-                    rows.push(McpData {
-                        case: id.clone(),
-                        url: string(get(request, "url", &b)).unwrap(),
-                        status: status(get(head, "status", &b)),
-                        status_text: string(get(head, "statusText", &b)).unwrap_or_default(),
-                        headers,
-                        body,
-                    });
-                }
-            }
-        }
-        rows
-    }
-
-    pub(crate) fn native_replies() -> Vec<Replied> {
-        let b = budget();
-        let families = [
-            (include_str!("../../../tests/fixtures/rust-core/services/image/webui.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/image/webui.expected.json")),
-            (include_str!("../../../tests/fixtures/rust-core/services/image/comfy.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/image/comfy.expected.json")),
-            (include_str!("../../../tests/fixtures/rust-core/services/speech/say.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/speech/say.expected.json")),
-        ];
-        let mut rows = Vec::new();
-        for (cases, expected) in families {
-            let (cases, expected) = (json::parse_json(cases, &b).unwrap(), json::parse_json(expected, &b).unwrap());
-            for (id, case, result) in results(&cases, &expected, &b) {
-                let requests = list(result.and_then(|result| get(result, "requests", &b)));
-                // Only cases whose every request is a `data:` URL; those give one reply per request, in order.
-                if requests.is_empty() || !requests.iter().all(|request| is_data(request, &b)) {
-                    continue;
-                }
-                let replies = list(get(case, "replies", &b));
-                assert_eq!(requests.len(), replies.len(), "{id}");
-                for (request, reply) in requests.iter().zip(replies) {
-                    assert_eq!(string(get(request, "transport", &b)).as_deref(), Some("native"), "{id}");
-                    let is_type = |name: &str| name.eq_ignore_ascii_case("content-type");
-                    let headers = get(reply, "headers", &b);
-                    let content_type = if let Some(pairs) = headers.and_then(Value::array) {
-                        pairs.iter().map(|pair| pair.array().unwrap()).find(|pair| string(pair.first()).is_some_and(|name| is_type(&name))).map(|pair| string(pair.get(1)).unwrap())
-                    } else {
-                        headers.and_then(Value::object).unwrap_or_default().iter()
-                            .find(|(name, _)| is_type(&String::from_utf16_lossy(&name.units().collect::<Vec<u16>>())))
-                            .map(|(_, value)| string(Some(value)).unwrap())
-                    };
-                    rows.push(Replied {
-                        case: id.clone(),
-                        url: string(get(request, "url", &b)).unwrap(),
-                        status: status(get(reply, "status", &b)),
-                        content_type,
-                        body: bytes(reply, &b),
-                    });
-                }
-            }
-        }
-        rows
-    }
+    rows
 }
 
 #[cfg(test)]
@@ -392,24 +296,66 @@ mod tests {
         }
     }
 
+    /// The native `data:` requests the image and speech oracles record, each with the reply its case gave, which the
+    /// oracles check against a data URL processor: case, URL, status, content type when the reply names one, and body.
+    /// Only cases whose every request is a `data:` URL; those give one reply per request, in order.
+    fn recorded_replies() -> Vec<(String, String, u16, Option<String>, Vec<u8>)> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use serde_json::Value;
+        let families = [
+            (include_str!("../../../tests/fixtures/rust-core/services/image/webui.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/image/webui.expected.json")),
+            (include_str!("../../../tests/fixtures/rust-core/services/image/comfy.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/image/comfy.expected.json")),
+            (include_str!("../../../tests/fixtures/rust-core/services/speech/say.cases.json"), include_str!("../../../tests/fixtures/rust-core/services/speech/say.expected.json")),
+        ];
+        let mut rows = Vec::new();
+        for (cases, expected) in families {
+            let (cases, expected): (Value, Value) = (serde_json::from_str(cases).unwrap(), serde_json::from_str(expected).unwrap());
+            for result in expected["cases"].as_array().unwrap() {
+                let requests: Vec<&Value> = result["result"]["requests"].as_array().into_iter().flatten().collect();
+                if requests.is_empty() || !requests.iter().all(|request| request["url"].as_str().is_some_and(|url| url.starts_with("data:"))) {
+                    continue;
+                }
+                let id = result["id"].as_str().unwrap();
+                let replies = cases["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["replies"].as_array().unwrap();
+                assert_eq!(requests.len(), replies.len(), "{id}");
+                for (request, reply) in requests.into_iter().zip(replies) {
+                    assert_eq!(request["transport"], "native", "{id}");
+                    let body = match (reply["text"].as_str(), reply["base64"].as_str().or(reply["bytes"].as_str())) {
+                        (Some(text), _) => text.as_bytes().to_vec(),
+                        (None, Some(encoded)) => STANDARD.decode(encoded).unwrap(),
+                        (None, None) => serde_json::to_string(&reply["json"]).unwrap().into_bytes(),
+                    };
+                    let is_type = |name: &str| name.eq_ignore_ascii_case("content-type");
+                    let content_type = match &reply["headers"] {
+                        Value::Array(pairs) => pairs.iter().find(|pair| pair[0].as_str().is_some_and(is_type)).map(|pair| pair[1].as_str().unwrap().to_owned()),
+                        Value::Object(map) => map.iter().find(|(name, _)| is_type(name)).map(|(_, value)| value.as_str().unwrap().to_owned()),
+                        _ => None,
+                    };
+                    let status = reply["status"].as_u64().map_or(200, |status| u16::try_from(status).unwrap());
+                    rows.push((id.to_owned(), request["url"].as_str().unwrap().to_owned(), status, content_type, body));
+                }
+            }
+        }
+        rows
+    }
+
     // The plugin's answers to `data:` URLs as the oracles recorded them (the image and speech requests this client sends,
     // and the MCP ones), then the forms the data URL processor treats apart, its two errors, and a body over the need's
     // bound.
     #[test]
     fn a_data_url_is_answered_as_the_plugin_answers_it() {
-        let replies = recorded::native_replies();
+        let replies = recorded_replies();
         assert!(!replies.is_empty());
-        for row in replies {
-            let case = row.case;
-            let (status, headers, body) = answered(&row.url, u64::MAX).unwrap_or_else(|error| panic!("{case}: {error}"));
-            assert_eq!((status, body), (row.status, row.body), "{case}");
+        for (case, url, status, content_type, body) in replies {
+            let (answered_status, headers, answered_body) = answered(&url, u64::MAX).unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!((answered_status, answered_body), (status, body), "{case}");
             assert_eq!(headers.len(), 1, "{case}");
             assert_eq!(headers[0].0, "content-type", "{case}");
-            if let Some(content_type) = row.content_type {
+            if let Some(content_type) = content_type {
                 assert_eq!(headers[0].1, content_type, "{case}");
             }
         }
-        let recorded = recorded::mcp_data();
+        let recorded = recorded_data_answers();
         assert!(!recorded.is_empty());
         for row in &recorded {
             assert_eq!(answered(&row.url, u64::MAX), Ok((row.status, row.headers.clone(), row.body.clone())), "{}", row.case);

@@ -20,6 +20,7 @@ pub(super) struct AnthropicConfig {
     projected: Projected,
     extract_json: Option<Text>,
     streaming: bool,
+    mode: &'static str,
     retrieval_caching: bool,
     tool_records: ToolRecords,
     #[cfg(test)]
@@ -35,10 +36,13 @@ impl std::fmt::Debug for AnthropicConfig {
 impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
-        Self { projected, extract_json, streaming: false, retrieval_caching: false, tool_records: ToolRecords::default(), #[cfg(test)] direct_url: None }
+        Self { projected, extract_json, streaming: false, mode: "model", retrieval_caching: false, tool_records: ToolRecords::default(),
+            #[cfg(test)] direct_url: None }
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming; self }
+
+    pub(super) fn with_mode(mut self, mode: &'static str) -> Self { self.mode = mode; self }
 
     pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self { self.tool_records = records; self }
 
@@ -66,6 +70,15 @@ impl AnthropicConfig {
 
     #[cfg(test)]
     pub(super) fn set_direct_test_url(&mut self, url: String) { self.direct_url = Some(url); }
+
+    #[cfg(test)]
+    pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
+        let url = self.projected.custom_url.as_mut().expect("an Ollama Cloud request URL");
+        assert_eq!(url.as_unicode(), Some("https://ollama.com/v1/messages"));
+        assert!(origin.starts_with("http://127.0.0.1:"));
+        let budget = Budget::new(super::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
+        *url = Text::from_str(&format!("{origin}/v1/messages"), &budget).unwrap();
+    }
 
     fn key(&self) -> impl Iterator<Item = &str> {
         self.projected.key.as_ref().and_then(Text::as_unicode).into_iter().flat_map(raw_and_trimmed)
@@ -109,7 +122,7 @@ fn raw_and_trimmed(value: &str) -> impl Iterator<Item = &str> {
     std::iter::once(value).chain((trimmed != value).then_some(trimmed))
 }
 
-fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     if messages.iter().any(|message| message.multimodals.as_ref().is_some_and(|items| !items.is_empty())) {
         return Err(BuildError::Unsupported("multimodal-asset-reference"));
     }
@@ -117,7 +130,7 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
-        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
+        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str(config.mode, budget)?,
     };
     let records = &config.tool_records;
     let request = build_request(&call, &projected.http_inputs(), &mut |marker| records.anthropic(marker, budget), budget)?;
@@ -131,6 +144,12 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
         request
     } else { request };
     Ok(request)
+}
+
+// A test sends Ollama Cloud requests only to its loopback origin; a preview may show the ollama.com URL.
+#[cfg(test)]
+fn assert_test_origin(built: &BuiltRequest) {
+    assert!(!built.spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
 }
 
 fn build_failure(error: BuildError, config: &AnthropicConfig, budget: &Budget) -> Failure {
@@ -155,6 +174,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits:
     overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;
     let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    #[cfg(test)]
+    assert_test_origin(&built);
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     http::intercept(&mut built.spec, "anthropic_http", http::BodyForm::Object, context).await?;
@@ -209,6 +230,8 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
     let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    #[cfg(test)]
+    assert_test_origin(&built);
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;
@@ -229,9 +252,9 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
         let part = {
             let pull = body.pull(&context.cancel);
             tokio::pin!(pull);
-            if let Some(ready_at) = delivery.stream_ready_at().filter(|_| pending) {
+            if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
                 tokio::select! { biased;
-                    _ = tokio::time::sleep_until(ready_at) => {
+                    _ = ready => {
                         publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?;
                         pending = false;
                         pull.await

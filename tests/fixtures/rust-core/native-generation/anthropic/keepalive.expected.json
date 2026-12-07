@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/anthropic-oracle.test.ts",
-  "fixtureSha256": "b3bbef808953aac9a183cb346544d5ed45b371a7f955fb791ad21289d8fc4cd8",
+  "fixtureSha256": "9595a21b4518141398e2d95d2c0e0afc65183fc43ee5547e46de9de629b35225",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "0190774043c32db038207c6afeb08db4a99f39a791eb98a2bd82cb30bd4cb1ea",
+    "src/ts/process/index.svelte.ts": "1726bb2eb9b0601f57ab658eba151a442f5443b8bc8af5e67081b708c4cc3f40",
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
@@ -18,7 +18,7 @@
     "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
     "src/ts/conversationMutations.ts": "0352b03cf7e88f86de97b24789884bc0f4d295bdddc7392b9a785468c6bc24c8",
-    "src/ts/storage/persistentDataRuntime.svelte.ts": "208483a1e65a87b95e7a604d7e0f53ef287a226934652629e757e6f3900e8ccc",
+    "src/ts/storage/persistentDataRuntime.svelte.ts": "4cb3b6f9d899f74e1ce3c9145409fa6bdeab26babb801a8ab7aa644eac92f9f8",
     "src/ts/process/templates/templates.ts": "cc7e519693e08015f14d4b6aba8169553d61cb56489ebd90d158d9e41da05fea",
     "src/ts/observer.svelte.ts": "78e4444f0f6406f87f0bac10130c3bf5b7e22e2418fe777ee44687da850319b9"
   },
@@ -1351,6 +1351,323 @@
                   [
                     "accept",
                     "application/json"
+                  ]
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "retrieval-caching-cloud",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-cloud",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 1000,
+            "temperature": 100,
+            "top_p": 1,
+            "top_k": 0,
+            "thinkingTokens": null,
+            "thinkingType": "budget",
+            "adaptiveThinkingEffort": "high",
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "aiModel": "ollama-cloud",
+              "ollamaCloudModel": "synthetic-cloud:latest",
+              "ollamaCloudModelName": "Synthetic Cloud",
+              "ollamaModel": "synthetic-local:latest",
+              "ollamaRequestFormat": 2,
+              "ollamaApiKey": "<redacted>"
+            },
+            "removed": []
+          }
+        },
+        "requests": {
+          "count": 1,
+          "tape": [
+            {
+              "url": "https://ollama.com/v1/messages",
+              "adapter": "web-proxy-envelope",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "Authorization",
+                  "<redacted>"
+                ]
+              ],
+              "body": "{\"model\":\"synthetic-cloud:latest\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Start\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic greeting.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"First question.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"First answer.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Second question.\"}]}],\"system\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\\n\\n[Start a new chat]\",\"max_tokens\":1000,\"stream\":false,\"temperature\":1,\"top_k\":0,\"top_p\":1}",
+              "wire": {
+                "origin": "primary",
+                "path": "/v1/messages",
+                "headers": [
+                  [
+                    "content-type",
+                    "application/json"
+                  ],
+                  [
+                    "anthropic-version",
+                    "2023-06-01"
+                  ],
+                  [
+                    "accept",
+                    "application/json"
+                  ],
+                  [
+                    "authorization",
+                    "<redacted>"
+                  ]
+                ]
+              }
+            }
+          ],
+          "aborted": 0
+        },
+        "alerts": [],
+        "returned": true,
+        "thrown": null,
+        "stored": {
+          "messageCount": 4,
+          "outputs": [
+            {
+              "text": "Synthetic reply.",
+              "keys": [
+                "chatId",
+                "data",
+                "generationInfo",
+                "promptInfo",
+                "role",
+                "saying",
+                "time"
+              ],
+              "role": "char",
+              "saying": "character",
+              "timeWithinSend": true,
+              "chatIdIsGenerationId": true,
+              "promptInfo": {},
+              "generationInfo": {
+                "keys": [
+                  "generationId",
+                  "inputTokens",
+                  "maxContext",
+                  "model",
+                  "outputTokens",
+                  "stageTiming"
+                ],
+                "model": "Ollama Local synthetic-local:latest",
+                "inputTokens": 55,
+                "outputTokens": 1000,
+                "maxContext": 4000,
+                "stageTimingKeys": [
+                  "stage1",
+                  "stage2",
+                  "stage3",
+                  "stage4"
+                ],
+                "stageTimingWholeMilliseconds": true
+              }
+            }
+          ]
+        },
+        "keepAlive": {
+          "fires": [
+            {
+              "tick": 14,
+              "requests": 1
+            }
+          ],
+          "tape": [
+            {
+              "url": "https://ollama.com/v1/messages",
+              "adapter": "web-proxy-envelope",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "anthropic-version",
+                  "2023-06-01"
+                ],
+                [
+                  "accept",
+                  "application/json"
+                ],
+                [
+                  "Authorization",
+                  "<redacted>"
+                ]
+              ],
+              "body": "{\"model\":\"synthetic-cloud:latest\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Start\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic greeting.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"First question.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"First answer.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Second question.\"}]}],\"system\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\\n\\n[Start a new chat]\",\"max_tokens\":10,\"stream\":false,\"temperature\":1,\"top_k\":0,\"top_p\":1}",
+              "wire": {
+                "origin": "primary",
+                "path": "/v1/messages",
+                "headers": [
+                  [
+                    "content-type",
+                    "application/json"
+                  ],
+                  [
+                    "anthropic-version",
+                    "2023-06-01"
+                  ],
+                  [
+                    "accept",
+                    "application/json"
+                  ],
+                  [
+                    "authorization",
+                    "<redacted>"
                   ]
                 ]
               }

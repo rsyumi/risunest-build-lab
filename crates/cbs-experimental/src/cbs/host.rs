@@ -120,6 +120,10 @@ struct Written {
     // `globalLore`, listed before the chat's lore.
     global_lore: Option<Arc<(Vec<Option<Json>>, Charge)>>,
     persona_prompt: Option<Arc<(Units, Charge)>>,
+    // Lua's `setName` and `setCharacterFirstMessage` of the stored character, and `upsertLocalLoreBook` of the chat.
+    name: Option<Arc<(Units, Charge)>>,
+    first_message: Option<Arc<(Units, Charge)>>,
+    local_lore: Option<Arc<(Vec<Option<Json>>, Charge)>>,
 }
 
 // The matcherArg fields a process() call sets.
@@ -616,6 +620,28 @@ pub(super) fn apply_persona_prompt(host: &mut Host, value: &Value, budget: &Stag
     Ok(())
 }
 
+// A Lua write of the stored character's `name` or `firstMessage`, which `{{char}}` and the greeting read from then on.
+pub(super) fn apply_character_text(host: &mut Host, name: bool, value: &[u16], budget: &StageBudget) -> Result<(), StageError> {
+    if host.data.character.is_none() { return Err(unsupported("character")); }
+    budget.work(1)?;
+    let held = budget.reserve_owned(size_of::<Charge>().saturating_add(2 * size_of::<usize>())
+        .saturating_add(unit_count_bytes(value.len(), budget)?))?;
+    let written = Some(Arc::new((value.to_vec(), held)));
+    if name { host.written.name = written; } else { host.written.first_message = written; }
+    Ok(())
+}
+
+// `upsertLocalLoreBook`'s `localLore` of the chat, which `{{lorebook}}` lists after the character's lore.
+pub(super) fn apply_local_lore(host: &mut Host, value: &Value, budget: &StageBudget) -> Result<(), StageError> {
+    if host.data.character.is_none() { return Err(unsupported("character")); }
+    let entries = value.stored_list();
+    let mut bytes = size_of::<Charge>().saturating_add(2 * size_of::<usize>()).saturating_add(entries.len().saturating_mul(size_of::<Option<Json>>()));
+    for entry in entries { bytes = bytes.saturating_add(value_json_bytes(entry, budget)?); }
+    let held = budget.reserve_owned(bytes)?;
+    host.written.local_lore = Some(Arc::new((entries.iter().map(defined).collect(), held)));
+    Ok(())
+}
+
 // A written value as text: a primitive in its string form, an array or object as empty text, None for a nullish one.
 fn written_text(value: &Value) -> Option<Units> {
     match value {
@@ -675,16 +701,20 @@ fn text(v: &[u16]) -> Result<Out, String> {
 fn reparse(c: &mut Call, text: Option<&[u16]>) -> Result<Out, String> {
     parser::reparse(c.env, c.matcher, text)
 }
-// chat.fmIndex === -1 ? firstMessage : alternateGreetings[fmIndex]; None is undefined.
-fn greeting(c: &Character) -> Option<&Units> {
+// chat.fmIndex === -1 ? firstMessage : alternateGreetings[fmIndex]; None is undefined. `written` is a Lua write of
+// `firstMessage`.
+fn greeting<'a>(c: &'a Character, written: Option<&'a Units>) -> Option<&'a Units> {
     let index = c.first_message_index;
-    if index == -1.0 { return c.first_message.as_ref(); }
+    if index == -1.0 { return written.or(c.first_message.as_ref()); }
     if index >= 0.0 && index.fract() == 0.0 { return c.alternate_greetings.get(index as usize); }
     None
 }
 // The greeting the previous-message families fall back to, which reads the chat and throws without one.
-fn greeting_or_preserve(character: Option<&Character>) -> Out {
-    character.and_then(greeting).map_or(Out::Preserve, |g| Out::Text(g.clone()))
+fn greeting_or_preserve(character: Option<&Character>, written: Option<&Units>) -> Out {
+    character.and_then(|character| greeting(character, written)).map_or(Out::Preserve, |g| Out::Text(g.clone()))
+}
+fn written_first_message(c: &mut Call) -> Result<Option<Arc<(Units, Charge)>>, String> {
+    Ok(host(c)?.written.first_message.clone())
 }
 
 // --- the history a call reads ------------------------------------------------
@@ -837,8 +867,9 @@ pub(super) fn char_(c: &mut Call) -> Result<Out, String> {
         return text(&units("botname"));
     }
     let data = data(c)?;
+    let written = host(c)?.written.name.clone();
     Ok(match &data.character {
-        Some(character) if character.nickname.is_empty() => Out::Text(character.name.clone()),
+        Some(character) if character.nickname.is_empty() => Out::Text(written.map_or_else(|| character.name.clone(), |name| name.0.clone())),
         Some(character) => Out::Text(character.nickname.clone()),
         // tokenizeAccurate makes the arg's chara 'bot' when no character is selected.
         None if c.env.options.tokenize_accurate => Out::Text(units("bot")),
@@ -855,7 +886,7 @@ pub(super) fn trigger_id(c: &mut Call) -> Result<Out, String> {
     Ok(Out::Text(id.unwrap_or_else(|| units("null"))))
 }
 pub(super) fn previouscharchat(c: &mut Call) -> Result<Out, String> {
-    let (data, call) = (data(c)?, invocation(c)?);
+    let (data, call, first) = (data(c)?, invocation(c)?, written_first_message(c)?);
     let (character, access) = (data.character.as_ref(), call.access.as_deref());
     let current = history_chat_id(c, &call, character);
     let before = match current {
@@ -869,12 +900,12 @@ pub(super) fn previouscharchat(c: &mut Call) -> Result<Out, String> {
         None => Out::Preserve,
         Some(found) => match found.first() {
             Some(row) => stored_data(&row.data),
-            None => greeting_or_preserve(character),
+            None => greeting_or_preserve(character, first.as_ref().map(|first| &first.0)),
         },
     })
 }
 pub(super) fn previoususerchat(c: &mut Call) -> Result<Out, String> {
-    let (data, call) = (data(c)?, invocation(c)?);
+    let (data, call, first) = (data(c)?, invocation(c)?, written_first_message(c)?);
     let (character, access) = (data.character.as_ref(), call.access.as_deref());
     let chat_id = history_chat_id(c, &call, character);
     if chat_id == -1 {
@@ -884,7 +915,7 @@ pub(super) fn previoususerchat(c: &mut Call) -> Result<Out, String> {
         None => Out::Preserve,
         Some(found) => match found.first() {
             Some(row) => stored_data(&row.data),
-            None => greeting_or_preserve(character),
+            None => greeting_or_preserve(character, first.as_ref().map(|first| &first.0)),
         },
     })
 }
@@ -1107,7 +1138,9 @@ pub(super) fn history(c: &mut Call) -> Result<Out, String> {
         if character.window_start.unwrap_or(0) > 0 {
             return row_array(c, Vec::new(), &all, parsed_row);
         }
-        let Out::Text(first) = reparse(c, greeting(character).map(Vec::as_slice))? else { return Ok(Out::Preserve) };
+        let written = written_first_message(c)?;
+        let Out::Text(first) = reparse(c, greeting(character, written.as_ref().map(|first| &first.0)).map(Vec::as_slice))?
+            else { return Ok(Out::Preserve) };
         let greeting = json_string(&Json::Obj(vec![(units("role"), Json::Str(units("char"))), (units("data"), Json::Str(first))]));
         return row_array(c, vec![greeting], &all, parsed_row);
     }
@@ -1310,8 +1343,10 @@ pub(super) fn lorebook(c: &mut Call) -> Result<Out, String> {
     let Some(character) = &data.character else { return Ok(Out::Preserve) };
     let written = host(c)?.written.global_lore.clone();
     let global = written.as_ref().map_or(&character.lore[..character.global_count], |written| &written.0[..]);
+    let written_local = host(c)?.written.local_lore.clone();
+    let local = written_local.as_ref().map_or(&character.lore[character.global_count..], |written| &written.0[..]);
     let mut values = Vec::new();
-    for entry in global.iter().chain(&character.lore[character.global_count..]).chain(&data.module_lorebooks) {
+    for entry in global.iter().chain(local).chain(&data.module_lorebooks) {
         c.env.budget.tick()?;
         values.push(entry.as_ref().map_or(Json::Null, |entry| Json::Str(json_string(entry))));
     }

@@ -34,7 +34,7 @@ fn machine(fixture: &Jv, entry: &Jv, result: &Jv, alter: &dyn Fn(&mut J), b: &Bu
     let mut built = build_with(&prepared, &mut decode, b).unwrap_or_else(|error| panic!("{id}: {error:?}"));
     alter(&mut built.body);
     let options = ChatLoopOptions {
-        tool_names: prepared.call.tools.iter().map(|tool| tool.name.copy(b).unwrap()).collect(),
+        tool_names: prepared.call.tools.iter().filter_map(|tool| match &tool.name { risunest_ir::Value::Text(name) => Some(name.copy(b).unwrap()), _ => None }).collect(),
         remember_tool_usage: prepared.remember_tool_usage,
         simplified_tool_use: prepared.simplified_tool_use,
         request_retries: Db::new(fixture, entry).num("requestRetrys"),

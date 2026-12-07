@@ -5,7 +5,7 @@
   "tsSourceSha256": {
     "src/ts/process/request/openAI/responses.ts": "0ac6d423dbb8929346fa6dc421414063242429e4c704dcc3641fc6c77196a315",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
-    "src/ts/process/nativePluginHost.ts": "82ec10451d55c20d8e0920a59b4508d6db43f7574f0dbbc5a0dc8b556ff2eb63"
+    "src/ts/process/nativePluginHost.ts": "98c2003b7339941cd7460f86d94aa2fb3a13a4d48ab8d821d4d1b185106f40b2"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

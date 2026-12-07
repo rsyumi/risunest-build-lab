@@ -12,3 +12,7 @@ it('records the retrieval caching keep-alive requests after a real Send', async 
 it('records the body interceptor rounds of Anthropic Messages from real Send', async () => {
     expect(await recordAnthropicBodyIntercepters()).toMatch(/^(written|matched)$/)
 }, 120_000)
+
+it('records Ollama Cloud Messages and chat requests and stored replies from real Send', async () => {
+    expect(await recordAnthropicSend('cloud-send')).toMatch(/^(written|matched)$/)
+}, 240_000)

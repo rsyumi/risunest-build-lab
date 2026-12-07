@@ -98,6 +98,18 @@ export function renderDeferredInlaySourceMarkup(
     }
 }
 
+/** Whether `url` names content the app serves itself rather than an external image. */
+export function isManagedContentUrl(url: string): boolean {
+    if (url.startsWith('data:') || url.startsWith('risuasset:') || url.includes('://risuasset.localhost/')) return true
+    if (/^http:\/\/127\.0\.0\.1:[1-9][0-9]*\/[a-f0-9]{32}\/(?:[a-f0-9]{2})+(?:\?[^#]*)?(?:#.*)?$/.test(url)) return true
+    try {
+        return new URL(url, document.baseURI).hostname === 'risuasset.localhost'
+    }
+    catch {
+        return false
+    }
+}
+
 function startDeferredInlaySources(
     root: ParentNode,
     registry?: DeferredInlayMarkerRegistry,
@@ -134,16 +146,6 @@ function startDeferredInlaySources(
         markerTargets.set(target, elements)
     }
     const originalSources = new Map<Element, Array<{ element: HTMLElement, url: string }>>()
-    const isManagedOriginalUrl = (url: string) => {
-        if (url.startsWith('data:') || url.startsWith('risuasset:') || url.includes('://risuasset.localhost/')) return true
-        if (/^http:\/\/127\.0\.0\.1:[1-9][0-9]*\/[a-f0-9]{32}\/(?:[a-f0-9]{2})+(?:\?[^#]*)?(?:#.*)?$/.test(url)) return true
-        try {
-            return new URL(url, document.baseURI).hostname === 'risuasset.localhost'
-        }
-        catch {
-            return false
-        }
-    }
     const visibleById = new Map<string, Set<HTMLElement>>()
     const resources = new Map<string, { url: string, objectUrl: boolean }>()
     const pending = new Map<string, Promise<void>>()
@@ -273,7 +275,7 @@ function startDeferredInlaySources(
     if (useViewport) {
         for (const element of root.querySelectorAll<HTMLElement>('img[src], source[src]')) {
             const url = element.getAttribute('src') ?? ''
-            if (!isManagedOriginalUrl(url)) continue
+            if (!isManagedContentUrl(url)) continue
             const target = element instanceof HTMLSourceElement && element.parentElement instanceof HTMLMediaElement
                 ? element.parentElement
                 : element
