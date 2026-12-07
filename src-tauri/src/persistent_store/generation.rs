@@ -50,10 +50,8 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 // The Ollama label starts with a fixed prefix, then a setting already bounded by preparation.
 const MAX_STREAM_MODEL_UNITS: usize = crate::native_generation::prepare::PREPARATION_LIMITS.max_text_units
     + crate::native_generation::owner::OLLAMA_MODEL_LABEL_PREFIX.len();
-// The serialized `promptInfo` a stream partial keeps.
-const MAX_PROMPT_INFO_BYTES: usize = crate::native_generation::prepare::PREPARATION_LIMITS.max_json_bytes;
 // JSON can use six bytes to encode a single UTF-16 code unit.
-const MAX_STREAM_PARTIAL_BYTES: usize = 6 * (MAX_OUTPUT_BYTES + MAX_STREAM_MODEL_UNITS) + MAX_PROMPT_INFO_BYTES + 512;
+const MAX_STREAM_PARTIAL_BYTES: usize = 6 * (MAX_OUTPUT_BYTES + MAX_STREAM_MODEL_UNITS) + 512;
 const MAX_PROTECTION_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PROJECTION_ROWS: usize = 128;
 // Definite revision conflicts that left the target unchanged; each retry is a new frozen request.
@@ -351,9 +349,6 @@ pub(crate) struct OutputInfo {
     // Completion starts after response application and ends at the final ownership check, before the row freezes.
     #[serde(skip)]
     pub(crate) stage4_started: Option<std::time::Instant>,
-    // `promptInfo` as the send started; `None` writes `{}`. A partial saved without it reads as `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) prompt_info: Option<serde_json::Value>,
 }
 
 #[derive(Clone)]
@@ -378,8 +373,7 @@ impl StreamPartial<'_> {
     fn validate(&self) -> StoreResult<()> {
         let model = &self.info.model;
         if self.sequence == 0 || self.text.len() > MAX_OUTPUT_BYTES
-            || (model.len() > MAX_STREAM_MODEL_UNITS && model.encode_utf16().count() > MAX_STREAM_MODEL_UNITS)
-            || self.info.prompt_info.as_ref().is_some_and(|info| serde_json::to_vec(info).map_or(true, |json| json.len() > MAX_PROMPT_INFO_BYTES)) {
+            || (model.len() > MAX_STREAM_MODEL_UNITS && model.encode_utf16().count() > MAX_STREAM_MODEL_UNITS) {
             return Err(invalid("stream-partial-limit"));
         }
         Ok(())
@@ -977,20 +971,15 @@ fn read_owned_journal(db: &Connection, max_bytes: usize) -> StoreResult<Option<J
 // Stores `next` at `sequence` with the terminal cleanup, then the pruned journal.
 fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Record) -> StoreResult<()> {
     let mut stored = next.clone();
-    let ended = stored.phase.terminal() && stored.attempt.is_none();
-    if ended {
+    if stored.phase.terminal() && stored.attempt.is_none() {
         if let Some(Preparation { normalization: Normalization::Pending { assignments }, .. }) = &mut stored.preparation {
             *assignments = None;
         }
+        tx.execute("DELETE FROM device_settings WHERE key=?1", [format!("{STREAM_PARTIAL_PREFIX}{}:{sequence}", journal.epoch)])?;
     }
     journal.records.insert(sequence, stored);
     journal.prune();
-    // The journal validates first, so a refused write deletes nothing.
-    write_journal(tx, journal)?;
-    if ended {
-        tx.execute("DELETE FROM device_settings WHERE key=?1", [format!("{STREAM_PARTIAL_PREFIX}{}:{sequence}", journal.epoch)])?;
-    }
-    Ok(())
+    write_journal(tx, journal)
 }
 
 fn replace_record_in(tx: &Connection, ticket: &Ticket, previous: &Record, next: &Record, external_hard: Option<&AtomicBool>) -> StoreResult<()> {
@@ -2508,17 +2497,14 @@ impl PersistentStore {
             intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false };
         let mut issued = previous.clone();
         issued.attempt = Some(attempt.clone());
+        self.generation_replace_record_checked(&owner.ticket, &previous, &issued, external_hard)?;
         let hold = |store: &Self| store.generation_barrier(owner, &attempt);
-        // The attempt is stored with its intent, so a refusal before the reservation leaves neither.
-        let journal = |tx: &Connection| replace_record_in(tx, &owner.ticket, &previous, &issued, external_hard);
-        let check = || require_preparing_admission(external_hard);
-        let result = self.commit_holding_inner(&commit, external_hard.is_some().then_some(&check as &dyn Fn() -> StoreResult<()>),
-            Some(&journal), hold);
-        let current = self.generation_record(&owner.ticket)?;
-        let resolved = if current.attempt.as_ref() == Some(&attempt) {
-            self.generation_resolve_attempt_after(&owner.ticket, &current,
-                matches!(&result, Err(StoreError::RevisionConflict { .. } | StoreError::Validation { .. })))?
-        } else { current };
+        let result = match external_hard {
+            Some(flag) => self.commit_holding_checked(&commit, || require_preparing_admission(Some(flag)), hold),
+            None => self.commit_holding(&commit, hold),
+        };
+        let resolved = self.generation_resolve_attempt_after(&owner.ticket, &issued,
+            matches!(&result, Err(StoreError::RevisionConflict { .. } | StoreError::Validation { .. })))?;
         if resolved.preparation.as_ref().is_some_and(|value| matches!(value.normalization, Normalization::Settled { .. })) {
             return Ok(status(&owner.ticket, &resolved));
         }
@@ -2993,7 +2979,7 @@ impl PersistentStore {
                     message["generationInfo"] = json!({ "model": info.model, "generationId": previous.message_id,
                         "inputTokens": info.input_tokens, "outputTokens": info.output_tokens, "maxContext": info.max_context,
                         "stageTiming": { "stage1": stage1, "stage2": 0, "stage3": info.stage3, "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) } });
-                    message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
+                    message["promptInfo"] = json!({});
                 }
             } else {
                 message["data"] = Value::String(checkpoint.text.clone());
@@ -3211,10 +3197,9 @@ impl PersistentStore {
     /// build's journal within the byte cap, and a read that fails in SQLite, stay in place.
     pub(super) fn generation_reset_undecodable_journal(&mut self) -> StoreResult<()> {
         let tx = self.device_store_mut()?.transaction()?;
-        let stored: Option<(i64, i64, bool)> = tx.query_row(
-            "SELECT rowid,length(CAST(value AS BLOB)),typeof(value)='text' FROM device_settings WHERE key=?1",
-            [JOURNAL_KEY], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
-        let Some((rowid, length, text)) = stored else { return Ok(()) };
+        let stored: Option<(i64, i64)> = tx.query_row("SELECT rowid,length(CAST(value AS BLOB)) FROM device_settings WHERE key=?1",
+            [JOURNAL_KEY], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        let Some((rowid, length)) = stored else { return Ok(()) };
         let (failure, digest) = if usize::try_from(length).map_or(true, |length| length > MAX_PROTECTION_JOURNAL_BYTES) {
             // No read of this build takes a body over the cap, whatever its version, so it is hashed in place.
             use sha2::Digest;
@@ -3229,10 +3214,7 @@ impl PersistentStore {
             (invalid("protection-journal-limit"), hex::encode(hash.finalize()))
         } else {
             let body: Vec<u8> = tx.query_row("SELECT CAST(value AS BLOB) FROM device_settings WHERE rowid=?1", [rowid], |row| row.get(0))?;
-            // Every reader takes the value as text, so a value stored as another type cannot be read.
-            let decoded = if text { std::str::from_utf8(&body).map_err(|_| invalid("journal-format")).and_then(decode_journal) }
-                else { Err(invalid("journal-format")) };
-            match decoded {
+            match std::str::from_utf8(&body).map_err(|_| invalid("journal-format")).and_then(decode_journal) {
                 Ok(_) => return Ok(()),
                 Err(error) if error == invalid("journal-newer") => return Ok(()),
                 Err(error @ StoreError::Validation { .. }) => (error, risunest_sync_wire::hash(&body)),
@@ -3242,61 +3224,6 @@ impl PersistentStore {
         tx.execute("DELETE FROM device_settings WHERE key=?1 OR key GLOB ?2", params![JOURNAL_KEY, format!("{STREAM_PARTIAL_PREFIX}*")])?;
         tx.commit()?;
         crate::nlog!("warn", "native generation journal reset: {length} bytes, sha256 {digest}, {failure}");
-        Ok(())
-    }
-
-    /// Drops the attempt of an earlier process's record that can no longer resolve: same library and binding,
-    /// neither an intent nor a receipt for its request, and an Effect attempt or a HistoryIds attempt whose target
-    /// changed or no longer reads. Nothing is settled or reissued and no library row changes; a record that has not
-    /// ended ends Stale. Only the first renderer open of a process calls this, after the reset.
-    pub(super) fn generation_drop_unresolvable_attempts(&mut self) -> StoreResult<()> {
-        let journal = match read_journal(self.device_store()?.connection()) {
-            Ok(Some(journal)) => journal,
-            Ok(None) => return Ok(()),
-            Err(error) if error == invalid("journal-newer") => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let (library_identity, authority) = (self.library_identity()?, self.lww_binding_authority()?);
-        let mut unresolvable = Vec::new();
-        for (sequence, record) in journal.records {
-            let Some(attempt) = &record.attempt else { continue };
-            if record.session.as_deref() == Some(runtime_session_id())
-                || record.target.library_identity != library_identity || record.target.binding_authority != authority {
-                continue;
-            }
-            let changed = match attempt.kind {
-                AttemptKind::Effect { .. } => true,
-                AttemptKind::HistoryIds => match self.generation_snapshot(&record.target, false) {
-                    Ok((_, fence)) => fence != record.fence,
-                    Err(StoreError::Validation { .. }) => true,
-                    Err(error) => return Err(error),
-                },
-                AttemptKind::Output { .. } => false,
-            };
-            if changed { unresolvable.push((sequence, record)); }
-        }
-        if unresolvable.is_empty() { return Ok(()); }
-        let library = &self.connection;
-        let tx = self.device_store.as_mut().map_err(|error| super::unavailable_device_store(error))?.transaction()?;
-        let Some(mut journal) = read_journal(&tx)? else { return Ok(()) };
-        let mut dropped = Vec::new();
-        for (sequence, previous) in unresolvable {
-            let Some(attempt) = &previous.attempt else { continue };
-            let intent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",
-                [&attempt.request_id], |row| row.get(0))?;
-            let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
-                [&attempt.request_id], |row| row.get(0))?;
-            if intent || receipt || journal.records.get(&sequence) != Some(&previous) { continue; }
-            let mut next = previous.clone();
-            next.attempt = None;
-            if !next.phase.terminal() { next.phase = Phase::Stale; }
-            store_record(&tx, &mut journal, sequence, &next)?;
-            dropped.push(risunest_sync_wire::hash(attempt.request_id.as_bytes()));
-        }
-        if dropped.is_empty() { return Ok(()); }
-        tx.commit()?;
-        crate::nlog!("warn", "native generation attempts dropped at the first store open: {}, sha256 of their request ids {}",
-            dropped.len(), dropped.join(","));
         Ok(())
     }
 
@@ -3593,9 +3520,7 @@ impl PersistentStore {
         for ticket in tickets {
             match self.generation_recover(&ticket) {
                 Ok(status) => recovered.push(status),
-                // A record whose attempt cannot resolve stays as it is, protected, and holds back no other run.
-                Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket"
-                    || message == "native-generation:receipt-missing" => {},
+                Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket" => {},
                 Err(error) => if failure.is_none() { failure = Some(error); },
             }
         }

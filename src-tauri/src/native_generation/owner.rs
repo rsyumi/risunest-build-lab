@@ -621,11 +621,6 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
-    pub(super) fn set_deepinfra_test_origin(&mut self, origin: &str) {
-        self.set_openai_direct_test_url(format!("{origin}/v1/openai/chat/completions"));
-    }
-
-    #[cfg(test)]
     pub(super) fn set_anthropic_test_url(&mut self, url: String) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Anthropic");
@@ -649,7 +644,12 @@ impl ReadyOllama {
 
     #[cfg(test)]
     pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
-        let ReadyConfig::Ollama(config) = &mut self.config else { panic!("expected Ollama configuration"); };
+        let config = match &mut self.config {
+            ReadyConfig::Ollama(config) => config,
+            ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => return config.set_cloud_test_origin(origin),
+            ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => return config.set_cloud_test_origin(origin),
+            ReadyConfig::Compatible { .. } => panic!("expected an Ollama Cloud configuration"),
+        };
         config.cloud.as_mut().expect("expected captured Cloud configuration").use_loopback(origin, None);
         config.host = origin.to_owned();
     }
@@ -1330,8 +1330,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     }
     let data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
-        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
-        prompt_info: data.prepared.prompt_info.clone() };
+        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None };
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let live_output = data.config.is_streaming().then(|| lifecycle.start_stream(info.clone()));
     let (data, claim) = {

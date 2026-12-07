@@ -120,9 +120,7 @@ fn now() -> u64 {
 // Inputs the route refuses, with the refusal name.
 fn route_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":0}}), "ollamaRequestFormat"),
-        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":2}}), "ollamaRequestFormat"),
-        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":18}}), "ollamaRequestFormat"),
+        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":18,"ollamaApiKey":"synthetic-ollama-key"}}), "ollamaRequestFormat"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
         // The host records whether to include preset and module regex.
@@ -143,6 +141,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"character":{"inlayViewScreen":true,"viewScreen":"emotion"}}), "inlayViewScreen"),
         (json!({"preset":{"enableCustomFlags":true}}), "customFlags"),
+        (json!({"preset":{"modelTools":["tool"]}}), "tools"),
         (json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         (json!({"preset":{"fallbackModels":{"model":["fallback"]}}}), "fallbackModels"),
         (json!({"root":{"ttsAutoSpeech":true}}), "ttsAutoSpeech"),
@@ -153,7 +152,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
         (json!({"messages":[{"role":"char","data":"Foreign speaker.","chatId":"speaker","saying":"other-character"}]}), "historySpeakerLookup"),
-        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
 
     ]
 }
@@ -168,7 +167,7 @@ fn machine_refusals() -> Vec<(Value, &'static str)> {
     vec![
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"root":{"presetChain":7}}), "presetChain"),
-        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"root":{"enabledModules":["plain"],"modules":[{"id":"plain","name":"Plain module","assets":[["synthetic","asset","bin"]]}]}}), "modules"),
@@ -729,8 +728,10 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (directory, store, intent, snapshot)
     };
     let refusals = [
+        (json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
+            "tokenizer"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
-        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"messages":[row("user", "A {{inlay::synthetic}}")]}), "inlay"),
@@ -773,10 +774,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         json!({"character":{"globalLore":lore,"chaId":"character"},"messages":[{"role":"user","data":"Q.","chatId":"q","saying":"other-character","name":"Other"},
             {"role":"user","data":"R.","chatId":"r","saying":"character"}]}),
         json!({"character":{"emotionImages":[["sad","assets/sad.png"]],"customscript":[script("greeting", "@@emo happy", "")]}}),
-        // Only the prompt text variant declines.
-        json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":false}}),
-        // A stored custom tokenizer counts with its bundled model.
-        json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
     ];
     for patch in unmet {
         let (_directory, _store, _intent, snapshot) = snapshot_of(&patch);
@@ -852,6 +849,7 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
+        ("tokenizer", json!({"root":{"customTokenizer":"mistral"}})),
         ("plugins", json!({})),
         ("plugins", json!({"root":{"useStreaming":true}})),
     ];
@@ -922,6 +920,39 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+}
+
+// `requestOllama` sends Ollama Cloud in the Messages and the OpenAI-compatible format from the provider prompt, and any
+// value it does not compare equal to one of its formats in the Ollama format. An empty Ollama key is served in every
+// format; the Responses format stays with TS.
+#[test]
+fn ollama_cloud_request_formats_are_admitted_or_refused_before_reservation() {
+    use crate::native_generation::service::{self, GenerationError};
+    for (format, key, refusal, provider_prompt) in [
+        (json!(2), "synthetic-ollama-key", None, true),
+        (json!(0), "synthetic-ollama-key", None, true),
+        // `arg.key ?? db.openAIKey` keeps the empty Ollama key.
+        (json!(0), "", None, true),
+        (json!(15), "", None, false),
+        (json!(4), "", None, false),
+        (json!("2"), "", None, false),
+        (json!(2), "", None, true),
+        (json!(18), "synthetic-ollama-key", Some("ollamaRequestFormat"), false),
+    ] {
+        let card = database(&json!({"preset":{"aiModel":"ollama-cloud"}, "root":{"ollamaRequestFormat":format,"ollamaApiKey":key,
+            "claudeAPIKey":"synthetic-claude-key","openAIKey":"synthetic-openai-key","ollamaCloudModel":"synthetic-cloud"}}));
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let Some(name) = refusal else {
+            assert_eq!(admitted(&snapshot), Ok(()), "{format} {key:?}");
+            assert_eq!(prepare_ollama(&snapshot).unwrap().buffered_messages().is_some(), provider_prompt, "{format} {key:?}");
+            continue;
+        };
+        let refusal = PreparationError::Unsupported(name.into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{format} {key:?}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal), "{format}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{format}");
     }
 }
 
@@ -998,9 +1029,6 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
     });
     for (patch, field) in [
         (json!({"preset":{"modelTools":["search"]}}), "tools"),
-        // `includes` of text matches a substring, and a value without `includes` throws.
-        (json!({"preset":{"modelTools":"websearch"}}), "tools"),
-        (json!({"preset":{"modelTools":{"search":true}}}), "tools"),
         (json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         (tool_history("known"), "toolCallHistory"),
     ] {
@@ -1019,15 +1047,6 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
     let (_directory, mut store, intent) = stored(&card);
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(admitted(&snapshot), Ok(()));
-    // `buildResponsesBody` adds a tool only for `search`, and no other request body reads `modelTools`.
-    for (model, tools) in [("gpt-5.5-response-api", json!(["synthetic"])), ("gpt-5.5-response-api", json!("synthetic")),
-        ("gpt-5.5-response-api", json!(null)), ("gpt-5.5", json!(["search"])), ("ollama-hosted", json!(["search"]))] {
-        let mut card = database(&json!({"preset":{"aiModel":model,"modelTools":tools}}));
-        card["openAIKey"] = json!("synthetic-model-tools-key");
-        let (_directory, mut store, intent) = stored(&card);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()), "{model}");
-    }
 }
 
 #[test]
@@ -1040,10 +1059,12 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
         ("plugins", json!({"root":{"useStreaming":true}})),
+        ("tools", json!({"root":{"useStreaming":true},"preset":{"modelTools":["synthetic"]}})),
         ("promptCache", json!({"root":{"claude1HourCaching":true}})),
         ("claudeRetrivalCaching", json!({"root":{"claudeRetrivalCaching":true}})),
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
+        ("tools", json!({"preset":{"modelTools":["synthetic"]}})),
         ("additionalParams", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["max_tokens","100"]]}})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
         ("escapeOutput", json!({"character":{"escapeOutput":true}})),
@@ -1078,13 +1099,13 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("no plugin report", true, Some(None), Some("plugins")),
         ("empty report", true, Some(Some(empty.clone())), None),
         ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
-        ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
+        ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), Some("plugins.editProcess")),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
         ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), None),
         ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), None),
         ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), None),
         ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), None),
-        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
+        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), Some("plugins.editProcess")),
     ];
     for (name, enabled, plugins, unsupported) in cases {
         let card = database(&json!({"root":{"plugins":[{"name":"synthetic", "enabled":enabled, "version":"3.0"}]}}));
@@ -2740,7 +2761,7 @@ fn lore_capabilities_decline_and_unused_lore_settings_stay_dormant() {
     for (patch, expected, run) in [
         (json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}}), "cbs.screenwidth", true),
         (json!({"character":{"globalLore":[lore_entry("large", &"x".repeat(1_048_577))]}}), "tokenizer-input-limit", true),
-        (json!({"root":{"modules":[{"id":"selected","assets":[["synthetic","asset","bin"]]}]},"preset":{"moduleIntergration":"selected"}}), "modules", false),
+        (json!({"root":{"modules":[{"id":"selected","mcp":{"url":"synthetic"}}]},"preset":{"moduleIntergration":"selected"}}), "modules", false),
     ] {
         let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
         intent.host = Some(lore_host());
@@ -2932,8 +2953,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"triggerlua","code":"onStart = async(function(id) loadLoreBooksMain(id):await() end)"}]}]}), "lua-host:loadLoreBooksMain"),
         (json!({"assets":[["synthetic","asset","bin"]]}), "modules"),
-        // `mcp.startsWith` throws on a truthy URL that is not text.
-        (json!({"mcp":{"url":5}}), "modules"),
+        (json!({"customModuleToggle":"synthetic-toggle"}), "modules"),
+        (json!({"mcp":{"url":"synthetic"}}), "modules"),
     ] {
         for selected in [false, true] {
             let mut module = contribution.clone();
@@ -2959,8 +2980,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
     for module in [
         json!({"id":"selected","trigger":[],"assets":[],"customModuleToggle":false,"mcp":{}}),
         json!({"id":"selected","trigger":null,"assets":null,"customModuleToggle":null,"mcp":null}),
-        // A send reads module toggles only for `promptInfo`.
-        json!({"id":"selected","customModuleToggle":"synthetic-toggle"}),
     ] {
         let (_directory, mut store, mut intent) = stored(&lore_database(&json!({
             "root":{"modules":[module],"enabledModules":["selected"]},"preset":{"moduleIntergration":""}
@@ -2998,52 +3017,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
     assert!(admit_ollama(&snapshot).is_ok());
     let messages = prepare_ollama(&snapshot).unwrap().messages.into_iter().map(|message| message.content).collect::<Vec<_>>().join("\n");
     assert!(messages.contains("CHARACTER_ONLY"), "{messages}");
-}
-
-#[test]
-fn each_selected_tool_entry_kind_refuses_under_its_name_before_reservation() {
-    use crate::native_generation::{cbs::PluginCapture, prepare::{admit_ollama, prepare_ollama_owned}, service::{self, GenerationError}};
-    let report = |id: &str| Some(PluginCapture { settled: true, mcp_ids: vec![id.into()], ..Default::default() });
-    for (url, plugins, refusal) in [
-        (json!("https://mcp.example.invalid/mcp"), None, Some("tools.remote")),
-        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, Some("tools.remote")),
-        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, Some("tools.stdio")),
-        (json!("stdio:not json"), None, Some("tools.stdio")),
-        (json!("plugin:synthetic"), report("plugin:synthetic"), Some("tools.plugin")),
-        (json!("plugin:synthetic"), None, Some("tools.plugin")),
-        (json!("internal:fs"), None, Some("tools.fs")),
-        (json!("internal:risuai"), None, Some("tools.risuai")),
-        (json!("internal:aiaccess"), None, Some("tools.aiaccess")),
-        (json!("internal:googlesearch"), None, Some("tools.googlesearch")),
-        (json!("internal:graphmem"), None, Some("tools.graphmem")),
-        (json!("internal:dice"), None, Some("tools.dice")),
-        (json!("internal:synthetic"), None, Some("tools.internal")),
-        // Entries `initializeMCPs` skips without an effect.
-        (json!("plugin:synthetic"), report("plugin:other"), None),
-        (json!("synthetic"), None, None),
-        (json!("stdio:{\"url\":\"ws://mcp.example.invalid\"}"), None, None),
-        (json!(""), None, None),
-    ] {
-        let (_directory, mut store, mut intent) = stored(&lore_database(&json!({
-            "root":{"modules":[{"id":"tool","mcp":{"url":url}}],"enabledModules":["tool"]},"preset":{"moduleIntergration":""}
-        })));
-        let mut host = lore_host();
-        host.plugins = plugins;
-        intent.host = Some(host);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        if let Some(name) = refusal {
-            let refused = PreparationError::Unsupported(name.into());
-            assert_eq!(admitted(&snapshot), Err(refused.clone()), "{url}");
-            assert_eq!(prepare_ollama_owned(&snapshot).result.map(|_| ()), Err(refused.clone()), "{url}");
-            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refused),
-                "{url}");
-            assert!(service::active_generations(&store).unwrap().is_empty(), "{url}");
-        } else {
-            assert!(admit_ollama(&snapshot).is_ok(), "{url}");
-            assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{url}");
-        }
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{url}");
-    }
 }
 
 

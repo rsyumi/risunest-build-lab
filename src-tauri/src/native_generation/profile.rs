@@ -40,7 +40,7 @@ impl Profile {
             }
             Some("nanogpt") => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_openai_chat(id) || catalog::is_direct_openai_responses(id)
-                || catalog::is_direct_deepseek(id) || catalog::is_direct_deepinfra(id) => Ok(Self::OpenAiCompatible),
+                || catalog::is_direct_deepseek(id) => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
             _ => Err(unsupported("model")),
@@ -49,12 +49,22 @@ impl Profile {
 
     pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
 
+    /// The profile whose transport sends the request: Ollama Cloud in the Messages or the OpenAI-compatible format uses
+    /// those transports.
+    pub(super) fn transport(self, root: &Value) -> Self {
+        match (self, cloud_format(root)) {
+            (Self::OllamaCloud, Ok(CloudFormat::Anthropic)) => Self::Anthropic,
+            (Self::OllamaCloud, Ok(CloudFormat::OpenAi)) => Self::OpenAiCompatible,
+            _ => self,
+        }
+    }
+
     pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
 
     pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
-            let format = &root["ollamaRequestFormat"];
-            if !format.is_null() && format.as_f64() != Some(15.0) { return Err(unsupported("ollamaRequestFormat")); }
+            // The Responses format stays with TS, whatever the send mode.
+            cloud_format(root)?;
             if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         }
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
@@ -63,6 +73,24 @@ impl Profile {
     }
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+        if self == Self::OllamaCloud {
+            return match cloud_format(&snapshot.root)? {
+                CloudFormat::Ollama => Ok(()),
+                // `requestClaude` never batches an Ollama Cloud request.
+                CloudFormat::Anthropic if truth(&db["claudeBatching"]) => {
+                    let mut db = db.clone();
+                    db["claudeBatching"] = Value::Bool(false);
+                    Self::Anthropic.admit(snapshot, &db)
+                }
+                CloudFormat::Anthropic => Self::Anthropic.admit(snapshot, db),
+                CloudFormat::OpenAi => {
+                    if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
+                    // `requestOpenAI` clears a stored `cipherChat`, a write the native send does not make.
+                    if truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
+                    Self::OpenAiCompatible.admit(snapshot, db)
+                }
+            };
+        }
         if self == Self::Anthropic {
             if truth(&db["claudeRetrivalCaching"]) { return Err(unsupported("claudeRetrivalCaching")); }
             if truth(&db["claudeBatching"]) { return Err(unsupported("claudeBatching")); }
@@ -80,8 +108,7 @@ impl Profile {
         if self != Self::OpenAiCompatible { return Ok(()); }
         let model = db["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
         if model == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
-        let other_direct_chat = matches!(model, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(model)
-            || catalog::is_direct_deepinfra(model);
+        let other_direct_chat = matches!(model, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(model);
         let direct_chat = catalog::is_direct_openai_chat(model);
         let direct_responses = catalog::is_direct_openai_responses(model);
         if (direct_responses || other_direct_chat) && has_stored_tool_history(snapshot) {
@@ -106,7 +133,18 @@ impl Profile {
     pub(super) fn capture_provider(self, snapshot: &PreparationSnapshot) -> Result<Option<CompatibleProvider>, PreparationError> {
         let provider_fields;
         let fields = match self {
-            Self::Ollama | Self::OllamaCloud => return Ok(None),
+            Self::Ollama => return Ok(None),
+            Self::OllamaCloud => match cloud_format(&snapshot.root)? {
+                CloudFormat::Ollama => return Ok(None),
+                CloudFormat::Anthropic => {
+                    provider_fields = [anthropic::OLLAMA_CLOUD_FIELDS, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
+                    &provider_fields
+                }
+                CloudFormat::OpenAi => {
+                    provider_fields = [openai::FIELDS, openai::OLLAMA_CLOUD_FIELDS].concat();
+                    &provider_fields
+                }
+            },
             Self::OpenAiCompatible => {
                 provider_fields = [openai::FIELDS, &["localNetworkMode", "localNetworkTimeoutSec"]].concat();
                 &provider_fields
@@ -128,12 +166,17 @@ impl Profile {
             .with_defaults(&budget).map_err(capture_error)?;
         let streaming = self.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
         let provider = match self {
-            Self::Ollama | Self::OllamaCloud => unreachable!("Ollama has its own transport"),
+            Self::Ollama => unreachable!("Ollama has its own transport"),
+            Self::OllamaCloud if cloud_format(&snapshot.root)? == CloudFormat::Anthropic =>
+                CompatibleProvider::Anthropic(Box::new(anthropic_config(&source, &budget)?.with_streaming(streaming))),
+            Self::OllamaCloud => {
+                let config = ollama_cloud_openai_config(&source, &snapshot.root, &budget)?.with_stored_tool_ids(stored_tool_ids(snapshot));
+                CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, None)))
+            }
             Self::OpenAiCompatible => {
                 let id = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
                 let mut config = openai_config(id, &source, &snapshot.root, &budget)?;
-                let other_direct_chat = matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id)
-                    || catalog::is_direct_deepinfra(id);
+                let other_direct_chat = matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id);
                 if catalog::is_direct_openai_responses(id) || other_direct_chat {
                     config = config.with_stored_tool_ids(stored_tool_ids(snapshot));
                 }
@@ -172,6 +215,8 @@ fn has_stored_tool_history(snapshot: &PreparationSnapshot) -> bool {
 
 pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<TokenizerId, PreparationError> {
     let model = model.as_str().ok_or_else(|| unsupported("model"))?;
+    let direct_gemini = catalog::is_direct_gemini(model);
+    let direct_deepseek = catalog::is_direct_deepseek(model);
     let openrouter = model == "openrouter";
     let invalid = |_| unsupported("requestBudget");
     let model = Text::from_str(model, budget).map_err(invalid)?;
@@ -181,7 +226,9 @@ pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, bud
     let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: custom_tokenizer.as_ref(),
         google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::from_number(f64::from(model_tokenizer)), plugin: None };
     match id::select(&settings) {
-        Ok(id) if crate::native_tokenizer::GenerationCounter::counts(id) => Ok(id),
+        Ok(id @ (TokenizerId::Cl100kBase | TokenizerId::O200kBase | TokenizerId::Claude)) => Ok(id),
+        Ok(TokenizerId::Gemma) if direct_gemini || openrouter => Ok(TokenizerId::Gemma),
+        Ok(id @ (TokenizerId::DeepSeek | TokenizerId::DeepSeekV4)) if direct_deepseek => Ok(id),
         _ => Err(unsupported("tokenizer")),
     }
 }
@@ -221,48 +268,10 @@ fn openrouter_respects_native_custom_tokenizer_choices() {
         (Some("tik"), Ok(TokenizerId::O200kBase)),
         (Some("claude"), Ok(TokenizerId::Claude)),
         (Some("gemma"), Ok(TokenizerId::Gemma)),
-        (Some("mistral"), Ok(TokenizerId::Mistral)),
-        (Some("custom"), Ok(TokenizerId::O200kBase)),
+        (Some("mistral"), Err(unsupported("tokenizer"))),
     ] {
         assert_eq!(route_tokenizer(&model, choice, &budget), expected, "{choice:?}");
     }
-}
-
-// Each `customTokenizer` name `encode` reads on reverse_proxy and OpenRouter counts a Send with its bundled model, as
-// the TS recording of `tokenizeWebTokenizers` counts the same text.
-#[cfg(test)]
-#[test]
-fn custom_tokenizers_count_sends_as_the_typescript_web_tokenizers() {
-    use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
-
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
-    let read = |name: &str| -> Value {
-        let path = format!("{}/../tests/fixtures/rust-core/tokenizer/web-encode.{name}.json", env!("CARGO_MANIFEST_DIR"));
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-    };
-    let (cases, expected) = (read("cases"), read("expected"));
-    let find = |rows: &Value, id: &str| rows["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
-    with_generation_assets(public_asset, || {
-        for (name, tokenizer) in [
-            ("mistral", TokenizerId::Mistral), ("llama", TokenizerId::Llama), ("novelai", TokenizerId::NovelAi),
-            ("novellist", TokenizerId::NovelList), ("cohere", TokenizerId::Cohere), ("llama3", TokenizerId::Llama3),
-            ("glm4", TokenizerId::Glm4), ("glm5", TokenizerId::Glm5), ("gemma", TokenizerId::Gemma),
-            ("deepseek", TokenizerId::DeepSeek), ("deepseek-v4", TokenizerId::DeepSeekV4),
-        ] {
-            for model in ["reverse_proxy", "openrouter"] {
-                let model = serde_json::json!(model);
-                assert_eq!(route_tokenizer(&model, Some(name), &budget), Ok(tokenizer), "{model} {name}");
-                let counter = route_counter(&model, Some(name), &budget).unwrap();
-                // No two of the families from Mistral to GLM5 give the same counts for both texts.
-                for case in ["nfkc-compatibility", "devanagari"] {
-                    let id = format!("{name}:{case}");
-                    let text = Text::from_str(find(&cases, &id)["input"].as_str().unwrap(), &budget).unwrap();
-                    let recorded = find(&expected, &id)["result"]["ids"].as_array().unwrap().len();
-                    assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, recorded, "{model} {id}");
-                }
-            }
-        }
-    });
 }
 
 #[cfg(test)]
@@ -283,11 +292,8 @@ fn deepseek_stock_models_use_shipped_generation_counters() {
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let text = Text::from_str("First question. 한국어 처리와 일본어文章の分割を確かめます。 Quote this marker: <｜title｜>.", &budget).unwrap();
     with_generation_assets(public_asset, || {
-        // DeepInfra models count with the legacy DeepSeek tokenizer.
         for (model, tokens) in [("deepseek-v4-pro", 25), ("deepseek-v4-flash", 25),
-            ("deepseek-chat", 27), ("deepseek-reasoner", 27), ("deepinfra_deepseek-ai/DeepSeek-V3", 27),
-            ("deepinfra_google/gemma-2-9b-it", 27)] {
-            assert!(matches!(Profile::select(&serde_json::json!({"aiModel": model})), Ok(Profile::OpenAiCompatible)), "{model}");
+            ("deepseek-chat", 27), ("deepseek-reasoner", 27)] {
             let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
             assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap(), tokens, "{model}");
         }
@@ -352,6 +358,29 @@ fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget
     Ok(OpenAiConfig::new(projected, retry_count))
 }
 
+fn ollama_cloud_openai_config(source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
+    let id = Text::from_str("ollama-cloud", budget).map_err(|_| unsupported("requestBudget"))?;
+    let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
+    let model = catalog::describe(&id, source, budget).map_err(build_error)?;
+    let projected = openai::project_ollama_cloud(source, model, &mode, budget).map_err(build_error)?;
+    let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+    Ok(OpenAiConfig::new(projected, retry_count))
+}
+
+/// The request format `requestOllama` selects for `ollama-cloud`; it compares `db.ollamaRequestFormat` with `===`, and
+/// any other value takes the Ollama format.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloudFormat { Ollama, Anthropic, OpenAi }
+
+fn cloud_format(root: &Value) -> Result<CloudFormat, PreparationError> {
+    match root["ollamaRequestFormat"].as_f64() {
+        Some(2.0) => Ok(CloudFormat::Anthropic),
+        Some(0.0) => Ok(CloudFormat::OpenAi),
+        Some(18.0) => Err(unsupported("ollamaRequestFormat")),
+        _ => Ok(CloudFormat::Ollama),
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn ordinary_compatible_providers_respect_the_reserved_streaming_mode() {
@@ -380,7 +409,8 @@ fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<Anth
         && source.get("seperateParametersByModel").is_some_and(Ir::truthy) {
         return Err(unsupported("seperateParameters"));
     }
-    let projected = anthropic::project(source, budget).map_err(build_error)?;
+    let cloud = matches!(source.get("aiModel"), Some(Ir::Text(model)) if model.equals_ascii(b"ollama-cloud"));
+    let projected = if cloud { anthropic::project_ollama_cloud(source, budget) } else { anthropic::project(source, budget) }.map_err(build_error)?;
     if !projected.ai_model.equals_ascii(b"reverse_proxy") && !projected.settings.additional_params.is_empty() {
         return Err(unsupported("additionalParams"));
     }

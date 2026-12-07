@@ -84,6 +84,19 @@ const owner = [
     { id: 'stop-while-response-held', action: 'stop-held', root: { requestRetrys: 0 } },
 ]
 
-for (const [name, cases] of [['send', send], ['owner-response', owner]]) {
+// Ollama Cloud in `ollamaRequestFormat` 2 (Anthropic Messages) and 0 (OpenAI-compatible chat), sent to ollama.com.
+const cloudPreset = { aiModel: 'ollama-cloud' }
+const cloudRoot = { ollamaCloudModel: 'synthetic-cloud:latest', ollamaCloudModelName: 'Synthetic Cloud', ollamaModel: 'synthetic-local:latest', ollamaModelName: '' }
+const cloud = [
+    { id: 'cloud-messages', preset: cloudPreset, root: { ...cloudRoot, ollamaRequestFormat: 2 } },
+    { id: 'cloud-chat', preset: cloudPreset, root: { ...cloudRoot, ollamaModelName: 'Synthetic Local', ollamaRequestFormat: 0 },
+        expectPath: '/v1/chat/completions', replies: [{ kind: 'json', body: { choices: [{ message: { role: 'assistant', content: 'Synthetic reply.' } }] } }] },
+    // Both keys empty: native sends this request for an empty Ollama key even when the Claude key is set.
+    { id: 'cloud-messages-empty-keys', preset: cloudPreset, credential: 'empty', ollamaKey: 'empty', root: { ...cloudRoot, ollamaRequestFormat: 2 } },
+    { id: 'cloud-chat-empty-keys', preset: cloudPreset, credential: 'empty', ollamaKey: 'empty', root: { ...cloudRoot, ollamaRequestFormat: 0 },
+        expectPath: '/v1/chat/completions', replies: [{ kind: 'json', body: { choices: [{ message: { role: 'assistant', content: 'Synthetic reply.' } }] } }] },
+]
+
+for (const [name, cases] of [['send', send], ['owner-response', owner], ['cloud-send', cloud]]) {
     writeFileSync(new URL(name + '.cases.json', output), JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
 }

@@ -1,0 +1,180 @@
+{
+  "schema": 1,
+  "base": {
+    "root": {
+      "formatversion": 3,
+      "botPresetsId": 0,
+      "selectedPersona": 0,
+      "personas": [
+        {
+          "id": "persona-a",
+          "name": "Synthetic user",
+          "personaPrompt": "Synthetic persona.",
+          "note": "",
+          "icon": ""
+        }
+      ],
+      "aiModel": "inactive-root-model",
+      "plugins": [],
+      "modules": [],
+      "enabledModules": [],
+      "loadouts": []
+    },
+    "preset": {
+      "id": "preset-a",
+      "name": "Synthetic preset",
+      "aiModel": "claude-sonnet-4-6",
+      "mainPrompt": "Synthetic main.",
+      "jailbreak": "",
+      "globalNote": "",
+      "maxContext": 4000,
+      "maxResponse": 1000,
+      "temperature": 100,
+      "top_p": 1,
+      "top_k": 0,
+      "thinkingTokens": null,
+      "thinkingType": "budget",
+      "adaptiveThinkingEffort": "high",
+      "promptTemplate": null,
+      "promptPreprocess": false,
+      "formatingOrder": [
+        "main",
+        "description",
+        "personaPrompt",
+        "chats",
+        "lastChat",
+        "jailbreak",
+        "lorebook",
+        "globalNote",
+        "authorNote"
+      ]
+    },
+    "character": {
+      "type": "character",
+      "chaId": "character",
+      "name": "Synthetic character",
+      "chatPage": 0,
+      "desc": "Synthetic description.",
+      "firstMessage": "Synthetic greeting.",
+      "bias": [],
+      "globalLore": [],
+      "customscript": [],
+      "triggerscript": []
+    },
+    "conversation": {
+      "id": "conversation",
+      "name": "Synthetic conversation",
+      "note": "",
+      "fmIndex": -1,
+      "localLore": [],
+      "scriptstate": {}
+    },
+    "messages": [
+      {
+        "role": "user",
+        "data": "First question.",
+        "chatId": "message-a"
+      },
+      {
+        "role": "char",
+        "data": "First answer.",
+        "chatId": "message-b"
+      },
+      {
+        "role": "user",
+        "data": "Second question.",
+        "chatId": "message-c"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "cloud-messages",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "",
+        "ollamaRequestFormat": 2
+      }
+    },
+    {
+      "id": "cloud-chat",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "Synthetic Local",
+        "ollamaRequestFormat": 0
+      },
+      "expectPath": "/v1/chat/completions",
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Synthetic reply."
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cloud-messages-empty-keys",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "credential": "empty",
+      "ollamaKey": "empty",
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "",
+        "ollamaRequestFormat": 2
+      }
+    },
+    {
+      "id": "cloud-chat-empty-keys",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "credential": "empty",
+      "ollamaKey": "empty",
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "",
+        "ollamaRequestFormat": 0
+      },
+      "expectPath": "/v1/chat/completions",
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Synthetic reply."
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

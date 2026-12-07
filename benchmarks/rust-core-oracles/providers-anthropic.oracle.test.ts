@@ -522,3 +522,38 @@ it('records stored Claude projection and shared retry behavior', async () => {
         ...requestSources, ...catalogSources, 'src/ts/storage/database.svelte.ts', 'src/ts/process/templates/templates.ts', 'src/ts/process/models/modelString.ts',
     ] })
 })
+
+type CloudCase = Case & { format: number }
+type CloudFixture = Fixture & { fields: { messages: string[]; chat: string[]; offered: string[] } }
+
+it('matches the committed Ollama Cloud expectations', async () => {
+    const set = readSet<CloudCase>('cloud')
+    const fixture = set.file as CloudFixture
+    const fields = [...new Set([...fixture.fields.messages, ...fixture.fields.chat, ...fixture.fields.offered])]
+    const pick = (database: Database) => {
+        const root = database as unknown as Record<string, unknown>
+        return Object.fromEntries(fields.flatMap(field => root[field] === undefined ? [] : [[field, root[field]]]))
+    }
+    const results: unknown[] = []
+    for (const [index, entry] of set.cases.entries()) {
+        configure(fixture, entry)
+        const stored = pick(getDatabase())
+        // Mirrors the model `requestOllama` hands to `requestClaude` (format 2) or `requestOpenAI` (format 0).
+        const model = {
+            internalID: getDatabase().ollamaCloudModel,
+            parameters: entry.format === LLMFormat.Anthropic ? ['temperature', 'top_k', 'top_p'] : getModelInfo(entry.model).parameters,
+        }
+        const preview = await observe(fixture, entry, false)
+        const sent = await observe(fixture, entry, true)
+        results.push({
+            ...(index === 0 ? { defaults: pick(normalizeDatabaseDefaults({} as Database)) } : {}),
+            // `sendChat` records `getGenerationModelString()` unless the reply names its model, which these replies do not.
+            stored, model, label: getGenerationModelString(), preview: preview.outcome, requests: sent.requests,
+            outcome: sent.outcome.type === 'thrown' ? sent.outcome : { type: sent.outcome.type },
+        })
+    }
+    settleOracle(set, results, { generator: import.meta.url, tsSources: [
+        ...requestSources, 'src/ts/process/request/openAI/requests.ts', 'src/ts/model/modellist.ts', 'src/ts/process/models/modelString.ts',
+        'src/ts/storage/database.svelte.ts',
+    ] })
+})

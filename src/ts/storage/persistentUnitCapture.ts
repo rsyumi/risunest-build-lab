@@ -25,57 +25,15 @@ export function captureMaterializedCharacter(value: CompleteCharacter): Complete
     if (requiresWholeObjectCapture(value)) return canonicalClone(value)
     const result = Object.fromEntries(Object.keys(value).filter((key) => key !== 'chats' && value[key] !== undefined)
         .map((key) => [key, canonicalClone(value[key])])) as CompleteCharacter
-    result.chats = value.chats.map(captureMaterializedChat)
+    result.chats = value.chats.map((chat) => requiresWholeObjectCapture(chat,
+        isConversationSummaryStub(chat) || !Object.prototype.propertyIsEnumerable.call(chat, 'message') ? new Set(['message']) : undefined)
+        ? canonicalClone(chat) : Object.fromEntries(Object.keys(chat)
+        .filter((key) => chat[key] !== undefined && (key !== 'message' || (!isConversationSummaryStub(chat)
+            && Object.prototype.propertyIsEnumerable.call(chat, 'message'))))
+        .map((key) => [key, key === 'message'
+            ? chat.message.map((message, index) => JSON.parse(canonicalJson({ [index]: message }))[index])
+            : canonicalClone(chat[key])])) as Chat)
     return result
-}
-
-function keepsMessages(chat: Chat): boolean {
-    return !isConversationSummaryStub(chat) && Object.prototype.propertyIsEnumerable.call(chat, 'message')
-}
-
-function materializedChatKeys(chat: Chat): string[] {
-    return Object.keys(chat).filter((key) => chat[key] !== undefined && (key !== 'message' || keepsMessages(chat)))
-}
-
-function captureMaterializedChatField(chat: Chat, key: string) {
-    return key === 'message'
-        ? chat.message.map((message, index) => JSON.parse(canonicalJson({ [index]: message }))[index])
-        : canonicalClone(chat[key])
-}
-
-function captureMaterializedChat(chat: Chat): Chat {
-    if (requiresWholeObjectCapture(chat, keepsMessages(chat) ? undefined : new Set(['message']))) return canonicalClone(chat)
-    return Object.fromEntries(materializedChatKeys(chat).map((key) => [key, captureMaterializedChatField(chat, key)])) as Chat
-}
-
-/** The `keys` of `after`, keeping each value `before` holds identically; null when the result would equal `before`. */
-function rebaseFields<T extends object>(before: T, after: object, keys: string[], copy: (key: string) => unknown): T | null {
-    const source = before as Record<string, unknown>, target = after as Record<string, unknown>
-    let changed = Object.keys(source).length !== keys.length
-    const result = Object.fromEntries(keys.map((key) => {
-        if (Object.hasOwn(source, key) && source[key] === target[key]) return [key, source[key]]
-        changed = true
-        return [key, copy(key)]
-    }))
-    return changed ? result as unknown as T : null
-}
-
-/**
- * Captures `value` as `captureMaterializedCharacter` does, but keeps each value `previous` already holds
- * identically instead of copying it, and returns `previous` itself when nothing differs.
- */
-export function rebaseMaterializedCharacter(previous: CompleteCharacter | undefined, value: CompleteCharacter): CompleteCharacter {
-    if (!previous || requiresWholeObjectCapture(value)) return captureMaterializedCharacter(value)
-    const { chats: previousChats, ...previousDetail } = previous
-    const detail = rebaseFields(previousDetail, value, Object.keys(value).filter((key) => key !== 'chats' && value[key] !== undefined),
-        (key) => canonicalClone(value[key]))
-    const chats = value.chats.map((chat, index) => {
-        const before = previousChats[index]?.id === chat.id ? previousChats[index] : previousChats.find((candidate) => candidate.id === chat.id)
-        if (!before || requiresWholeObjectCapture(chat, keepsMessages(chat) ? undefined : new Set(['message']))) return captureMaterializedChat(chat)
-        return rebaseFields(before, chat, materializedChatKeys(chat), (key) => captureMaterializedChatField(chat, key)) ?? before
-    })
-    if (!detail && chats.length === previousChats.length && chats.every((chat, index) => chat === previousChats[index])) return previous
-    return { ...(detail ?? previousDetail), chats } as CompleteCharacter
 }
 
 export function diffMaterializedCharacter(before: CompleteCharacter, after: CompleteCharacter): {

@@ -154,3 +154,67 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         system_role_replacement: reader.role("systemRoleReplacement")?,
     })
 }
+
+/// Fields read by the Ollama Cloud Messages projection.
+pub const OLLAMA_CLOUD_FIELDS: &[&str] = &[
+    "aiModel", "enableCustomFlags", "customFlags", "ollamaApiKey", "ollamaCloudModel", "ollamaModel", "ollamaModelName", "maxResponse",
+    "temperature", "top_k", "top_p", "frequencyPenalty", "PresensePenalty", "repetition_penalty", "min_p", "top_a",
+    "thinkingTokens", "reasoningEffort", "verbosity", "seperateParametersEnabled", "seperateParametersByModel",
+    "seperateParameters", "claude1HourCaching", "thinkingType", "adaptiveThinkingEffort", "usePlainFetch",
+    "additionalParams", "applyAdditionalParamsToAll", "requestRetrys", "antiServerOverloads",
+    "systemContentReplacement", "systemRoleReplacement",
+];
+
+/// The stored settings for `ollama-cloud` when `ollamaRequestFormat` selects the Messages format: `requestOllama`
+/// passes `ollamaApiKey`, the ollama.com Messages URL and `ollamaCloudModel` with three sampling parameters to
+/// `requestClaude`, which then neither autofills the URL nor batches.
+pub fn project_ollama_cloud(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
+    let reader = Reader { source, budget };
+    let ai_model = reader.text("aiModel")?;
+    if !ai_model.equals_ascii(b"ollama-cloud") { return Err(BuildError::Unsupported("model")); }
+    let key = reader.text("ollamaApiKey")?;
+    let mut descriptor = catalog::describe(&ai_model, source, budget)?;
+    let model = reader.text("ollamaCloudModel")?;
+    descriptor.internal_id = Some(model.copy(budget)?);
+    descriptor.parameters = ["temperature", "top_k", "top_p"].into_iter().map(|name| js::text(name, budget)).collect::<Result<_, _>>()?;
+    // `sendChat` records `getGenerationModelString()`, which names the local Ollama model, since this reply names no model.
+    let local = reader.text("ollamaModel")?;
+    let name = reader.optional_text("ollamaModelName")?.filter(|name| name.len_units() != 0);
+    let label = js::concat(&js::text("Ollama Local ", budget)?, name.as_ref().unwrap_or(&local), budget)?;
+
+    let thinking_type = match reader.optional_text("thinkingType")?.as_ref().and_then(Text::as_unicode) {
+        Some("off") => ThinkingType::Off,
+        Some("budget") => ThinkingType::Budget,
+        Some("adaptive") => ThinkingType::Adaptive,
+        _ => ThinkingType::Other,
+    };
+    let settings = Settings {
+        // `requestClaude` sends `claudeAPIKey` for an empty Ollama key. Another provider's key never goes to ollama.com,
+        // so an empty Ollama key is sent as TypeScript sends it when both keys are empty.
+        claude_api_key: js::text("", budget)?,
+        proxy_key: js::text("", budget)?,
+        autofill_request_url: false,
+        claude_one_hour_caching: reader.flag("claude1HourCaching"),
+        thinking_type,
+        adaptive_thinking_effort: reader.optional_text("adaptiveThinkingEffort")?,
+        use_plain_fetch: reader.flag("usePlainFetch"),
+        claude_batching: false,
+        additional_params: params::additional_parameters(&ai_model, &reader.pair_list("additionalParams")?,
+            reader.flag("applyAdditionalParamsToAll"), None, budget)?,
+    };
+    let sampling = params::apply_parameters(&descriptor.parameters, &reader.sampling_settings()?,
+        &js::text("model", budget)?, &ai_model, budget)?;
+    Ok(Projected {
+        descriptor, ai_model, settings, sampling, label,
+        key: Some(key),
+        custom_url: Some(js::text("https://ollama.com/v1/messages", budget)?),
+        missing_http_key: None,
+        max_tokens: reader.number("maxResponse", f64::NAN)?,
+        attempts: AttemptRule {
+            request_retrys: reader.number("requestRetrys", DEFAULT_REQUEST_RETRYS)?,
+            half_on_overload: reader.flag("antiServerOverloads"),
+        },
+        system_content_replacement: reader.optional_text("systemContentReplacement")?,
+        system_role_replacement: reader.role("systemRoleReplacement")?,
+    })
+}

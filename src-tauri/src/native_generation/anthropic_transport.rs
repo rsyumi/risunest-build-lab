@@ -55,6 +55,15 @@ impl AnthropicConfig {
     #[cfg(test)]
     pub(super) fn set_direct_test_url(&mut self, url: String) { self.direct_url = Some(url); }
 
+    #[cfg(test)]
+    pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
+        let url = self.projected.custom_url.as_mut().expect("an Ollama Cloud request URL");
+        assert_eq!(url.as_unicode(), Some("https://ollama.com/v1/messages"));
+        assert!(origin.starts_with("http://127.0.0.1:"));
+        let budget = Budget::new(super::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
+        *url = Text::from_str(&format!("{origin}/v1/messages"), &budget).unwrap();
+    }
+
     fn key(&self) -> impl Iterator<Item = &str> {
         self.projected.key.as_ref().and_then(Text::as_unicode).into_iter().flat_map(raw_and_trimmed)
     }
@@ -126,6 +135,8 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
         request.spec.url = url.clone();
         request
     } else { request };
+    #[cfg(test)]
+    assert!(!request.spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
     Ok(request)
 }
 

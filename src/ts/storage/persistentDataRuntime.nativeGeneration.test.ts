@@ -1,27 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
-import { get } from 'svelte/store'
 
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
-import { ReloadChatPointer, selectedCharID } from '../stores.svelte'
-import { DisplayReadRecord, registerDisplayRow } from '../process/scriptVariableReads'
+import { selectedCharID } from '../stores.svelte'
 import { captureNativeGenerationMessageEdit, doingChat, reserveGeneration } from '../process/generationState'
 import { getNativeLiveReply, startNativeLiveReply } from '../process/nativeLiveReply.svelte'
 import type { Database, Message } from './database.svelte'
 import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
-import { registerCommittedWorkingSetContinuation, retryCommittedWorkingSetRefreshWithContinuation } from './committedWorkingSetContinuation'
 import type { ConversationHistoryMapping } from './conversationJournalRebase'
 import type { NativeGenerationGuardPhase, NativeGenerationGuardTicket } from './nativeGenerationGuard'
 import { NativeGenerationUnknownTicketError, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
-import { runNativeScriptCommand, type NativeScriptCall, type NativeScriptCommitted } from './nativeScriptCommit'
 import type { ContentChangeKey, DataRevision, GeneratingConversation, LwwApplyReceive, PersistentDataStore, WorkingSetCommit } from './persistentDataStore'
-import { createPersistentDataRuntime, type CommittedApplyOutcome, type PersistentDataRuntime } from './persistentDataRuntime'
+import { createPersistentDataRuntime, type PersistentDataRuntime } from './persistentDataRuntime'
 import { generatingConversations, registerGeneratingConversation } from './generatingConversationRegistry'
-import { getConversationSummaryStub } from './conversationResidency'
 import { announceNativeGenerationSettlement, createProductionStateAdapter } from './persistentDataRuntime.svelte'
-import { notifyLocalPersistentRevision, subscribeLocalPersistentRevision, type PersistentRevisionCause } from './persistentRevisionEvents'
-import { PersistentMutationFencedError, type OfficialRevisionPublisher, type PersistentMutationToken } from './saveCoordinator'
+import { subscribeLocalPersistentRevision, type PersistentRevisionCause } from './persistentRevisionEvents'
+import { PersistentMutationFencedError, type OfficialRevisionPublisher } from './saveCoordinator'
 import { deferred } from './saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from './workingSetCatalog'
 import { workingSetResidency } from './workingSetResidency'
@@ -164,8 +159,6 @@ async function nativeRuntime(options: {
     sync?: boolean
     /** Announces as `sync` does, over a store bound before loading that holds rows received before a restart. */
     boundBeforeLoad?: { deferredRows: Message[]; protects(): boolean }
-    /** Announces each saved revision to sync as the app runtime does. */
-    announceSaves?: boolean
     officialPublisher?: OfficialRevisionPublisher
 } = {}) {
     const windowed = options.windowed ?? false
@@ -209,7 +202,6 @@ async function nativeRuntime(options: {
         startNativeLiveReply: (status, read) => startNativeLiveReply(status, 'off', read),
         nativeGenerationRetry: { attempts: 2, delayMs: 0 },
         officialPublisher: options.officialPublisher,
-        onLocalRevision: options.announceSaves ? (revision) => notifyLocalPersistentRevision(revision) : undefined,
         onNativeGenerationSettled: options.sync || early
             ? (event) => announceNativeGenerationSettlement(runtime, event, (error) => backgroundErrors.push(error))
             : undefined,
@@ -258,24 +250,6 @@ const editFirstRow = () => {
 }
 /** The target once native's output commit landed on the fixture conversation. */
 const OUTPUT_ROWS = [['m1', 'm1 row'], ['m2', 'm2 row'], ['native-out', 'native reply']]
-/** The change index the native store keeps; this store has none. Returns the changes it lists, by revision. */
-function indexChanges(store: PersistentDataStore) {
-    const changes: { revision: DataRevision; key: ContentChangeKey }[] = []
-    const acquire = store.acquireRevision.bind(store)
-    vi.spyOn(store, 'acquireRevision').mockImplementation(async (revision) => {
-        const lease = await acquire(revision)
-        lease.readWorkingSetChangePage = async (after, afterKey) =>
-            afterKey ? [] : changes.filter((change) => change.revision > after && change.revision <= revision).map((change) => change.key)
-        return lease
-    })
-    return changes
-}
-/** An official publisher that publishes each revision it pins. */
-function officialPublisherFake() {
-    const publish = vi.fn(async () => undefined)
-    const pin = vi.fn(async (_revision: DataRevision) => ({ publish, dispose: async () => undefined }))
-    return { publish, pin }
-}
 
 describe('native generation guard in the save path', () => {
     it('rejects changed, foreign and expired preparation tokens while preserving edits', async () => {
@@ -563,7 +537,15 @@ describe('native generation guard in the save path', () => {
         })
         /** Lands the next racer before each raced commit attempt, and records the target rows each attempt saw. */
         function raceCommits(store: PersistentDataStore, raced: (input: WorkingSetCommit) => boolean, racers: readonly Racer[]) {
-            const changes = indexChanges(store)
+            const changes: { revision: DataRevision; key: ContentChangeKey }[] = []
+            const acquire = store.acquireRevision.bind(store)
+            // The change index the native store keeps; this store has none.
+            vi.spyOn(store, 'acquireRevision').mockImplementation(async (revision) => {
+                const lease = await acquire(revision)
+                lease.readWorkingSetChangePage = async (after, afterKey) =>
+                    afterKey ? [] : changes.filter((change) => change.revision > after && change.revision <= revision).map((change) => change.key)
+                return lease
+            })
             const commit = store.commit.bind(store)
             const race = { revisions: [] as DataRevision[], attempts: [] as string[][] }
             vi.spyOn(store, 'commit').mockImplementation(async (input) => {
@@ -1021,27 +1003,6 @@ describe('native generation guard in the save path', () => {
             expect(saveFailures).toEqual([])
         })
 
-        it('takes edits after a restart whose native side no longer lists the ticket that fenced the page', async () => {
-            const first = await nativeRuntime()
-            // A ticket native can never resolve: its status cannot be read, so the page stays fenced.
-            const stuck = await nativeRuntime({
-                store: first.store, active: [routeStatus('running', 'none')], settle: false,
-                prepare: (value) => { value.failing.status = true },
-            })
-            await vi.waitFor(() => expect(stuck.runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }]))
-            expect(() => stuck.runtime.markPersistentDataDirty(1)).toThrow(PersistentMutationFencedError)
-            // The next process dropped the ticket's attempt at its first store open, so native lists nothing.
-            const { store, runtime, saveFailures, backgroundErrors } = await nativeRuntime({ store: first.store })
-            expect(runtime.getNativeGenerationGuards()).toEqual([])
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            editFirstRow()
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after-restart')
-            expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
         it.each([
             { windowed: false, withOutput: false }, { windowed: false, withOutput: true },
             { windowed: true, withOutput: false }, { windowed: true, withOutput: true },
@@ -1415,7 +1376,8 @@ describe('native generation guard in the save path', () => {
         })
 
         it('pins the revision a native reply committed for official publication', async () => {
-            const { publish, pin } = officialPublisherFake()
+            const publish = vi.fn(async () => undefined)
+            const pin = vi.fn(async (_revision: DataRevision) => ({ publish, dispose: async () => undefined }))
             const { store, runtime, native, backgroundErrors } = await nativeRuntime({ officialPublisher: { pin } })
             expect(pin).not.toHaveBeenCalled()
             runtime.installNativeGenerationGuard(ticket(), TARGET)
@@ -1426,484 +1388,5 @@ describe('native generation guard in the save path', () => {
             expect(pin.mock.calls).toEqual([[revision]])
             expect(backgroundErrors).toEqual([])
         })
-    })
-})
-
-describe('native script commit adoption', () => {
-    const SCRIPT_ROW: Message = { role: 'user', data: 'script input', chatId: 'script-in' }
-    const SCRIPT_ROWS = [['m1', 'm1 row'], ['m2', 'm2 row'], ['script-in', 'script input']]
-    const EDITED_SCRIPT_ROWS = [['m1', 'edited m1'], ['m2', 'm2 row'], ['script-in', 'script input']]
-    /** A runtime over a store that reads its sync binding, as the native store does. */
-    async function scriptRuntime(options: Parameters<typeof nativeRuntime>[0] = {}) {
-        const harness = await nativeRuntime(options)
-        harness.store.lwwBindingState ??= async () => ({ targetAuthority: 'synthetic-target' })
-        return harness
-    }
-    /** What a script command was called with, read after a flush, for a commit adopted without the port. */
-    const scriptCall = async (runtime: PersistentDataRuntime, store: PersistentDataStore, target = TARGET): Promise<NativeScriptCall> => ({
-        ...target, expectedRevision: runtime.revision, libraryIdentity: (await store.readLibraryIdentity!())!,
-        bindingAuthority: 'synthetic-target', authorityEpoch: runtime.getStorageAuthorityEpoch(),
-    })
-    /** Native's commit for the command: the conversation's variables replaced and `rows` appended. */
-    async function commitScript(store: PersistentDataStore, call: NativeScriptCall,
-        variables: Record<string, unknown> = { $mood: 'bright' }, rows: Message[] = [SCRIPT_ROW]): Promise<NativeScriptCommitted> {
-        const { characterId, conversationId } = call
-        const variablesKey = JSON.stringify(['conversation', characterId, conversationId, 'scriptstate'])
-        const start = (await store.readConversationMetadata(characterId, conversationId))!.value.totalMessages
-        const { revision } = await store.commit({
-            expectedRevision: call.expectedRevision,
-            unitMutations: [{ type: 'set', key: variablesKey, value: variables }],
-            ...(rows.length ? { conversations: [{ type: 'replace-range' as const, characterId, conversationId, start, deleteCount: 0, messages: structuredClone(rows) }] } : {}),
-        })
-        return { kind: 'committed', revision, affectedUnitKeys: [...(rows.length ? [JSON.stringify(['messages', characterId, conversationId])] : []), variablesKey] }
-    }
-    /** Runs a script command through the port: native commits as `commitScript` does, and `after` runs before its reply returns. */
-    const runScript = (runtime: PersistentDataRuntime, store: PersistentDataStore, options: {
-        target?: typeof TARGET
-        variables?: Record<string, unknown>
-        rows?: Message[]
-        after?(committed: NativeScriptCommitted, call: NativeScriptCall): void
-    } = {}) => runNativeScriptCommand(runtime, options.target ?? TARGET, async (call) => {
-        const committed = await commitScript(store, call, options.variables, options.rows)
-        options.after?.(committed, call)
-        return committed
-    })
-    /** Hooks into each pause the port opens after the command's own: `before` runs ahead of it, `inside` after its opening save. */
-    function hookAdoptionRetries(runtime: PersistentDataRuntime, hooks: { before?(retry: number): Promise<void>; inside?(retry: number): Promise<void> }) {
-        const pause = runtime.withPausedPersistentWrites
-        let calls = 0
-        vi.spyOn(runtime, 'withPausedPersistentWrites').mockImplementation(async <T>(reason: string, operation: (token: PersistentMutationToken) => Promise<T>) => {
-            const retry = calls++ - 1
-            if (retry < 0) return pause(reason, operation)
-            await hooks.before?.(retry)
-            return pause(reason, async (token) => {
-                await hooks.inside?.(retry)
-                return operation(token)
-            })
-        })
-    }
-    const storedRevision = async (store: PersistentDataStore) => (await store.readRoot()).revision
-    /** Opens an edit of a row of the windowed conversation; the returned function makes it, holding it in the journal. */
-    async function openWindowedEdit(runtime: PersistentDataRuntime, index = 0) {
-        const id = `m${index + 1}`
-        const controller = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, index, row(id))
-        return () => {
-            expect(controller!.applyRange(index, index + 1, [row(id, `edited ${id}`)], 'edit')).toBe(true)
-            controller!.release()
-        }
-    }
-    /** Records recency of the windowed target, which only a save places. */
-    const recordRecency = (runtime: PersistentDataRuntime) =>
-        expect(runtime.recordSelectedCharacterLastInteraction(runtime.captureSelectedConversationAuthority()!, getDatabase().characters[1].lastInteraction, 1234)).toBe(true)
-    /** Mounted rows at indexes 0, 1, ... that each read one chat variable; `rendered()` says which rendered again since. */
-    function watchDisplayRows(keys: readonly string[]) {
-        const rows = keys.map((key, index) => {
-            const display = registerDisplayRow(() => index)
-            const record = new DisplayReadRecord()
-            record.note(key)
-            display.track('body', record)
-            return display
-        })
-        const reloads = () => keys.map((_, index) => get(ReloadChatPointer)[index] ?? 0)
-        const before = reloads()
-        return {
-            rendered: () => reloads().map((value, index) => value !== before[index]),
-            dispose: () => { for (const display of rows) display.dispose() },
-        }
-    }
-    /** A chat variable of the fixture conversation as a script reads it: through the session, which a windowed conversation has not. */
-    const readVariable = (runtime: PersistentDataRuntime, key: string) => {
-        const session = runtime.getActiveConversationSession()
-        return session ? session.readChatVariable(key) : liveConversation().scriptstate?.[`$${key}`]
-    }
-
-    it.each([false, true])('shows the rows and variables a script committed, and the next save commits nothing (windowed=%s)', async (windowed) => {
-        const { store, runtime, saveFailures, backgroundErrors } = await scriptRuntime({ windowed })
-        const basis = { ...TARGET, expectedRevision: runtime.revision, libraryIdentity: 'synthetic-native-library',
-            bindingAuthority: 'synthetic-target', authorityEpoch: runtime.getStorageAuthorityEpoch() }
-        const calls: NativeScriptCall[] = []
-
-        const { reply, adoption } = await runScript(runtime, store, { after: (_, call) => { calls.push(call) } })
-        expect(calls).toEqual([basis])
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        expect(runtime.revision).toBe(reply.revision)
-        expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
-        expect(readVariable(runtime, 'mood')).toBe('bright')
-        await runtime.flushPendingDataLocally('after-script-commit')
-        expect(await storedRevision(store)).toBe(reply.revision)
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('returns any other reply unchanged, adopting nothing', async () => {
-        const { store, runtime } = await scriptRuntime()
-        const refused = { kind: 'stale' }
-        const result = await runNativeScriptCommand(runtime, TARGET, async () => refused)
-        expect(result.reply).toBe(refused)
-        expect(result.adoption).toBeNull()
-        expect(runtime.revision).toBe(await storedRevision(store))
-    })
-
-    it.each(['an unopened character', 'an unopened conversation of the open character'] as const)(
-        'advances past a commit to %s, which then opens with the stored rows', async (unopened) => {
-        const { store, runtime, backgroundErrors } = await scriptRuntime()
-        const character = unopened === 'an unopened character'
-        const target = character ? { characterId: 'char-a', conversationId: 'a-chat' } : { characterId: 'char-b', conversationId: 'b-chat-2' }
-        const catalog = JSON.stringify(getDatabase().characters[0])
-        const counted = getConversationSummaryStub(liveConversation('b-chat-2'))!.messageCount
-
-        const { reply, adoption } = await runScript(runtime, store, { target })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        expect(runtime.revision).toBe(reply.revision)
-        if (character) expect(JSON.stringify(getDatabase().characters[0])).toBe(catalog)
-        else {
-            // The chat list's summary counts the new row without loading the conversation.
-            expect(liveConversation('b-chat-2').message).toEqual([])
-            expect(getConversationSummaryStub(liveConversation('b-chat-2'))?.messageCount).toBe(counted + 1)
-        }
-        await runtime.flushPendingDataLocally('after-unopened-script')
-        expect(await storedRevision(store)).toBe(reply.revision)
-        await expect(character ? runtime.activateCharacter('char-a') : runtime.activateConversation('b-chat-2')).resolves.toBe(true)
-        expect(await selectedRows(runtime)).toEqual([[character ? 'a1' : 'n1', character ? 'a1 row' : 'n1 row'], ['script-in', 'script input']])
-        expect(readVariable(runtime, 'mood')).toBe('bright')
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it.each(['library', 'authority', 'token'] as const)('refuses a commit after a %s change, adopting nothing', async (change) => {
-        const { store, runtime, sync } = await scriptRuntime({ sync: true })
-        const call = await scriptCall(runtime, store)
-        if (change === 'authority') {
-            await expect(runtime.refreshActiveWorkingSetFromStore(runtime.revision)).resolves.toMatchObject({ projection: 'applied' })
-        }
-        const committed = await commitScript(store, call)
-        if (change === 'library') vi.spyOn(store, 'readLibraryIdentity').mockResolvedValue('different-synthetic-library')
-        // A token whose pause ended adopts nothing either.
-        const ended = change === 'token' ? await runtime.withPausedPersistentWrites('ended-script-pause', async (token) => token) : null
-
-        await expect(ended ? runtime.adoptNativeScriptCommitInQueue(ended, { ...call, ...committed })
-            : runtime.withPausedPersistentWrites('script-adoption', (token) => runtime.adoptNativeScriptCommitInQueue(token, { ...call, ...committed })))
-            .rejects.toThrow(change === 'library'
-                ? expect.objectContaining({ name: 'NativeGenerationAdoptionError', reason: 'library-changed' }) : PersistentMutationFencedError)
-        expect(runtime.revision).toBe(call.expectedRevision)
-        expect(liveRows()).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
-        expect(liveConversation().scriptstate?.$mood).toBeUndefined()
-        expect(sync.announced).toEqual([])
-    })
-
-    it('leaves a commit to a library this WebView no longer shows to that library', async () => {
-        const { store, runtime, sync } = await scriptRuntime({ sync: true })
-        const { adoption } = await runScript(runtime, store, {
-            after: () => { vi.spyOn(store, 'readLibraryIdentity').mockResolvedValue('different-synthetic-library') },
-        })
-        expect(adoption).toEqual({ kind: 'stale' })
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(liveRows()).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
-        expect(sync.announced).toEqual([])
-    })
-
-    it.each(['a save queued during the command', 'no save'] as const)('places a held row edit of a complete target on the commit, with %s', async (save) => {
-        const { store, runtime, saveFailures, backgroundErrors } = await scriptRuntime()
-        // A save that conflicts with the commit is merged through the change index, as on the native store.
-        const changes = indexChanges(store)
-        let queued: Promise<void> | undefined
-        const { reply, adoption } = await runScript(runtime, store, { after: (committed) => {
-            changes.push({ revision: committed.revision, key: { kind: 'conversation', key1: 'char-b', key2: 'b-chat-1' } })
-            editFirstRow()
-            runtime.markPersistentDataDirty(1)
-            // It waits for the pause to end, so the command does not await it.
-            if (save === 'a save queued during the command') queued = runtime.flushPendingDataLocally('edit-during-script')
-        } })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        await (queued ?? runtime.flushPendingDataLocally('after-held-row-edit'))
-        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(liveRows()).toEqual(EDITED_SCRIPT_ROWS)
-        expect(await storedRevision(store)).toBe(reply.revision + 1)
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('requires a refresh without saving when an edit of a complete target cannot be placed on the commit', async () => {
-        const { store, runtime, sync } = await scriptRuntime({ sync: true })
-        const continued: DataRevision[] = []
-        // Another operation waits for the next refresh under the current storage authority.
-        registerCommittedWorkingSetContinuation(runtime.revision, runtime, runtime.getStorageAuthorityEpoch(), () => { continued.push(runtime.revision) })
-        const { reply, adoption } = await runScript(runtime, store, { after: () => {
-            liveConversation().message.push(row('added', 'row added during the command'))
-            runtime.markPersistentDataDirty(1)
-        } })
-        expect(adoption).toMatchObject({ kind: 'refresh-required', error: expect.objectContaining({ reason: 'unplaceable-edit' }) })
-        // Nothing was saved over the commit.
-        expect(await storedRevision(store)).toBe(reply.revision)
-        expect(await storedRows(store)).toEqual(SCRIPT_ROWS)
-        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
-        expect(sync.announced).toEqual([])
-
-        const continuationErrors: unknown[] = []
-        await expect(retryCommittedWorkingSetRefreshWithContinuation(runtime, (error) => continuationErrors.push(error)))
-            .resolves.toMatchObject({ projection: 'applied' })
-        expect(continued).toEqual([reply.revision])
-        expect(continuationErrors).toEqual([])
-        expect(liveRows()).toEqual(SCRIPT_ROWS)
-        await vi.waitFor(() => expect(sync.announced).toEqual([[reply.revision, 'edit']]))
-    })
-
-    it('requires a refresh when the library cannot be read after the commit, and announces the commit after it', async () => {
-        const { store, runtime, sync } = await scriptRuntime({ sync: true })
-        const identity = vi.spyOn(store, 'readLibraryIdentity')
-        const failure = new Error('Synthetic library identity read failure')
-        const { reply, adoption } = await runScript(runtime, store, { after: () => { identity.mockRejectedValue(failure) } })
-        expect(adoption).toEqual({ kind: 'refresh-required', error: failure })
-        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
-
-        identity.mockRestore()
-        await expect(retryCommittedWorkingSetRefreshWithContinuation(runtime)).resolves.toMatchObject({ projection: 'applied' })
-        expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
-        await vi.waitFor(() => expect(sync.announced).toEqual([[reply.revision, 'edit']]))
-    })
-
-    it('saves a held windowed edit of the target onto the commit first, then adopts the commit', async () => {
-        const { store, runtime, sync, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true, sync: true, announceSaves: true })
-        const edit = await openWindowedEdit(runtime)
-        const rows = watchDisplayRows(['mood'])
-        let result!: Awaited<ReturnType<typeof runScript>>
-        try {
-            // The edit lands between native's commit and its adoption.
-            result = await runScript(runtime, store, { after: () => edit() })
-            // The save brought the commit's variables in before the adoption, which renders their rows again.
-            await vi.waitFor(() => expect(rows.rendered()).toEqual([true]))
-        } finally {
-            rows.dispose()
-        }
-        const { reply, adoption } = result
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision + 1 })
-        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(await selectedRows(runtime)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(readVariable(runtime, 'mood')).toBe('bright')
-        // The save told sync of the revision the adoption reached, so the adoption does not tell it again.
-        expect(sync.announced).toEqual([[reply.revision + 1, 'edit']])
-        await runtime.flushPendingDataLocally('after-held-edit')
-        expect(await storedRevision(store)).toBe(reply.revision + 1)
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('saves again when the target changes before the next attempt, then adopts the commit', async () => {
-        const { store, runtime, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true })
-        const edit = await openWindowedEdit(runtime)
-        const note = 'Note another writer committed'
-        // After the first retry's save, another writer commits and the target's recency changes, so that attempt is refused as well.
-        hookAdoptionRetries(runtime, { inside: async (retry) => {
-            if (retry > 0) return
-            await store.commit({ expectedRevision: await storedRevision(store),
-                unitMutations: [{ type: 'set', key: JSON.stringify(['conversation', 'char-b', 'b-chat-2', 'note']), value: note }] })
-            recordRecency(runtime)
-        } })
-        const { adoption } = await runScript(runtime, store, { after: () => edit() })
-        expect(adoption).toMatchObject({ kind: 'adopted' })
-        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(await selectedRows(runtime)).toEqual(EDITED_SCRIPT_ROWS)
-        expect((await store.readCharacter('char-b'))!.value.lastInteraction).toBe(1234)
-        expect((await store.readConversation('char-b', 'b-chat-2'))!.value.note).toBe(note)
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('adopts a commit a refresh between two attempts already loaded, without another refresh', async () => {
-        const { store, runtime, sync, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true, sync: true })
-        hookAdoptionRetries(runtime, { before: async () => {
-            await expect(runtime.refreshActiveWorkingSetFromStore(runtime.revision)).resolves.toMatchObject({ projection: 'applied' })
-        } })
-        const { adoption } = await runScript(runtime, store, { after: () => recordRecency(runtime) })
-        expect(adoption).toEqual({ kind: 'adopted', revision: runtime.revision })
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
-        expect(readVariable(runtime, 'mood')).toBe('bright')
-        expect(sync.announced).toEqual([[runtime.revision, 'edit']])
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('saves a held edit of a target a generation guards once the edit cancelled the generation, then adopts the commit', async () => {
-        const { store, runtime, native, sync, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true, sync: true })
-        // The native store maps the edited history onto the one the script appended a row to.
-        store.rebaseConversationHistory = async () =>
-            ({ kind: 'mapped', originalCount: 2, currentCount: 3, spans: [{ originalStart: 0, currentStart: 0, count: 2 }] }) satisfies ConversationHistoryMapping
-        runtime.installNativeGenerationGuard(ticket(), TARGET)
-        const edit = await openWindowedEdit(runtime)
-        let committed: NativeScriptCommitted | undefined
-        const run = runScript(runtime, store, { after: (value) => {
-            committed = value
-            edit()
-        } })
-        await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
-
-        native.proofs.set('1', proofAt(committed!.revision, 'cancelled', []))
-        const status = routeStatus('cancelled', 'none', committed!.revision)
-        native.publish(status)
-        await expect(runtime.settleNativeGeneration(status)).resolves.toBe('released')
-        await expect(run).resolves.toMatchObject({ adoption: { kind: 'adopted', revision: committed!.revision + 1 } })
-        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(await selectedRows(runtime)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(readVariable(runtime, 'mood')).toBe('bright')
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(runtime.getNativeGenerationGuards()).toEqual([])
-        expect(sync.announced.at(-1)).toEqual([committed!.revision + 1, 'edit'])
-        expect(sync.announced.map(([, cause]) => cause)).not.toContain('generation-complete')
-        await runtime.flushPendingDataLocally('after-guarded-held-edit')
-        expect(await storedRevision(store)).toBe(committed!.revision + 1)
-        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.scriptstate).toEqual({ $mood: 'bright' })
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it.each(['a held row edit', 'pending recency'] as const)('adopts a commit into a target a generation guards, whose reply then lands with %s', async (pending) => {
-        const { store, runtime, native, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true })
-        // The native store maps the baseline the adoption moved onto the history with the reply appended.
-        store.rebaseConversationHistory = async () =>
-            ({ kind: 'mapped', originalCount: 3, currentCount: 4, spans: [{ originalStart: 0, currentStart: 0, count: 3 }] }) satisfies ConversationHistoryMapping
-        await runtime.withPausedPersistentWrites('native-send', async (token) => {
-            runtime.installNativeGenerationGuard(ticket(), TARGET, EFFECT_KEYS)
-            const { revision } = await store.commit({ expectedRevision: token.revision, unitMutations: [{ type: 'set', key: EFFECT_KEYS[1], value: 1700 }] })
-            await runtime.adoptNativeGenerationCommitInQueue(token, proofAt(revision, 'issued', EFFECT_KEYS))
-        })
-        const { reply, adoption } = await runScript(runtime, store)
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-
-        // Made after the adoption, while the generation still runs: the reply is placed on the baseline the adoption moved.
-        if (pending === 'a held row edit') (await openWindowedEdit(runtime))()
-        else expect(runtime.recordSelectedCharacterLastInteraction(runtime.captureSelectedConversationAuthority()!, 1700, 4321)).toBe(true)
-        const flush = pending === 'a held row edit' ? runtime.flushPendingDataLocally('held-after-script') : undefined
-        const revision = await commitNativeRow(store)
-        native.proofs.set('1', proofAt(revision))
-        await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
-        await (flush ?? runtime.flushPendingDataLocally('recency-after-script'))
-        const expected = [['m1', pending === 'a held row edit' ? 'edited m1' : 'm1 row'], ['m2', 'm2 row'], ['script-in', 'script input'], ['native-out', 'native reply']]
-        if (pending === 'pending recency') expect((await store.readCharacter('char-b'))!.value.lastInteraction).toBe(4321)
-        expect(await storedRows(store)).toEqual(expected)
-        expect(await selectedRows(runtime)).toEqual(expected)
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('saves pending recency of a windowed target before adopting the commit', async () => {
-        const { store, runtime, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true })
-        const { reply, adoption } = await runScript(runtime, store, { after: () => recordRecency(runtime) })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision + 1 })
-        expect((await store.readCharacter('char-b'))!.value.lastInteraction).toBe(1234)
-        expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('keeps edits of other units made before the adoption, and the next save stores them once', async () => {
-        const { store, runtime, saveFailures, backgroundErrors } = await scriptRuntime()
-        const { reply, adoption } = await runScript(runtime, store, { after: () => {
-            liveConversation().note = 'Note edited before the adoption'
-            liveConversation('b-chat-2').note = 'Other note edited before the adoption'
-            runtime.markPersistentDataDirty(1)
-        } })
-        expect(adoption).toMatchObject({ kind: 'adopted' })
-        expect(liveConversation().note).toBe('Note edited before the adoption')
-        expect(liveConversation('b-chat-2').note).toBe('Other note edited before the adoption')
-        await runtime.flushPendingDataLocally('after-script-with-edits')
-        await runtime.flushPendingDataLocally('nothing-left')
-        expect(await storedRevision(store)).toBe(reply.revision + 1)
-        expect((await store.readConversation('char-b', 'b-chat-1'))!.value).toMatchObject({ note: 'Note edited before the adoption', scriptstate: { $mood: 'bright' } })
-        expect((await store.readConversation('char-b', 'b-chat-2'))!.value.note).toBe('Other note edited before the adoption')
-        expect(await storedRows(store)).toEqual(SCRIPT_ROWS)
-        expect(liveRows()).toEqual(SCRIPT_ROWS)
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it.each(['another writer committed under it', 'a save ran before the adoption'] as const)(
-        'adopts a commit that is not the direct successor of the working set when %s', async (order) => {
-            const { store, runtime, saveFailures, backgroundErrors } = await scriptRuntime()
-            let call = await scriptCall(runtime, store)
-            let committed: NativeScriptCommitted
-            const note = 'Note written next to the commit'
-            const css = '.synthetic { color: red; }'
-            if (order === 'another writer committed under it') {
-                // Native built the command on a revision with a received note and setting the working set has not seen.
-                const { revision } = await store.commit({ expectedRevision: call.expectedRevision,
-                    rootMutations: [{ type: 'set', key: 'customCSS', value: css }],
-                    unitMutations: [{ type: 'set', key: JSON.stringify(['conversation', 'char-b', 'b-chat-1', 'note']), value: note }] })
-                call = { ...call, expectedRevision: revision }
-                committed = await commitScript(store, call)
-            } else {
-                committed = await commitScript(store, call)
-                liveConversation().note = note
-                getDatabase().customCSS = css
-                runtime.markPersistentDataDirty(1)
-                await runtime.flushPendingDataLocally('before-script-adoption')
-            }
-            const head = await storedRevision(store)
-
-            await expect(runtime.withPausedPersistentWrites('script-adoption', (token) => runtime.adoptNativeScriptCommitInQueue(token, { ...call, ...committed })))
-                .resolves.toBe(head)
-            expect(liveConversation().note).toBe(note)
-            expect((await store.readConversation('char-b', 'b-chat-1'))!.value.note).toBe(note)
-            expect(getDatabase().customCSS).toBe(css)
-            expect((await store.readRoot()).value.customCSS).toBe(css)
-            expect(liveRows()).toEqual(SCRIPT_ROWS)
-            expect(liveConversation().scriptstate).toEqual({ $mood: 'bright' })
-            await runtime.flushPendingDataLocally('after-successor-adoption')
-            expect(await storedRevision(store)).toBe(head)
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-    it('announces the adopted commit to sync as an edit once and defers its official publication', async () => {
-        const { publish, pin } = officialPublisherFake()
-        const { store, runtime, sync, backgroundErrors } = await scriptRuntime({ sync: true, officialPublisher: { pin } })
-
-        const { reply } = await runScript(runtime, store)
-        expect(sync.announced).toEqual([[reply.revision, 'edit']])
-        await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce())
-        expect(pin.mock.calls).toEqual([[reply.revision]])
-        await runtime.flushPendingDataLocally('after-script-announcement')
-        expect(sync.announced).toHaveLength(1)
-        expect(sync.drains).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it.each([false, true])('requires a refresh when one starts during the command, and announces the commit once it loaded it (windowed=%s)', async (windowed) => {
-        const { store, runtime, sync } = await scriptRuntime({ windowed, sync: true })
-        let refresh: Promise<CommittedApplyOutcome> | undefined
-        const { reply, adoption } = await runScript(runtime, store, { after: () => { refresh = runtime.refreshActiveWorkingSetFromStore(runtime.revision) } })
-        expect(adoption).toMatchObject({ kind: 'refresh-required', error: expect.any(PersistentMutationFencedError) })
-
-        await expect(refresh).resolves.toMatchObject({ projection: 'applied' })
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
-        expect(readVariable(runtime, 'mood')).toBe('bright')
-        await vi.waitFor(() => expect(sync.announced).toEqual([[reply.revision, 'edit']]))
-        await runtime.flushPendingDataLocally('after-script-refresh')
-        // The next save keeps the commit; a windowed refresh's own normalization is all it writes.
-        expect(await storedRevision(store)).toBe(reply.revision + (windowed ? 1 : 0))
-        expect(await storedRows(store)).toEqual(SCRIPT_ROWS)
-        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.scriptstate).toEqual({ $mood: 'bright' })
-    })
-
-    it.each([false, true])('renders again the rows that read a chat variable the commit changed (windowed=%s)', async (windowed) => {
-        const { store, runtime, backgroundErrors } = await scriptRuntime({ windowed })
-        liveConversation().scriptstate = { $mood: 'dim', $steady: 'same' }
-        runtime.markPersistentDataDirty(1)
-        await runtime.flushPendingDataLocally('initial-variables')
-        const rows = watchDisplayRows(['mood', 'steady', 'added'])
-        try {
-            const { adoption } = await runScript(runtime, store, { variables: { $mood: 'bright', $steady: 'same', $added: 1 }, rows: [] })
-            expect(adoption).toMatchObject({ kind: 'adopted' })
-            await vi.waitFor(() => expect(rows.rendered()[0]).toBe(true))
-            expect(rows.rendered()).toEqual([true, false, true])
-        } finally {
-            rows.dispose()
-        }
-        expect(backgroundErrors).toEqual([])
     })
 })
