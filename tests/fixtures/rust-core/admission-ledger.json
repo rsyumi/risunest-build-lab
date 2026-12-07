@@ -102,7 +102,6 @@
     "tokenizerModel": { "lane": "L08", "reason": "The installed model artifact for the selected tokenizer is missing or unusable." },
     "tokenizer-input-limit": { "lane": "route", "reason": "A message or name longer than 1 MiB of UTF-8, the native text counter's limit for one text." },
     "tokenizer-regex-limit": { "lane": "route", "reason": "A whitespace run longer than 900,000 code points, which the selected native encoder cannot finish." },
-    "toolCallHistory": { "lane": "L17/L18", "reason": "An Anthropic prompt contains a tool call marker from the conversation history, or a direct Gemini, stock OpenAI Responses, OpenRouter, NanoGPT, direct DeepSeek, stock DeepInfra or Mistral prompt references a stored tool call." },
     "tools":{ "lane": "BR34 T3/L18", "reason": "The search model tool of a stock OpenAI Responses request, or a tools additional parameter of a direct Anthropic request at dispatch." },
     "tools.aiaccess": { "lane": "BR21", "reason": "A selected module MCP entry internal:aiaccess." },
     "tools.dice": { "lane": "BR34 T7", "reason": "A selected module MCP entry internal:dice." },
