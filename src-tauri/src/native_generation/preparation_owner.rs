@@ -1,13 +1,13 @@
 use super::{
+    aux_request::{self, AuxContext, AuxPlan, Overrides},
     host_port::{HostAnswer, HostCall, HostPort},
-    inputs::{PreparationError, PreparationSnapshot},
+    inputs::{effective_settings, PreparationError, PreparationSnapshot},
     memory_http::{self as http, Executor, Operation, ReplyEnvelope},
     ollama_decode::{CancelOrigin, Cancellation},
-    ollama_transport::{CapturedOllamaConfig, Think, TransportLimits},
+    ollama_transport::TransportLimits,
     owner::OwnerHost,
     lua_admission::{self, LuaRecords},
     prepare::{self, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion},
-    sub_request::{self, MemoryRequestConfig},
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, PluginHookKind, ScriptMode, StageError}, Budget, Charge, Text, Value};
@@ -21,26 +21,16 @@ pub(super) fn admit(live: Arc<()>) -> Result<Operation, Failure> {
 }
 
 pub(super) struct MemoryConfig {
-    model_id: Text, user_name: Text, host: Text, model: Text, user_agent: Text, think: Option<Think>,
+    user_name: Text, plan: AuxPlan,
     _charge: Charge,
 }
 
 impl MemoryConfig {
-    pub(super) fn capture(model_id: &str, user_name: &Text, config: CapturedOllamaConfig<'_>, budget: &Budget) -> Result<Self, StageError> {
-        let charge = budget.reserve_owned(size_of::<Self>())?;
-        Ok(Self { model_id: Text::from_str(model_id, budget)?, user_name: user_name.copy(budget)?,
-            host: Text::from_str(config.host, budget)?, model: Text::from_str(config.model, budget)?,
-            user_agent: Text::from_str(config.browser_user_agent, budget)?, think: config.think, _charge: charge })
+    pub(super) fn new(user_name: &Text, plan: AuxPlan, budget: &Budget) -> Result<Self, StageError> {
+        let bytes = size_of::<Self>().checked_add(plan.retained_bytes()).ok_or(StageError::Limit(Cow::Borrowed("memory-config")))?;
+        let charge = budget.reserve_owned(bytes)?;
+        Ok(Self { user_name: user_name.copy(budget)?, plan, _charge: charge })
     }
-    fn borrowed(&self, budget: &Budget) -> Result<MemoryRequestConfig<'_>, StageError> {
-        Ok(MemoryRequestConfig { model_id: unicode(&self.model_id)?, user_name: self.user_name.copy(budget)?,
-            ollama: CapturedOllamaConfig { host: unicode(&self.host)?, model: unicode(&self.model)?, streaming: false,
-                think: self.think, browser_user_agent: unicode(&self.user_agent)? } })
-    }
-}
-
-fn unicode(value: &Text) -> Result<&str, StageError> {
-    value.as_unicode().ok_or_else(|| StageError::Invalid(Cow::Borrowed("memory-config-unicode")))
 }
 
 #[derive(Debug)]
@@ -218,13 +208,14 @@ impl Resources {
             decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
         })
     }
-    fn capture_ollama(&mut self, snapshot: &PreparationSnapshot, names: &Names) -> Result<(), OwnerError> {
+    fn capture_summary(&mut self, snapshot: &PreparationSnapshot, names: &Names) -> Result<(), OwnerError> {
         if self.memory.is_some() { return Ok(()); }
         let host = self.host.as_ref().ok_or_else(|| StageError::Invalid("memory-config".into()))?;
-        let config = super::memory::ollama_config(&snapshot.root, host.user_agent())
-            .map_err(|_| StageError::Invalid("memory-config".into()))?;
+        // Reservation admitted this plan from the same records.
+        let plan = effective_settings(snapshot).ok().and_then(|db| aux_request::resolve("memory", Overrides { no_multi_gen: true },
+            snapshot, &db, snapshot.host.as_ref(), host.user_agent()).ok()).ok_or_else(|| StageError::Invalid("memory-config".into()))?;
         let budget = self.operation.budget();
-        self.memory = Some(MemoryConfig::capture("ollama-hosted", &Text::from_str(&names.user_name, budget)?, config, budget)?);
+        self.memory = Some(MemoryConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)?);
         Ok(())
     }
     fn reserve(operation: &Operation) -> Result<Charge, Failure> {
@@ -298,15 +289,15 @@ impl Completion {
     }
 }
 
-async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &MemoryConfig, transport: TransportLimits,
+async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &mut MemoryConfig, transport: TransportLimits,
     operation: &Operation, stop: Option<&Cancellation>, hypa_v3: bool) -> Result<HostReply, OwnerError> {
-    let config = config.borrowed(operation.budget())?;
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?))
-        .and_then(|bytes| bytes.checked_add(size_of::<MemoryRequestConfig<'_>>())).ok_or_else(http::limit)?;
+        .and_then(|bytes| bytes.checked_add(size_of::<AuxContext<'_>>())).ok_or_else(http::limit)?;
     let _io_charge = operation.budget().reserve_owned(controls)?;
     let io = Cancellation::new();
-    let pending = sub_request::execute(request, &config, transport, operation.budget(), &io, hypa_v3);
+    let context = AuxContext { limits: transport, budget: operation.budget(), user_name: &config.user_name, hypa_v3 };
+    let pending = aux_request::run(&mut config.plan, request, context, &io);
     tokio::pin!(pending);
     let (mut hard, mut soft) = (false, false);
     loop {
@@ -494,13 +485,13 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     HostRequest::Llm(request) if resources.host.is_none() && resources.memory.is_some()
                         || resources.host.is_some() && core.waiting_on_summary() && context.is_some() => {
                         if let Some((snapshot, names)) = context.as_ref() {
-                            if let Err(error) = resources.capture_ollama(snapshot, names) {
+                            if let Err(error) = resources.capture_summary(snapshot, names) {
                                 return Completion::failed(error, FailureState::Core(core), resources);
                             }
                         }
                         let hypa_v3 = core.waiting_on_hypa_v3_summary();
                         let stop = resources.stop.as_ref().filter(|_| hypa_v3 || resources.host.is_none());
-                        let reply = memory_call(&request, resources.memory.as_ref().unwrap(), resources.transport,
+                        let reply = memory_call(&request, resources.memory.as_mut().unwrap(), resources.transport,
                             &resources.operation, stop, hypa_v3).await;
                         match reply {
                             Ok(reply) => work = Work::Resume { core, reply },
@@ -515,8 +506,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let module_lua = core.module_lua.clone();
                         let handle = tokio::task::spawn_blocking(move || {
-                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
-                                &mut lua_admission::serve_timers);
+                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice);
                             (snapshot, names, records, answer)
                         });
                         let Ok((snapshot, names, records, answer)) = handle.await else {

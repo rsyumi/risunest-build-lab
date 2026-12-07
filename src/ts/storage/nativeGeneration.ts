@@ -41,6 +41,7 @@ export interface NativeGenerationHost {
     regexExcluded: boolean
     displayRecovery?: boolean
     hanuraiContextLimitError?: string
+    httpErrorPrefix?: string
     plugins?: NativePluginParticipation
     localMiniLM?: true
 }

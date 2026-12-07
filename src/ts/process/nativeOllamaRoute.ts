@@ -231,6 +231,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 ...captureNativeHost(),
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
+                httpErrorPrefix: language.errors.httpError,
                 ...(options.intent.kind === 'ordinary' && { localMiniLM: true as const }),
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
