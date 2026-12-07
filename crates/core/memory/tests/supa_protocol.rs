@@ -156,6 +156,31 @@ fn reply(request: &HostRequest) -> HostReply {
         _ => panic!("unexpected host request"),
     }
 }
+#[test]
+fn summary_probe_keeps_only_the_pending_history_and_a_memory_marker() {
+    let b = budget();
+    let log = Log::default();
+    let mut stage = build(config(&b), stored(&b), true, &log);
+    let request = advance(&mut stage, history(&b), 7, &b);
+    assert_eq!(kind(&request), "summary");
+    let Step::Done(output) = stage.probe_at_summary(&b).unwrap() else { panic!("the probe yielded work") };
+    assert!(output.effects.is_empty());
+    assert!(output.error.is_none());
+    assert_eq!(output.chats[0].role, Role::System);
+    assert_eq!(memos(&output), ["supaMemory", "d", "e", "f"]);
+    assert_eq!(log.lock().unwrap().last(), Some(&"summary"));
+
+    let log = Log::default();
+    let mut stage = build(hyper(&b), record(&b), true, &log);
+    let request = advance(&mut stage, legacy(&b), 17, &b);
+    assert_eq!(kind(&request), "summary");
+    let Step::Done(output) = stage.probe_at_summary(&b).unwrap() else { panic!("legacy probe yielded work") };
+    assert!(output.effects.is_empty());
+    assert!(output.error.is_none());
+    assert_eq!(memos(&output), ["supaMemory", "e", "f"]);
+    assert_eq!(log.lock().unwrap().last(), Some(&"summary"));
+}
+
 fn kind(request: &HostRequest) -> &'static str {
     match request { HostRequest::PluginTokenizer { .. } => "token", HostRequest::Llm(_) => "summary", _ => "retrieval" }
 }

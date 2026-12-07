@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
+import { readFileSync } from 'node:fs'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
@@ -317,7 +318,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         releaseCancellation: () => { for (const release of cancellationWaiters.splice(0)) release() },
         pending: () => vi.waitFor(() => expect(wake.length).toBeGreaterThan(0)),
-        async finish(failed: boolean | 'stale' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp']) {
+        async finish(failed = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp']) {
             if (withOutput) {
                 const metadata = await current.raw.readConversationMetadata(characterId, conversationId)
                 const count = metadata!.value.totalMessages
@@ -339,11 +340,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 rerollOutputCommitted = recovery?.phase === 'generating'
                 status = { ...status, output: 'committed', committedRevision: revision }
             }
-            // The command reports a stale run with the bare `stale` category.
-            status = failed === 'stale'
-                ? { ...status, phase: 'stale', failure: { category: 'stale', stage: null, field: null, httpStatus: null, sdkMessage: null } }
-                : { ...status, phase: failed ? 'failed' : 'completed', followUp,
-                    failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
+            status = { ...status, phase: failed ? 'failed' : 'completed', followUp,
+                failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
         async visibleReply() {
@@ -1107,7 +1105,7 @@ describe('ordinary native Send', () => {
             const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
             expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
         }
-        h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'fallbackModels'
+        h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'syncBinding'
         const provider = claude ? stubClaudeProvider() : boundFormat === 'anthropic'
             ? vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ content: [{ type: 'text', text: 'Unexpected TypeScript reply' }] }))
             : boundFormat
@@ -1756,7 +1754,7 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe('Synthetic native reply')
         expect(records).toEqual([{ characterId, conversationId, reroll: false, status: 'completed', messageIds: [output.chatId] }])
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-        h.options.unsupported = 'fallbackModels'
+        h.options.unsupported = 'syncBinding'
         const provider = h.stubProvider()
         const before = h.commands.length
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
@@ -1867,8 +1865,10 @@ describe('ordinary native Send', () => {
         { model: 'gemini-flash-latest', continuing: false, expected: 'native' },
         { model: 'gemini-flash-lite-latest', continuing: false, expected: 'native' },
         { model: 'gemini-2.5-flash-lite', continuing: false, expected: 'native' },
+        { model: 'gemini-2.5-pro', continuing: false, expected: 'native' },
+        { model: 'gemini-2.5-pro', continuing: true, expected: 'unavailable' },
         { model: 'gemini-flash-latest', continuing: true, expected: 'unavailable' },
-        { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'unavailable' },
+        { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'native' },
         { model: 'gemini-flash-latest-vertex', continuing: false, expected: 'unavailable' },
         { model: 'gemini-unregistered-flash', continuing: false, expected: 'unavailable' },
         { model: 'gemini-2.5-flash-image', continuing: false, expected: 'unavailable' },
@@ -1881,6 +1881,41 @@ describe('ordinary native Send', () => {
             preset.customAPIFormat = LLMFormat.Anthropic
         })
         h.database.googleClaudeTokenizing = remoteCount ?? false
+        const chat = h.current.selected().chats[0]
+        chat.promptPresetId = bound
+        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
+        expect(h.reserveRequests).toEqual([])
+    })
+
+    it('routes exactly the Google models of the native Gemini catalog', async () => {
+        const catalog = JSON.parse(readFileSync('tests/fixtures/rust-core/providers/google/catalog.expected.json', 'utf8'))
+        const native = new Set(catalog.cases[0].result.entries.map((entry: { record: { id: string } }) => entry.record.id))
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const { GoogleModels } = await import('../model/providers/google')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const chat = h.current.selected().chats[0]
+        const routes: [string, string][] = []
+        for (const model of GoogleModels) {
+            chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = model.id })
+            routes.push([model.id, await getNativeOllamaSendRoute({ nativeIntent: 'ordinary' }, chat)])
+        }
+        expect(native.size).toBeGreaterThan(0)
+        expect(routes).toEqual(GoogleModels.map(model => [model.id, native.has(model.id) ? 'native' : 'unavailable']))
+        expect(h.reserveRequests).toEqual([])
+    }, 30_000)
+
+    it.each([
+        { continuing: false, expected: 'native' },
+        { continuing: true, expected: 'unavailable' },
+    ])('routes the bound Custom API in the Gemini format for Continue=$continuing', async ({ continuing, expected }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
+            preset.aiModel = 'reverse_proxy'
+            preset.customAPIFormat = LLMFormat.GoogleCloud
+        })
         const chat = h.current.selected().chats[0]
         chat.promptPresetId = bound
         await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
@@ -2009,20 +2044,6 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe(withOutput ? 'Synthetic native reply' : undefined)
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         expect(events).toEqual([])
-    })
-
-    it('reports a native run that ended stale as a changed conversation without sending again', async () => {
-        const h = await fixture()
-        const { language } = await import('../../lang')
-        const provider = h.stubProvider()
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        const failed = expect(sending).rejects.toMatchObject({ message: language.generationConversationChanged })
-        await h.pending()
-        await h.finish('stale', false)
-        await failed
-        expect(provider).not.toHaveBeenCalled()
-        expect(await h.storedReply()).toBeUndefined()
-        expect(h.runtime.getNativeGenerationGuards()).toEqual([])
     })
 
     it.each([true, false])('Stop cancels without fallback (before execute=%s)', async before => {
