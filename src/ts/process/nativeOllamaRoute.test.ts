@@ -2078,13 +2078,9 @@ describe('ordinary native Send', () => {
         expect(h.reserveRequests).toEqual([])
     })
 
-    it.each([
-        ['deepseek-v4-pro', 'deepseek-unregistered'], ['deepseek-v4-flash', 'deepseek-unregistered'],
-        ['deepseek-chat', 'deepseek-unregistered'], ['deepseek-reasoner', 'deepseek-unregistered'],
-        ['deepinfra_deepseek-ai/DeepSeek-V3', 'deepinfra_unregistered/model'], ['deepinfra_google/gemma-2-9b-it', 'deepinfra_unregistered/model'],
-    ])(
-        'routes stock %s for active and bound ordinary Send',
-        async (model, unregistered) => {
+    it.each(['deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-chat', 'deepseek-reasoner'])(
+        'routes stock DeepSeek %s for active and bound ordinary Send',
+        async model => {
             const h = await fixture({ messageCount: 2 })
             const { getNativeOllamaSendRoute } = await import('./index.svelte')
             const selectedPreset = h.database.botPresets[h.database.botPresetsId]
@@ -2094,7 +2090,7 @@ describe('ordinary native Send', () => {
                 preset.deepseekReasoningEffort = 'max'
             })
             await h.current.database.updatePresetById(selectedPreset.id, preset => {
-                preset.aiModel = unregistered
+                preset.aiModel = 'deepseek-unregistered'
             })
             const chat = h.current.selected().chats[0]
             const intent = { nativeIntent: 'ordinary' as const }
@@ -2938,172 +2934,4 @@ describe('ordinary native Send', () => {
         expect((await h.current.raw.readRoot()).value.username).toBe('Held while proof is unavailable')
         expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
     })
-})
-
-describe('native Send from the plugin API and the DevTool autopilot', () => {
-    type Harness = Awaited<ReturnType<typeof fixture>>
-    beforeAll(async () => {
-        await import('../plugins/apiV3/v3.svelte')
-        await import('../../lib/SideBars/DevTool.svelte')
-    }, 180_000)
-
-    /** The stored tail when the reservation is made, and whether it is the revision the reservation names. */
-    async function reservedTail(h: Harness, count: number) {
-        const total = (await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
-        const window = (await h.current.raw.readConversationWindow({ characterId, conversationId, startIndex: total - count, limit: count }))!
-        return { atReservedRevision: window.revision === h.reserveRequests.at(-1)!.expectedRevision, rows: window.value.messages }
-    }
-
-    async function storedRowsAfter(h: Harness, start: number) {
-        await h.runtime.flushPendingDataLocally('native-call-site-rows')
-        const total = (await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
-        if (total <= start) return []
-        return (await h.current.raw.readConversationWindow({ characterId, conversationId, startIndex: start, limit: total - start }))!.value.messages
-    }
-
-    async function loadSendChatPlugin() {
-        const { createLocalPluginPermissionStore, installPluginPermissionStore } = await import('../storage/nativePluginPermissions')
-        const { localforageInstance } = await import('../plugins/localforage.testSupport')
-        const { hasher } = await import('../parser/parser.svelte')
-        const v3 = await import('../plugins/apiV3/v3.svelte')
-        const plugin = {
-            name: 'synthetic-send-chat-plugin', version: '3.0', enabled: true, script: '',
-            realArg: {}, arguments: {}, customLink: [], argMeta: {},
-        } satisfies import('../plugins/plugins.svelte').RisuPlugin
-        const permissions = createLocalPluginPermissionStore(() => localforageInstance(new Map()) as unknown as LocalForage)
-        await permissions.grant(await hasher(new TextEncoder().encode(plugin.script)), 'sendChat')
-        installPluginPermissionStore(permissions)
-        boundary.native = false
-        try { await v3.executePluginV3(plugin) } finally { boundary.native = true }
-        const api = Reflect.get(v3.getV3PluginInstance(plugin.name)!.host, 'apiFactory') as import('../plugins/apiV3/v3.svelte').RisuaiAPIV3
-        return {
-            sendChat: (message: string) => api.sendChat(message),
-            async unload() {
-                boundary.native = false
-                try { await v3.loadV3Plugins([]) } finally { installPluginPermissionStore(null) }
-            },
-        }
-    }
-
-    it('sends a plugin message natively from the revision that holds its row', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const plugin = await loadSendChatPlugin()
-        const end = await import('./generationEnd')
-        const records: GenerationEndRecord[] = []
-        const stop = end.subscribeGenerationEnd(record => { records.push(record) })
-        const provider = h.stubProvider()
-        const reserved: Awaited<ReturnType<typeof reservedTail>>[] = []
-        h.options.onReserve = async () => { reserved.push(await reservedTail(h, 1)) }
-        try {
-            const sending = plugin.sendChat('Synthetic plugin question')
-            await vi.waitFor(() => expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' }]))
-            await h.pending()
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            expect(provider).not.toHaveBeenCalled()
-            expect(reserved).toMatchObject([{ atReservedRevision: true,
-                rows: [{ role: 'user', data: 'Synthetic plugin question', chatId: expect.stringMatching(/./) }] }])
-            expect(await storedRowsAfter(h, 2)).toMatchObject([
-                { role: 'user', data: 'Synthetic plugin question', chatId: reserved[0].rows[0].chatId },
-                { role: 'char', data: 'Synthetic native reply', chatId: 'native-answer' },
-            ])
-            expect(records).toEqual([{ characterId, conversationId, reroll: false, status: 'completed', messageIds: ['native-answer'] }])
-        } finally {
-            stop()
-            await plugin.unload()
-        }
-    }, 30_000)
-
-    it('sends a plugin message on the TypeScript route once when the reservation is refused', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const plugin = await loadSendChatPlugin()
-        h.options.unsupported = 'fallbackModels'
-        const provider = h.stubProvider()
-        try {
-            await expect(plugin.sendChat('Synthetic refused question')).resolves.toBe(true)
-            expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' }])
-            expect(h.commands).not.toContain('native_generation_execute')
-            expect(provider).toHaveBeenCalledTimes(1)
-            expect(await storedRowsAfter(h, 2)).toMatchObject([
-                { role: 'user', data: 'Synthetic refused question' }, { role: 'char', data: 'Synthetic TS reply' },
-            ])
-        } finally { await plugin.unload() }
-    }, 30_000)
-
-    for (const withOutput of [false, true]) {
-        it(`removes only the plugin row after a failed native send ${withOutput ? 'that stored a reply' : 'without a reply'}`, async () => {
-            const h = await fixture({ messageCount: 2 })
-            const plugin = await loadSendChatPlugin()
-            const end = await import('./generationEnd')
-            const records: GenerationEndRecord[] = []
-            const stop = end.subscribeGenerationEnd(record => { records.push(record) })
-            try {
-                const failed = expect(plugin.sendChat('Synthetic failing question')).rejects.toThrow('Synthetic provider failure')
-                await h.pending()
-                await h.finish(true, withOutput, 'Synthetic partial reply')
-                await failed
-                expect(await storedRowsAfter(h, 0)).toMatchObject([
-                    { data: 'Synthetic interaction row 0' }, { data: 'Synthetic interaction row 1' },
-                    ...withOutput ? [{ role: 'char', data: 'Synthetic partial reply' }] : [],
-                ])
-                expect(records.map(record => record.status)).toEqual(['failed'])
-            } finally {
-                stop()
-                await plugin.unload()
-            }
-        }, 30_000)
-    }
-
-    it('runs each autopilot entry as an ordinary Send over the conversation the previous send stored', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const reserved: Awaited<ReturnType<typeof reservedTail>>[] = []
-        h.options.onReserve = async () => { reserved.push(await reservedTail(h, 2)) }
-        const { default: DevTool } = await import('../../lib/SideBars/DevTool.svelte')
-        const panel = document.createElement('div')
-        document.body.append(panel)
-        mounted = h.current.svelte.mount(DevTool, { target: panel })
-        const button = (text: string) => [...panel.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === text)
-        const toggle = await vi.waitFor(() => {
-            const found = button('Autopilot')
-            expect(found).toBeDefined()
-            return found!
-        })
-        toggle.click()
-        const run = await vi.waitFor(() => {
-            const found = button('Run')
-            expect(found).toBeDefined()
-            return found!
-        })
-        const add = run.previousElementSibling!.querySelectorAll('button')[1]
-        add.click()
-        add.click()
-        await h.current.svelte.tick()
-        const entries = [...panel.querySelectorAll('textarea')]
-        expect(entries).toHaveLength(2)
-        for (const [index, entry] of entries.entries()) {
-            entry.value = `Synthetic autopilot ${index === 0 ? 'first' : 'second'}`
-            entry.dispatchEvent(new Event('input', { bubbles: true }))
-        }
-        await h.current.svelte.tick()
-        run.click()
-        await h.pending()
-        // The second entry falls back to the TypeScript route, which reads what the native send stored.
-        h.options.unsupported = 'fallbackModels'
-        const provider = h.stubProvider()
-        await h.finish()
-        await vi.waitFor(async () => expect(await storedRowsAfter(h, 2)).toHaveLength(4), { timeout: 10_000 })
-        expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' }, { kind: 'ordinary' }])
-        expect(reserved).toMatchObject([
-            { atReservedRevision: true, rows: [{ data: 'Synthetic interaction row 1' },
-                { role: 'user', data: 'Synthetic autopilot first', chatId: expect.stringMatching(/./) }] },
-            { atReservedRevision: true, rows: [{ role: 'char', data: 'Synthetic native reply' },
-                { role: 'user', data: 'Synthetic autopilot second', chatId: expect.stringMatching(/./) }] },
-        ])
-        expect(await storedRowsAfter(h, 2)).toMatchObject([
-            { role: 'user', data: 'Synthetic autopilot first' }, { role: 'char', data: 'Synthetic native reply' },
-            { role: 'user', data: 'Synthetic autopilot second' }, { role: 'char', data: 'Synthetic TS reply' },
-        ])
-        expect(provider).toHaveBeenCalledTimes(1)
-        expect(String(provider.mock.calls[0][1]?.body)).toContain('Synthetic native reply')
-    }, 30_000)
 })

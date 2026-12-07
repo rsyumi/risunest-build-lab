@@ -163,11 +163,18 @@ fn start(changes: &[(&str, &str)], device: Option<Device>, b: &Budget) -> (Gener
     (machine, session, step)
 }
 
-// A form the machine does not run declines before the first need: a legacy ComfyUI node whose `inputs` is an array.
+// Forms the machine does not run decline before the first need: a URL form the URL model does not cover, read from
+// the stored settings, and a legacy ComfyUI node whose `inputs` is an array.
 #[test]
 fn polling_forms_decline_before_the_first_need() {
     let b = budget();
     let declined = |changes: &[(&str, &str)]| start(changes, None, &b).2.unwrap_err();
+    let url_form = ServiceError::Unsupported("image-url-form");
+    let config = ("comfyConfig", "{\"workflow\":\"{}\",\"timeout\":30}");
+    assert_eq!(declined(&[("sdProvider", "\"comfyui\""), ("comfyUiUrl", "\"http://[::1]:8188\""), config]), url_form);
+    assert_eq!(declined(&[("sdProvider", "\"comfy\""), ("comfyUiUrl", "\"http://127.0.0.1:8188/a/../api\""), config]), url_form);
+    let wavespeed = "{\"key\":\"k\",\"model\":\"a/../b\",\"reference_mode\":\"character\"}";
+    assert_eq!(declined(&[("sdProvider", "\"wavespeed\""), ("wavespeedImage", wavespeed)]), url_form);
     let legacy = "{\"workflow\":\"{\\\"3\\\":{\\\"inputs\\\":[\\\"x\\\"]}}\",\"posNodeID\":\"3\",\"posInputName\":\"0\",\"negNodeID\":\"3\",\"negInputName\":\"1\",\"timeout\":30}";
     let legacy = [("sdProvider", "\"comfy\""), ("comfyUiUrl", "\"http://127.0.0.1:8188\""), ("comfyConfig", legacy)];
     assert_eq!(declined(&legacy), ServiceError::Unsupported("image-comfy-workflow-form"));

@@ -186,7 +186,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
-    super::tool_entries::admit_model_tools(db)?;
+    if !array(&db["modelTools"]).is_empty() { return Err(unsupported("tools")); }
     if profile.is_ollama() && truth(&db["applyAdditionalParamsToAll"])
         && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
         return Err(unsupported("additionalParams"));
@@ -868,7 +868,6 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, true)?;
     let (budget, evaluation) = evaluation(snapshot)?;
-    super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
@@ -885,7 +884,6 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, false)?;
     let (budget, evaluation) = evaluation()?;
-    super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, ..names };

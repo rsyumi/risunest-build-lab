@@ -32,12 +32,8 @@ import {
 } from './openaiOracleSupport'
 
 const base = readBase(readOracleCases('native-generation/openai-compatible', 'send'))
-// The stock DeepSeek and DeepInfra endpoints and keys, and a Custom API that counts with a bundled custom tokenizer.
-const providers = {
-    deepseek: { endpoint: 'https://api.deepseek.com/beta/chat/completions', key: 'synthetic-direct-deepseek-key-87fe' },
-    deepinfra: { endpoint: 'https://api.deepinfra.com/v1/openai/chat/completions', key: 'synthetic-direct-deepinfra-key-5c21' },
-    reverse_proxy: { endpoint: 'https://synthetic-proxy.invalid/v1/chat/completions', key: 'synthetic-custom-tokenizer-proxy-key-41d9' },
-}
+const endpoint = 'https://api.deepseek.com/beta/chat/completions'
+const key = 'synthetic-direct-deepseek-key-87fe'
 const boundPreset = 'preset-deepseek-bound'
 const priorThought = 'Synthetic carried reasoning.'
 const priorPrefix = 'Synthetic assistant prefix.'
@@ -48,12 +44,10 @@ const withThought = (text: string) => '<Thoughts>\n' + thought + '\n</Thoughts>\
 const assetPaths = {
     legacy: '/token/deepseek/tokenizer.json',
     v4: '/token/deepseek/v4/tokenizer.json',
-    mistral: '/token/mistral/tokenizer.model',
 }
 
 type Profile = {
     id: string
-    provider?: keyof typeof providers
     model: string
     tokenizer: keyof typeof assetPaths
     effort?: 'off' | 'high' | 'max'
@@ -69,12 +63,6 @@ const profiles: Profile[] = [
     { id: 'v4-pro-off-buffered', model: 'deepseek-v4-pro', tokenizer: 'v4', effort: 'off' },
     { id: 'v4-flash-high-stream', model: 'deepseek-v4-flash', tokenizer: 'v4', effort: 'high', streaming: true, userLast: true, replyReasoning: true },
     { id: 'v4-pro-max-bound-stop', model: 'deepseek-v4-pro', tokenizer: 'v4', effort: 'max', streaming: true, stopped: true, replyReasoning: true },
-    { id: 'deepinfra-v3-buffered', provider: 'deepinfra', model: 'deepinfra_deepseek-ai/DeepSeek-V3', tokenizer: 'legacy' },
-    { id: 'deepinfra-r1-buffered-reasoning', provider: 'deepinfra', model: 'deepinfra_deepseek-ai/DeepSeek-R1', tokenizer: 'legacy',
-        replyReasoning: true },
-    { id: 'deepinfra-gemma-stream-reasoning', provider: 'deepinfra', model: 'deepinfra_google/gemma-2-9b-it', tokenizer: 'legacy',
-        streaming: true, userLast: true, replyReasoning: true },
-    { id: 'custom-api-mistral-tokenizer', provider: 'reverse_proxy', model: 'reverse_proxy', tokenizer: 'mistral' },
 ]
 
 afterAll(() => {
@@ -114,7 +102,7 @@ function fixtureResponse(reply: Reply, signal?: AbortSignal | null) {
     }), { headers })
 }
 
-it('captures stock DeepSeek, DeepInfra and custom-tokenizer Send with bundled tokenizers, carried reasoning and partial Stop', async () => {
+it('captures stock DeepSeek Send with both bundled tokenizers, carried reasoning and partial Stop', async () => {
     for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
     const assets = new Map(Object.values(assetPaths).map(path => [path, new Uint8Array(readFileSync('public' + path))]))
     const { Tokenizer } = await import('@mlc-ai/web-tokenizers')
@@ -130,8 +118,7 @@ it('captures stock DeepSeek, DeepInfra and custom-tokenizer Send with bundled to
     const loadedAssets = new Set<string>()
     const cases = []
     for (const profile of profiles) {
-        const { id, provider = 'deepseek', streaming = false, stopped = false, userLast = false } = profile
-        const { endpoint, key } = providers[provider]
+        const { id, streaming = false, stopped = false, userLast = false } = profile
         const effectivePresetId = stopped ? boundPreset : 'preset-a'
         const history = structuredClone(base.messages) as Message[]
         history[0].data = 'First question. 한국어 처리와 일본어文章の分割を確かめます。 Quote this marker: <｜title｜>.'
@@ -139,14 +126,12 @@ it('captures stock DeepSeek, DeepInfra and custom-tokenizer Send with bundled to
         if (!userLast) history.pop()
         const database = databaseFor(base, {
             root: {
-                OaiCompAPIKeys: { deepseek: providers.deepseek.key, deepinfra: providers.deepinfra.key },
-                openAIKey: 'synthetic-non-deepseek-key', customTokenizer: provider === 'reverse_proxy' ? 'mistral' : 'llama3',
+                OaiCompAPIKeys: { deepseek: key }, openAIKey: 'synthetic-non-deepseek-key',
                 usePlainFetch: true, useStreaming: streaming, requestRetrys: 0,
                 removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off',
             },
             preset: {
-                aiModel: profile.model, forceReplaceUrl: providers.reverse_proxy.endpoint, proxyKey: providers.reverse_proxy.key,
-                customProxyRequestModel: 'synthetic-proxy-model',
+                aiModel: profile.model, forceReplaceUrl: 'https://synthetic-proxy.invalid/v1/chat/completions',
                 deepseekThinkingType: profile.effort && profile.effort !== 'off' ? 'enabled' : 'off',
                 deepseekReasoningEffort: profile.effort === 'max' ? 'max' : 'high',
                 temperature: 37, top_p: 0.72, frequencyPenalty: 13, PresensePenalty: -20,
@@ -183,7 +168,7 @@ it('captures stock DeepSeek, DeepInfra and custom-tokenizer Send with bundled to
             }
             if (url !== endpoint || !init) {
                 unexpected.push(url)
-                throw new Error('Unexpected ' + provider + ' fixture request')
+                throw new Error('Unexpected DeepSeek fixture request')
             }
             const body = typeof init.body === 'string' ? init.body
                 : ArrayBuffer.isView(init.body) ? new TextDecoder().decode(init.body) : null
@@ -237,8 +222,7 @@ it('captures stock DeepSeek, DeepInfra and custom-tokenizer Send with bundled to
             authorization: 'Bearer ' + key, 'content-type': 'application/json',
         } })
         const body = JSON.parse(request.body)
-        const wireModel = { deepseek: profile.model, deepinfra: profile.model.replace(/^deepinfra_/, ''), reverse_proxy: 'synthetic-proxy-model' }
-        expect(body, id).toMatchObject({ model: wireModel[provider], stream: streaming, max_tokens: 64 })
+        expect(body, id).toMatchObject({ model: profile.model, stream: streaming, max_tokens: 64 })
         expect(body.thinking, id).toEqual(profile.effort === 'off' ? { type: 'disabled' }
             : profile.effort ? { type: 'enabled', reasoning_effort: profile.effort } : undefined)
         if (profile.effort && profile.effort !== 'off') {
@@ -247,14 +231,11 @@ it('captures stock DeepSeek, DeepInfra and custom-tokenizer Send with bundled to
         if (userLast) {
             expect(body.messages.at(-1), id).toMatchObject({ role: 'user', content: 'Second question.' })
             expect(body.messages, id).toContainEqual({ role: 'assistant', content: priorPrefix })
-        } else if (provider === 'deepseek') {
+        } else {
             expect(body.messages.at(-1), id).toEqual({
                 role: 'assistant', content: priorPrefix, prefix: true,
                 ...(profile.model === 'deepseek-chat' ? {} : { reasoning_content: priorThought }),
             })
-        } else {
-            // Without the DeepSeek prefix flag the carried reply is sent as a plain assistant message.
-            expect(body.messages.at(-1), id).toEqual({ role: 'assistant', content: priorPrefix })
         }
         expect(request.body, id).not.toContain(key)
 
@@ -265,18 +246,16 @@ it('captures stock DeepSeek, DeepInfra and custom-tokenizer Send with bundled to
         expect(saved, id).toHaveLength(before.length + 1)
         const output = outputObservation(saved.at(-1), started, ended)
         expect(output, id).toMatchObject({
-            role: 'char', text: observedText,
-            generationInfo: { model: provider === 'reverse_proxy' ? 'custom-synthetic-proxy-model' : profile.model },
+            role: 'char', text: observedText, generationInfo: { model: profile.model },
             timeWithinSend: true, chatIdIsGenerationId: true,
         })
-        cases.push({ id, provider, database: { root: records.root, presets, character: records.character },
+        cases.push({ id, database: { root: records.root, presets, character: records.character },
             effectivePresetId, requests, output, stopped })
     }
     expect([...loadedAssets].sort()).toEqual(Object.values(assetPaths).sort())
     // These profiles receive the same text, so their input counts distinguish the tokenizers.
-    const tokens = (id: string) => cases.find(entry => entry.id === id)!.output.generationInfo!.inputTokens
-    expect(tokens('chat-buffered-prefix')).toBe(tokens('reasoner-buffered-prefix'))
-    expect(tokens('chat-buffered-prefix')).not.toBe(tokens('v4-pro-off-buffered'))
-    expect(tokens('custom-api-mistral-tokenizer')).not.toBe(tokens('chat-buffered-prefix'))
+    const chat = cases[0].output.generationInfo!.inputTokens
+    expect(chat).toBe(cases[1].output.generationInfo!.inputTokens)
+    expect(chat).not.toBe(cases[2].output.generationInfo!.inputTokens)
     writeFreshCapture('RISUNEST_STOCK_DEEPSEEK_SEND_ORACLE', { schema: 1, cases })
 }, 120_000)

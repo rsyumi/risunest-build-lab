@@ -604,16 +604,12 @@ impl PersistentStoreState {
     }
 
     /// The first store open of the process resets a native generation journal that does not decode,
-    /// when the renderer opens it: no run of this process can exist yet. It then drops the attempts
-    /// of earlier processes that can no longer resolve.
+    /// when the renderer opens it: no run of this process can exist yet.
     fn opened_store(&self, store: &mut Option<PersistentStore>, renderer: bool) {
         if self.opened_in_process.swap(true, Ordering::AcqRel) || !renderer { return; }
         if let Some(store) = store.as_mut() {
             if let Err(error) = store.generation_reset_undecodable_journal() {
                 crate::nlog!("warn", "The native generation journal was not checked at the first store open: {error}");
-            }
-            if let Err(error) = store.generation_drop_unresolvable_attempts() {
-                crate::nlog!("warn", "Unresolvable native generation attempts were not checked at the first store open: {error}");
             }
         }
     }

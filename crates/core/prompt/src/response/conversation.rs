@@ -123,8 +123,7 @@ pub(super) fn with_data(snapshot: &Value, data: &Text, budget: &Budget) -> Resul
 
 /// `precomputedResponseVariants(message, values)` (`src/ts/responseVariants.ts:56-64`) for two or more values.
 pub(super) fn with_variants(message: &Value, values: &[Text], budget: &Budget) -> Result<Value, StageError> {
-    // `message.chatId ?? message.generationInfo?.generationId ?? 'response'`, stored as it is and read as a template
-    // literal reads it in the candidate ids.
+    // `message.chatId ?? message.generationInfo?.generationId ?? 'response'`, as a template literal reads it.
     let group = match property(message, "chatId", budget)? {
         Some(id) if !nullish(Some(id)) => Some(id),
         _ => match property(message, "generationInfo", budget)? {
@@ -132,15 +131,14 @@ pub(super) fn with_variants(message: &Value, values: &[Text], budget: &Budget) -
             _ => None,
         },
     };
-    let (group, prefix) = match group {
-        // An object with its own `toString` key makes the template literal throw a TypeError.
-        Some(id) => (copy(id, budget)?, id.to_text(budget).map_err(|_| invalid("responseVariants.groupId"))?),
-        None => (Value::Text(Text::from_str("response", budget)?), Text::from_str("response", budget)?),
+    let group = match group {
+        Some(id) => id.to_text(budget).map_err(|_| unsupported("responseVariants.groupId"))?,
+        None => Text::from_str("response", budget)?,
     };
     let mut candidates = OwnedVec::new(budget)?;
     let mut first = None;
     for (index, value) in values.iter().enumerate() {
-        let mut id = prefix.copy(budget)?;
+        let mut id = group.copy(budget)?;
         id.append(&Text::from_str(&format!(":{index}"), budget)?)?;
         // `snapshotResponse([{ ...message, data }])`: the copy without `responseVariants`.
         let mut snapshot = with_data(message, value, budget)?;
@@ -154,7 +152,7 @@ pub(super) fn with_variants(message: &Value, values: &[Text], budget: &Budget) -
         candidates.push(candidate)?;
     }
     let mut variants = object(budget)?;
-    define(&mut variants, "groupId", group, budget)?;
+    define(&mut variants, "groupId", Value::Text(group), budget)?;
     define(&mut variants, "selectedId", Value::Text(first.ok_or_else(|| invalid("responseVariants"))?), budget)?;
     define(&mut variants, "candidates", Value::Array(candidates), budget)?;
     let mut result = copy(message, budget)?;
@@ -276,43 +274,5 @@ mod tests {
         let character = risunest_ir::parse_json(r#"{"alternateGreetings":{"1":"not an alternate"}}"#, &budget).unwrap();
         let reply = repeat_back_source(&chat, &character, 0, &budget).unwrap();
         assert!(matches!(reply, HostReply::Value(Value::Text(text)) if text.len_units() == 0));
-    }
-
-    /// The `precomputedResponseVariants` rows of `benchmarks/rust-core-oracles/response.oracle.test.ts`. The stage's
-    /// output message always has the generation id as its `chatId`, so stored messages reach the group id only here.
-    #[test]
-    fn response_variants_match_the_typescript_rows() {
-        use sha2::Digest;
-        const CASES: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/response/variants.cases.json");
-        const EXPECTED: &str = include_str!("../../../../../tests/fixtures/rust-core/response/variants.expected.json");
-        let budget = crate::machine::tests::budget();
-        let get = |value: &Value, key: &str| -> Option<Value> {
-            value.get(key.as_bytes(), &budget).unwrap().map(|value| copy(value, &budget).unwrap())
-        };
-        let string = |text: &Text| String::from_utf16_lossy(&text.units().collect::<Vec<_>>());
-        let json = |value: &Value| risunest_ir::json::stringify(value, &budget).unwrap().map(|text| string(&text)).unwrap_or_default();
-        let expected = risunest_ir::parse_json(EXPECTED, &budget).unwrap();
-        let digest: String = sha2::Sha256::digest(CASES).iter().map(|byte| format!("{byte:02x}")).collect();
-        assert!(matches!(get(&expected, "fixtureSha256"), Some(Value::Text(sha)) if string(&sha) == digest), "recorded from other cases");
-        let cases = risunest_ir::parse_json(std::str::from_utf8(CASES).unwrap(), &budget).unwrap();
-        let (cases, rows) = (get(&cases, "cases").unwrap(), get(&expected, "cases").unwrap());
-        let (cases, rows) = (cases.array().unwrap(), rows.array().unwrap());
-        assert_eq!(cases.len(), rows.len());
-        let mut thrown = 0;
-        for (case, row) in cases.iter().zip(rows) {
-            let id = json(&get(case, "id").unwrap());
-            assert_eq!(id, json(&get(row, "id").unwrap()));
-            let values: Vec<Text> = get(case, "values").unwrap().array().unwrap().iter().map(|value| value.to_text(&budget).unwrap()).collect();
-            let result = get(row, "result").unwrap();
-            match (with_variants(&get(case, "message").unwrap(), &values, &budget), get(&result, "result"), get(&result, "error")) {
-                (Ok(stored), Some(expected), None) => assert_eq!(json(&stored), json(&expected), "{id}"),
-                (Err(StageError::Invalid(name)), None, Some(Value::Text(error))) if name == "responseVariants.groupId" => {
-                    assert!(string(&error).starts_with("TypeError"), "{id}");
-                    thrown += 1;
-                }
-                (result, expected, error) => panic!("{id}: {result:?} for {expected:?}, {error:?}"),
-            }
-        }
-        assert_eq!(thrown, 1);
     }
 }
