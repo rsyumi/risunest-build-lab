@@ -18,7 +18,9 @@ describe('native account root boundary', () => {
         expect(capturePersistentRoot(value)).not.toHaveProperty('account')
         const capture = createPersistenceCanonicalCapture({ root: () => value,
             pluginStorage: () => null, presets: () => [], character: () => null })
-        expect(capture.root()).not.toContain('synthetic-secret')
+        const captured = capture.root()
+        expect(captured.digests.has('account')).toBe(false)
+        expect([...captured.json.values()].join()).not.toContain('synthetic-secret')
     })
 
     it('retains the device account and equal nested root identities on foreign root publication', () => {

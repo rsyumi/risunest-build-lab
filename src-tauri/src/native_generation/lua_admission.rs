@@ -473,6 +473,7 @@ fn edit_effects(character: &Value) -> impl Iterator<Item = &Value> {
         .filter(|effect| effect["type"] == "triggerlua")
 }
 
+#[allow(dead_code)]
 pub(super) fn has_edit_triggers(character: &Value) -> bool { edit_effects(character).next().is_some() }
 
 // The declaration screen uses the same conservative source identifiers as the other Lua listener guards.
@@ -490,9 +491,11 @@ fn edit_triggers(character: &Value) -> Vec<String> {
     edit_effects(character).map(|effect| code_text(effect).into_owned()).collect()
 }
 
+#[allow(dead_code)]
 fn idle() -> HostReply { HostReply::Lua(LuaReply { value: Ir::Undefined, effects: Vec::new(), stop_sending: false }) }
 
 // The wrapper decodes and re-encodes the assembled prompt even with no editRequest listeners.
+#[allow(dead_code)]
 fn edit_request_fits(payload: &Ir, budget: &Budget) -> Result<bool, IrError> {
     let Ir::Array(rows) = payload else { return Ok(false) };
     let Some(json) = risunest_ir::json::stringify(payload, budget)? else { return Ok(false) };
@@ -511,6 +514,7 @@ fn edit_request_fits(payload: &Ir, budget: &Budget) -> Result<bool, IrError> {
 
 /// The admission probe's reply to a Lua request; it never runs Lua. A trigger call reads as a handler that returned and
 /// wrote nothing, and an edit request the host can pass keeps the prompt.
+#[allow(dead_code)]
 pub(super) fn neutral(request: &HostRequest, budget: &Budget) -> Option<HostReply> {
     match request {
         HostRequest::Lua { mode: LuaMode::EditRequest, payload, .. } => Some(match edit_request_fits(payload, budget) {

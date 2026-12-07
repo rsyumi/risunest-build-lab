@@ -347,6 +347,7 @@ pub(crate) struct Entropy { pub(super) now: u64, pub(super) draws: Vec<u64> }
 
 impl Entropy {
     /// Whether the run drew `Math.random()` at all.
+    #[allow(dead_code)]
     pub(crate) fn drew(&self) -> bool { !self.draws.is_empty() }
     /// A fixed `Date.now()` and a `Math.random()` tape, as the TS oracles stub them.
     #[cfg(test)]
@@ -358,8 +359,10 @@ impl Entropy {
 /// Where a CBS run reads `Date.now()` and draws `Math.random()`.
 pub(crate) enum Draws<'a> {
     /// One clock reading and operating-system draws, which the recorder keeps.
+    #[allow(dead_code)]
     Record(&'a Recorder),
     /// The reading and the draws an admission recorded; a run that needs more draws fails.
+    #[cfg_attr(not(test), allow(dead_code))]
     Replay(&'a Entropy),
     /// The same, until `served` is set: the admission answered each Lua call as if it did nothing, so once the owned run
     /// has run Lua, a path that needs more draws than recorded continues with operating-system draws.
@@ -396,6 +399,7 @@ impl Rng for Continued {
 /// The clock reading and the draws of one recording run.
 pub(crate) struct Recorder { pub(super) now: f64, pub(super) draws: Arc<Mutex<Vec<f64>>> }
 
+#[allow(dead_code)]
 impl Recorder {
     pub(crate) fn new() -> Self { Self { now: System.now_ms(), draws: Arc::default() } }
     pub(crate) fn entropy(&self) -> Entropy {

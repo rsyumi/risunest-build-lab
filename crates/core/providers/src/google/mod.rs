@@ -6,6 +6,7 @@ pub mod response;
 pub mod settings;
 pub mod stream;
 pub mod token;
+pub mod tool_loop;
 
 #[cfg(test)]
 mod replay;

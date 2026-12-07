@@ -3,7 +3,7 @@ use super::{
     openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply},
     owner, service, setup_database, wait_for_live_text, GenerationError, PreparationError, ReadyPreparation,
 };
-use crate::native_generation::prepare::route_admission_host_requests;
+use crate::native_generation::prepare::admit_ollama;
 use serde_json::{json, Value};
 
 #[tokio::test]
@@ -41,8 +41,7 @@ async fn live_openrouter_send_matches_fresh_typescript_oracle() {
             assert_eq!(harness.messages(), before, "{id}");
             assert!(service::active_generations(&harness.store).unwrap().is_empty(), "{id}");
             let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
-            assert_eq!(route_admission_host_requests(&snapshot),
-                (Err(PreparationError::Unsupported(expected.into())), 0), "{id}");
+            assert_eq!(admit_ollama(&snapshot).map(|_| ()), Err(PreparationError::Unsupported(expected.into())), "{id}");
             continue;
         }
 

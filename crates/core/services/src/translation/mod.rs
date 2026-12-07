@@ -19,7 +19,7 @@ mod replay;
 
 pub use cache::{ByteBudgetCache, TranslationCache};
 
-use crate::exchange::{HttpNeed, HttpResponse, Machine, Need, Reply, ServiceError, Step, Transport};
+use crate::exchange::{HttpNeed, HttpResponse, Machine, Need, ReadBody, Reply, ServiceError, Step, Transport};
 use crate::js::{self, encode_uri_component, json_string, lossy, read, response_json, starts_with, thrown, to_string, to_upper_case, trim, utf16, Fault, Held, Js, Units};
 use crate::url::{href, Href, Unmodeled};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
@@ -238,7 +238,7 @@ fn returned_text(value: Js<'_>) -> Result<Units, Fault> {
 /// A header value as `fetch` takes it: leading and trailing HTTP whitespace removed. `None` is the `TypeError` `fetch`
 /// throws for a value that is not a byte string or holds NUL, CR or LF. A character from U+0080 to U+00FF stays, and the
 /// host sends it as that byte.
-fn header_value(value: &[u16]) -> Option<String> {
+pub(crate) fn header_value(value: &[u16]) -> Option<String> {
     let space = |unit: &u16| matches!(unit, 0x09 | 0x0a | 0x0d | 0x20);
     let start = value.iter().position(|unit| !space(unit)).unwrap_or(value.len());
     let end = value.iter().rposition(|unit| !space(unit)).map_or(start, |index| index + 1);
@@ -372,7 +372,7 @@ impl Translation {
         }
         let Some(url) = url else { return Ok(Fetch::Failed(utf16("TypeError: Unsupported URL scheme"))) };
         let request = HttpRequestSpec { method, url, headers: wire, body, response: ResponseKind::Buffered };
-        Ok(Fetch::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES })))
+        Ok(Fetch::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: ReadBody::Always })))
     }
 
     fn page(&mut self, session: &mut Session, text: Units, budget: &Budget) -> Result<Main, Fault> {
@@ -428,7 +428,8 @@ impl Translation {
         let request = HttpRequestSpec { method: HttpMethod::Post, url, headers, body: google.body.clone(), response: ResponseKind::Buffered };
         let transport = google.leg;
         self.waiting = Waiting::Google(google);
-        Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES })
+        // TS reads the body only of a response that answered (`f.ok`), and cancels the others.
+        Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: ReadBody::WhenOk })
     }
 
     /// Each client is asked through the WebView, then natively when the WebView request failed or was refused with 429.

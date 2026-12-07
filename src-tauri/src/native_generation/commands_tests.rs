@@ -336,7 +336,6 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
     if drains_on_stop { root.remove("hypaModel"); }
     else { root.insert("hypaModel".into(), json!("MiniLM")); }
     if hypa_v2 { root.remove("supaMemoryKey"); }
-    if no_documents { root.insert("supaModelType".into(), json!("distilbart")); }
     root.insert("ollamaURL".into(), json!(server.origin));
     let mut conversation = base["conversation"].as_object().unwrap().clone();
     if let Some(fields) = entry["conversation"].as_object() { conversation.extend(fields.clone()); }
@@ -935,7 +934,7 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn continue_declines_an_unserved_disabled_base_before_reservation() {
+async fn continue_declines_an_unserved_disabled_base_at_reservation_or_in_the_run() {
     let server = serve("200 OK", &reply(json!(" continued.")), false).await;
     let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-continue.json")).unwrap();
     let edit_tail = |value: &str| json!({
@@ -945,27 +944,35 @@ async fn continue_declines_an_unserved_disabled_base_before_reservation() {
             {"type":"v2CutChat","start":"0","startType":"value","end":"3","endType":"value","indent":0}
         ]}]
     });
-    for cut in [false, true] {
-        let mut messages = capture["messages"].clone();
-        let base = if cut { 2 } else { 3 };
-        messages[base]["disabled"] = json!(true);
-        let character = if cut {
-            // Inject the macro after the pre-Send history parse, at the same time as exposing this row.
-            edit_tail("{{screenwidth}}")
-        } else {
-            messages[base]["data"] = json!("{{screenwidth}}");
-            json!({})
-        };
-        let harness = setup_character(&server.origin, json!({}), Some(messages.clone()), character);
-        let revision = harness.revision();
-        let mut request = harness.reserve_request();
-        request["intent"] = json!({ "kind": "continue" });
-        let refused = harness.reserve_request_value(request).await.unwrap();
-        assert_eq!(refused, Reservation::Unsupported { unsupported: "continue.base".into() });
-        assert!(harness.active().await.is_empty());
-        assert_eq!(harness.revision(), revision);
-        assert_eq!(harness.messages(), *messages.as_array().unwrap());
-    }
+    let mut messages = capture["messages"].clone();
+    messages[3]["disabled"] = json!(true);
+    messages[3]["data"] = json!("{{screenwidth}}");
+    let harness = setup_character(&server.origin, json!({}), Some(messages.clone()), json!({}));
+    let revision = harness.revision();
+    let mut request = harness.reserve_request();
+    request["intent"] = json!({ "kind": "continue" });
+    let refused = harness.reserve_request_value(request).await.unwrap();
+    assert_eq!(refused, Reservation::Unsupported { unsupported: "continue.base".into() });
+    assert!(harness.active().await.is_empty());
+    assert_eq!(harness.revision(), revision);
+    assert_eq!(harness.messages(), *messages.as_array().unwrap());
+
+    // The start trigger injects the macro into the row it exposes as the base: the run fails the send there, keeping
+    // the trigger's edits.
+    let mut messages = capture["messages"].clone();
+    messages[2]["disabled"] = json!(true);
+    let harness = setup_character(&server.origin, json!({}), Some(messages.clone()), edit_tail("{{screenwidth}}"));
+    let before = harness.messages();
+    let mut request = harness.reserve_request();
+    request["intent"] = json!({ "kind": "continue" });
+    let reservation = harness.reserve_request_value(request).await.unwrap();
+    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
+    harness.execute(&ticket).await;
+    let settled = harness.settled(&ticket).await;
+    assert_eq!((settled.phase.clone(), settled.dispatch.clone(), settled.failure.clone().map(|failure| (failure.category, failure.field))),
+        (Phase::Failed, RouteDispatch::None, Some(("unsupported".into(), Some("continue.base".into())))));
+    let rows = harness.messages();
+    assert_eq!((rows.len(), &rows[..2], &rows[2]["data"]), (before.len() - 1, &before[..2], &json!("{{screenwidth}}")));
     assert_eq!(server.requests(), 0);
 
     let mut messages = capture["messages"].clone();
@@ -988,14 +995,20 @@ async fn continue_declines_an_unserved_disabled_base_before_reservation() {
     assert_eq!(server.requests(), 1);
 }
 
-// Local time reads the zone captured at reservation and carried through the journal. Case mapping uses Rust tables.
+// Local time reads the zone captured at reservation and carried through the journal; without it the run declines and
+// the send fails before its request. Case mapping uses Rust tables.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_reservation_host_capture_reaches_the_preparation() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let personas = json!([{ "id": "persona-a", "name": "Synthetic user", "personaPrompt": "Today is {{date}}. {{upper::\u{a7d3}}}", "note": "",
         "icon": "" }]);
     let harness = setup(&server.origin, json!({ "personas": personas }), None);
-    assert_eq!(serde_json::to_value(&harness.reservation().await).unwrap(), json!({ "unsupported": "cbs.local-time" }));
+    let ticket = harness.reserve().await;
+    harness.execute(&ticket).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase.clone(), status.dispatch.clone(), status.failure.clone().map(|failure| (failure.category, failure.field))),
+        (Phase::Failed, RouteDispatch::None, Some(("unsupported".into(), Some("cbs.local-time".into())))));
+    assert_eq!(server.requests(), 0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let host = json!({ "timeZone": { "transitions": [[now - 86_400_000, 0]], "end": now + 86_400_000 }, "regexExcluded": false });
     let ticket = match harness.reservation_with_host(host).await { Reservation::Ticket { ticket, .. } => ticket, other => panic!("not reserved: {other:?}") };

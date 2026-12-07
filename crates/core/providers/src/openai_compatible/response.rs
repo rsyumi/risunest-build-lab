@@ -41,12 +41,15 @@ impl ToolCallEntry {
         match &self.id { J::Str(text) => Some(text), _ => None }
     }
 
-    /// `'' + toolCall.function.name`, which the reply for an unknown tool appends.
-    pub(crate) fn name_label(&self, budget: &Budget) -> Result<Text, BuildError> {
-        to_text(&self.name, budget).map_err(|failed| match failed {
-            Failed::Budget(error) => BuildError::Budget(error),
-            _ => BuildError::Unsupported("tool-call-name-to-primitive"),
-        })
+    /// `'' + toolCall.function.name`, which the reply for an unknown tool appends, or `String(error)` of what the
+    /// conversion threw.
+    pub(crate) fn name_label(&self, budget: &Budget) -> Result<Result<Text, Text>, BuildError> {
+        match to_text(&self.name, budget) {
+            Ok(label) => Ok(Ok(label)),
+            Err(Failed::Thrown) => Ok(Err(js::text("TypeError: Cannot convert object to primitive value", budget)?)),
+            Err(Failed::Decline(name)) => Err(BuildError::Unsupported(name)),
+            Err(Failed::Budget(error)) => Err(BuildError::Budget(error)),
+        }
     }
 }
 
