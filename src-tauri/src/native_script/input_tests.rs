@@ -1,0 +1,337 @@
+use super::*;
+use crate::native_generation::operation::{Start, Target as GenerationTarget};
+use crate::persistent_store::{lww, WorkingSetCommit};
+use risunest_ir::clock::Fixed;
+use risunest_ir::rng::Tape;
+
+const NOW: f64 = 1_765_000_000_123.0;
+
+fn fixture_with(edit: impl FnOnce(&mut Value)) -> (tempfile::TempDir, PersistentStore) {
+    let mut database: Value = serde_json::from_str(include_str!("../../fixtures/persistent-fixture.json")).unwrap();
+    edit(&mut database);
+    stored(database)
+}
+
+fn stored(mut database: Value) -> (tempfile::TempDir, PersistentStore) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let characters = database.as_object_mut().unwrap().remove("characters").unwrap();
+    let presets = database.as_object_mut().unwrap().remove("botPresets").unwrap();
+    let stage = store.replace_begin().unwrap();
+    store.replace_put_root(&stage.staging_id, &database).unwrap();
+    store.replace_put_presets(&stage.staging_id, presets.as_array().unwrap()).unwrap();
+    store.replace_add_characters(&stage.staging_id, characters.as_array().unwrap()).unwrap();
+    store.replace_commit(&stage.staging_id, Some(store.revision().unwrap())).unwrap();
+    (directory, store)
+}
+
+fn fixture() -> (tempfile::TempDir, PersistentStore) { fixture_with(|_| {}) }
+
+fn host() -> InputHost {
+    InputHost { time_zone: Zone { transitions: vec![(-8_640_000_000_000_000, 0)], end: 8_640_000_000_000_000 },
+        regex_excluded: false, plugins: InputPlugins { settled: true, edit_input: 0 } }
+}
+
+fn request(store: &PersistentStore, text: &str) -> InputRequest {
+    InputRequest { request_id: uuid::Uuid::new_v4().to_string(), character_id: "char-b".into(), conversation_id: "conv-beta".into(),
+        expected_revision: store.revision().unwrap(), library_identity: store.library_identity().unwrap(),
+        binding_authority: store.lww_binding_authority().unwrap(), effective_preset_id: "preset-beta".into(), text: text.into(),
+        history_window: None, host: host() }
+}
+
+fn run(store: &mut PersistentStore, request: &InputRequest) -> StoreResult<InputReply> {
+    let mut next = 0;
+    input_in(store, request, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || { next += 1; format!("id-{next}") })
+}
+
+fn rows(store: &PersistentStore) -> Vec<Value> {
+    store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value["message"].as_array().unwrap().clone()
+}
+
+fn messages_key() -> String {
+    risunest_sync_wire::unit::UnitKey::new(&["messages", "char-b", "conv-beta"]).unwrap().as_str().to_owned()
+}
+
+fn editinput(pattern: &str, out: &str) -> Value {
+    json!({"comment": "", "in": pattern, "out": out, "type": "editinput", "flag": "g", "ableFlag": true})
+}
+
+#[test]
+fn reads_the_request_the_webview_sends() {
+    // `runNativeInput`'s request as `nativeInput.test.ts` pins it, with a stored authority.
+    let sent = |history_window: Value| json!({ "requestId": "request", "characterId": "char-b", "conversationId": "b-chat",
+        "expectedRevision": 3, "libraryIdentity": "synthetic-library", "bindingAuthority": "1", "effectivePresetId": "preset",
+        "text": "hello {{user}}", "historyWindow": history_window, "host": { "timeZone": { "transitions": [[0, 0]], "end": 1 },
+            "regexExcluded": false, "plugins": { "settled": true, "editInput": 0 } } });
+    let request: InputRequest = serde_json::from_value(sent(json!({ "multiplier": 2 }))).unwrap();
+    assert_eq!((request.request_id.as_str(), request.character_id.as_str(), request.conversation_id.as_str(), request.expected_revision,
+        request.library_identity.as_str(), request.binding_authority.0, request.effective_preset_id.as_str(), request.text.as_str()),
+        ("request", "char-b", "b-chat", 3, "synthetic-library", 1, "preset", "hello {{user}}"));
+    assert_eq!(request.history_window.map(|window| window.multiplier), Some(2.0));
+    assert_eq!(request.host, InputHost { time_zone: Zone { transitions: vec![(0, 0)], end: 1 }, regex_excluded: false,
+        plugins: InputPlugins { settled: true, edit_input: 0 } });
+    let request: InputRequest = serde_json::from_value(sent(Value::Null)).unwrap();
+    assert!(request.history_window.is_none());
+}
+
+#[test]
+fn appends_the_processed_row_with_its_id_and_native_time_in_one_revision() {
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["customscript"] = json!([editinput("hello", "hi")]);
+    });
+    let request = request(&store, "hello {{user}}");
+    let reply = run(&mut store, &request).unwrap();
+    assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
+        emotions: Vec::new() });
+    assert_eq!(store.revision().unwrap(), request.expected_revision + 1);
+    let rows = rows(&store);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(serde_json::to_string(&rows[3]).unwrap(),
+        r#"{"role":"user","data":"hi Fixture User","time":1765000000123,"name":null,"chatId":"id-1"}"#);
+}
+
+#[test]
+fn reports_the_emotions_of_matched_rules_without_storing_them() {
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["emotionImages"] = json!([["calm", "calm.png"], ["happy", "happy.png"]]);
+        database["characters"][0]["customscript"] = json!([editinput("smile", "@@emo happy")]);
+    });
+    let request = request(&store, "smile");
+    let InputReply::Committed { emotions, .. } = run(&mut store, &request).unwrap() else { panic!("not committed") };
+    assert_eq!(emotions, vec![("happy".to_owned(), "happy.png".to_owned())]);
+    let character = store.read_character("char-b", None).unwrap().unwrap().value;
+    assert_eq!(character.get("emotionImages"), Some(&json!([["calm", "calm.png"], ["happy", "happy.png"]])));
+    assert!(store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value.get("emotion").is_none());
+}
+
+#[test]
+fn blank_input_appends_says_nothing_only_after_a_row_that_is_not_the_users() {
+    // The fixture conversation ends with a user row.
+    let (_directory, mut store) = fixture();
+    let request_after_user = request(&store, "");
+    assert_eq!(run(&mut store, &request_after_user).unwrap(), InputReply::Unchanged { revision: request_after_user.expected_revision });
+    assert_eq!(rows(&store).len(), 3);
+
+    let after_char = |use_say_nothing: Option<bool>| fixture_with(move |database| {
+        database["characters"][0]["chats"][0]["message"].as_array_mut().unwrap().pop();
+        if let Some(value) = use_say_nothing { database["useSayNothing"] = json!(value); }
+    });
+    for setting in [None, Some(true)] {
+        let (_directory, mut store) = after_char(setting);
+        let request = request(&store, "");
+        assert_eq!(run(&mut store, &request).unwrap(), InputReply::Committed { revision: request.expected_revision + 1,
+            affected_unit_keys: vec![messages_key()], emotions: Vec::new() });
+        let rows = rows(&store);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(serde_json::to_string(&rows[2]).unwrap(), r#"{"role":"user","data":"*says nothing*","name":null,"chatId":"id-1"}"#);
+    }
+    let (_directory, mut store) = after_char(Some(false));
+    let request = request(&store, "");
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Unchanged { revision: request.expected_revision });
+    assert_eq!(rows(&store).len(), 2);
+}
+
+#[test]
+fn a_window_gives_its_rows_without_an_id_one_in_the_same_commit() {
+    let (_directory, mut store) = fixture_with(|database| {
+        database["googleClaudeTokenizing"] = json!(true);
+        let row = database["characters"][0]["chats"][0]["message"][1].as_object_mut().unwrap();
+        row.remove("chatId");
+    });
+    let mut request = request(&store, "next");
+    request.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+    let reply = run(&mut store, &request).unwrap();
+    assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
+        emotions: Vec::new() });
+    let rows = rows(&store);
+    assert_eq!(serde_json::to_string(&rows[1]).unwrap(),
+        r#"{"role":"char","data":"message-001","time":1700000000001,"chatId":"id-1"}"#);
+    assert_eq!(rows[3]["chatId"], json!("id-2"));
+    assert_eq!(rows[0]["chatId"], json!("msg-000"));
+}
+
+#[test]
+fn a_replayed_request_returns_its_first_reply_and_commits_once() {
+    let (_directory, mut store) = fixture();
+    let request = request(&store, "once");
+    let first = run(&mut store, &request).unwrap();
+    assert!(matches!(first, InputReply::Committed { .. }));
+    assert_eq!(run(&mut store, &request).unwrap(), first);
+    assert_eq!(store.revision().unwrap(), request.expected_revision + 1);
+    assert_eq!(rows(&store).len(), 4);
+    let mut changed = request.clone();
+    changed.text = "other".into();
+    assert_eq!(run(&mut store, &changed).unwrap_err(), crate::persistent_store::script_access::error("request-id-integrity"));
+    assert_eq!(rows(&store).len(), 4);
+}
+
+#[test]
+fn a_moved_or_owned_target_ends_stale_without_writing() {
+    let (_directory, mut store) = fixture();
+    let moved = request(&store, "late");
+    store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+        unit_mutations: Some(vec![lww::UnitMutation::Set {
+            key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(), value: json!("ko"),
+        }]), ..Default::default() }).unwrap();
+    let revision = store.revision().unwrap();
+    assert_eq!(run(&mut store, &moved).unwrap(), InputReply::Stale { reason: "revision".into() });
+
+    let mut replaced = request(&store, "late");
+    replaced.library_identity = "another-library".into();
+    assert_eq!(run(&mut store, &replaced).unwrap(), InputReply::Stale { reason: "stale-authority".into() });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+
+    let ticket = store.generation_reserve(GenerationTarget { character_id: "char-b".into(), conversation_id: "conv-beta".into(),
+        expected_revision: revision, library_identity: store.library_identity().unwrap(),
+        binding_authority: store.lww_binding_authority().unwrap() }).unwrap();
+    assert!(matches!(store.generation_start(&ticket).unwrap(), Start::Started { .. }));
+    let owned = request(&store, "during generation");
+    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into() });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+}
+
+#[test]
+fn a_bound_store_queues_the_appended_rows_for_publication() {
+    use crate::persistent_store::sync_selection::{SwitchBindingRequest, SyncTarget};
+    let (_directory, mut store) = fixture();
+    let target = SyncTarget::External("synthetic-repository".into());
+    let before = store.lww_binding_state().unwrap();
+    let inspection_id = store.register_lww_binding_inspection(before.target_authority, &target, "synthetic-account/repository",
+        "synthetic-library").unwrap();
+    let authority = store.switch_lww_binding(&SwitchBindingRequest {
+        initial_publication: false,
+        header: lww::Header { binding_authority: before.target_authority, request_id: uuid::Uuid::new_v4().to_string() },
+        expected_selection_epoch: before.selection_epoch, target, inspection_id: Some(inspection_id),
+    }).unwrap().target_authority;
+    let queued = |store: &PersistentStore| store.lww_read_outbox(authority, 1000).unwrap().entries.into_iter()
+        .find(|entry| entry.key.as_str() == messages_key()).map(|entry| (entry.version, entry.target_authority));
+    let earlier = queued(&store);
+    let request = request(&store, "published");
+    assert_eq!(request.binding_authority, authority);
+    assert!(matches!(run(&mut store, &request).unwrap(), InputReply::Committed { .. }));
+    let (version, queued_authority) = queued(&store).expect("the messages unit is queued");
+    assert_eq!(queued_authority, authority);
+    assert_ne!(Some(version), earlier.map(|(version, _)| version));
+}
+
+#[test]
+fn a_failed_run_names_its_cause_and_writes_nothing() {
+    let (_directory, mut store) = fixture();
+    let revision = store.revision().unwrap();
+    let request = request(&store, "{{lorebook}}");
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Failed { name: "cbs.lorebook".into() });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+}
+
+// The committed input stage oracle (`benchmarks/rust-core-oracles/input-stage.oracle.test.ts`): over the records TS stored for
+// each case, the command stores the rows and chat variables the TypeScript stage stored and reports the emotions it recorded,
+// or declines as the case names.
+#[test]
+fn every_oracle_case_stores_what_the_typescript_stage_stored() {
+    use sha2::{Digest, Sha256};
+    let cases = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/rust-core/input/stage.cases.json"));
+    let expected: Value = serde_json::from_slice(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/rust-core/input/stage.expected.json"))).unwrap();
+    let digest: String = Sha256::digest(cases).iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(expected["fixtureSha256"].as_str(), Some(digest.as_str()), "the expected file is stale");
+    let cases: Value = serde_json::from_slice(cases).unwrap();
+    let (cases, recorded) = (cases["cases"].as_array().unwrap(), expected["cases"].as_array().unwrap());
+    assert_eq!(cases.len(), recorded.len());
+    let base = &recorded[0]["result"]["database"]["root"];
+    let mut declined = 0;
+    for (case, recorded) in cases.iter().zip(recorded) {
+        let id = case["id"].as_str().unwrap();
+        assert_eq!(recorded["id"], case["id"]);
+        let (result, view) = (&recorded["result"], &recorded["result"]["database"]);
+        let mut root = view.get("root").cloned().unwrap_or_else(|| {
+            let mut root = base.clone();
+            for (key, value) in view["rootChanges"]["set"].as_object().unwrap() { root[key] = value.clone(); }
+            for key in view["rootChanges"]["removed"].as_array().unwrap() { root.as_object_mut().unwrap().remove(key.as_str().unwrap()); }
+            root
+        });
+        let mut character = view["character"].clone();
+        character["chats"] = json!([view["conversation"]]);
+        root["characters"] = json!([character]);
+        root["botPresets"] = json!([view["preset"]]);
+        let given: std::collections::HashSet<&str> = view["conversation"]["message"].as_array().unwrap().iter()
+            .filter_map(|row| row["chatId"].as_str()).collect();
+        let (_directory, mut store) = stored(root);
+        let mut request = request(&store, case["text"].as_str().unwrap());
+        (request.character_id, request.conversation_id, request.effective_preset_id) = ("character".into(), "conversation".into(), "preset-a".into());
+        request.history_window = case.get("window").map(|window| HistoryWindowRequest { multiplier: window["multiplier"].as_f64().unwrap() });
+        request.host.regex_excluded = case["startupExclusions"].as_array().is_some_and(|list| list.contains(&json!("regex")));
+        let reply = run(&mut store, &request).unwrap();
+        if let Some(name) = case["decline"].as_str() {
+            assert_eq!(reply, InputReply::Declined { name: Cow::Owned(name.to_owned()) }, "{id}");
+            declined += 1;
+            continue;
+        }
+        let InputReply::Committed { emotions, .. } = reply else { panic!("{id}: {reply:?}") };
+        let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+        let rows: Vec<Value> = conversation["message"].as_array().unwrap().iter().map(|row| {
+            let mut row = row.clone();
+            if let Some(chat_id) = row.get("chatId").and_then(Value::as_str) {
+                if !given.contains(chat_id) { row["chatId"] = json!({"new": true}); }
+            }
+            row
+        }).collect();
+        assert_eq!(Value::Array(rows), result["rows"], "{id}");
+        assert_eq!(conversation.get("scriptstate").cloned().unwrap_or(Value::Null), result["scriptstate"], "{id}");
+        assert_eq!(json!(emotions), result["emotions"], "{id}");
+        assert_eq!(result["errors"], json!([]), "{id}");
+    }
+    assert_eq!(declined, 1);
+}
+
+#[test]
+fn every_decline_is_decided_before_any_effect() {
+    fn nested(depth: usize) -> Value { (0..depth).fold(json!(0), |inner, _| json!([inner])) }
+    type Case = (&'static str, Box<dyn Fn(&mut Value)>, Box<dyn Fn(&mut InputRequest)>);
+    let none = || -> Box<dyn Fn(&mut Value)> { Box::new(|_| {}) };
+    let keep = || -> Box<dyn Fn(&mut InputRequest)> { Box::new(|_| {}) };
+    let trigger = |value: Value| -> Box<dyn Fn(&mut Value)> {
+        Box::new(move |database| database["characters"][0]["triggerscript"] = json!([value.clone()]))
+    };
+    let cases: Vec<Case> = vec![
+        ("command", none(), Box::new(|request| request.text = "/echo hi".into())),
+        ("plugins-starting", none(), Box::new(|request| request.host.plugins.settled = false)),
+        ("plugin-editinput", none(), Box::new(|request| request.host.plugins.edit_input = 1)),
+        ("lua", trigger(json!({"comment": "", "type": "manual", "conditions": [], "effect": [{"type": "triggerlua", "code": ""}]})), keep()),
+        ("trigger", trigger(json!({"comment": "", "type": "input", "conditions": [], "effect": []})), keep()),
+        ("trigger", trigger(json!({"comment": "", "type": "manual", "conditions": [], "effect": [{"type": "triggercode", "code": ""}]})), keep()),
+        ("character-type", Box::new(|database| database["characters"][0]["type"] = json!("group")), keep()),
+        ("preset", none(), Box::new(|request| request.effective_preset_id = "preset-missing".into())),
+        ("history-limit", Box::new(|database| {
+            let rows = database["characters"][0]["chats"][0]["message"].as_array_mut().unwrap();
+            let template = rows[0].clone();
+            for index in rows.len()..=MAX_HISTORY_ROWS {
+                let mut row = template.clone();
+                row["chatId"] = json!(format!("row-{index}"));
+                rows.push(row);
+            }
+        }), keep()),
+        ("history-window", none(), Box::new(|request| request.history_window = Some(HistoryWindowRequest { multiplier: 0.5 }))),
+    ];
+    let mut covered = Vec::new();
+    for (name, edit, adjust) in cases {
+        let (_directory, mut store) = fixture_with(|database| edit(database));
+        let (revision, count) = (store.revision().unwrap(), store.read_conversation_metadata("char-b", "conv-beta", None)
+            .unwrap().unwrap().value.total_messages);
+        let mut request = request(&store, "hello");
+        adjust(&mut request);
+        assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed(name) }, "{name}");
+        assert_eq!(store.revision().unwrap(), revision, "{name}");
+        assert_eq!(store.read_conversation_metadata("char-b", "conv-beta", None).unwrap().unwrap().value.total_messages, count, "{name}");
+        covered.push(name);
+    }
+    // The store already refuses a record deeper than the stage reads, so the read that declines as `records` is shown
+    // on the reader itself.
+    let deep = json!({ "deepSetting": nested(PREPARATION_LIMITS.max_depth + 8) });
+    assert!(records(&deep, &json!({}), &json!({}), &json!({}), Vec::new(), 0, None, &budget()).is_err());
+    covered.push("records");
+    covered.sort_unstable();
+    covered.dedup();
+    let mut names = DECLINES.to_vec();
+    names.sort_unstable();
+    assert_eq!(covered, names);
+}

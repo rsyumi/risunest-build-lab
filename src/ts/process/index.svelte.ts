@@ -798,8 +798,7 @@ function hasNativeSendProfile(
             && model.flags.includes(LLMFlags.hasStreaming) && model.flags.includes(LLMFlags.hasFirstSystemPrompt)
             && !model.flags.includes(LLMFlags.hasImageOutput) && !model.flags.includes(LLMFlags.hasAudioOutput)))
         || AnthropicModels.some(model => model.id === aiModel
-            && model.provider === LLMProvider.Anthropic
-            && (model.format === LLMFormat.Anthropic || model.format === LLMFormat.AnthropicLegacy))
+            && model.provider === LLMProvider.Anthropic && model.format === LLMFormat.Anthropic)
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {

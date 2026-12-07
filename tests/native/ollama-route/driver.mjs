@@ -193,6 +193,8 @@ const anthropicScenarios = {
     'ANTHROPIC-OVERLOAD': { ownerCase: 'overload-default' },
     'ANTHROPIC-STOP': { ownerCase: 'stop-while-response-held' },
     ...anthropicStreamScenarios,
+    'ANTHROPIC-THINKING': { sendCase: 'budget-thinking', refusal: 'thinking' },
+    'ANTHROPIC-CACHE': { sendCase: 'cache-card', refusal: 'promptCache' },
 }
 export const isAnthropicScenario = name => Object.hasOwn(anthropicScenarios, name)
 const anthropicHeader = 'x-synthetic-header'
@@ -241,6 +243,10 @@ export const memoryControlFor = name => memoryScenarios[name]?.control ?? embedd
 const viewportBudget = 64
 const noPromotionHistoryRows = 96
 export const poScenario = 'PO-FILE-NATIVE'
+// An `editinput` regex script rewrites the composer text, so the input stage runs before the native Send.
+export const inputScenario = 'INPUT-EDITINPUT'
+const inputScript = { comment: '', type: 'editinput', in: 'composer', out: 'native composer', flag: 'g', ableFlag: true }
+const processedInput = 'Synthetic native composer question.'
 export const duplicateChatScenario = 'DUPLICATE-CHAT-NATIVE'
 const duplicateSourceId = 'duplicate-source'
 const duplicateSourceName = 'Synthetic inactive source'
@@ -258,7 +264,7 @@ const singleChatTxtBytes = Buffer.from(
 export const allChatsImportScenario = 'IMPORT-ALL-CHATS'
 export const singleChatImportScenario = 'IMPORT-SINGLE-CHAT-JSON'
 export const chatImportScenarios = [allChatsImportScenario, singleChatImportScenario]
-export const scenarios = ['SUCC', 'SUCC-UNHELD', 'MULTISEND-NATIVE', poScenario, duplicateChatScenario, ...chatExportScenarios, ...chatImportScenarios,
+export const scenarios = ['SUCC', 'SUCC-UNHELD', 'MULTISEND-NATIVE', poScenario, inputScenario, duplicateChatScenario, ...chatExportScenarios, ...chatImportScenarios,
     directOpenRouterReserve, directNanoGptReserve, directDeepSeekReserve, directRerollReserve, ...Object.keys(directGeminiReserveModels), ...rerollScenarios, 'REROLL-AUTO-CONTINUE', ...continueScenarios, ...autoContinueScenarios, coldModuleScenario, 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'LORE', 'MODULE', 'LORE-MODULE',
     ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
@@ -652,7 +658,7 @@ export class UiDriver {
     invoke(command, args = {}) {
         return this.evaluate(`globalThis.__risunestOllamaUi.witness.inspect(${q(command)}, ${q(args)})`)
     }
-    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null, seedFixture = null, rootOverrides = {}) {
+    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null, seedFixture = null, rootOverrides = {}, customscript = null) {
         this.diagnostic({ event: 'seed-started' })
         await this.invoke('native_startup_status')
         this.diagnostic({ event: 'native-startup-ready' })
@@ -660,6 +666,7 @@ export class UiDriver {
         assert.equal(opened.revision, 0, 'Only a fresh store can be seeded')
         this.diagnostic({ event: 'fresh-store-confirmed' })
         const base = structuredClone(seedFixture ?? fixtureData)
+        if (customscript) base.character.customscript = structuredClone(customscript)
         if (triggerscript) base.character.triggerscript = structuredClone(triggerscript)
         if (responseVariables) {
             base.conversation.scriptstate = structuredClone(responseVariables)
@@ -1597,6 +1604,8 @@ export async function startScenario(driver, name, origin) {
         const { value } = await driver.invoke('pds_read_root', { lease: null })
         assert.deepEqual(value.modules ?? [], [], 'The fresh synthetic profile contains no module')
         await driver.begin({ captureOpenedModule: true })
+    } else if (name === inputScenario) {
+        await driver.seed(origin, true, false, false, null, null, 2, null, 0, null, null, {}, [inputScript])
     } else if (name === 'NATIVE-NO-PROMOTION') {
         await driver.seed(origin, true, false, false, null, null, noPromotionHistoryRows)
     } else if (hasHistoryLimit(name)) {
@@ -4147,6 +4156,50 @@ async function runChatsImport({ name, driver, fixture, importFile, restart }) {
         allChatsSourceReads: witness.allChatsSourceReads, allChatsPluginReads: witness.allChatsPluginReads }
 }
 
+/** The composer text an `editinput` script rewrites is stored by the native input stage, and the native Send reads it. */
+async function runInputScenario({ name, driver, fixture, manifest, restart }) {
+    // The input stage and its trigger mode run natively, like every other processing entry of the Send.
+    const nativeModes = ['editinput', 'input']
+    fixture.setReply({ content: reply })
+    fixture.hold()
+    await driver.begin()
+    await driver.send()
+    const ticket = await driver.ticket()
+    await fixture.waitForRequests(1)
+    await until(() => driver.status(ticket), value => value.dispatch === 'issued', 'Input Issued')
+    assertNoJsProcessing(await driver.profile(), manifest, { nativeModes })
+    fixture.release()
+    const status = await driver.settled(ticket)
+    assert.equal(status.phase, 'completed')
+    assert.equal(status.output, 'committed')
+    await driver.idle()
+    assert.deepEqual(await driver.errorDialogs(), [], 'The native input stage shows no error dialog')
+    const witness = await driver.witness()
+    verifyNativeEvents(witness)
+    verifyTerminalWitness(witness, ticket, 'completed')
+    assert.deepEqual(witness.inputCalls.map(call => [call.text, call.historyWindow, call.state, call.reply?.kind]),
+        [[input, null, 'resolved', 'committed']], 'One native input stage commits the composer text')
+    const snapshot = await driver.profile(true)
+    assertNoJsProcessing(snapshot, manifest, { nativeModes })
+    const [request] = fixture.requests
+    assert.ok(request.json.messages.some(message => message.content.includes(processedInput)), 'The provider request carries the processed input')
+    assert.ok(!request.json.messages.some(message => message.content.includes(input)), 'The provider request omits the raw composer text')
+    const rows = await driver.messages()
+    assert.equal(rows.length, 2 + 2)
+    const [composer, output] = rows.slice(-2)
+    assert.deepEqual([composer.role, composer.data, typeof composer.chatId, typeof composer.time], ['user', processedInput, 'string', 'number'],
+        'The stored composer row is the native input stage output')
+    assert.deepEqual([output.role, output.data, output.chatId], ['char', reply, status.messageId])
+    await driver.shown(status.messageId, reply)
+    assert.equal(fixture.requestCount, 1)
+    const restarted = await restart(driver)
+    const restartEvidence = await verifyRestart(restarted, manifest, snapshot, async current => {
+        assert.deepEqual(await current.messages(), rows, 'Full ordered rows survive actual app restart')
+    })
+    assert.equal(fixture.requestCount, 1, 'Restart never redispatches')
+    return { name, passed: true, requests: fixture.requestCount, ticket, status, witness, snapshot, rows, restartEvidence, restartVerified: true }
+}
+
 export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle, memoryOracle, rerollOracle, continueOracle, autoContinueOracle, checkpoint, poFile, exportFile, importFile }) {
     assert.ok(scenarios.includes(name))
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
@@ -4184,6 +4237,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     if (chatImportScenarios.includes(name)) return runChatsImport({ name, driver, fixture, importFile, restart })
     if (name === duplicateChatScenario) return runDuplicateChat({ name, driver, fixture, restart })
     if (name === coldModuleScenario) return runColdModuleScenario({ name, driver, fixture, restart })
+    if (name === inputScenario) return runInputScenario({ name, driver, fixture, manifest, restart })
     const nativeGate = nativeControl ? nativeGateCases[name] ?? 'none' : null
     const response = driver.response
     fixture.setReply({ content: response?.content ?? reply })
