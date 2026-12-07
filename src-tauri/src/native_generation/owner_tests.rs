@@ -42,6 +42,8 @@ mod deepseek_send;
 mod direct_reroll;
 #[path = "sync_bound_send_oracle_tests.rs"]
 mod sync_bound_send_oracle;
+#[path = "anthropic_keepalive_send_tests.rs"]
+mod anthropic_keepalive_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};

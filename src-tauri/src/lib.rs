@@ -1172,7 +1172,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_working_set_change_window,
         persistent_store::commands::pds_working_set_change_page,
         persistent_store::commands::pds_commit_working_set_change_cursor,
-        native_script::input::native_script_input,
     ]);
     #[cfg(all(test, target_os = "windows"))]
     let verification_handler = ollama_ui_verification::controller::handler();

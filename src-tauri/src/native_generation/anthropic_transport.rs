@@ -19,6 +19,7 @@ pub(super) struct AnthropicConfig {
     projected: Projected,
     extract_json: Option<Text>,
     streaming: bool,
+    retrieval_caching: bool,
     #[cfg(test)]
     direct_url: Option<String>,
 }
@@ -32,12 +33,19 @@ impl std::fmt::Debug for AnthropicConfig {
 impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
-        Self { projected, extract_json, streaming: false, #[cfg(test)] direct_url: None }
+        Self { projected, extract_json, streaming: false, retrieval_caching: false, #[cfg(test)] direct_url: None }
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming; self }
 
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
+
+    pub(super) fn with_retrieval_caching(mut self, enabled: bool) -> Self { self.retrieval_caching = enabled; self }
+
+    // Retrieval caching keeps every attempt's request as built, before it is sent, as `requestClaude` registers it.
+    fn keep_alive(&self, built: &BuiltRequest, limits: TransportLimits) {
+        if self.retrieval_caching { super::anthropic_keepalive::register(&built.spec, limits); }
+    }
 
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
 
@@ -146,6 +154,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits:
     overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     let opened = http::exchange(built.spec, limits, context, "native-generation-anthropic").await?;
     let stage = Stage::BufferedJson;
@@ -198,6 +207,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
     let status = opened.status;

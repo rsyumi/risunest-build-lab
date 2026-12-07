@@ -64,7 +64,6 @@ impl Profile {
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
         if self == Self::Anthropic {
-            if truth(&db["claudeRetrivalCaching"]) { return Err(unsupported("claudeRetrivalCaching")); }
             if truth(&db["claudeBatching"]) { return Err(unsupported("claudeBatching")); }
             if truth(&db["claude1HourCaching"]) { return Err(unsupported("promptCache")); }
             if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
@@ -140,6 +139,7 @@ impl Profile {
             },
             Self::Anthropic => {
                 let config = anthropic_config(&source, &budget)?;
+                let config = config.with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"]));
                 CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming)))
             }
             Self::Gemini => {

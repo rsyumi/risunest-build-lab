@@ -303,8 +303,6 @@ export interface PersistentDataRuntimeStateAdapter {
     afterRemotePluginChange?(): void
     /** The working set now holds stored values that rendered messages of the selected conversation can show. */
     afterDisplayedDataChange?(): void
-    /** An adopted native script commit changed these chat variables of the selected conversation, by name. */
-    afterChatVariablesChange?(keys: readonly string[]): void
     canonicalCapture?: PersistenceCanonicalCapture
     captureRoot(): RootDatabase
     capturePluginStorage?(): Database['pluginCustomStorage'] | null
@@ -384,17 +382,15 @@ export interface PersistentDataRuntimeDependencies {
     /** Reads of native generation state before giving up, and the first backoff delay. */
     nativeGenerationRetry?: { readonly attempts: number; readonly delayMs: number }
     /**
-     * A native generation's Issued writes or a native script command's commit were adopted, reported
-     * inside that adoption and so never to be awaited, or a ticket stopped being guarded, reported
-     * after its adoption or release once the working set takes writes again.
+     * A native generation's Issued writes were adopted, reported inside that adoption and so never to
+     * be awaited, or its ticket stopped being guarded, reported after its adoption or release once
+     * the working set takes writes again.
      */
     onNativeGenerationSettled?(event: NativeGenerationSettledEvent): void
 }
 
 export type NativeGenerationSettledEvent =
     | { readonly at: 'issued'; readonly revision: DataRevision }
-    /** A native script command's commit, made outside a generation. */
-    | { readonly at: 'script'; readonly revision: DataRevision }
     | {
         readonly at: 'terminal'
         readonly revision: DataRevision
@@ -643,39 +639,10 @@ export interface PersistentDataRuntime {
     adoptNativeGenerationCommit(proof: NativeGenerationProof): Promise<void>
     /** The same adoption from inside the paused-writes callback that owns the token. */
     adoptNativeGenerationCommitInQueue(token: PersistentMutationToken, proof: NativeGenerationProof): Promise<void>
-    /**
-     * Projects a native script command's commit into the working set from inside the paused-writes
-     * callback that owns the token, and announces it as an edit; resolves to the revision the working
-     * set is then at. Throws, having adopted nothing, when the storage authority or the library changed
-     * or when unsaved state of the target cannot be placed on the commit.
-     */
-    adoptNativeScriptCommitInQueue(token: PersistentMutationToken, commit: NativeScriptCommit): Promise<DataRevision>
-    /** Requires a working-set refresh, which loads a script commit that was not adopted, and announces the commit after it. */
-    requireNativeScriptCommitRefresh(commit: NativeScriptCommit, error: unknown): void
     /** Cancels every guarded ticket and waits up to the bound for settlement, then fences the rest. */
     closeNativeGenerations(boundMs: number): Promise<NativeGenerationCloseResult>
     getNativeGenerationGuards(): NativeGenerationGuardEntry[]
     waitForNativeGenerationTarget(target: NativeGenerationGuardTarget): Promise<NativeGenerationHoldOutcome>
-}
-
-/**
- * One revision a native script command committed outside a generation, with what it was called with.
- * The caller flushed pending data before the call and passed the revision it reached.
- */
-export interface NativeScriptCommit {
-    /** The conversation the script ran in. */
-    readonly characterId: string
-    readonly conversationId: string
-    /** The revision the command was built on. */
-    readonly expectedRevision: DataRevision
-    readonly libraryIdentity: string
-    /** The sync binding the command was called under; native refuses another, so adoption does not check it. */
-    readonly bindingAuthority: string
-    /** The storage authority epoch when `expectedRevision` was read. */
-    readonly authorityEpoch: number
-    /** The revision native committed. */
-    readonly revision: DataRevision
-    readonly affectedUnitKeys: readonly string[]
 }
 
 /** Why a native generation's committed state could not be adopted into the working set. */
@@ -714,8 +681,6 @@ function unitIntentAffectedKeys(mutations: readonly PersistentUnitMutation[], co
 }
 
 const nativeTicketId = (ticket: NativeGenerationGuardTicket) => JSON.stringify([ticket.epoch, ticket.sequence])
-/** The conversation fields a summary stub takes from its summary. */
-const SUMMARY_STUB_FIELDS: ReadonlySet<string> = new Set(['id', 'name', 'folderId', 'bindedPersona', 'lastDate', 'fmIndex'])
 
 /**
  * Replays edits held while native committed the target by `chatId`: rows changed or
@@ -1037,36 +1002,23 @@ export function createPersistentDataRuntime(
         return () => {
             const stub = findStub()
             if (!stub) return
-            // Fields the projection patched onto the stub and its baseline stay, or the next save would undo them.
-            const patched = Object.fromEntries(Object.entries(stub.owner.chats[stub.index]).filter(([key]) => !SUMMARY_STUB_FIELDS.has(key)))
-            stub.owner.chats[stub.index] = Object.assign(createConversationSummaryStub(createConversationSummaryFromMetadata(target.characterId,
-                metadata.value.conversation, stub.summary.configuredIndex, metadata.value.totalMessages, stub.summary.recentAt, stub.summary)), patched)
+            stub.owner.chats[stub.index] = createConversationSummaryStub(createConversationSummaryFromMetadata(target.characterId,
+                metadata.value.conversation, stub.summary.configuredIndex, metadata.value.totalMessages, stub.summary.recentAt, stub.summary))
         }
     }
-    /**
-     * Projects the units native committed at `commit.revision` into the working set. `commit.base`, when
-     * known, is the revision the commit was built on. `retainLease` may keep the lease it is given and
-     * then returns true.
-     */
-    const projectNativeCommit = async (
-        commit: { readonly revision: DataRevision; readonly affectedUnitKeys: readonly string[]; readonly base?: DataRevision },
-        target: NativeGenerationGuardTarget, pin: PersistentRevisionLease | null, assertCurrent: () => void, owner?: symbol,
-        retainLease?: (lease: PersistentRevisionLease) => boolean,
-    ) => {
-        const lease = await acquireNativeAdoptionLease(commit.revision)
+    const projectNativeCommit = async (proof: NativeGenerationProof, record: NativeTicketRecord, pin: PersistentRevisionLease | null, assertCurrent: () => void, owner?: symbol) => {
+        const lease = await acquireNativeAdoptionLease(proof.revision)
         let leaseKept = false
         try {
             assertCurrent()
             const database = dependencies.state.captureWorkingSetDatabase?.()
             const baseline = database ? captureLwwWorkingSetBaseline(database, coordinator.capturePersistentBaselineRoot(), dependencies.state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline()) : undefined
-            const keys = new Set(commit.affectedUnitKeys)
-            // Another writer committed after the proof, or between the working set's revision and the
-            // commit's base: its units are merged as a receive would.
-            if (database && baseline && coordinator.revision < lease.revision &&
-                (lease.revision !== commit.revision || (commit.base !== undefined && coordinator.revision !== commit.base))) {
+            const keys = new Set(proof.affectedUnitKeys)
+            // Another writer committed after the proof: its units are merged as a receive would.
+            if (database && baseline && lease.revision !== proof.revision && coordinator.revision < lease.revision) {
                 for (const key of (await readLwwReceiveRebaseKeys(database, baseline, lease, coordinator.revision)).keys) keys.add(key)
             }
-            const { characterId, conversationId } = target
+            const { characterId, conversationId } = record.target
             const messagesChanged = keys.has(JSON.stringify(['messages', characterId, conversationId]))
             const authority = workingSet.captureSelectedConversationAuthority()
             const windowed = authority?.characterId === characterId && authority.conversationId === conversationId ? authority : null
@@ -1075,8 +1027,8 @@ export function createPersistentDataRuntime(
             if (windowed && messagesChanged && windowed.sessionVersion !== windowed.persistedSessionVersion && !baselineLease) {
                 throw new NativeGenerationAdoptionError('windowed-journal')
             }
-            const replay = database && baseline && messagesChanged ? await planHeldMessageReplay(database, baseline, lease, target) : null
-            const refreshSummary = database && messagesChanged ? await planTargetSummaryRefresh(database, lease, target) : null
+            const replay = database && baseline && messagesChanged ? await planHeldMessageReplay(database, baseline, lease, record.target) : null
+            const refreshSummary = database && messagesChanged ? await planTargetSummaryRefresh(database, lease, record.target) : null
             const observer: PersistentUnitIntentProjectionObserver | undefined = replay || refreshSummary ? {
                 beforeProjection: () => replay?.beforeProjection(),
                 afterProjection: (receipt) => {
@@ -1085,27 +1037,23 @@ export function createPersistentDataRuntime(
                 },
             } : undefined
             assertCurrent()
-            adoptingNativeTarget = target
+            adoptingNativeTarget = record.target
             try {
                 await projectAppliedUnits({ revision: lease.revision, affectedKeys: [...keys], heldKeys: [], deferredKeys: [] }, baseline, false,
                     observer, { owner, lease, baselineLease, allowLocalFields: true })
             } finally {
                 adoptingNativeTarget = null
             }
-            leaseKept = retainLease?.(lease) === true
+            // A ticket that keeps running is rebased from this revision next.
+            if (proof.at === 'issued' && coordinator.windowedSelectedConversationBaselineRevision(characterId, conversationId) === lease.revision) {
+                const previous = record.pin
+                record.pin = Promise.resolve(lease)
+                record.pinRevision = lease.revision
+                leaseKept = true
+                void previous?.then(releaseLease)
+            }
         } finally {
             if (!leaseKept) await releasePersistentRevisionLease(lease)
-        }
-    }
-    /** Runs a projection again when an edit changed the journal while it was planned. */
-    const projectAcrossJournalChanges = async (assertCurrent: () => void, project: () => Promise<void>): Promise<void> => {
-        for (let attempt = 0; ; attempt++) {
-            assertCurrent()
-            try {
-                return await project()
-            } catch (error) {
-                if (!(error instanceof ConversationJournalConflictError) || error.reason !== 'journal-changed' || attempt >= 7) throw error
-            }
         }
     }
     const adoptNativeCommit = async (proof: NativeGenerationProof, mode: { owner?: symbol; token?: PersistentMutationToken }): Promise<void> => {
@@ -1121,18 +1069,16 @@ export function createPersistentDataRuntime(
         if (library !== undefined && await dependencies.store.readLibraryIdentity?.() !== library) {
             throw new NativeGenerationAdoptionError('library-changed')
         }
-        const { characterId, conversationId } = record.target
-        await projectAcrossJournalChanges(assertCurrent, async () => {
-            await projectNativeCommit({ revision: proof.revision, affectedUnitKeys: proof.affectedUnitKeys }, record.target, (await record.pin) ?? null, assertCurrent, mode.owner, (lease) => {
-                // A ticket that keeps running is rebased from this revision next.
-                if (proof.at !== 'issued' || coordinator.windowedSelectedConversationBaselineRevision(characterId, conversationId) !== lease.revision) return false
-                const previous = record.pin
-                record.pin = Promise.resolve(lease)
-                record.pinRevision = lease.revision
-                void previous?.then(releaseLease)
-                return true
-            })
-        })
+        for (let attempt = 0; ; attempt++) {
+            assertCurrent()
+            const pin = await record.pin
+            try {
+                await projectNativeCommit(proof, record, pin ?? null, assertCurrent, mode.owner)
+                break
+            } catch (error) {
+                if (!(error instanceof ConversationJournalConflictError) || error.reason !== 'journal-changed' || attempt >= 7) throw error
+            }
+        }
         if (proof.at === 'issued') {
             // Pre-dispatch effects no longer race; only the target conversation stays guarded.
             nativeGuard.setEffectKeys(proof.ticket, [])
@@ -1140,77 +1086,6 @@ export function createPersistentDataRuntime(
             pinNativeBaseline(record)
             reportNativeGeneration({ revision: coordinator.revision, at: 'issued' })
         }
-    }
-    /** The chat variables, by `$` name, of `target` when it is the selected conversation. */
-    const captureSelectedChatVariables = (target: NativeGenerationGuardTarget): Readonly<Record<string, unknown>> | null => {
-        const selected = workingSet.captureSelectedConversationTarget() ?? {
-            characterId: dependencies.state.getSelectedCharacterId() ?? null,
-            conversationId: dependencies.state.getSelectedConversationId?.() ?? null,
-        }
-        if (selected.characterId !== target.characterId || selected.conversationId !== target.conversationId) return null
-        const owner = dependencies.state.captureWorkingSetDatabase?.()?.characters.find((value) => value.chaId === target.characterId)
-        const conversation = owner && !isWorkingSetCharacterStub(owner) ? owner.chats.find((value) => value.id === target.conversationId) : undefined
-        return conversation ? { ...conversation.scriptstate } : null
-    }
-    /** The last revision sync was told of as this WebView's own. */
-    let announcedLocalRevision: DataRevision | null = null
-    /** Tells sync of a script commit as an edit, unless it was already told of the revision the working set holds. */
-    const announceScriptCommit = () => {
-        if (announcedLocalRevision === coordinator.revision) return
-        announcedLocalRevision = coordinator.revision
-        reportNativeGeneration({ revision: coordinator.revision, at: 'script' })
-    }
-    /** Script commits a refresh loads in place of their adoption; sync is told of them once the working set takes writes again. */
-    const owedScriptCommits: NativeScriptCommit[] = []
-    const reportOwedScriptCommits = () => {
-        const settled = () => coordinator.pendingWorkingSetRefreshRevision === null && !coordinator.hasDestructiveReplacementFence
-        if (owedScriptCommits.length === 0 || !settled()) return
-        const owed = owedScriptCommits.splice(0)
-        void (async () => {
-            const library = await dependencies.store.readLibraryIdentity?.()
-            // A commit to another library is not in this working set.
-            const current = owed.filter((commit) => commit.libraryIdentity === library)
-            if (current.length === 0) return
-            if (!settled() || current.some((commit) => coordinator.revision < commit.revision)) owedScriptCommits.push(...current)
-            else announceScriptCommit()
-        })().catch((error) => {
-            owedScriptCommits.push(...owed)
-            dependencies.onBackgroundError?.(error)
-        })
-    }
-    const adoptNativeScriptCommit = async (commit: NativeScriptCommit, token: PersistentMutationToken): Promise<DataRevision> => {
-        const target = { characterId: commit.characterId, conversationId: commit.conversationId }
-        const assertCurrent = () => {
-            coordinator.assertPersistentMutationAllowed(commit.authorityEpoch)
-            coordinator.assertPausedPersistentWrites(token)
-        }
-        assertCurrent()
-        if (await dependencies.store.readLibraryIdentity?.() !== commit.libraryIdentity) {
-            throw new NativeGenerationAdoptionError('library-changed')
-        }
-        const variables = { before: null as ReturnType<typeof captureSelectedChatVariables> }
-        await projectAcrossJournalChanges(assertCurrent, async () => {
-            variables.before = captureSelectedChatVariables(target)
-            await projectNativeCommit({ ...commit, base: commit.expectedRevision }, target, null, assertCurrent)
-        })
-        // A generation guarding the target follows the baseline this projection moved.
-        repinNativeBaselines()
-        const { before } = variables
-        const after = captureSelectedChatVariables(target)
-        // Rows reading a changed variable render again, as after a script's own variable write.
-        let changed = before && after ? [...new Set([...Object.keys(before), ...Object.keys(after)])]
-            .filter((key) => key.startsWith('$') && canonicalJson({ value: before[key] }) !== canonicalJson({ value: after[key] }))
-            .map((key) => key.slice(1)) : []
-        // A save that placed the commit first already brought its variables in.
-        if (after && changed.length === 0 && commit.affectedUnitKeys.includes(JSON.stringify(['conversation', commit.characterId, commit.conversationId, 'scriptstate']))) {
-            changed = Object.keys(after).filter((key) => key.startsWith('$')).map((key) => key.slice(1))
-        }
-        if (changed.length > 0) {
-            try { dependencies.state.afterChatVariablesChange?.(changed) }
-            catch (error) { dependencies.onBackgroundError?.(error) }
-        }
-        announceScriptCommit()
-        return coordinator.revision
     }
     const settledNativeStatus = (status: NativeGenerationGuardStatus) =>
         status.phase !== 'reserved' && status.phase !== 'running' && !status.pendingCommit
@@ -1486,7 +1361,6 @@ export function createPersistentDataRuntime(
         now: dependencies.now,
         onLocalRevision: (revision, storedTotalMessages, rewritten) => publishCommittedProjection({ wholeLibrary: true }, () => {
             workingSet.advanceStoreRevision(revision, undefined, false, storedTotalMessages, rewritten)
-            if (dependencies.onLocalRevision) announcedLocalRevision = revision
             dependencies.onLocalRevision?.(revision)
         }),
         onStorageOnlyRevision: (revision, storedTotalMessages) => workingSet.advanceStoreRevision(revision, undefined, false, storedTotalMessages),
@@ -1546,7 +1420,6 @@ export function createPersistentDataRuntime(
                 workingSet.scheduleSelectedConversationDemotion()
                 queueMicrotask(() => retryDeferredContent())
                 queueMicrotask(reportNativeSettlements)
-                queueMicrotask(reportOwedScriptCommits)
             }
             dependencies.onDestructiveReplacementFenceChanged?.(active)
         },
@@ -3054,16 +2927,6 @@ export function createPersistentDataRuntime(
         async adoptNativeGenerationCommitInQueue(token, proof) {
             coordinator.assertPausedPersistentWrites(token)
             await adoptNativeCommit(proof, { token })
-        },
-        async adoptNativeScriptCommitInQueue(token, commit) {
-            coordinator.assertPausedPersistentWrites(token)
-            return adoptNativeScriptCommit(commit, token)
-        },
-        requireNativeScriptCommitRefresh(commit, error) {
-            owedScriptCommits.push(commit)
-            // The refresh loads the stored head, which holds the commit. Marking at the current revision
-            // keeps the storage authority, so what other operations wait for under it stays.
-            coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, error)
         },
         closeNativeGenerations: (boundMs) => trackNative(nativeGuard.close(boundMs)),
         getNativeGenerationGuards: () => nativeGuard.snapshot(),

@@ -19,7 +19,6 @@
     "cbs.screenwidth": { "lane": "L03/L07", "reason": "{{screenwidth}}, which reads the window width." },
     "cbs.trigger_id": { "lane": "L10", "reason": "{{trigger_id}}, which reads the trigger ID store." },
     "claudeBatching": { "lane": "L17", "reason": "Anthropic batch submission and polling." },
-    "claudeRetrivalCaching": { "lane": "L17", "reason": "Anthropic retrieval caching schedules follow-up requests." },
     "customFlags": { "lane": "L17", "reason": "Custom model flags change the provider request." },
     "effect": { "lane": "L10", "reason": "A trigger write the route does not store yet: a greeting change, non-text message data, an edited history beyond the stored history limits, or a variable value other than a Lua write that is an array, an object, undefined, not finite or text with an isolated surrogate." },
     "escapeOutput": { "lane": "L16", "reason": "The character setting escapes a buffered reply before output processing." },

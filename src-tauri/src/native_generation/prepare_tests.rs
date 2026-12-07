@@ -1030,7 +1030,6 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("plugins", json!({"root":{"useStreaming":true}})),
         ("tools", json!({"root":{"useStreaming":true},"preset":{"modelTools":["synthetic"]}})),
         ("promptCache", json!({"root":{"claude1HourCaching":true}})),
-        ("claudeRetrivalCaching", json!({"root":{"claudeRetrivalCaching":true}})),
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
         ("tools", json!({"preset":{"modelTools":["synthetic"]}})),
