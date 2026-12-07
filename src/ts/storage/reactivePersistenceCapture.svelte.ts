@@ -3,24 +3,25 @@ import { isStoredMessageRow } from './selectedConversationLifecycle'
 import { isTauri } from '../platform'
 import { untrack } from 'svelte'
 import type { Chat, character } from './database.svelte'
-import type { RootMutation } from './persistentDataStore'
 import {
     canonicalJson,
+    canonicalFieldJson,
     requiresWholeObjectCapture,
     pluginStorageJson,
     type PluginStorageCapture,
 } from './saveCoordinatorHelpers'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
-import { diffRootMutations } from './rootMutation'
+import { canonicalJsonDigest } from './persistenceDigest'
+import { captureRootFields, sameRootDigests, type PersistentRootCapture } from './persistentRootBaseline'
 
 /** Production-only: read closures must expose the deeply reactive DBState working set. */
 export interface PersistenceCanonicalCapture {
     characterShell?(): { value: Omit<character, 'chats'> & { chats: Array<Omit<Chat, 'message'>> }; json: string } | null
     materializedCharacters?(): ReadonlyMap<string, character>
     characters?(): ReadonlyMap<string, string>
-    root(): string
-    rootFields?(canonical: string): ReadonlyMap<string, unknown> | undefined
-    diffRoot(before: string, after: string): RootMutation[]
+    /** Every root field's digest, with the canonical JSON of the fields whose digest differs from `against`. */
+    root(against?: ReadonlyMap<string, string> | null): PersistentRootCapture
+    rootDigests(): ReadonlyMap<string, string>
     presets(): string | null
     character(): string | null
     pluginStorage(): PluginStorageCapture | null
@@ -98,7 +99,6 @@ function objectCapture(
     omit: ReadonlySet<string>,
     ordered: boolean,
     stringSeeds?: Map<string, readonly [string, string]>,
-    transform?: (key: string, value: unknown) => unknown,
 ) {
     const fields = new Map<string, ReturnType<typeof fieldCapture>>()
     let previous:
@@ -140,7 +140,7 @@ function objectCapture(
                             // Do not evaluate an external getter inside a cached derived.
                             if (value && Object.getOwnPropertyDescriptor(value, key)?.get)
                                 throw volatileValue
-                            return transform ? transform(key, value?.[key]) : value?.[key]
+                            return value?.[key]
                         },
                         () => {
                             const seed = stringSeeds?.get(key)
@@ -193,10 +193,110 @@ function objectCapture(
         if (source === null) return null
         const value: Record<string, unknown> = {}
         for (const key of Object.keys(source))
-            if (!omit.has(key)) defineOwnEnumerableProperty(value, key, transform ? transform(key, source[key]) : source[key])
+            if (!omit.has(key)) defineOwnEnumerableProperty(value, key, source[key])
         const json = ordered ? pluginStorageJson(value) : canonicalJson(value)
         if (previousVolatile?.json === json) return previousVolatile
         return previousVolatile = { json, entries: null, values: undefined }
+    }
+}
+
+type RootFieldState = { readonly digest: string | undefined; readonly volatile: boolean }
+
+function rootFieldCapture(read: () => unknown) {
+    const serialize = () => JSON.stringify(normalize(read(), () => {
+        throw volatileValue
+    })) as string | undefined
+    // The text the derived serialized last, held only until the capture that read it takes or drops it.
+    let computed: { state: RootFieldState; json: string | undefined } | null = null
+    const cached = $derived.by((): RootFieldState => {
+        try {
+            const json = serialize()
+            const state = { digest: json === undefined ? undefined : canonicalJsonDigest(json), volatile: false }
+            computed = { state, json }
+            return state
+        } catch (error) {
+            if (error !== volatileValue) throw error
+            computed = null
+            return { digest: undefined, volatile: true }
+        }
+    })
+    return {
+        read: () => cached,
+        json(state: RootFieldState): string | undefined {
+            const handed = computed
+            computed = null
+            return handed?.state === state ? handed.json : untrack(serialize)
+        },
+        release() {
+            computed = null
+        },
+    }
+}
+
+/** Keeps a digest per root field; a field's text is serialized from live state only when a capture needs it. */
+function rootCapture(
+    read: () => Record<string, unknown>,
+    omit: ReadonlySet<string>,
+    transform?: (key: string, value: unknown) => unknown,
+) {
+    const fields = new Map<string, ReturnType<typeof rootFieldCapture>>()
+    let previous: ReadonlyMap<string, string> | undefined
+    const fieldValue = (source: Record<string, unknown>, key: string) => transform ? transform(key, source[key]) : source[key]
+    return (against: ReadonlyMap<string, string> | null | undefined, withJson: boolean): PersistentRootCapture => {
+        const source = read()
+        if (!isDeepState(source) || requiresWholeObjectCapture(source, omit)) {
+            // Plain objects, getters and callable hooks can change without a reactive
+            // notification. Preserve their full-object JSON semantics on every read.
+            fields.clear()
+            previous = undefined
+            const value: Record<string, unknown> = {}
+            for (const key of Object.keys(source))
+                if (!omit.has(key)) defineOwnEnumerableProperty(value, key, fieldValue(source, key))
+            return captureRootFields(value, against, withJson)
+        }
+        const keys = Object.keys(source).filter((key) => !omit.has(key))
+        // Object JSON visits integer keys first, even after canonical sorting.
+        const order: Record<string, boolean> = {}
+        for (const key of keys.sort()) defineOwnEnumerableProperty(order, key, true)
+        const active = new Set(keys)
+        for (const key of fields.keys()) if (!active.has(key)) fields.delete(key)
+        const digests = new Map<string, string>()
+        const json = new Map<string, string>()
+        for (const key of Object.keys(order)) {
+            let field = fields.get(key)
+            if (!field) {
+                field = untrack(() =>
+                    rootFieldCapture(() => {
+                        const value = read()
+                        // Do not evaluate an external getter inside a cached derived.
+                        if (value && Object.getOwnPropertyDescriptor(value, key)?.get) throw volatileValue
+                        return fieldValue(value, key)
+                    }),
+                )
+                fields.set(key, field)
+            }
+            const state = field.read()
+            let text: string | undefined
+            let digest = state.digest
+            if (!state.volatile && digest !== undefined && withJson && against?.get(key) !== digest) {
+                try {
+                    text = field.json(state)
+                } catch (error) {
+                    if (error !== volatileValue) throw error
+                }
+            } else field.release()
+            // A value that cannot be cached is serialized again on every capture.
+            if (state.volatile || (text === undefined && digest !== undefined && withJson && against?.get(key) !== digest)) {
+                text = canonicalFieldJson(fieldValue(source, key))
+                digest = text === undefined ? undefined : canonicalJsonDigest(text)
+            }
+            if (digest === undefined) continue
+            digests.set(key, digest)
+            if (text !== undefined && withJson && against?.get(key) !== digest) json.set(key, text)
+        }
+        if (previous && sameRootDigests(previous, digests)) return { digests: previous, json }
+        previous = digests
+        return { digests, json }
     }
 }
 
@@ -208,11 +308,9 @@ export function createPersistenceCanonicalCapture(read: {
     characters?(): readonly (character)[]
     rootField?(key: string, value: unknown): unknown
 }): PersistenceCanonicalCapture {
-    const captureRoot = objectCapture(
+    const captureRoot = rootCapture(
         () => read.root() as Record<string, unknown>,
         new Set(['characters', 'botPresets', 'pluginCustomStorage', 'pluginStorageMeta', ...(isTauri ? ['account'] : [])]),
-        false,
-        undefined,
         read.rootField,
     )
     type CharacterCapture = { readonly json: string; value: character }
@@ -366,7 +464,6 @@ export function createPersistenceCanonicalCapture(read: {
     const captureStorage = objectCapture(read.pluginStorage, new Set(), true, storageStringSeeds)
     const presets = fieldCapture(read.presets)
     const character = fieldCapture(read.character)
-    const roots = new Map<string, { entries: ReadonlyMap<string, string>; values: ReadonlyMap<string, unknown> }>()
     return {
         characterShell: captureShell,
         characters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.json])),
@@ -377,32 +474,8 @@ export function createPersistenceCanonicalCapture(read: {
                 storageStringSeeds.set(key, [value, json])
             }
         },
-        root() {
-            const captured = captureRoot()!
-            if (captured.entries && !roots.has(captured.json)) {
-                roots.set(captured.json, { entries: new Map(captured.entries), values: captured.values! })
-                if (roots.size > 2) roots.delete(roots.keys().next().value!)
-            }
-            return captured.json
-        },
-        rootFields: (canonical) => roots.get(canonical)?.values,
-        diffRoot(before, after) {
-            const previous = roots.get(before)?.entries
-            const current = roots.get(after)?.entries
-            if (!previous || !current)
-                return diffRootMutations(JSON.parse(before), JSON.parse(after))
-            const result: RootMutation[] = []
-            for (const key of [...new Set([...previous.keys(), ...current.keys()])].sort()) {
-                if (previous.get(key) === current.get(key)) continue
-                const json = current.get(key)
-                result.push(
-                    json === undefined
-                        ? { type: 'delete', key }
-                        : { type: 'set', key, value: JSON.parse(json) },
-                )
-            }
-            return result
-        },
+        root: (against) => captureRoot(against, true),
+        rootDigests: () => captureRoot(null, false).digests,
         presets: () => {
             const result = presets()
             const json = result.volatile ? canonicalJson(read.presets()) : result.json

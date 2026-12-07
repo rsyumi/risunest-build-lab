@@ -19,6 +19,7 @@ import {
 } from './nativeGenerationGuard'
 import { NATIVE_GENERATION_STATUS_WAIT_MS, NativeGenerationUnknownTicketError, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
+import { PersistentRootBaseline, captureRootFields, setRootBaselineField } from './persistentRootBaseline'
 import { translatePersistentRootUnitIntents } from './persistentIdentityHooks'
 import type { LwwStageReceive, LwwStoredReceive, LwwApplyReceive, LwwApplyResult, PersistentUnitMutation, ConversationMutation, WholeMessageIntent, GeneratingConversation } from './persistentDataStore'
 import { isTauri } from '../platform'
@@ -2041,7 +2042,7 @@ export function createPersistentDataRuntime(
                     discardSelection.publish()
                     recovery.discard.publication.publish(projectionBaseline.characters.find(character => character.chaId === recovery.discard!.captured.characterId) ?? null, discardSelection.authority)
                     const authority = discardSelection.authority
-                    coordinator.adoptAppliedUnitState(lease.revision, projectionBaseline.root, projectionBaseline.presets,
+                    coordinator.adoptAppliedUnitState(lease.revision, PersistentRootBaseline.fromParts(projectionBaseline), projectionBaseline.presets,
                         projectionBaseline.characters, projectionBaseline.presetRecords, authority ? {
                             characterId: authority.characterId, conversationId: authority.conversationId, totalMessages: authority.totalMessages,
                         } : undefined)
@@ -2052,21 +2053,18 @@ export function createPersistentDataRuntime(
                 }
                 pluginsChanged = receivedPlugins.length > 0 && pluginLoadInputs() !== pluginsBefore
                 const canonicalCapture = dependencies.state.canonicalCapture
-                const beforeDerive = canonicalCapture?.root() ?? canonicalJson(dependencies.state.captureRoot())
+                const beforeDerive = canonicalCapture?.rootDigests() ?? captureRootFields(dependencies.state.captureRoot(), null, false).digests
                 if (rootFields.length > 0) dependencies.state.fillRootFieldDefaults?.(rootFields)
                 dependencies.state.afterRemoteApply?.()
-                const afterDerive = canonicalCapture?.root() ?? canonicalJson(dependencies.state.captureRoot())
-                const derivedMutations = beforeDerive === afterDerive ? [] : canonicalCapture
-                    ? canonicalCapture.diffRoot(beforeDerive, afterDerive)
-                    : diffRootMutations(JSON.parse(beforeDerive), JSON.parse(afterDerive))
-                for (const mutation of derivedMutations) {
-                    const root = projectionBaseline.root as unknown as Record<string, unknown>
-                    if (mutation.type === 'set') root[mutation.key] = canonicalClone(mutation.value)
-                    else delete root[mutation.key]
+                const afterDerive = canonicalCapture?.root(beforeDerive) ?? captureRootFields(dependencies.state.captureRoot(), beforeDerive)
+                for (const key of new Set([...beforeDerive.keys(), ...afterDerive.digests.keys()])) {
+                    if (beforeDerive.get(key) === afterDerive.digests.get(key)) continue
+                    const json = afterDerive.json.get(key)
+                    setRootBaselineField(projectionBaseline, key, json === undefined ? undefined : JSON.parse(json))
                 }
                 if (recovery?.discard) {
                     const authority = discardSelection!.authority
-                    coordinator.adoptAppliedUnitState(lease.revision, projectionBaseline.root, projectionBaseline.presets,
+                    coordinator.adoptAppliedUnitState(lease.revision, PersistentRootBaseline.fromParts(projectionBaseline), projectionBaseline.presets,
                         projectionBaseline.characters, projectionBaseline.presetRecords, authority ? {
                             characterId: authority.characterId, conversationId: authority.conversationId, totalMessages: authority.totalMessages,
                         } : undefined)
@@ -2092,7 +2090,7 @@ export function createPersistentDataRuntime(
             if (recovery && !journalPlan) {
                 await coordinator.prepareWindowedRevision(lease.revision, lease)
             }
-            coordinator.adoptAppliedUnitState(lease.revision, applied.root, applied.presets, applied.characters, applied.presetRecords)
+            coordinator.adoptAppliedUnitState(lease.revision, PersistentRootBaseline.fromParts(applied), applied.presets, applied.characters, applied.presetRecords)
             recovery?.coordinatorPublished?.()
         }
         for (const key of result.affectedKeys) {

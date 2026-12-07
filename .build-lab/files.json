@@ -24027,8 +24027,8 @@
     {
       "path": "src/ts/storage/lwwWorkingSetApply.ts",
       "mode": "100644",
-      "bytes": 39509,
-      "sha256": "777b6c5c7754d7c83d81b3cb5e6ce8a616e281cde6fe4cf519bc981a569cc254"
+      "bytes": 41016,
+      "sha256": "cefcc8eea5ba1708e30f3053853e0abf57adf853ff3708b549f4479f8db30b4d"
     },
     {
       "path": "src/ts/storage/macosLifecycle.test.ts",
@@ -24063,8 +24063,8 @@
     {
       "path": "src/ts/storage/nativeAccountBoundary.test.ts",
       "mode": "100644",
-      "bytes": 2705,
-      "sha256": "8d22a269add79045113896098819b21d5d4dc97eedbc832b2b774c54d3b4a258"
+      "bytes": 2825,
+      "sha256": "43993e2dd145b4c17fa4f2d454634b3b316810f71a779cd7f8414a9672d4d080"
     },
     {
       "path": "src/ts/storage/nativeAccountCredential.test.ts",
@@ -24589,6 +24589,12 @@
       "sha256": "855fd18e07662ad8a497105d6f317eac3ec1c3fa944944f8a1b09f5698c7c7e4"
     },
     {
+      "path": "src/ts/storage/persistenceDigest.ts",
+      "mode": "100644",
+      "bytes": 1349,
+      "sha256": "1be7cba2aa1c170d8e5e83910f95fffb6d074d8fd3444c55fdc67f42067b73e7"
+    },
+    {
       "path": "src/ts/storage/persistentBootstrap.ts",
       "mode": "100644",
       "bytes": 7034,
@@ -24621,8 +24627,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
       "mode": "100644",
-      "bytes": 186526,
-      "sha256": "b8278601cd9266b29e4cf26048c6f4d32228300f0c61e71f42ae6d908f940611"
+      "bytes": 186554,
+      "sha256": "6cb831450f1960c7c12aa12fbf984bb292e5fe2866e9b18f19be306ac5fcca72"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
@@ -24639,8 +24645,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 168185,
-      "sha256": "23a87d443f970bacba2836813887e76cafb82271390888050c89839f57150b97"
+      "bytes": 168242,
+      "sha256": "664ddd2677f40b99217e7f8a45923bee886d1e2752af8ad7116970e0bb1874bc"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
@@ -24701,6 +24707,12 @@
       "mode": "100644",
       "bytes": 817,
       "sha256": "fb93f800086b26075f5d4159d873ca780aa9f6479110beca6d0f50308b9802b6"
+    },
+    {
+      "path": "src/ts/storage/persistentRootBaseline.ts",
+      "mode": "100644",
+      "bytes": 9031,
+      "sha256": "da6f91fc99958c1a2676aeffa37e7b1e9172a5de6a0b535e97faf0bb52b331a1"
     },
     {
       "path": "src/ts/storage/persistentRootFields.test.ts",
@@ -24897,14 +24909,14 @@
     {
       "path": "src/ts/storage/reactivePersistenceCapture.svelte.ts",
       "mode": "100644",
-      "bytes": 22190,
-      "sha256": "2fec9997a1a3367d711f57f009e923740074995c0c33553935edc5b330485573"
+      "bytes": 25725,
+      "sha256": "0f3a40d2caca5401ea23e0a3a2912d22db36bc16f1c5ab64bc7bad71f2d4dd71"
     },
     {
       "path": "src/ts/storage/reactivePersistenceCapture.test.ts",
       "mode": "100644",
-      "bytes": 20250,
-      "sha256": "181dd0e0a317d49767894661706ef4e1b1ae7d20e3f5832f91489cb3200a9d9c"
+      "bytes": 20843,
+      "sha256": "3577d21284e3a40846f8f17223a0f3b42e2ee8a27bc11ad98c9a1ce7ca976a37"
     },
     {
       "path": "src/ts/storage/recoveredPublicationListener.ts",
@@ -25059,8 +25071,8 @@
     {
       "path": "src/ts/storage/saveCoordinator.test.ts",
       "mode": "100644",
-      "bytes": 186554,
-      "sha256": "fe392561df7fc278ecb2a92a9af7447933cdabbb67abac13ee63a2428e9bad20"
+      "bytes": 190685,
+      "sha256": "06b2f445fd39055efe4034e76efae75fbbb838e0541a6f1118a2d2107b348dba"
     },
     {
       "path": "src/ts/storage/saveCoordinator.testSupport.ts",
@@ -25077,8 +25089,8 @@
     {
       "path": "src/ts/storage/saveCoordinator.ts",
       "mode": "100644",
-      "bytes": 352798,
-      "sha256": "b2e4f86af63723bed4059b554094b81ee140f15e34efdace62335f3ec9bbd693"
+      "bytes": 354529,
+      "sha256": "ab11e24e76537dd68274f524a46e668d85d5db4298d206419c299db2ef6f9629"
     },
     {
       "path": "src/ts/storage/saveCoordinator.windowed.test.ts",
@@ -25089,8 +25101,8 @@
     {
       "path": "src/ts/storage/saveCoordinatorHelpers.ts",
       "mode": "100644",
-      "bytes": 29261,
-      "sha256": "cc7678b2f01aaeced11b0cb05e7472b3656d8ed3a9e782b3eab2ccaf412d4880"
+      "bytes": 28911,
+      "sha256": "08e9734ddd762a29d3417c14852dd0c26023e62aad5f89081303a20b2682340d"
     },
     {
       "path": "src/ts/storage/segmentedConversationResidency.test.ts",
