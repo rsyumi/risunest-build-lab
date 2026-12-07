@@ -2,10 +2,13 @@
 //! method of `internal:dice` on a fresh server whose `Math.random` is the case's tape, against what TypeScript resolved
 //! with (as `JSON.stringify` wrote it) or threw, and the number of values it drew. A `route` case looks the name up as
 //! `mcp.ts` does over one selected entry. A thrown message the case marks as engine text matches up to the error name.
+//! A googlesearch case runs its ops in order on one server, against the prompts, requests and stored values TypeScript
+//! made and what each op resolved with.
 
 use super::{not_found, Builtin, Call, Outcome, Run, Server};
-use crate::exchange::{Machine, Reply, ServiceError, Step};
+use crate::exchange::{HttpResponse, Machine, Need, Reply, ServiceError, Setting, Step, Transport};
 use crate::js::{lossy, units};
+use risunest_ir::provider::HttpMethod;
 use risunest_ir::rng::{Rng, Tape};
 use risunest_ir::{json, Budget, Error, Limits, Text, Value};
 use sha2::{Digest, Sha256};
@@ -144,4 +147,193 @@ fn a_run_ends_at_its_first_step() {
     assert!(matches!(run.start(&mut server, &b), Ok(Step::Done(Outcome::Returned(_)))));
     assert_eq!(run.start(&mut server, &b).err(), Some(ServiceError::Protocol("tools-step-order")));
     assert_eq!(Run::new(Call::Connect).resume(&mut server, Reply::Waited, &b).err(), Some(ServiceError::Protocol("tools-step-order")));
+}
+
+// The googlesearch set runs each case's ops in order on one server. The host's part is played from the case: the
+// stored settings, the prompt answers and the responses. The set reports every failing case before it fails.
+
+const GOOGLE: (&[u8], &[u8]) = (
+    include_bytes!("../../../../../tests/fixtures/rust-core/services/tools/googlesearch.cases.json"),
+    include_bytes!("../../../../../tests/fixtures/rust-core/services/tools/googlesearch.expected.json"),
+);
+
+type Checked = Result<(), String>;
+
+macro_rules! ensure {
+    ($condition:expr, $($message:tt)+) => { if !$condition { return Err(format!($($message)+)); } };
+}
+
+/// The cases and their results, after checking the digest, the count and the ids.
+fn load(files: (&[u8], &[u8]), count: usize, b: &Budget) -> (Value, Value) {
+    let (fixture, expected) = (parse(files.0, b), parse(files.1, b));
+    let digest: String = Sha256::digest(files.0).iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(string(need(&expected, "fixtureSha256", b)), digest, "the expectations were generated from other fixtures");
+    let (entries, results) = (list(need(&fixture, "cases", b)), list(need(&expected, "cases", b)));
+    assert_eq!((entries.len(), results.len()), (count, count), "case count");
+    for (entry, result) in entries.iter().zip(results) { assert_eq!(string(need(entry, "id", b)), string(need(result, "id", b))); }
+    (fixture, expected)
+}
+
+/// Runs every case and fails with the list of the cases that did not match.
+fn replay_set(fixture: &Value, expected: &Value, b: &Budget, case: impl Fn(&Value, &Value) -> Checked) {
+    let failures: Vec<String> = list(need(fixture, "cases", b)).iter().zip(list(need(expected, "cases", b)))
+        .filter_map(|(entry, result)| case(entry, need(result, "result", b)).err().map(|error| format!("{}: {error}", string(need(entry, "id", b)))))
+        .collect();
+    assert!(failures.is_empty(), "{} cases failed:\n{}", failures.len(), failures.join("\n"));
+}
+
+fn op_call(op: &Value, b: &Budget) -> Call {
+    match string(need(op, "op", b)).as_str() {
+        "connect" => Call::Connect,
+        "listTools" => Call::ListTools,
+        "close" => Call::Close,
+        "callTool" => Call::CallTool { name: text(need(op, "name", b), b), arguments: get(op, "args", b).map(|args| copy(args, b)) },
+        other => panic!("op {other}"),
+    }
+}
+
+/// Runs one op to its outcome, answering each need with `host`.
+fn drive(server: &mut Server, op: &Value, b: &Budget, mut host: impl FnMut(Need) -> Result<Reply, String>) -> Result<Outcome, String> {
+    if string(need(op, "op", b)) == "serverInfo" { return Ok(Outcome::Returned(server.server_info(b).map_err(|error| format!("{error:?}"))?)); }
+    let mut run = Run::new(op_call(op, b));
+    let mut step = run.start(server, b);
+    loop {
+        match step {
+            Ok(Step::Done(outcome)) => return Ok(outcome),
+            Ok(Step::Need(need)) => step = run.resume(server, host(need)?, b),
+            Err(error) => return Err(format!("the run ended with {error:?}")),
+        }
+    }
+}
+
+/// The outcome against TypeScript's; text the op marks as engine text matches up to its prefix.
+fn compare_outcome(outcome: Outcome, op: &Value, expected: &Value, b: &Budget) -> Checked {
+    let encoded_outcome = match &outcome {
+        Outcome::Returned(Value::Undefined) => r#"{"undefined":true}"#.to_owned(),
+        Outcome::Returned(value) => format!(r#"{{"returned":{}}}"#, encoded(&Value::Text(json::stringify(value, b).unwrap().unwrap()), b)),
+        Outcome::Threw(message) => format!(r#"{{"thrown":{}}}"#, encoded(&Value::Text(message.copy(b).unwrap()), b)),
+    };
+    let Some(prefix) = get(op, "engine", b).map(string) else {
+        ensure!(encoded_outcome == encoded(expected, b), "{encoded_outcome} where TypeScript gave {}", encoded(expected, b));
+        return Ok(());
+    };
+    let content_text = |returned: &str| -> Option<String> {
+        let parts = parse(returned.as_bytes(), b);
+        let [part] = list(&parts) else { return None };
+        get(part, "text", b).map(string)
+    };
+    let ours = match &outcome { Outcome::Returned(value) => content_text(&encoded(value, b)), _ => None };
+    let theirs = get(expected, "returned", b).and_then(|returned| content_text(&string(returned)));
+    ensure!(theirs.as_deref().is_some_and(|text| text.starts_with(&prefix)), "TypeScript gave {}", encoded(expected, b));
+    ensure!(ours.as_deref().is_some_and(|text| text.starts_with(&prefix) && text.len() > prefix.len()), "{encoded_outcome} is no engine text after {prefix:?}");
+    Ok(())
+}
+
+/// A scripted response or transport failure, as the host answers a request: `String(error)` of the `TypeError` or of
+/// the rejected string.
+fn http_reply(reply: &Value, b: &Budget) -> Reply {
+    if let Some(message) = get(reply, "throws", b).map(string) {
+        let error = if message.is_empty() { "TypeError".to_owned() } else { format!("TypeError: {message}") };
+        return Reply::Failed { error: Text::from_str(&error, b).unwrap() };
+    }
+    if let Some(rejected) = get(reply, "rejects", b) { return Reply::Failed { error: text(rejected, b) }; }
+    let body = if let Some(bytes) = get(reply, "bytes", b) { list(bytes).iter().map(|byte| number(byte) as u8).collect() }
+        else if let Some(body) = get(reply, "text", b) { string(body).into_bytes() }
+        else { encoded(get(reply, "json", b).unwrap_or(&Value::Null), b).into_bytes() };
+    let status = get(reply, "status", b).map_or(200.0, number) as u16;
+    Reply::Http(HttpResponse { status, headers: Vec::new(), body })
+}
+
+fn setting_index(setting: Setting) -> usize {
+    match setting {
+        Setting::GoogleSearchApiKey => 0,
+        Setting::GoogleSearchEngineId => 1,
+    }
+}
+
+fn google_case(entry: &Value, result: &Value, b: &Budget) -> Checked {
+    let mut server = Server::new(Builtin::GoogleSearch, Box::new(Tape::new(Vec::new())));
+    let db = get(entry, "db", b);
+    let mut stored: [Option<Value>; 2] = [Setting::GoogleSearchApiKey, Setting::GoogleSearchEngineId]
+        .map(|setting| db.and_then(|db| get(db, setting.key(), b)).map(|value| copy(value, b)));
+    let mut replies = get(entry, "replies", b).map_or(&[][..], list).iter();
+    let ops = list(need(entry, "ops", b));
+    let results = list(need(result, "ops", b));
+    ensure!(ops.len() == results.len(), "{} ops, {} results", ops.len(), results.len());
+    for (index, (op, expected)) in ops.iter().zip(results).enumerate() {
+        let mut events = list(need(expected, "events", b)).iter();
+        let outcome = drive(&mut server, op, b, |asked| {
+            match asked {
+                Need::ReadSetting(setting) => Ok(Reply::Setting(stored[setting_index(setting)].as_ref().map_or(Value::Undefined, |value| copy(value, b)))),
+                Need::WriteSetting { setting, value } => {
+                    stored[setting_index(setting)] = Some(Value::Text(value));
+                    Ok(Reply::Written)
+                }
+                Need::Prompt { message } => {
+                    let event = events.next().and_then(|event| get(event, "prompt", b).map(|prompt| (prompt, need(event, "answer", b))));
+                    let Some((prompt, answer)) = event else { return Err(format!("op {index}: a prompt TypeScript did not show: {message}")) };
+                    ensure!(string(prompt) == message, "op {index}: prompt {message:?} where TypeScript showed {}", string(prompt));
+                    Ok(Reply::Answer(text(answer, b)))
+                }
+                Need::Http(http) => {
+                    let request = events.next().and_then(|event| get(event, "request", b));
+                    let Some(request) = request else { return Err(format!("op {index}: a request TypeScript did not send: {}", http.request.url)) };
+                    let headers: Vec<String> = list(need(request, "headers", b)).iter().map(|pair| { let pair = list(pair); format!("{}: {}", string(&pair[0]), string(&pair[1])) }).collect();
+                    let ours: Vec<String> = http.request.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect();
+                    ensure!(http.request.method == HttpMethod::Get && string(need(request, "method", b)) == "GET", "op {index}: method");
+                    ensure!(http.request.url == string(need(request, "url", b)), "op {index}: url {} where TypeScript sent {}", http.request.url, string(need(request, "url", b)));
+                    ensure!(ours == headers, "op {index}: headers {ours:?} where TypeScript sent {headers:?}");
+                    ensure!(http.transport == Transport::Native && http.request.body.is_empty(), "op {index}: transport or body");
+                    let reply = replies.next().ok_or_else(|| format!("op {index}: no scripted reply"))?;
+                    Ok(http_reply(reply, b))
+                }
+                other => Err(format!("op {index}: unexpected need {other:?}")),
+            }
+        })?;
+        ensure!(events.next().is_none(), "op {index}: TypeScript showed or sent more");
+        compare_outcome(outcome, op, need(expected, "outcome", b), b).map_err(|error| format!("op {index}: {error}"))?;
+        let ours: Vec<String> = stored.iter().map(|value| value.as_ref().map_or_else(|| "null".to_owned(), |value| encoded(value, b))).collect();
+        let theirs: Vec<String> = list(need(expected, "stored", b)).iter().map(|value| encoded(value, b)).collect();
+        ensure!(ours == theirs, "op {index}: stored {ours:?} where TypeScript stored {theirs:?}");
+    }
+    ensure!(replies.next().is_none(), "scripted replies were left");
+    Ok(())
+}
+
+const GOOGLE_CASES: usize = 107;
+
+#[test]
+fn oracle_googlesearch() {
+    let b = budget();
+    let (fixture, expected) = load(GOOGLE, GOOGLE_CASES, &b);
+    replay_set(&fixture, &expected, &b, |entry, result| google_case(entry, result, &b));
+}
+
+/// Plays the host's part of one connect: no stored settings, `answer` at both prompts.
+fn prompted_connect(server: &mut Server, answer: &str, b: &Budget) {
+    let mut run = Run::new(Call::Connect);
+    let mut step = run.start(server, b).unwrap();
+    while let Step::Need(asked) = step {
+        let reply = match asked {
+            Need::ReadSetting(_) => Reply::Setting(Value::Undefined),
+            Need::Prompt { .. } => Reply::Answer(Text::from_str(answer, b).unwrap()),
+            Need::WriteSetting { .. } => Reply::Written,
+            other => panic!("{other:?}"),
+        };
+        step = run.resume(server, reply, b).unwrap();
+    }
+}
+
+// The credentials a handshake keeps are charged to the budget until the server is closed.
+#[test]
+fn kept_credentials_are_charged() {
+    let b = budget();
+    let base = b.owned_bytes();
+    let mut server = Server::new(Builtin::GoogleSearch, Box::new(Tape::new(Vec::new())));
+    prompted_connect(&mut server, &"k".repeat(100_000), &b);
+    let held = b.owned_bytes().saturating_sub(base);
+    assert!(held >= 200_000, "{held} bytes held for two credentials of 100,000 bytes");
+    assert!(matches!(Run::new(Call::Close).start(&mut server, &b), Ok(Step::Done(Outcome::Returned(Value::Undefined)))));
+    let left = b.owned_bytes().saturating_sub(base);
+    assert!(left < 1_000, "{left} bytes held after the close");
 }

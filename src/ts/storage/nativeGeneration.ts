@@ -54,8 +54,6 @@ export interface NativePluginParticipation {
     replacerAfterRequest: number
     chatOutput: number
     bodyIntercepters: number
-    /** The `plugin:` MCP identifiers plugins registered, omitted when there are none. */
-    mcpIds?: string[]
 }
 
 export type NativeHostCall =

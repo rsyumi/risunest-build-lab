@@ -129,9 +129,9 @@ impl Response {
         raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes)
     }
 
-    fn draws(&self) -> Draws {
+    fn draws(&self) -> Draws<'_> {
         #[cfg(test)]
-        if let Some(entropy) = &self.entropy { return Draws::Pinned(entropy.clone()); }
+        if let Some(entropy) = &self.entropy { return Draws::Replay(entropy); }
         Draws::Fresh
     }
 
@@ -167,7 +167,8 @@ impl Response {
             Vec::new()
         };
         let (route_scripts, triggers) = if has_output_trigger {
-            let runtime = super::rng::RunEntropy::new(&draws);
+            let mut runtime = super::rng::RunEntropy::new(&draws, false);
+            if matches!(draws, Draws::Fresh) { runtime.clock = std::sync::Arc::new(risunest_ir::clock::System); }
             let scripts = prepare::output_scripts_with_runtime(snapshot, &evaluation, budget, &runtime).map_err(stage_error)?;
             let lua = has_module_lua || super::lua_admission::has_output_trigger(&snapshot.history.character);
             let modules = has_module_lua.then_some(evaluation.modules);

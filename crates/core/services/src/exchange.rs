@@ -22,6 +22,7 @@ use risunest_ir::chat::AssetRef;
 use risunest_ir::provider::HttpRequestSpec;
 use risunest_ir::stage::{HostReply, HostRequest};
 use risunest_ir::{Budget, Error, Text};
+use risunest_ir::Value;
 
 /// The client that sends a request. TypeScript sends some requests with the WebView's `fetch` and others with the
 /// native HTTP client, and a server can answer the two differently, so the machine names the one TS uses.
@@ -83,6 +84,15 @@ pub enum Need {
     /// answer with [`Reply::Png`] holding the square as PNG, or with [`Reply::Failed`] when the image does not decode.
     /// Pixels and encoder bytes may differ from the WebView's canvas.
     Letterbox { image: Vec<u8>, side: u32 },
+    /// `alertInput(message)`: show the page's text prompt and answer with [`Reply::Answer`] holding the text it resolves
+    /// with.
+    Prompt { message: &'static str },
+    /// The root setting of the database (`getDatabase()[setting.key()]`) as it stands: answer with [`Reply::Setting`],
+    /// [`Value::Undefined`] where the root has none.
+    ReadSetting(Setting),
+    /// Assign `value` to the root setting, as TypeScript assigns it on `getDatabase()`, and answer with
+    /// [`Reply::Written`].
+    WriteSetting { setting: Setting, value: Text },
 }
 
 /// Where a [`Need::Letterbox`] image goes on its square, in pixels.
@@ -165,6 +175,12 @@ pub enum Reply {
     Png(Vec<u8>),
     /// The host abandoned the need.
     Cancelled,
+    /// The text a [`Need::Prompt`] resolved with.
+    Answer(Text),
+    /// The value of a [`Need::ReadSetting`].
+    Setting(Value),
+    /// A [`Need::WriteSetting`] is done.
+    Written,
 }
 
 /// What the owner does next.
@@ -203,6 +219,24 @@ pub trait Machine {
     fn start(&mut self, context: &mut Self::Context, budget: &Budget) -> Result<Step<Self::Output>, ServiceError>;
     /// The reply to the need the last step returned.
     fn resume(&mut self, context: &mut Self::Context, reply: Reply, budget: &Budget) -> Result<Step<Self::Output>, ServiceError>;
+}
+
+/// A root setting of the database that a machine reads or writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Setting {
+    GoogleSearchApiKey,
+    GoogleSearchEngineId,
+}
+
+impl Setting {
+    /// Its key on the database root.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::GoogleSearchApiKey => "risunestGoogleSearchApiKey",
+            Self::GoogleSearchEngineId => "risunestGoogleSearchEngineId",
+        }
+    }
 }
 
 #[cfg(test)]
