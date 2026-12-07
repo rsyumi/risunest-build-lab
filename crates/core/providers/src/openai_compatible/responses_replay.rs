@@ -122,19 +122,15 @@ fn decoded(entry: &Jv, b: &Budget) -> DecodedToolCall {
 }
 
 fn build(prepared: &Prepared, b: &Budget) -> Result<BuiltRequest, BuildError> {
-    let mut decode = |marker: &Text| -> Result<Option<DecodedToolCall>, Error> {
-        let key = lossy(&marker.trim(b)?.units().collect::<Vec<_>>());
-        Ok(prepared.decodings.iter().find(|(name, _)| *name == key).map(|(_, entry)| decoded(entry, b)))
-    };
-    build_with(prepared, &mut decode, b)
-}
-
-fn build_with(prepared: &Prepared, decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, b: &Budget) -> Result<BuiltRequest, BuildError> {
     let inputs = ResponsesInputs {
         ai_model: &prepared.ai_model, key: prepared.key.as_ref(), custom_url: prepared.custom_url.as_ref(), key_identifier: prepared.key_identifier.as_ref(),
         max_tokens: prepared.max_tokens, sampling: &prepared.sampling, settings: &prepared.settings,
     };
-    build_request(&prepared.call, &inputs, decode, b)
+    let mut decode = |marker: &Text| -> Result<Option<DecodedToolCall>, Error> {
+        let key = lossy(&marker.trim(b)?.units().collect::<Vec<_>>());
+        Ok(prepared.decodings.iter().find(|(name, _)| *name == key).map(|(_, entry)| decoded(entry, b)))
+    };
+    build_request(&prepared.call, &inputs, &mut decode, b)
 }
 
 fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
@@ -404,5 +400,3 @@ fn streams_match_the_typescript_snapshots() {
     }
     assert_eq!(compared, STREAM_CASES);
 }
-
-mod tool_loop_replay;

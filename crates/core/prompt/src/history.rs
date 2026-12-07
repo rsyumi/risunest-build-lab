@@ -159,16 +159,10 @@ pub(crate) fn admit(rows: &[Message<'_>], selection: &Selection, character: Char
     for row in &rows[selection.start..] {
         if row.disabled(budget)? != Disabled::No { continue; }
         let data = js::stored_units(row.data(budget)?, budget)?;
-        admit_message(&data, is_text(row.fields().get("role", budget)?, "char"), assets)?;
+        check_inlays(&inlays(&data), is_text(row.fields().get("role", budget)?, "char"))?;
+        check_asset_prompts(&asset_prompts(&data), assets)?;
     }
     Ok(())
-}
-
-/// The declines [`admit`] gives for one selected message: `data` is its stored text, `is_character` whether its role
-/// is `char`, and `assets` the character's `additionalAssets`.
-pub fn admit_message(data: &[u16], is_character: bool, assets: &[Value]) -> Result<(), StageError> {
-    check_inlays(&inlays(data), is_character)?;
-    check_asset_prompts(&asset_prompts(data), assets)
 }
 
 /// `promptSettings?.maxThoughtTagDepth ?? -1` as the depth check computes with it: `depth === -1 || depth - count <=

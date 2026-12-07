@@ -123,6 +123,23 @@ fn complete(stage: &mut Stage, mut step: Result<Step<MemoryOutput>, StageError>,
 }
 
 #[test]
+fn summary_admission_keeps_the_wrapper_and_suffix_without_retrieval_or_effects() {
+    let b = budget();
+    let log: Log = Arc::default();
+    let mut owner = HypaV2::new(config(0.0, 0.0), None,
+        Tokens { log: log.clone(), suspend: false, cancel_on: None, calls: 0 },
+        Search { log: log.clone(), suspend: true, preparing: false },
+        Summaries { log: log.clone(), suspend: true });
+    assert!(matches!(owner.run(history(&b), &b), Ok(Step::NeedsHost(HostRequest::Llm(_)))));
+    let Step::Done(output) = owner.probe_at_summary(&b).unwrap() else { panic!("admission must not request retrieval") };
+    assert!(output.error.is_none() && output.effects.is_empty());
+    assert_eq!(output.chats[0].memo.as_ref().and_then(Text::as_unicode), Some("supaMemory"));
+    assert_eq!(output.chats[0].content.as_unicode(), Some("<Past Events Summary></Past Events Summary>\n<Past Events Details></Past Events Details>"));
+    assert_eq!(output.chats[1].content.as_unicode(), Some("b"));
+    assert!(log.lock().unwrap().iter().all(|call| !matches!(*call, "prepare" | "query" | "summary-resume")));
+}
+
+#[test]
 fn ordinary_history_retains_typed_memos_and_uses_them_to_resume() {
     let b = budget();
     let log: Log = Arc::default();

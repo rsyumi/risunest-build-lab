@@ -1,6 +1,6 @@
-use super::cbs::{Draws, HostCapture};
+use super::cbs::{Draws, Entropy, HostCapture, Recorder};
 use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, LocalEmbedding, PreparationError, PreparationSnapshot};
-use super::preparation_effects::{preparation_variables, saved_text, PreparedVariablePlan};
+use super::preparation_effects::{lua_preparation_variables, preparation_plan, preparation_variables, saved_text, PreparedVariablePlan};
 use super::modules::Evaluation;
 use super::{memory_http::Operation, rng::Dependency};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
@@ -9,18 +9,18 @@ use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::scripts::{edit_output_scripts, edit_process_scripts, RouteScripts, SharedText};
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, MemoryStage, StageError, Step, TextProcessor, TokenCounter, TokenInput,
+    Effect, HostReply, HostRequest, LuaMode, MemoryStage, StageError, Step, TextProcessor, TokenCounter, TokenInput,
 };
 use risunest_ir::{Budget, Limits, OwnedVec, Text, Value as Ir};
 use risunest_memory::supa::LEGACY_QUERY_MEMO;
 use risunest_prompt::accounting::{message_accounting, MessageAccounting};
 use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
-use risunest_records::{character::Character, preset::Preset, root::Root, settings::Settings};
+use risunest_records::{preset::Preset, root::Root, settings::Settings};
 use serde::Serialize;
 use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::sync::{atomic::AtomicBool, Arc, Mutex, PoisonError};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
@@ -91,9 +91,10 @@ pub(crate) struct PreparationAttempt {
     pub(super) stoppable_embedding_failure: bool,
 }
 
-/// The admission that reserves a send: whether it streams, and the local embedding its memory needs.
+/// The admission that reserves a send: the clock reading and draws later runs replay, and whether its start trigger
+/// stopped the send, which the owned run must reach as well.
 #[derive(Debug)]
-pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding> }
+pub(crate) struct Admission { pub entropy: Entropy, pub stops: bool, pub streaming: bool, pub local_embedding: Option<LocalEmbedding> }
 
 // Request and streamed output triggers stay on the TS route, as does a trigger whose first
 // effect is `triggercode`, which TS runs in every mode (it has no effect case for `triggercode`, so that effect does
@@ -322,13 +323,14 @@ fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed
 
 type TokenizerFailure = Arc<Mutex<Option<String>>>;
 
-/// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in `failure`. A run whose lore, start
-/// trigger or memory reads the counts also screens the counter's input limits. Text counts have no message overhead, and
-/// supported tokenizer failures retain their production-boundary identity.
-struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
+/// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in
+/// `failure`. Probes whose lore or start trigger reads counts count exactly; other probes only screen capabilities.
+/// An editRequest probe also counts exactly so Lua sees the size after history trimming.
+/// Text counts have no message overhead, and supported tokenizer failures retain their production-boundary identity.
+struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, count: bool, screen: bool, failure: TokenizerFailure }
 impl Tokens {
     fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
-        self.counter.evaluate(text, budget, true, self.screen).map_err(|error| match error {
+        self.counter.evaluate(text, budget, self.count, self.screen).map_err(|error| match error {
             GenerationCountError::Stage(error) => error,
             GenerationCountError::Tokenizer(code) => {
                 *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
@@ -348,7 +350,7 @@ impl TokenCounter for Tokens {
         if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
             total = total.saturating_add(self.encode(name, budget)?).saturating_add(1);
         }
-        Ok(Step::Done(total))
+        Ok(Step::Done(if self.count { total } else { 0 }))
     }
     fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> { Err(invalid("resume")) }
 }
@@ -488,43 +490,6 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
     run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
-// The declines the prompt machine gives from the stored records, checked without running it and in the order a run
-// meets them: building its stages, the records and messages it reads before its first host request, then the
-// `editprocess` rules and the memory summary policy, which a run checks only where it uses them.
-fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<(), PreparationError> {
-    profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<(), StageError> {
-        let (input, modules) = (&evaluation.input, &evaluation.modules);
-        super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
-        let trigger = super::triggers::input(input, modules, budget)?;
-        super::triggers::reaches_counts(&trigger, budget)?;
-        risunest_prompt::machine::admit_records(input, modules, budget)?;
-        admit_stored_messages(snapshot, input, budget)?;
-        super::triggers::admit_start(&trigger, budget)?;
-        risunest_prompt::machine::admit_template(input, budget)?;
-        let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
-        RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget)
-    };
-    check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
-}
-
-// The inlay and asset prompt declines of the stored messages the machine selects, read from the raw rows.
-fn admit_stored_messages(snapshot: &PreparationSnapshot, input: &PromptInput, budget: &Budget) -> Result<(), StageError> {
-    let assets = Character::new(&input.character)?.array("additionalAssets", budget)?.unwrap_or_default();
-    let rows = &snapshot.history.messages;
-    let start = rows.iter().rposition(|entry| entry["disabled"] == "allBefore").map_or(0, |index| index + 1);
-    for entry in &rows[start..] {
-        // Both markers begin with `{{`.
-        let Some(data) = entry["data"].as_str().filter(|data| entry["disabled"] != true && data.contains("{{")) else { continue };
-        let _charge = budget.reserve_owned(data.len().saturating_mul(2))?;
-        let units = data.encode_utf16().collect::<Vec<_>>();
-        risunest_prompt::history::admit_message(&units, entry["role"] == "char", assets)?;
-    }
-    Ok(())
-}
-
 fn admit_continue_base(snapshot: &PreparationSnapshot, input: &PromptInput, row: &Value, budget: &Budget)
     -> Result<(), StageError> {
     let Some(source) = row["data"].as_str() else { return Ok(()); };
@@ -537,11 +502,14 @@ fn admit_continue_base(snapshot: &PreparationSnapshot, input: &PromptInput, row:
     })
 }
 
-fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariablePlan) -> Result<(), PreparationError> {
+fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariablePlan, probing: bool)
+    -> Result<(), PreparationError> {
     let Some(edits) = plan.messages.as_ref().filter(|_| snapshot.mode.is_continue()) else { return Ok(()); };
     let offset = snapshot.history.offset();
-    // The failure still keeps the writes that removed the target.
-    if edits.count() <= offset { return Err(PreparationError::Invalid("continue-empty-conversation".into())); }
+    if edits.count() <= offset {
+        // The owned failure still keeps the writes that removed the target.
+        return if probing { Ok(()) } else { Err(PreparationError::Invalid("continue-empty-conversation".into())) };
+    }
     if edits.start + edits.delete_count != edits.base_count { return Ok(()); }
     let row = edits.rows.last().or_else(|| {
         edits.start.checked_sub(offset + 1).and_then(|index| snapshot.history.messages.get(index))
@@ -551,13 +519,61 @@ fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariabl
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
-struct Machine { outcome: Result<PromptOutcome, PreparationError>, effects: Vec<Effect> }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeDisposition { Complete, Stop, RuntimeFailure, Decline }
+
+struct Machine {
+    outcome: Result<PromptOutcome, PreparationError>, effects: Vec<Effect>, probe: ProbeDisposition, exact_counts: bool,
+    /// An admission's conversion of the effects its probe completed, and whether the send can store them.
+    plan: Option<PreparedVariablePlan>,
+    stored: Result<(), PreparationError>,
+    #[cfg_attr(not(test), allow(dead_code))] lore_failure: Option<risunest_lorebook::selector::LoreFailureSite>,
+    /// The host requests other than Lua the run made.
+    #[cfg_attr(not(test), allow(dead_code))] host_requests: usize,
+    /// Whether the run reached a start trigger's Lua call, which the owned run may answer with a stop.
+    lua_reached: bool,
+    /// Whether the owned run's Lua thread ran a call, after which the run may part from the path its admission took.
+    lua_served: bool,
+    memory_drew_after_cut: bool,
+}
+
+fn probe_disposition(outcome: &Result<PromptOutcome, StageError>, failure: &TokenizerFailure) -> ProbeDisposition {
+    match outcome {
+        Ok(PromptOutcome::Ready(_)) => ProbeDisposition::Complete,
+        Ok(PromptOutcome::Failed { reason: PromptFailure::StopSending, .. }) => ProbeDisposition::Stop,
+        Ok(PromptOutcome::Failed { reason: PromptFailure::ContextLimit { .. } | PromptFailure::Memory(_), .. }) =>
+            ProbeDisposition::RuntimeFailure,
+        Err(StageError::Invalid(name)) if name == "supa-memory-no-progress" || name == LEGACY_QUERY_MEMO => ProbeDisposition::RuntimeFailure,
+        Err(StageError::Invalid(name)) if name == "tokenizer" && failure.lock().unwrap_or_else(PoisonError::into_inner).is_some() =>
+            ProbeDisposition::RuntimeFailure,
+        _ => ProbeDisposition::Decline,
+    }
+}
+
+fn probe_result(machine: Machine) -> Result<Option<PromptOutput>, PreparationError> {
+    match machine.probe {
+        // A stopped send stores the writes its start trigger made, so they must be ones the send can store.
+        ProbeDisposition::Complete => {
+            machine.stored?;
+            Ok(match machine.outcome { Ok(PromptOutcome::Ready(output)) => Some(output), _ => None })
+        }
+        ProbeDisposition::Stop | ProbeDisposition::RuntimeFailure => machine.stored.map(|_| None),
+        ProbeDisposition::Decline => machine.outcome.and_then(refused).map(|_| None),
+    }
+}
 
 #[derive(Default)]
 struct MachineTrace {
     failure: TokenizerFailure,
+    lore_failure: super::lore::LoreFailureTrace,
+    exact_counts: bool,
+    host_requests: usize,
+    lua_triggers: usize,
+    /// Shared with draws that continue fresh once Lua has run.
+    lua_served: Arc<AtomicBool>,
     lua_init_failed: bool,
     memory_cut: super::rng::DependencyCut,
+    pending_summary_refusal: Option<Cow<'static, str>>,
 }
 
 impl MachineTrace {
@@ -606,6 +622,7 @@ impl MachineCore {
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
+        self.trace.lua_served.store(true, Ordering::Release);
         if matches!(reply, HostReply::Failed { .. }) { self.trace.lua_init_failed = true; }
     }
     pub(super) fn start(mut self, budget: &Budget) -> CoreYield {
@@ -618,7 +635,14 @@ impl MachineCore {
     }
     fn accept(mut self, step: Result<Step<PromptOutcome>, StageError>) -> CoreYield {
         match step {
-            Ok(Step::NeedsHost(request)) => CoreYield::NeedsHost { core: self, request },
+            Ok(Step::NeedsHost(request)) => {
+                match &request {
+                    HostRequest::Lua { mode: LuaMode::EditRequest, .. } => {}
+                    HostRequest::Lua { .. } => self.trace.lua_triggers += 1,
+                    _ => self.trace.host_requests += 1,
+                }
+                CoreYield::NeedsHost { core: self, request }
+            }
             Ok(Step::Done(mut outcome)) => {
                 let effects = take_outcome_effects(&mut outcome);
                 CoreYield::Done(RawMachineCompletion { outcome: Ok(outcome), effects, trace: self.trace })
@@ -656,14 +680,23 @@ impl RawMachineCompletion {
             _ => None,
         }
     }
-    fn report(self) -> Machine {
-        let Self { outcome, effects, trace } = self;
-        Machine { outcome: outcome.map_err(|error| trace.error(error)), effects }
+    fn report(self, snapshot: &PreparationSnapshot, admission: bool) -> Machine {
+        let Self { outcome, mut effects, trace } = self;
+        let probe = probe_disposition(&outcome, &trace.failure);
+        let outcome = outcome.map_err(|error| trace.error(error));
+        let (plan, stored) = match admission && probe != ProbeDisposition::Decline {
+            true => { let (plan, stored) = preparation_plan(snapshot, &effects); (Some(plan), stored) }
+            false => (None, Ok(())),
+        };
+        if admission { effects.clear(); }
+        Machine { outcome, effects, probe, exact_counts: trace.exact_counts, plan, stored,
+            lore_failure: trace.lore_failure.site(), host_requests: trace.host_requests, lua_reached: trace.lua_triggers > 0,
+            lua_served: trace.lua_served.load(Ordering::Acquire), memory_drew_after_cut: trace.memory_cut.drew() }
     }
     pub(super) fn finish(self, snapshot: &PreparationSnapshot, names: Names) -> PreparationAttempt {
         let stoppable_embedding_failure = self.trace.memory_cut.pending(Dependency::StoppableEmbeddingFailure)
             || matches!(&self.outcome, Err(StageError::Invalid(name)) if name == LEGACY_QUERY_MEMO);
-        let machine = self.report();
+        let machine = self.report(snapshot, false);
         let mut variables = PreparedVariablePlan::default();
         let result = finish_preparation(snapshot, machine, names, &mut variables);
         PreparationAttempt { result, variables, stoppable_embedding_failure }
@@ -671,9 +704,9 @@ impl RawMachineCompletion {
 }
 
 fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
-    draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>)
+    admission: bool, draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>)
     -> Result<MachineCore, RawMachineCompletion> {
-    let mut trace = MachineTrace::default();
+    let mut trace = MachineTrace { lua_served: draws.lua_served(), ..MachineTrace::default() };
     let Evaluation { input, modules, module_lua, .. } = evaluation;
     let build = || -> Result<PromptMachine, StageError> {
         let to_stage = |error| match error {
@@ -683,11 +716,16 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let counter = profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
-        let capture = super::lore::capture(&input, &modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
+        let capture = super::lore::capture(&input, &modules, budget)?;
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
-        let screen = capture.bearing() || trigger_counts || super::memory::active(snapshot, db);
-        let runtime = super::rng::RunEntropy::new(draws);
+        // The native text-only request check and the memory policy need the same exact counts as the owned send.
+        trace.exact_counts = (admission && (
+            matches!(Profile::select(&snapshot.preset).map_err(to_stage)?, Profile::Anthropic | Profile::Gemini)
+            || snapshot.preset["aiModel"].as_str().is_some_and(risunest_providers::catalog::is_direct_deepseek)
+        )) || capture.bearing() || trigger_counts || super::memory::active(snapshot, db)
+            || (admission && (!module_lua.as_slice().is_empty() || super::lua_admission::has_edit_triggers(&snapshot.history.character)));
+        let runtime = super::rng::RunEntropy::new(draws, admission);
         trace.memory_cut = runtime.cut.clone();
         let text = SharedText::new(super::cbs::processor_with_runtime(&input, budget, runtime.rng.clone(), runtime.clock.clone(),
             snapshot.host.as_ref())?);
@@ -695,13 +733,18 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?;
-        let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
-        let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone());
+        let tokens = || Tokens { accounting, counter: counter.clone(), count: !admission || trace.exact_counts, screen: admission || trace.exact_counts, failure: trace.failure.clone() };
+        let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone(), trace.lore_failure.clone());
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), admission);
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
-            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), cache, budget)?,
+            None => {
+                let (stage, pending_refusal) = super::memory::stage(snapshot, db, tokens(), text.clone(),
+                    (runtime.cut, runtime.rng), cache, admission, budget)?;
+                trace.pending_summary_refusal = pending_refusal;
+                stage
+            }
         };
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
             memory, tokens: Box::new(prompt_tokens) };
@@ -714,8 +757,8 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
 }
 
 fn start_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
-    draws: &Draws, cache: Option<(&Operation, NativeCache)>) -> CoreYield {
-    match build_machine(snapshot, db, scripts, evaluation, budget, draws, None, cache) {
+    admission: bool, draws: &Draws, cache: Option<(&Operation, NativeCache)>) -> CoreYield {
+    match build_machine(snapshot, db, scripts, evaluation, budget, admission, draws, None, cache) {
         Ok(core) => core.start(budget), Err(raw) => CoreYield::Done(raw),
     }
 }
@@ -726,7 +769,27 @@ pub(super) fn lower_machine(snapshot: &PreparationSnapshot, budget: &Budget, mem
     let evaluation = evaluation_with_budget(snapshot, budget)?;
     let db = effective_settings(snapshot).map_err(|_| StageError::Invalid("lower-settings".into()))?;
     let scripts = edit_process_scripts(snapshot, &db).map_err(|_| StageError::Invalid("lower-scripts".into()))?;
-    build_machine(snapshot, &db, &scripts, evaluation, budget, &Draws::Fresh, Some(memory), None).map_err(|raw| raw.outcome.err().unwrap())
+    let draws = snapshot.entropy.as_ref().map_or(Draws::Fresh, Draws::Replay);
+    build_machine(snapshot, &db, &scripts, evaluation, budget, false, &draws, Some(memory), None).map_err(|raw| raw.outcome.err().unwrap())
+}
+
+// The probe never runs Lua: it answers each Lua request neutrally and refuses every other host request.
+fn probe_to_completion(mut progress: CoreYield, budget: &Budget) -> RawMachineCompletion {
+    loop {
+        progress = match progress {
+            CoreYield::Done(completion) => return completion,
+            CoreYield::NeedsHost { core, request } => {
+                if matches!(request, HostRequest::Lua { mode: LuaMode::Trigger(_), .. }) {
+                    if let Some(name) = core.trace.pending_summary_refusal.clone() {
+                        return RawMachineCompletion { outcome: Err(StageError::Unsupported(name)), effects: Vec::new(), trace: core.trace };
+                    }
+                }
+                let reply = super::lua_admission::neutral(&request, budget)
+                    .unwrap_or_else(|| HostReply::Unsupported(Cow::Borrowed(host_refusal(&request))));
+                core.resume(reply, budget)
+            }
+        };
+    }
 }
 
 // The owned run on the calling thread, for the tests: Lua through the test chain's Lua thread, as the owner's dispatch
@@ -746,6 +809,11 @@ fn serve_to_completion(mut progress: CoreYield, snapshot: &PreparationSnapshot, 
             CoreYield::NeedsHost { core, request } => core.resume(HostReply::Unsupported(Cow::Borrowed(host_refusal(&request))), budget),
         };
     }
+}
+
+fn run_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
+    draws: &Draws) -> Machine {
+    probe_to_completion(start_machine(snapshot, db, scripts, evaluation, budget, true, draws, None), budget).report(snapshot, true)
 }
 
 fn take_outcome_effects(outcome: &mut PromptOutcome) -> Vec<Effect> {
@@ -834,38 +902,92 @@ fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, PreparationError> {
     }
 }
 
-// The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
-// reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
+// Admission simulates one isolated run. A reached capability declines before reservation; a supported terminal
+// runtime failure or a start trigger's `stopSending` belongs to the owned send. Its captured clock and shared draw tape
+// replay the same path up to the first Lua call the owned run serves. A run that reaches a start trigger's Lua may stop
+// where the probe's neutral reply did not.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
+    admit_with_probe(snapshot, |_| {})
+}
+
+fn admit_with_probe(snapshot: &PreparationSnapshot, observe: impl FnOnce(usize)) -> Result<Admission, PreparationError> {
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, true)?;
     let (budget, evaluation) = evaluation(snapshot)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
-    Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
+    let profile = Profile::select(&snapshot.preset)?;
+    let config = profile.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
-    admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
-    Ok(Admission { streaming, local_embedding: super::memory::local_embedding(snapshot, &db) })
+    let recorder = Recorder::new();
+    let draws = snapshot.entropy.as_ref().map_or(Draws::Record(&recorder), Draws::Replay);
+    let machine = run_machine(snapshot, &db, &scripts, evaluation, &budget, &draws);
+    observe(machine.host_requests);
+    if machine.memory_drew_after_cut { return Err(unsupported("memory-draws")); }
+    if !machine.lua_reached && matches!(&machine.outcome, Ok(PromptOutcome::Ready(_))) {
+        if let Some(plan) = &machine.plan { qualify_continue_edits(snapshot, plan, true)?; }
+    }
+    let (exact_counts, stops) = (machine.exact_counts, machine.probe == ProbeDisposition::Stop || machine.lua_reached);
+    let output = probe_result(machine)?;
+    if let (Some(config), Some(output)) = (config, output) {
+        config.dry_check(output.messages)?;
+    }
+    let entropy = snapshot.entropy.clone().unwrap_or_else(|| recorder.entropy());
+    if !exact_counts && entropy.drew() && memory_card_repeats(snapshot, &db) { return Err(unsupported("cbs.random-draws")); }
+    let local_embedding = super::memory::local_embedding(snapshot, &db);
+    Ok(Admission { entropy, stops, streaming, local_embedding })
+}
+
+#[cfg(test)]
+pub(crate) fn route_admission_host_requests(snapshot: &PreparationSnapshot) -> (Result<(), PreparationError>, usize) {
+    let mut requests = 0;
+    let result = admit_with_probe(snapshot, |count| { requests = count; });
+    (result.map(|_| ()), requests)
+}
+
+// A memory card formats each memory chat the trimmed history keeps, so how often its CBS runs depends on token counts
+// the admission does not take, and draws after it would not replay.
+fn memory_card_repeats(snapshot: &PreparationSnapshot, db: &Value) -> bool {
+    array(&db["promptTemplate"]).iter().any(|card| card["type"] == "memory" && truth(&card["innerFormat"]))
+        && snapshot.history.messages.iter().any(|row| matches!(row["chatId"].as_str(), Some("supaMemory" | "hypaMemory")))
+}
+
+/// The admission's result and the host requests other than Lua its probe made.
+#[cfg(test)]
+pub(crate) fn admission_host_requests(snapshot: &PreparationSnapshot) -> (Result<(), PreparationError>, usize) {
+    let db = match effective_settings(snapshot) { Ok(db) => db, Err(error) => return (Err(error), 0) };
+    if let Err(error) = super::memory::eligibility(snapshot, &db) { return (Err(error), 0); }
+    let scripts = match edit_process_scripts(snapshot, &db) { Ok(scripts) => scripts, Err(error) => return (Err(error), 0) };
+    let (budget, evaluation) = match evaluation(snapshot) { Ok(capture) => capture, Err(error) => return (Err(error), 0) };
+    if let Err(error) = admit_output_scripts(snapshot, &db, &evaluation, &budget) { return (Err(error), 0); }
+    let recorder = Recorder::new();
+    let machine = run_machine(snapshot, &db, &scripts, evaluation, &budget,
+        &snapshot.entropy.as_ref().map_or(Draws::Record(&recorder), Draws::Replay));
+    let requests = machine.host_requests;
+    let result = if machine.memory_drew_after_cut { Err(unsupported("memory-draws")) } else { probe_result(machine).map(|_| ()) };
+    (result, requests)
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
 
-fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option<(&Operation, NativeCache)>,
-    evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
+fn start_owned_with(snapshot: &PreparationSnapshot, cache: Option<(&Operation, NativeCache)>, evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>)
+    -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, false)?;
     let (budget, evaluation) = evaluation()?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
-    let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, draws, cache);
+    let draws = snapshot.entropy.as_ref()
+        .map_or(Draws::Fresh, |entropy| Draws::ReplayThenFresh { entropy, served: Arc::new(AtomicBool::new(false)) });
+    let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, false, &draws, cache);
     Ok(OwnedStart { names, budget, progress })
 }
 
 pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation, cache: Option<NativeCache>) -> Result<OwnedStart, PreparationError> {
     let budget = operation.budget();
-    start_owned_with(snapshot, &Draws::Fresh, cache.map(|cache| (operation, cache)), || {
+    start_owned_with(snapshot, cache.map(|cache| (operation, cache)), || {
         let evaluation = evaluation_with_budget(snapshot, budget).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
         Ok((budget.clone(), evaluation))
     })
@@ -873,13 +995,7 @@ pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation,
 
 #[cfg(test)]
 pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> PreparationAttempt {
-    prepare_ollama_with(snapshot, &Draws::Fresh)
-}
-
-/// The owned run under `draws`, which the oracle comparisons pin.
-#[cfg(test)]
-pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws) -> PreparationAttempt {
-    match start_owned_with(snapshot, draws, None, || evaluation(snapshot)) {
+    match start_owned_with(snapshot, None, || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names),
         Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), stoppable_embedding_failure: false },
     }
@@ -888,13 +1004,21 @@ pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws)
 fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: Names, variables: &mut PreparedVariablePlan)
     -> Result<PreparedSend, PreparationError>
 {
-    let (plan, conversion) = preparation_variables(snapshot, &machine.effects);
+    let (plan, conversion) = if machine.lua_served { lua_preparation_variables(snapshot, &machine.effects) }
+        else { preparation_variables(snapshot, &machine.effects) };
     *variables = plan;
     // Preserve the original failure even when a later effect cannot be represented.
-    match refused(machine.outcome?)? {
+    let outcome = refused(machine.outcome?)?;
+    // The send stops only where the admission that reserved it stopped; a run that parts from that admission took a
+    // path it never admitted, and fails. Once Lua has run, a run the admission let stop may go on.
+    let stopped = matches!(outcome, PromptOutcome::Failed { reason: PromptFailure::StopSending, .. });
+    if stopped && !snapshot.admitted_stop || !stopped && snapshot.admitted_stop && !machine.lua_served {
+        return Err(PreparationError::Invalid("stopSending".into()));
+    }
+    match outcome {
         PromptOutcome::Ready(output) => {
             conversion?;
-            qualify_continue_edits(snapshot, variables)?;
+            qualify_continue_edits(snapshot, variables, false)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
             let profile = Profile::select(&snapshot.preset)?;
             prepared_turn(output, variables, names, profile, before_request).map(PreparedSend::Turn)
@@ -918,8 +1042,37 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let mut variables = PreparedVariablePlan::default();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
-    let result = finish_preparation(snapshot, Machine { outcome, effects }, names, &mut variables);
+    let result = finish_preparation(snapshot, Machine { outcome, effects, probe: ProbeDisposition::Decline, exact_counts: false,
+        plan: None, stored: Ok(()), lore_failure: None, host_requests: 0, lua_reached: false, lua_served: false, memory_drew_after_cut: false }, names, &mut variables);
     PreparationAttempt { result, variables, stoppable_embedding_failure: false }
+}
+
+/// The variable and author note plan the admission that reserves the send converts from its probe's effects.
+#[cfg(test)]
+pub(crate) fn admission_variable_plan(snapshot: &PreparationSnapshot) -> Option<PreparedVariablePlan> {
+    let db = effective_settings(snapshot).unwrap();
+    let (scripts, _) = admit(snapshot, &db, true).unwrap();
+    let (budget, evaluation) = evaluation(snapshot).unwrap();
+    let recorder = Recorder::new();
+    let draws = snapshot.entropy.as_ref().map_or(Draws::Record(&recorder), Draws::Replay);
+    run_machine(snapshot, &db, &scripts, evaluation, &budget, &draws).plan
+}
+
+#[cfg(test)]
+pub(crate) fn admission_lore_failure_site(snapshot: &PreparationSnapshot) -> Option<risunest_lorebook::selector::LoreFailureSite> {
+    let db = effective_settings(snapshot).unwrap();
+    let (scripts, _) = admit(snapshot, &db, true).unwrap();
+    let draws = snapshot.entropy.as_ref().map_or(Draws::Fresh, Draws::Replay);
+    let (budget, evaluation) = evaluation(snapshot).unwrap();
+    run_machine(snapshot, &db, &scripts, evaluation, &budget, &draws).lore_failure
+}
+
+#[cfg(test)]
+pub(crate) fn admission_effect_count(snapshot: &PreparationSnapshot) -> usize {
+    let db = effective_settings(snapshot).unwrap();
+    let (scripts, _) = admit(snapshot, &db, true).unwrap();
+    let (budget, evaluation) = evaluation(snapshot).unwrap();
+    run_machine(snapshot, &db, &scripts, evaluation, &budget, &Draws::Fresh).effects.len()
 }
 
 #[cfg(test)]

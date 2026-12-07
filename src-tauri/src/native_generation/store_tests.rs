@@ -177,34 +177,6 @@ fn protected_target_retains_pending_id_and_output_proof_across_phase_and_runtime
     }
 }
 
-// A dead session's record whose attempt can never resolve stays protected, and a native send elsewhere still begins.
-#[test]
-fn a_stuck_record_of_a_dead_session_does_not_block_a_send_to_another_conversation() {
-    let mut database = super::preparation_tests::database(&json!({"messages": super::preparation_tests::cases()["effectMessages"].clone()}));
-    let mut elsewhere = database["characters"][0]["chats"][0].clone();
-    elsewhere["id"] = json!("other-conversation");
-    database["characters"][0]["chats"].as_array_mut().unwrap().push(elsewhere);
-    let (_directory, mut store, intent) = super::preparation_tests::stored(&database);
-    let owner = effects_owner(&mut store, &intent);
-    lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill after the reservation"))));
-    assert!(catch_unwind(AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err());
-    // The intent row removed outside the product, then its session ended.
-    let attempt = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
-    store.device_store().unwrap().connection().execute("DELETE FROM lww_intents WHERE request_id=?1", [&attempt.request_id]).unwrap();
-    let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
-    journal.records.get_mut(&owner.ticket.sequence.0).unwrap().session = Some(uuid::Uuid::new_v4().to_string());
-    write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
-    assert_error(store.generation_recover(&owner.ticket), "receipt-missing");
-    let stuck = store.generation_record(&owner.ticket).unwrap();
-    let mut other = intent.clone();
-    other.target.conversation_id = "other-conversation".into();
-    let ticket = service::reserve_ollama(&mut store, &other).unwrap();
-    let sender = Owner { ticket, session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
-    assert!(matches!(store.generation_begin_preparing(&sender, &uuid::Uuid::new_v4().to_string()), Ok(Start::Started { .. })));
-    assert_eq!(store.generation_record(&owner.ticket).unwrap(), stuck);
-    assert!(protected(&store, NativeGenerationTarget::Conversation { character_id: "character", conversation_id: "conversation" }).unwrap());
-}
-
 #[test]
 fn protected_target_uses_guarded_library_and_binding_identity() {
     for replacement in [false, true] {
@@ -1413,28 +1385,18 @@ fn no_op_normalization_does_not_write_library_and_generic_methods_cannot_bypass_
 }
 
 #[test]
-fn preflight_checks_selected_ids_before_reservation_and_late_literals_fail_the_run() {
-    for patch in [json!({"messages":[{"role":"user","data":"literal","chatId":""}]}),
+fn preflight_checks_late_literals_and_selected_ids_before_reservation_or_effects() {
+    for patch in [json!({"preset":{"maxContext":1},"character":{"desc":"{{screenwidth}}"}}),
+        json!({"character":{"firstMessage":"{{metadata::version}}"},"messages":[{"role":"user","data":"literal"}]}),
+        json!({"messages":[{"role":"user","data":"literal","chatId":""}]}),
         json!({"messages":[{"role":"user","data":"a","chatId":"same"},{"role":"user","data":"b","chatId":"same"}]})] {
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
         let before = effects_conversation(&store);
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(_))), "{patch}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(_))));
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert_eq!(effects_conversation(&store), before);
         assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
     }
-    // A macro the route declines, in the description or the greeting, is met by the run.
-    let outcomes: Vec<_> = [json!({"preset":{"maxContext":1},"character":{"desc":"{{screenwidth}}"}}),
-        json!({"character":{"firstMessage":"{{metadata::version}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
-        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(patch));
-        let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
-        match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
-            PreparedGeneration::Failed { error, status } => Ok((error, status.phase)),
-            _ => Err(patch.to_string()),
-        }
-    }).collect();
-    assert_eq!(outcomes, [Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)),
-        Ok((PreparationError::Unsupported("cbs.metadata".into()), Phase::Failed))]);
 }
 
 #[test]
@@ -2608,11 +2570,10 @@ fn receipt_count(store: &PersistentStore) -> i64 {
     store.connection.query_row("SELECT count(*) FROM lww_requests", [], |row| row.get(0)).unwrap()
 }
 
-// A reservation keeps the WebView's host capture until the preparation settles. An earlier capture can still supply
-// local time, a record without a host capture prepares when it needs none, and a record that still carries the draws
-// earlier releases replayed prepares with fresh ones.
+// A reservation keeps its admission's draws and the WebView's host capture until the preparation settles. An earlier
+// capture can still supply local time, and a record without draws or a host capture prepares when it needs neither.
 #[test]
-fn a_reservation_keeps_its_host_capture_until_preparation_and_a_record_without_it_prepares() {
+fn a_reservation_keeps_its_draws_until_preparation_and_a_record_without_them_prepares() {
     use crate::native_generation::cbs::{HostCapture, PluginCapture};
     let now = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();
     for removed in ["none", "plugins", "capture"] {
@@ -2625,17 +2586,19 @@ fn a_reservation_keeps_its_host_capture_until_preparation_and_a_record_without_i
         let key = ticket.sequence.0.to_string();
         let mut body: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
         let preparation = body["journal"]["records"][&key]["preparation"].as_object_mut().unwrap();
+        assert!(preparation["entropy"]["draws"].is_array(), "{preparation:?}");
         assert_eq!(preparation["host"]["timeZone"]["transitions"], json!([[now - 86_400_000, 0]]), "{preparation:?}");
         assert_eq!(preparation["host"]["regexExcluded"], false);
         assert_eq!(preparation["host"]["plugins"]["settled"], true);
-        if removed == "plugins" {
-            preparation.get_mut("host").unwrap().as_object_mut().unwrap().remove("plugins");
-        } else if removed == "capture" {
-            preparation.remove("host");
-        } else {
-            preparation.insert("entropy".into(), json!({"now": 1_700_000_000_000f64.to_bits(), "draws": [0.5f64.to_bits()]}));
+        if removed != "none" {
+            if removed == "plugins" {
+                preparation.get_mut("host").unwrap().as_object_mut().unwrap().remove("plugins");
+            } else {
+                preparation.remove("entropy");
+                preparation.remove("host");
+            }
+            write_body(&store, &serde_json::to_string(&body).unwrap());
         }
-        write_body(&store, &serde_json::to_string(&body).unwrap());
         assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }), "{removed}");
         let settled: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
         assert_eq!(settled["journal"]["records"][&key]["preparation"]["ready"], true);
@@ -2670,7 +2633,7 @@ fn journal_decoder_refuses_unknown_duplicate_and_malformed_bodies_without_change
     assert_eq!(journal_body(&store).as_deref(), Some(extended.as_str()));
     assert_eq!(store.revision().unwrap(), revision);
     let cases: Vec<(String, &str)> = vec![
-        (envelope.replacen(&version, "\"version\":0", 1), "journal-version"),
+        (envelope.replacen(&version, "\"version\":5", 1), "journal-version"),
         (envelope.replacen(&version, &format!("\"version\":\"{JOURNAL_VERSION}\""), 1), "journal-version"),
         (envelope.replacen(&version, &format!("{version}.0"), 1), "journal-version"),
         (format!("{{\"journal\":{journal}}}"), "journal-shape"),
@@ -2695,105 +2658,6 @@ fn journal_decoder_refuses_unknown_duplicate_and_malformed_bodies_without_change
         assert_error(store.generation_recover(&owner.ticket), code);
         assert_eq!(journal_body(&store).as_deref(), Some(body.as_str()), "{code}");
         assert_eq!(store.revision().unwrap(), revision);
-    }
-}
-
-#[test]
-fn newer_journal_stays_intact_protects_nothing_and_declines_native_sends() {
-    let (directory, mut store, intent) = effects_fixture(json!({}));
-    let owner = effects_owner(&mut store, &intent);
-    let mut value: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
-    value["version"] = json!(JOURNAL_VERSION + 1);
-    value["journal"]["laterMember"] = json!({"keep": [1, 2]});
-    let body = serde_json::to_string(&value).unwrap();
-    write_body(&store, &body);
-    let revision = store.revision().unwrap();
-    assert!(!protected(&store, NativeGenerationTarget::Character { character_id: "character" }).unwrap());
-    assert!(protected_conversations(store.device_store().unwrap().connection(), &store.connection).unwrap().is_empty());
-    assert!(store.generation_active().unwrap().is_empty());
-    assert_error(store.generation_status(&owner.ticket), "journal-newer");
-    assert_error(store.generation_cancel(&owner.ticket), "journal-newer");
-    assert_error(store.generation_recover(&owner.ticket), "journal-newer");
-    assert!(matches!(store.generation_ensure_history_ids(&owner), Err(GenerationError::Store(error)) if error == invalid("journal-newer")));
-    assert!(matches!(service::reserve_ollama(&mut store, &intent),
-        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "generationJournalVersion"));
-    assert_eq!((journal_body(&store).as_deref(), store.revision().unwrap()), (Some(body.as_str()), revision));
-    drop(store);
-    crate::persistent_store::commands::open_renderer_persistent_store(&fresh_process(), directory.path()).unwrap();
-    let store = PersistentStore::open(directory.path()).unwrap();
-    assert_eq!(journal_body(&store).as_deref(), Some(body.as_str()));
-    // Over the byte cap no read of this build can use it, so the first open deletes it whatever its version.
-    write_body(&store, &format!("{{\"version\":{},\"journal\":{{\"padding\":\"{}\"}}}}", JOURNAL_VERSION + 1, "x".repeat(MAX_PROTECTION_JOURNAL_BYTES)));
-    drop(store);
-    crate::persistent_store::commands::open_renderer_persistent_store(&fresh_process(), directory.path()).unwrap();
-    assert_eq!(journal_body(&PersistentStore::open(directory.path()).unwrap()), None);
-}
-
-fn fresh_process() -> crate::persistent_store::commands::PersistentStoreState {
-    crate::persistent_store::commands::PersistentStoreState::unopened_in_fresh_process(Box::leak(Box::new(AtomicBool::new(false))))
-}
-
-#[test]
-fn first_renderer_open_of_a_process_resets_only_a_journal_that_does_not_decode() {
-    for case in ["format", "version", "validation", "limit", "blob", "valid"] {
-        let (directory, mut store) = fixture();
-        let (owner, _) = start(&mut store);
-        let partial = stream_partial_key(&owner.ticket);
-        store.device_store().unwrap().connection().execute(
-            "INSERT INTO device_settings(key,value) VALUES(?1,'{}'),('synthetic-unrelated-setting','kept')", [&partial]).unwrap();
-        let envelope = journal_body(&store).unwrap();
-        let body = match case {
-            "format" => "{".to_owned(),
-            "version" => envelope.replacen(&format!("\"version\":{JOURNAL_VERSION}"), "\"version\":0", 1),
-            "validation" => envelope.replacen(&owner.ticket.epoch, "not-an-epoch", 1),
-            "limit" => format!("{{\"padding\":\"{}\"}}", "x".repeat(MAX_PROTECTION_JOURNAL_BYTES)),
-            _ => envelope.clone(),
-        };
-        write_body(&store, &body);
-        if case == "blob" {
-            // A valid envelope stored as a BLOB, which no reader takes as text.
-            store.device_store().unwrap().connection().execute(
-                "UPDATE device_settings SET value=CAST(value AS BLOB) WHERE key=?1", [JOURNAL_KEY]).unwrap();
-        }
-        let revision = store.revision().unwrap();
-        drop(store);
-        crate::persistent_store::commands::open_renderer_persistent_store(&fresh_process(), directory.path()).unwrap();
-        let store = PersistentStore::open(directory.path()).unwrap();
-        let setting = |key: &str| store.device_store().unwrap().connection().query_row(
-            "SELECT CAST(value AS TEXT) FROM device_settings WHERE key=?1", [key], |row| row.get::<_, String>(0)).optional().unwrap();
-        if case == "valid" {
-            assert_eq!((journal_body(&store), setting(&partial)), (Some(envelope), Some("{}".to_owned())));
-        } else {
-            assert_eq!((setting(JOURNAL_KEY), setting(&partial)), (None, None), "{case}");
-            assert!(store.generation_active().unwrap().is_empty());
-            assert!(protected_conversations(store.device_store().unwrap().connection(), &store.connection).unwrap().is_empty());
-        }
-        assert_eq!(setting("synthetic-unrelated-setting").as_deref(), Some("kept"));
-        assert_eq!(store.revision().unwrap(), revision);
-    }
-}
-
-#[test]
-fn journal_reset_waits_for_the_next_process_after_the_first_store_open() {
-    use crate::persistent_store::commands::open_renderer_persistent_store;
-    for first in ["renderer", "maintenance"] {
-        let (directory, store) = fixture();
-        drop(store);
-        let state = fresh_process();
-        let reopen = || {
-            let maintenance = state.acquire_device_maintenance().unwrap();
-            state.reopen_under_maintenance(&maintenance, directory.path()).unwrap();
-        };
-        if first == "maintenance" { reopen(); } else { open_renderer_persistent_store(&state, directory.path()).unwrap(); }
-        let writer = PersistentStore::open(directory.path()).unwrap();
-        writer.device_store().unwrap().connection().execute(
-            "INSERT INTO device_settings(key,value) VALUES(?1,'{') ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JOURNAL_KEY]).unwrap();
-        // A page reload, a reopen after device maintenance, and a renderer open after the store closed.
-        open_renderer_persistent_store(&state, directory.path()).unwrap();
-        reopen();
-        state.close_for_test();
-        open_renderer_persistent_store(&state, directory.path()).unwrap();
-        assert_eq!(journal_body(&writer).as_deref(), Some("{"), "{first}");
     }
 }
 
@@ -3801,143 +3665,17 @@ fn interaction_conflict_retries_with_a_new_request_within_a_bound_and_counts_onc
 
 #[test]
 fn rejected_effect_admission_leaves_no_unknown_attempt_and_retries_once() {
-    // Refused at admission, or inside the reservation once the checks before it passed.
-    for refusal in ["admission", "record-changed", "hard-cancel"] {
-        let (directory, mut store, intent) = effects_fixture(json!({}));
-        let owner = effects_owner(&mut store, &intent);
-        let flag = Arc::new(AtomicBool::new(false));
-        let locker = PersistentStore::open(directory.path()).unwrap();
-        let held = (refusal == "admission").then(|| locker.acquire_intent_admission().unwrap());
-        if refusal == "record-changed" {
-            let path = store.device_store().unwrap().connection().path().unwrap().to_owned();
-            let field = format!("$.journal.records.\"{}\".message_time", owner.ticket.sequence.0);
-            lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| {
-                Connection::open(&path).unwrap().execute("UPDATE device_settings SET value=json_set(value,?2,json_extract(value,?2)+1) WHERE key=?1",
-                    params![JOURNAL_KEY, field]).unwrap();
-            })));
-        } else if refusal == "hard-cancel" {
-            let flag = flag.clone();
-            lww::BEFORE_RESERVE_WRITE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || flag.store(true, Ordering::Release))));
-        }
-        let ensure = |store: &mut PersistentStore| if refusal == "hard-cancel" { store.generation_ensure_history_ids_guarded(&owner, &flag) }
-            else { store.generation_ensure_history_ids(&owner) };
-        let result = ensure(&mut store);
-        let refused = match refusal {
-            "hard-cancel" => matches!(&result, Err(GenerationError::Store(error)) if *error == invalid("preparing-cancel-pending")),
-            _ => matches!(&result, Err(GenerationError::Store(StoreError::CommitBusy))),
-        };
-        assert!(refused, "{refusal}: {result:?}");
-        assert_eq!((store.generation_record(&owner.ticket).unwrap().attempt, pending_intents(&store)), (None, 0), "{refusal}");
-        assert!(!store.generation_status(&owner.ticket).unwrap().pending_commit);
-        assert!(statics(&store).is_null());
-        drop(held);
-        flag.store(false, Ordering::Release);
-        ensure(&mut store).unwrap();
-        assert_eq!(statics(&store), json!({"messages":1,"imports":0}));
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision + 2);
-    }
-}
-
-fn pending_intents(store: &PersistentStore) -> i64 {
-    store.device_store().unwrap().connection().query_row("SELECT count(*) FROM lww_intents WHERE complete=0", [], |row| row.get(0)).unwrap()
-}
-
-type ReservationHook = std::thread::LocalKey<std::cell::RefCell<Option<Box<dyn FnOnce()>>>>;
-
-// Arms `slot` for the ID commit's reservation, which follows the interaction effect's.
-fn at_id_reservation(slot: &'static ReservationHook, hook: Box<dyn FnOnce()>) {
-    slot.with(|cell| *cell.borrow_mut() = Some(Box::new(move || slot.with(|cell| *cell.borrow_mut() = Some(hook)))));
-}
-
-#[test]
-fn effect_and_history_id_attempts_are_stored_with_their_intent_or_not_at_all() {
-    for commit in ["interaction", "history-ids"] {
-        for cut in ["before-reservation-commit", "after-reservation"] {
-            let (_directory, mut store, intent) = effects_fixture(json!({}));
-            let owner = effects_owner(&mut store, &intent);
-            let revision = store.revision().unwrap();
-            let (slot, kill): (&'static ReservationHook, Box<dyn FnOnce()>) = if cut == "after-reservation" {
-                (&lww::AFTER_INTENT_RESERVED, Box::new(|| panic!("synthetic kill after the reservation")))
-            } else {
-                (&lww::BEFORE_INTENT_RESERVE_COMMIT, Box::new(|| panic!("synthetic kill inside the reservation")))
-            };
-            if commit == "history-ids" { at_id_reservation(slot, kill); } else { slot.with(|cell| *cell.borrow_mut() = Some(kill)); }
-            assert!(catch_unwind(AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err());
-            let attempt = store.generation_record(&owner.ticket).unwrap().attempt;
-            assert_eq!((attempt.is_some(), pending_intents(&store)), if cut == "after-reservation" { (true, 1) } else { (false, 0) }, "{commit} {cut}");
-            let kind = if commit == "history-ids" { AttemptKind::HistoryIds } else { AttemptKind::Effect { effect: SendEffect::Interaction } };
-            assert!(attempt.is_none_or(|attempt| attempt.kind == kind));
-            let interaction = if commit == "history-ids" { (revision + 1, json!({"messages":1,"imports":0})) } else { (revision, Value::Null) };
-            assert_eq!((store.revision().unwrap(), statics(&store)), interaction);
-            // Recovery applies a reserved commit once, and nothing waits on a reservation that never committed.
-            assert!(!store.generation_recover(&owner.ticket).unwrap().pending_commit);
-            store.generation_ensure_history_ids(&owner).unwrap();
-            assert_eq!(statics(&store), json!({"messages":1,"imports":0}), "{commit} {cut}");
-            assert_eq!(store.revision().unwrap(), revision + 2);
-            assert!(stored_rows(&store).iter().all(|row| row["chatId"].is_string()));
-        }
-    }
-}
-
-#[test]
-fn refused_hold_or_definitely_unapplied_effect_commit_clears_its_attempt_with_its_intent() {
-    for refusal in ["hold", "commit"] {
-        let (_directory, mut store, intent) = effects_fixture(json!({}));
-        let owner = effects_owner(&mut store, &intent);
-        let revision = store.revision().unwrap();
-        if refusal == "hold" {
-            // Another connection changes the reserved intent, so the barrier refuses the hold.
-            let path = store.device_store().unwrap().connection().path().unwrap().to_owned();
-            lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
-                Connection::open(&path).unwrap().execute("UPDATE lww_intents SET digest='synthetic-changed' WHERE complete=0", []).unwrap();
-            })));
-        } else {
-            lww::FAIL_INTENT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(|| StoreError::Validation { message: "synthetic definite commit failure".into() })));
-        }
-        lww::AFTER_INTENT_COMPLETED.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill before the attempt resolves"))));
-        assert!(catch_unwind(AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err());
-        assert!(store.generation_record(&owner.ticket).unwrap().attempt.is_none(), "{refusal}");
-        assert_eq!(pending_intents(&store), 0);
-        assert_eq!((store.revision().unwrap(), statics(&store)), (revision, Value::Null));
-        assert!(!store.generation_recover(&owner.ticket).unwrap().pending_commit);
-        store.generation_ensure_history_ids(&owner).unwrap();
-        assert_eq!(statics(&store), json!({"messages":1,"imports":0}));
-    }
-}
-
-// Clearing the attempt never fails the completion that removes its intent: a journal this build cannot use, or a
-// record of another library, keeps the attempt while the refused hold's intent is still removed.
-#[test]
-fn a_refused_hold_completes_its_intent_over_a_journal_it_cannot_settle() {
-    for journal in ["undecodable", "newer", "other-library"] {
-        let (_directory, mut store, intent) = effects_fixture(json!({}));
-        let owner = effects_owner(&mut store, &intent);
-        let revision = store.revision().unwrap();
-        let path = store.device_store().unwrap().connection().path().unwrap().to_owned();
-        let change = match journal {
-            "undecodable" => "UPDATE device_settings SET value=value||' trailing' WHERE key=?1".to_owned(),
-            "newer" => format!("UPDATE device_settings SET value=json_set(value,'$.version',{}) WHERE key=?1", JOURNAL_VERSION + 1),
-            _ => format!("UPDATE device_settings SET value=json_set(value,'$.journal.records.\"{}\".target.libraryIdentity','other-library') WHERE key=?1",
-                owner.ticket.sequence.0),
-        };
-        let written = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let observed = written.clone();
-        lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
-            let db = Connection::open(&path).unwrap();
-            db.execute("UPDATE lww_intents SET digest='synthetic-changed' WHERE complete=0", []).unwrap();
-            db.execute(&change, [JOURNAL_KEY]).unwrap();
-            *observed.borrow_mut() = db.query_row("SELECT value FROM device_settings WHERE key=?1", [JOURNAL_KEY], |row| row.get::<_, String>(0)).ok();
-        })));
-        lww::AFTER_INTENT_COMPLETED.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill after the completion"))));
-        assert!(catch_unwind(AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err(), "{journal}");
-        assert_eq!(pending_intents(&store), 0, "{journal}");
-        assert_eq!((store.revision().unwrap(), statics(&store)), (revision, Value::Null));
-        if journal == "other-library" {
-            assert!(store.generation_record(&owner.ticket).unwrap().attempt.is_some());
-        } else {
-            assert_eq!(journal_body(&store), written.borrow().clone(), "{journal}");
-        }
-    }
+    let (directory, mut store, intent) = effects_fixture(json!({}));
+    let owner = effects_owner(&mut store, &intent);
+    let locker = PersistentStore::open(directory.path()).unwrap();
+    let held = locker.acquire_intent_admission().unwrap();
+    assert!(matches!(store.generation_ensure_history_ids(&owner), Err(GenerationError::Store(StoreError::CommitBusy))));
+    assert!(!store.generation_status(&owner.ticket).unwrap().pending_commit);
+    assert!(statics(&store).is_null());
+    drop(held);
+    store.generation_ensure_history_ids(&owner).unwrap();
+    assert_eq!(statics(&store), json!({"messages":1,"imports":0}));
+    assert_eq!(store.revision().unwrap(), intent.target.expected_revision + 2);
 }
 
 #[test]
@@ -4042,44 +3780,6 @@ fn lost_interaction_acknowledgement_resolves_its_receipt_once() {
         assert_eq!((retry.revision().unwrap(), status.committed_revision), (revision + 1, Some(revision + 1)));
         let EffectState::Settled { receipt: Some((id, _, revision)) } = retry.generation_record(&ticket).unwrap().preparation.unwrap().effects.interaction else { panic!("not settled") };
         assert_eq!((id, revision), (attempt.request_id, attempt.expected_revision + 1));
-    }
-}
-
-// Models the cut after a library commit and before its intent completes.
-fn keep_completed_intents(store: &PersistentStore) {
-    store.device_store().unwrap().connection().execute_batch(
-        "CREATE TEMP TRIGGER synthetic_kept_intent BEFORE DELETE ON lww_intents BEGIN SELECT RAISE(IGNORE); END;").unwrap();
-}
-
-#[test]
-fn closed_effect_replay_clears_its_attempt_only_at_the_expected_revision() {
-    for revision_moved in [false, true] {
-        let (_directory, mut store, intent) = effects_fixture(json!({}));
-        let owner = effects_owner(&mut store, &intent);
-        let revision = store.revision().unwrap();
-        if revision_moved {
-            keep_completed_intents(&store);
-            assert!(store.generation_ensure_history_ids(&owner).is_err());
-            store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_kept_intent").unwrap();
-        } else {
-            lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill after the reservation"))));
-            assert!(catch_unwind(AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err());
-        }
-        let attempt = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
-        assert_eq!(pending_intents(&store), 1);
-        if revision_moved {
-            // A receipt removed outside the product: the replay meets a later revision, so it proves nothing.
-            store.connection.execute("DELETE FROM lww_requests WHERE request_id=?1", [&attempt.request_id]).unwrap();
-            assert_error(store.generation_recover(&owner.ticket), "receipt-missing");
-            assert_eq!(store.generation_record(&owner.ticket).unwrap().attempt, Some(attempt));
-            assert_eq!((store.revision().unwrap(), statics(&store)), (revision + 1, json!({"messages":1,"imports":0})));
-        } else {
-            lww::FAIL_INTENT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(|| StoreError::Validation { message: "synthetic replay refusal".into() })));
-            assert!(!store.generation_recover(&owner.ticket).unwrap().pending_commit);
-            assert!(store.generation_record(&owner.ticket).unwrap().attempt.is_none());
-            assert_eq!((store.revision().unwrap(), statics(&store)), (revision, Value::Null));
-        }
-        assert_eq!(pending_intents(&store), 0);
     }
 }
 
@@ -4318,45 +4018,6 @@ fn retargeted_quarantined_attempt_resolves_only_proven_discardable_intents() {
         assert_eq!(store.generation_recover(&owner.ticket).unwrap(), recovered);
         assert_eq!(store.generation_record(&owner.ticket).unwrap().attempt, retained.attempt);
         assert_eq!((store.revision().unwrap(), effects_conversation(&store)), (revision, saved));
-    }
-}
-
-#[test]
-fn quarantine_discard_ends_an_unapplied_effect_stale_and_leaves_a_committed_one_to_its_receipt() {
-    for committed in [false, true] {
-        let (_directory, mut store, intent) = effects_fixture(json!({}));
-        let owner = effects_owner(&mut store, &intent);
-        let revision = store.revision().unwrap();
-        if committed {
-            keep_completed_intents(&store);
-            assert!(store.generation_ensure_history_ids(&owner).is_err());
-            store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_kept_intent").unwrap();
-        } else {
-            lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill after the reservation"))));
-            assert!(catch_unwind(AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err());
-        }
-        let attempt = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
-        store.device_store().unwrap().connection().execute(
-            "INSERT INTO lww_intent_failures(request_id,failures,error,quarantined) VALUES(?1,3,'synthetic',1)", [&attempt.request_id]).unwrap();
-        let quarantined = store.lww_quarantined_intents().unwrap().into_iter().find(|intent| intent.request_id == attempt.request_id).unwrap();
-        assert!(quarantined.discardable);
-        assert!(store.lww_discard_quarantined_intent(&attempt.request_id, &quarantined.token, store.revision().unwrap()).unwrap());
-        assert_eq!(pending_intents(&store), 0);
-        let record = store.generation_record(&owner.ticket).unwrap();
-        if committed {
-            // The receipt proves the effect, so the attempt settles from it as it would after a replay.
-            assert_eq!(record.attempt, Some(attempt.clone()));
-            assert!(!store.generation_recover(&owner.ticket).unwrap().pending_commit);
-            let record = store.generation_record(&owner.ticket).unwrap();
-            assert_eq!(record.phase, Phase::Running);
-            assert_eq!(record.preparation.unwrap().effects.interaction, EffectState::Settled {
-                receipt: Some((attempt.request_id, attempt.intent_digest, revision + 1)) });
-            assert_eq!(statics(&store), json!({"messages":1,"imports":0}));
-        } else {
-            assert_eq!((record.phase, record.attempt), (Phase::Stale, None));
-            assert!(protected_conversations(store.device_store().unwrap().connection(), &store.connection).unwrap().is_empty());
-            assert_eq!((store.revision().unwrap(), statics(&store)), (revision, Value::Null));
-        }
     }
 }
 
@@ -4846,7 +4507,7 @@ fn variable_attempt_windows_preserve_frozen_identity_and_protection() {
             assert_eq!(frozen.preparation.as_ref().unwrap().error, failure.then_some(PreparationError::ContextLimit));
             assert_eq!(attempt.kind, AttemptKind::Effect { effect: SendEffect::Variables });
             if window == "before-intent" {
-                // Model an intent row removed outside the product: no receipt exists, and recovery has no known-unapplied proof.
+                // Model the journal-before-intent cut: no receipt exists, and recovery has no known-unapplied proof.
                 store.device_store().unwrap().connection().execute("DELETE FROM lww_intents WHERE request_id=?1", [&attempt.request_id]).unwrap();
                 for _ in 0..2 { assert_error(store.generation_recover(&owner.ticket), "receipt-missing"); }
                 assert_eq!(store.generation_record(&owner.ticket).unwrap().attempt, Some(attempt));
@@ -5119,8 +4780,15 @@ fn preparing_failure_before_normalization_rolls_back_and_retries_without_effects
     let (owner, lifecycle) = preparing_owner(&mut store, &intent);
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     let nonempty = variables_from_snapshot(&snapshot, &["__internal_ka_a"]);
-    // The owner reports a failure before the Interaction and ID normalization.
-    let error = PreparationError::Unsupported("presetChain".into());
+    // Enabling a preset chain makes this route ineligible before Interaction or ID normalization.
+    store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![
+        RootMutation::Set { key: "presetChain".into(), value: json!("another preset") },
+    ]), ..Default::default() }).unwrap();
+    let error = match store.generation_ensure_history_ids(&owner) {
+        Err(GenerationError::Preparation(error)) => error,
+        other => panic!("expected the real pre-normalization failure: {other:?}"),
+    };
+    assert_eq!(error, PreparationError::Unsupported("presetChain".into()));
     let (before, revision, receipts, conversation) = (journal_body(&store).unwrap(), store.revision().unwrap(),
         receipt_count(&store), effects_conversation(&store));
     for outcome in [PreparingOutcome::Ready, PreparingOutcome::UserStopped, PreparingOutcome::Stopped] {
@@ -5140,7 +4808,7 @@ fn preparing_failure_before_normalization_rolls_back_and_retries_without_effects
     let failed = store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Failed(&error), &PreparedVariablePlan::default()).unwrap();
     assert_eq!((failed.phase.clone(), failed.preparation_error.clone(), failed.pending_commit), (Phase::Failed, Some(error), false));
     let record = store.generation_record(&owner.ticket).unwrap();
-    assert!(record.preparation.as_ref().unwrap().host.is_none());
+    assert!(record.preparation.as_ref().unwrap().entropy.is_none() && record.preparation.as_ref().unwrap().host.is_none());
     assert!(record.execution.is_none() && record.attempt.is_none());
     assert!(store.generation_effects_evidence(&owner.ticket).unwrap().unwrap().receipts.is_empty());
     assert_eq!(store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Failed(&PreparationError::ContextLimit), &PreparedVariablePlan::default()).unwrap(), failed);
@@ -5347,20 +5015,19 @@ fn preparing_user_stop_keeps_completed_prefix_but_later_hard_invalidation_blocks
 }
 
 #[test]
-fn preparing_failure_conversion_prefix_and_stop_keep_their_original_end() {
+fn preparing_failure_conversion_prefix_and_admitted_stop_keep_their_original_end() {
     use crate::native_generation::preparation_effects::preparation_variables;
     for stopped in [false, true] {
         let (_directory, mut store, intent) = if stopped { stopping_fixture() } else { effects_fixture(json!({})) };
         let (owner, lifecycle, _) = preparing_plan(&mut store, &intent);
         let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
         let budget = plan_budget();
-        // The author note is text only.
         let (plan, conversion) = preparation_variables(&snapshot, &[
             chat_variable("__internal_ka_a", text_value("true", &budget), &budget),
-            risunest_ir::stage::Effect::ChatField { field: risunest_ir::Text::from_str("note", &budget).unwrap(), value: risunest_ir::Value::Undefined },
+            chat_variable("unrepresentable", risunest_ir::Value::Undefined, &budget),
             chat_variable("__internal_ka_after", text_value("true", &budget), &budget),
         ]);
-        assert_eq!(conversion, Err(PreparationError::Invalid("effect.note".into())));
+        assert_eq!(conversion, Err(PreparationError::Invalid("effect.variable.value".into())));
         assert_eq!(plan.assignments, [("__internal_ka_a".to_owned(), json!("true"))]);
         let (revision, receipts) = (store.revision().unwrap(), receipt_count(&store));
         let error = PreparationError::Tokenizer("synthetic original".into());
@@ -5371,13 +5038,18 @@ fn preparing_failure_conversion_prefix_and_stop_keep_their_original_end() {
         let conversation = effects_conversation(&store);
         let variables = &conversation["scriptstate"];
         assert_eq!(variables["$__internal_ka_a"], "true");
-        assert_eq!(conversation.get("note"), snapshot.history.conversation.get("note"));
+        assert!(variables.get("$unrepresentable").is_none());
         assert!(variables.get("$__internal_ka_after").is_none());
         assert_eq!(store.generation_settle_preparing_hard(&owner, &lifecycle).unwrap(), status);
         assert_eq!(store.generation_cancel(&owner.ticket).unwrap(), status);
         assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
         assert!(store.generation_execution(&owner.ticket).unwrap().is_none());
     }
+    let (_directory, mut store, intent) = effects_fixture(json!({}));
+    let (owner, lifecycle, plan) = preparing_plan(&mut store, &intent);
+    let before = journal_body(&store).unwrap();
+    assert_error(store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Stopped, &plan), "stop-unadmitted");
+    assert_eq!(journal_body(&store).unwrap(), before);
 }
 
 #[test]
@@ -5390,17 +5062,19 @@ fn preparing_lost_owner_never_reissues_the_machine_and_recovery_resolves_exact_p
         preparing_commit_cut(flag.clone(), store.open_native_job_store().unwrap(), 0, true, captured.clone());
         lose_variable_ack(&store, &owner.ticket);
         let unchanged = (store.revision().unwrap(), receipt_count(&store), effects_conversation(&store));
-        // A refusal before the reservation leaves neither the attempt nor its intent, so no lost write can strand it.
-        assert_error(store.generation_complete_preparing_guarded(&owner, &lifecycle, PreparingOutcome::Ready, &plan, &flag), "preparing-cancel-pending");
-        let request = captured.borrow().as_ref().unwrap().request_id.clone().unwrap();
-        assert!(store.generation_record(&owner.ticket).unwrap().attempt.is_none());
-        assert!(!store.generation_status(&owner.ticket).unwrap().pending_commit);
-        assert_eq!(store.device_store().unwrap().connection().query_row("SELECT count(*) FROM lww_intents WHERE request_id=?1", [&request], |row| row.get::<_, i64>(0)).unwrap(), 0);
-        assert!(!store.connection.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)", [&request], |row| row.get::<_, bool>(0)).unwrap());
+        assert!(store.generation_complete_preparing_guarded(&owner, &lifecycle, PreparingOutcome::Ready, &plan, &flag).is_err());
+        let attempt = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
+        assert_eq!(captured.borrow().as_ref().unwrap().request_id.as_deref(), Some(attempt.request_id.as_str()));
+        assert_eq!(store.device_store().unwrap().connection().query_row("SELECT count(*) FROM lww_intents WHERE request_id=?1", [&attempt.request_id], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_variable_ack").unwrap();
+        let pending = journal_body(&store).unwrap();
+        assert_error(store.generation_complete_preparing_guarded(&owner, &lifecycle, PreparingOutcome::Ready, &plan, &flag), "receipt-missing");
+        assert_eq!(journal_body(&store).unwrap(), pending);
         assert_eq!((store.revision().unwrap(), receipt_count(&store), effects_conversation(&store)), unchanged);
+        assert!(protected(&store, NativeGenerationTarget::Character { character_id: "character" }).unwrap());
         drop(store);
         let reopened = PersistentStore::open(directory.path()).unwrap();
-        assert_eq!(reopened.generation_record(&owner.ticket).unwrap().attempt, None);
+        assert_eq!(reopened.generation_record(&owner.ticket).unwrap().attempt, Some(attempt));
         assert_eq!((reopened.revision().unwrap(), receipt_count(&reopened), effects_conversation(&reopened)), unchanged);
     }
     let hypa_data = json!({
@@ -5899,14 +5573,14 @@ fn plan_budget() -> risunest_ir::Budget {
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).unwrap()
 }
 
-// The plan the owned run converts `effects` into without a failure, from a preparation with settled history IDs.
+// The plan admission's dry run accepts, from a preparation with settled history IDs.
 fn trigger_plan(store: &mut PersistentStore, intent: &OllamaIntent, effects: &dyn Fn(&risunest_ir::Budget) -> Vec<risunest_ir::stage::Effect>)
     -> (Owner, PreparedVariablePlan) {
     let owner = effects_owner(store, intent);
     store.generation_ensure_history_ids(&owner).unwrap();
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
     let budget = plan_budget();
-    let (plan, result) = crate::native_generation::preparation_effects::preparation_variables(&snapshot, &effects(&budget));
+    let (plan, result) = crate::native_generation::preparation_effects::preparation_plan(&snapshot, &effects(&budget));
     result.unwrap();
     (owner, plan)
 }
@@ -6324,7 +5998,7 @@ fn message_edits_alone_commit_in_one_revision() {
     assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
 }
 
-// A start trigger that sets `stopSending`.
+// A start trigger that sets `stopSending`, for the reservation's admission and the owned run alike.
 fn stopping_fixture() -> (tempfile::TempDir, PersistentStore, OllamaIntent) {
     effects_fixture(json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],
         "effect":[{"type":"v2StopPromptSending","indent":0}]}]}}))
@@ -6341,6 +6015,7 @@ fn a_stopped_send_commits_the_trigger_writes_in_one_revision_then_ends_cancelled
         let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| if edits { message_edits(budget, &appended) }
             else { vec![chat_variable("mood", text_value("bright", budget), budget), author_note("Trigger note.", budget)] });
         let read = stored_rows(&store);
+        assert!(store.generation_record(&owner.ticket).unwrap().preparation.unwrap().admitted_stop);
         let (revision, receipts) = (store.revision().unwrap(), receipt_count(&store));
         let status = store.generation_stop_preparation_with_variables(&owner, &plan).unwrap();
         assert_eq!((status.phase, status.preparation_error, status.preparation_ready, status.pending_commit), (Phase::Cancelled, None, false, false), "{edits}");
@@ -6360,10 +6035,10 @@ fn a_stopped_send_commits_the_trigger_writes_in_one_revision_then_ends_cancelled
     }
 }
 
-// A stop with nothing to write ends the send under its fence without a write. The reservation does not read the start
-// trigger, so any reserved send its run stops ends the same way, with its writes.
+// A stop with nothing to write ends the send under its fence without a write. A stop the reservation's admission did
+// not reach is refused and leaves the record as it was.
 #[test]
-fn a_stop_without_writes_ends_cancelled_and_any_reserved_send_stops_with_its_writes() {
+fn a_stop_without_writes_ends_cancelled_and_an_unadmitted_stop_is_refused() {
     let (_directory, mut store, intent) = stopping_fixture();
     let (owner, plan) = variable_plan(&mut store, &intent, &[]);
     let (revision, before) = (store.revision().unwrap(), effects_conversation(&store));
@@ -6374,11 +6049,10 @@ fn a_stop_without_writes_ends_cancelled_and_any_reserved_send_stops_with_its_wri
     for names in [&[][..], &["mood"][..]] {
         let (_directory, mut store, intent) = effects_fixture(json!({}));
         let (owner, plan) = variable_plan(&mut store, &intent, names);
-        let revision = store.revision().unwrap();
-        let status = store.generation_stop_preparation_with_variables(&owner, &plan).unwrap();
-        assert_eq!((status.phase, status.preparation_error), (Phase::Cancelled, None), "{names:?}");
-        assert_eq!(store.revision().unwrap(), revision + i64::from(!names.is_empty()), "{names:?}");
-        assert_eq!(effects_conversation(&store)["scriptstate"].get("$mood"), (!names.is_empty()).then_some(&json!("true")), "{names:?}");
+        let (revision, record) = (store.revision().unwrap(), store.generation_record(&owner.ticket).unwrap());
+        assert!(matches!(store.generation_stop_preparation_with_variables(&owner, &plan),
+            Err(StoreError::Validation { message }) if message == "native-generation:stop-unadmitted"), "{names:?}");
+        assert_eq!((store.revision().unwrap(), store.generation_record(&owner.ticket).unwrap()), (revision, record), "{names:?}");
     }
 }
 

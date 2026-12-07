@@ -24,19 +24,6 @@ pub struct DecodedToolCall {
 
 fn is_line_terminator(unit: u16) -> bool { matches!(unit, 10 | 13 | 0x2028 | 0x2029) }
 
-/// The key `decodeToolCall(marker)` looks up in the selected chat's `toolCalls`, or `None` when it looks nothing up.
-pub fn tool_call_key(marker: &Text, budget: &risunest_ir::Budget) -> Result<Option<Text>, risunest_ir::Error> {
-    let mut text = js::units(&marker.trim(budget)?);
-    if text.starts_with(&js::utf16("<tool_call>")) { text.clear(); }
-    let close = js::utf16("</tool_call>");
-    if text.ends_with(&close) {
-        text = js::units(&js::from_units(&text[..text.len() - close.len()], budget)?.trim(budget)?);
-    }
-    let id = match text.iter().position(|unit| *unit == 0xf100) { Some(at) => &text[..at], None => &text[..] };
-    if id.is_empty() { return Ok(None); }
-    Ok(Some(js::from_units(id, budget)?))
-}
-
 
 /// The matches of `/<tool_call>(.*?)<\/tool_call>/g` as `(start, inner_start, inner_end, end)` in UTF-16 units.
 pub(crate) fn tool_call_matches(all: &[u16]) -> Vec<(usize, usize, usize, usize)> {
