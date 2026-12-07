@@ -162,6 +162,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
         /** The `@@emo` names a terminal status with a committed reply carries. */
         emotions: undefined as string[] | undefined,
+        /** The `alertError` texts of the tool rounds a terminal status carries. */
+        toolAlerts: undefined as string[] | undefined,
         onProof: undefined as undefined | (() => Promise<void>),
         onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
         onHostExchange: undefined as undefined | ((request: { serve: boolean; preparation: boolean; releasePreparation: boolean;
@@ -369,6 +371,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 ? { ...status, phase: failed, failure: { category: failed, stage: null, field: null, httpStatus: null, sdkMessage: null } }
                 : { ...status, phase: failed ? 'failed' : 'completed', followUp,
                     ...(withOutput && options.emotions && { emotions: options.emotions }),
+                    ...(options.toolAlerts && { toolAlerts: options.toolAlerts }),
                     failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
@@ -2522,6 +2525,29 @@ describe('ordinary native Send', () => {
         } finally {
             unsubscribe()
             if (h.status().phase === 'running') await h.finish(true, false)
+        }
+    })
+
+    it('shows the alerts of the native tool rounds once the send ends', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const alerts = h.current.stores.alertStore
+        alerts.set({ type: 'none', msg: '' })
+        const seen: string[] = []
+        const unsubscribe = alerts.subscribe(alert => { if (alert.type === 'error') seen.push(alert.msg) })
+        h.options.toolAlerts = ['Synthetic first tool alert', 'Synthetic second tool alert']
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            expect(seen).toEqual([])
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(seen).toEqual(['Synthetic first tool alert', 'Synthetic second tool alert'])
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            unsubscribe()
+            alerts.set({ type: 'none', msg: '' })
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
         }
     })
 

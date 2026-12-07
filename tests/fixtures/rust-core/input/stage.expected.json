@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/input-stage.oracle.test.ts",
-  "fixtureSha256": "501a20935a8690ebb2cae70294f5f380e4e4267b1d04b50901a873cd5055b1ab",
+  "fixtureSha256": "f9eb30b0baa7f876158356506059b25073efd2aa8793686a0befa5bbe36c2b32",
   "tsSourceSha256": {
     "src/lib/ChatScreens/defaultChatInput.ts": "daec465ae78da6c8624aedc8b7c68ca27199daf413f10ea9c4c7128024dca25f",
     "src/ts/conversationMutations.ts": "0352b03cf7e88f86de97b24789884bc0f4d295bdddc7392b9a785468c6bc24c8",

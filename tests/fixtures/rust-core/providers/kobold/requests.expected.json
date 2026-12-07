@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-kobold.oracle.test.ts",
-  "fixtureSha256": "f75b504b6ad401121ae894235bc6b90e4a39028ddc5b14b47adb78a7c4427682",
+  "fixtureSha256": "828fab35c17390603c73db201b65579f6cea0480b8540b10271c46a08ff1c7da",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "2d280c8be7499f92798cc1d1f7f6e4dae3203e55decda7eb3ce2e07d55be4d79",
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
     "src/ts/process/templates/chatTemplate.ts": "d302dcdc22313a8f1961f96efe018e2fe3209daab5cf0bac6bd5fed5aca88ab7",
@@ -536,7 +536,7 @@
       }
     },
     {
-      "id": "url-userinfo-declines",
+      "id": "url-userinfo-fails",
       "result": {
         "model": {
           "id": "kobold",
@@ -561,9 +561,77 @@
           "type": "success",
           "result": "{\"url\":\"http://user:pw@kobold.example.test/api/v1/generate\",\"body\":{\"prompt\":\"<|im_start|>system\\nBe brief.<|im_end|>\\n<|im_start|>user\\nHello<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2},\"headers\":{\"content-type\":\"application/json\"}}"
         },
+        "requests": [],
+        "outcome": {
+          "type": "fail",
+          "result": "TypeError: Request cannot be constructed from a URL that includes credentials",
+          "noRetry": true
+        }
+      }
+    },
+    {
+      "id": "url-refused-scheme-fails",
+      "result": {
+        "model": {
+          "id": "kobold",
+          "internalID": "kobold",
+          "format": 14,
+          "flags": [
+            "hasFirstSystemPrompt"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "repetition_penalty",
+            "top_k",
+            "top_a"
+          ],
+          "endpoint": null
+        },
+        "prompts": [
+          "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"
+        ],
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"ftp://kobold.example.test/api/v1/generate\",\"body\":{\"prompt\":\"<|im_start|>system\\nBe brief.<|im_end|>\\n<|im_start|>user\\nHello<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2},\"headers\":{\"content-type\":\"application/json\"}}"
+        },
+        "requests": [],
+        "outcome": {
+          "type": "fail",
+          "result": "TypeError: url scheme not supported: ftp:",
+          "noRetry": true
+        }
+      }
+    },
+    {
+      "id": "url-data-answered",
+      "result": {
+        "model": {
+          "id": "kobold",
+          "internalID": "kobold",
+          "format": 14,
+          "flags": [
+            "hasFirstSystemPrompt"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "repetition_penalty",
+            "top_k",
+            "top_a"
+          ],
+          "endpoint": null
+        },
+        "prompts": [
+          "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"
+        ],
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"data:application/json;base64,eyJyZXN1bHRzIjpbeyJ0ZXh0IjoiRnJvbSBkYXRhLiJ9XX0=\",\"body\":{\"prompt\":\"<|im_start|>system\\nBe brief.<|im_end|>\\n<|im_start|>user\\nHello<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2},\"headers\":{\"content-type\":\"application/json\"}}"
+        },
         "requests": [
           {
-            "url": "http://user:pw@kobold.example.test/api/v1/generate",
+            "url": "data:application/json;base64,eyJyZXN1bHRzIjpbeyJ0ZXh0IjoiRnJvbSBkYXRhLiJ9XX0=",
             "method": "POST",
             "headers": [
               [
@@ -580,12 +648,45 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "ok"
+          "result": "From data."
         }
       }
     },
     {
-      "id": "url-invalid-declines",
+      "id": "url-invalid-throws",
+      "result": {
+        "model": {
+          "id": "kobold",
+          "internalID": "kobold",
+          "format": 14,
+          "flags": [
+            "hasFirstSystemPrompt"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "repetition_penalty",
+            "top_k",
+            "top_a"
+          ],
+          "endpoint": null
+        },
+        "prompts": [
+          "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"
+        ],
+        "preview": {
+          "type": "thrown",
+          "error": "TypeError: Invalid URL"
+        },
+        "requests": [],
+        "outcome": {
+          "type": "thrown",
+          "error": "TypeError: Invalid URL"
+        }
+      }
+    },
+    {
+      "id": "url-relative-throws",
       "result": {
         "model": {
           "id": "kobold",

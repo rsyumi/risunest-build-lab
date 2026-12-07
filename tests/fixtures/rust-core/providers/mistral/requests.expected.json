@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-mistral.oracle.test.ts",
-  "fixtureSha256": "80d58d10506d9faaf4a3f5f6559892893773e91de8c26847a9534501f82a232e",
+  "fixtureSha256": "e9cf1d6371d74dc062fc9bfd53e5648ecc4016eec525829c4db1581ac51552f3",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
@@ -2440,7 +2440,7 @@
       }
     },
     {
-      "id": "reverse-proxy-no-url-declines",
+      "id": "reverse-proxy-no-url-fails",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -2476,7 +2476,7 @@
       }
     },
     {
-      "id": "reverse-proxy-userinfo-declines",
+      "id": "reverse-proxy-userinfo-fails",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -2505,25 +2505,9 @@
           "type": "success",
           "result": "{\"url\":\"https://u:p@proxy.example.test/chat\",\"body\":{\"model\":\"reverse_proxy\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"safe_prompt\":false,\"max_tokens\":300,\"temperature\":0.8,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"top_p\":0.9},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\"}}"
         },
-        "requests": [
-          {
-            "url": "https://u:p@proxy.example.test/chat",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ]
-            ],
-            "body": "{\"model\":\"reverse_proxy\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"safe_prompt\":false,\"max_tokens\":300,\"temperature\":0.8,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"top_p\":0.9}"
-          }
-        ],
+        "requests": [],
         "outcome": {
-          "type": "success"
+          "type": "fail"
         }
       }
     },

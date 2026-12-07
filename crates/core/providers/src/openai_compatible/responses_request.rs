@@ -4,15 +4,15 @@
 
 use super::js::{self, J};
 use super::schema::simplify_schema;
-use crate::common::built::{utf8, wire_headers, BuiltRequest};
+use crate::common::built::{url_text, wire_headers, wire_spec, BuiltRequest};
 use crate::common::params;
 use crate::common::settings::SamplingSettings;
 use crate::common::tools::{DecodedToolCall, ToolResponsePart};
-use crate::common::url::href;
 use crate::common::{wire, BuildError};
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
-use risunest_ir::provider::{HttpMethod, HttpRequestSpec, LlmFlag, LlmFormat, ProviderCall, ResponseKind};
+use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall, ResponseKind};
 use risunest_ir::{Budget, Error, Text};
+use risunest_url::Url;
 
 /// The database fields `requestOpenAIResponseAPI` and the helpers it calls read.
 pub struct ResponsesSettings {
@@ -256,31 +256,30 @@ fn effective_names(call: &ProviderCall) -> Vec<&Text> {
     }).collect()
 }
 
-/// The `autofillRequestUrl` branch of `getResponsesRequestURL` for a URL `new URL` accepts.
+/// The `autofillRequestUrl` branch of `getResponsesRequestURL`: the `URL` API for a URL `new URL` accepts, string
+/// operations in its `catch` for any other.
 fn autofill_url(url: &Text, budget: &Budget) -> Result<Text, BuildError> {
-    let normalized = href(&utf8(url)?)?;
-    let (before_fragment, fragment) = match normalized.split_once('#') { Some((head, tail)) => (head, Some(tail)), None => (normalized.as_str(), None) };
-    let (before_query, query) = match before_fragment.split_once('?') { Some((head, tail)) => (head, Some(tail)), None => (before_fragment, None) };
-    let authority_end = before_query.find("://").map(|at| at + 3).ok_or(BuildError::Unsupported("url-form"))?;
-    let path_start = before_query[authority_end..].find('/').map(|at| authority_end + at).unwrap_or(before_query.len());
-    let (origin, path) = before_query.split_at(path_start);
-    let last = path.split('/').rfind(|segment| !segment.is_empty()).unwrap_or("");
-    let mut has_version = false;
-    for pair in query.unwrap_or("").split('&') {
-        let name = pair.split('=').next().unwrap_or("");
-        if name.contains(['%', '+']) { return Err(BuildError::Unsupported("url-form")); }
-        if name == "api-version" { has_version = true; }
+    let source = url_text(url);
+    let last_segment = |path: &str| path.split('/').rfind(|segment| !segment.is_empty()).unwrap_or("").to_owned();
+    if let Ok(mut parsed) = Url::parse_in(&source, None, budget)? {
+        let pathname = parsed.pathname().to_owned();
+        let last = last_segment(&pathname);
+        // `pathname.replace(/\/?$/, suffix)`.
+        let trimmed = pathname.strip_suffix('/').unwrap_or(&pathname);
+        let next = if parsed.search_params().has("api-version") && pathname.contains("/responses") || last == "responses" { None }
+            else if last == "v1" { Some(format!("{trimmed}/responses")) } else { Some(format!("{trimmed}/v1/responses")) };
+        if let Some(next) = next { parsed.set_pathname(&next)?; }
+        return Ok(js::text(parsed.href(), budget)?);
     }
-    let append = |suffix: &str| -> String {
-        let trimmed = path.strip_suffix('/').unwrap_or(path);
-        format!("{trimmed}{suffix}")
-    };
-    let next_path = if has_version && path.contains("/responses") || last == "responses" { path.to_owned() }
-        else if last == "v1" { append("/responses") } else { append("/v1/responses") };
-    let mut output = format!("{origin}{next_path}");
-    if let Some(query) = query { output.push('?'); output.push_str(query); }
-    if let Some(fragment) = fragment { output.push('#'); output.push_str(fragment); }
-    Ok(js::text(&output, budget)?)
+    // `requestURL.split('?', 2)`: a second `?` and what follows it are dropped.
+    let mut parts = source.split('?');
+    let base = parts.next().unwrap_or("");
+    let query = parts.next();
+    let last = last_segment(base);
+    let slash = |suffix: &str| if base.ends_with('/') { format!("{base}{suffix}") } else { format!("{base}/{suffix}") };
+    let next = if query.is_some_and(|query| query.contains("api-version=")) && base.contains("/responses") || last == "responses" { base.to_owned() }
+        else if last == "v1" { slash("responses") } else { slash("v1/responses") };
+    Ok(js::text(&match query { Some(query) if !query.is_empty() => format!("{next}?{query}"), _ => next }, budget)?)
 }
 
 const DEFAULT_URL: &str = "https://api.openai.com/v1/responses";
@@ -307,7 +306,7 @@ pub fn build_request(
     let mut tools: Vec<J> = Vec::new();
     for tool in &call.tools {
         tools.push(object(vec![
-            ("type", s("function", budget)?), ("name", J::Str(tool.name.copy(budget)?)), ("description", J::Str(tool.description.copy(budget)?)),
+            ("type", s("function", budget)?), ("name", js::from_value(&tool.name, budget)?), ("description", js::from_value(&tool.description, budget)?),
             ("parameters", simplify_schema(&js::from_value(&tool.input_schema, budget)?, budget)?),
         ], budget)?);
     }
@@ -378,8 +377,7 @@ pub fn build_request(
         external_body(&body, budget)?
     } else { js::clone_j(&preview_body, budget)? };
     let bytes = wire::stringify(&wire_body, budget)?.ok_or(BuildError::Unsupported("undefined-body"))?;
-    let raw_url = utf8(&url)?;
-    let wire_url = if call.stream { raw_url.clone() } else { href(&raw_url)? };
-    let spec = HttpRequestSpec { method: HttpMethod::Post, url: wire_url, headers: wire_headers(&headers, kind)?, body: bytes, response: kind };
-    Ok(BuiltRequest { spec, raw_url, body: preview_body, headers })
+    let raw_url = url_text(&url);
+    let (spec, fetch_error) = wire_spec(&raw_url, wire_headers(&headers, kind)?, bytes, kind, budget)?;
+    Ok(BuiltRequest { spec, raw_url, fetch_error, body: preview_body, headers })
 }

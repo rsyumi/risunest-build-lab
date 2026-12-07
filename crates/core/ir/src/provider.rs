@@ -37,8 +37,10 @@ pub struct ModelDescriptor {
 
 #[derive(Debug)]
 pub struct ToolSpec {
-    pub name: Text,
-    pub description: Text,
+    /// `tool.name` as the tool list carried it.
+    pub name: Value,
+    /// `tool.description`, [`Value::Undefined`] where the definition has none.
+    pub description: Value,
     pub input_schema: Value,
 }
 

@@ -97,7 +97,7 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Prepared {
     };
     let messages = reformat(messages, &descriptor.flags, &SystemReplacement { content: replacement.as_ref(), role }, b).expect("reformat");
     let tools: Vec<ToolSpec> = entry.get("tools").map(|items| items.list().iter().map(|tool| ToolSpec {
-        name: tool.need("name").text(b), description: tool.need("description").text(b), input_schema: to_value(tool.need("inputSchema"), b),
+        name: risunest_ir::Value::Text(tool.need("name").text(b)), description: risunest_ir::Value::Text(tool.need("description").text(b)), input_schema: to_value(tool.need("inputSchema"), b),
     }).collect()).unwrap_or_default();
     let schema = entry.get("schema").map(|value| json::parse_json(&value.string(), b).expect("schema"));
     let extract_json = entry.get("extractJson").map(|value| value.text(b)).filter(|value| value.len_units() != 0)
@@ -147,11 +147,14 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 139;
-const REQUEST_DECLINED: [&str; 12] = [
-    "reverse-proxy-no-url-declines", "custom-model-no-url-declines", "schema-database-declines", "additional-input-declines", "additional-input-nested-declines",
-    "autofill-userinfo-declines", "autofill-ip-host-declines", "autofill-not-a-url-declines", "autofill-encoded-query-name-declines", "nanogpt-declines",
-    "other-format-declines", "url-userinfo-buffered-declines",
+const REQUEST_CASES: usize = 142;
+const REQUEST_DECLINED: [&str; 5] = [
+    "schema-database-declines", "additional-input-declines", "additional-input-nested-declines", "nanogpt-declines", "other-format-declines",
+];
+/// The URLs `fetch` rejects before any request.
+const REQUEST_REFUSED: [&str; 7] = [
+    "reverse-proxy-no-url-fails", "autofill-userinfo-fails", "autofill-not-a-url-fails", "autofill-relative-fails", "custom-model-no-url-fails",
+    "url-userinfo-buffered-fails", "url-userinfo-stream-throws",
 ];
 
 #[test]
@@ -169,7 +172,7 @@ fn request_bytes_match_the_typescript_requests() {
     let mut known = REQUEST_DECLINED.to_vec();
     known.sort();
     assert_eq!(declined_ids, known, "the declined request cases changed");
-    let (mut sent, mut failed, mut thrown, mut declined) = (0, Vec::new(), 0, 0);
+    let (mut sent, mut failed, mut thrown, mut declined, mut refused) = (0, Vec::new(), 0, 0, Vec::new());
     for (entry, record) in cases.iter().zip(observed) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -182,6 +185,23 @@ fn request_bytes_match_the_typescript_requests() {
             continue;
         }
         let requests = result.need("requests").list();
+        if let Ok(built) = &outcome {
+            if let Some(error) = built.fetch_error {
+                // `fetch` throws before any request: a buffered request fails, a streaming one throws.
+                assert!(requests.is_empty(), "{id}");
+                assert_eq!(s(&built.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
+                let streaming = built.spec.response == ResponseKind::Sse;
+                assert_eq!(result.need("outcome").need("type").string(), if streaming { "thrown" } else { "fail" }, "{id}: {error:?}");
+                if !streaming {
+                    let prefix = t("", &b);
+                    let context = ResponsesContext { extract_json: prepared.extract_json.as_ref(), http_error_prefix: &prefix };
+                    let read = read_buffered(&BufferedReply::Transport { error: &t(error.error_text(), &b) }, &context, &b).unwrap();
+                    assert!(matches!(read.result, ResponsesOutcome::Fail(_)) && read.failure.is_some(), "{id}");
+                }
+                refused.push(id);
+                continue;
+            }
+        }
         if requests.is_empty() {
             let preview = result.need("preview");
             match (preview.need("type").string().as_str(), outcome) {
@@ -207,7 +227,8 @@ fn request_bytes_match_the_typescript_requests() {
     assert_eq!(declined, REQUEST_DECLINED.len());
     assert_eq!(thrown, 1);
     assert!(failed.is_empty(), "{failed:?}");
-    assert_eq!(sent + failed.len() + thrown + declined, REQUEST_CASES);
+    assert_eq!(refused, REQUEST_REFUSED, "the request cases `fetch` refuses changed");
+    assert_eq!(sent + failed.len() + thrown + declined + refused.len(), REQUEST_CASES);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

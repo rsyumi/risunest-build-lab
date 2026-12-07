@@ -209,7 +209,7 @@ mod tests {
     async fn a_snapshot_is_due_only_while_a_read_waits_for_it() {
         tokio::time::pause();
         let output = Arc::new(LiveOutput::new(OutputInfo { model: String::new(), input_tokens: 0.into(), output_tokens: 0.into(),
-            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None }));
+            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() }));
         let read = |wait| { let output = output.clone(); tokio::spawn(async move { output.read(Some(0), wait).await }) };
         let short = read(Duration::from_millis(50));
         output.wait_for_reader(1).await;

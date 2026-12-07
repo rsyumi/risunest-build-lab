@@ -1,7 +1,7 @@
 //! Stored database values for a Google AI Studio text request: a stock Gemini model, or the Custom API in the Gemini
 //! format.
 
-use super::{request::{studio_url, RequestInputs}, settings::Settings, BuildError};
+use super::{request::RequestInputs, settings::Settings, BuildError};
 use crate::catalog::{self, Source};
 use crate::common::attempts::{AttemptRule, DEFAULT_REQUEST_RETRYS};
 use crate::common::reformat::SystemReplacement;
@@ -99,14 +99,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     if descriptor.flags.iter().any(|flag| matches!(flag, LlmFlag::HasImageOutput | LlmFlag::HasAudioOutput)) {
         return Err(BuildError::Unsupported("model"));
     }
-    let internal_id = descriptor.internal_id.as_ref().ok_or(BuildError::Unsupported("model"))?;
-    let wire_key = key.as_ref().filter(|key| key.len_units() != 0).unwrap_or(&access_token);
-    // The URL depends on the stream only through its endpoint name and suffix.
-    studio_url(custom_url.as_ref(), internal_id, wire_key, false).map_err(|error| match error {
-        BuildError::Unsupported("google-key-form") => error,
-        BuildError::Unsupported(_) => BuildError::Unsupported("url-form"),
-        error => error,
-    })?;
+    if descriptor.internal_id.is_none() { return Err(BuildError::Unsupported("model")); }
     let additional_params = if reverse {
         params::additional_parameters(&model, &reader.pair_list("additionalParams")?, reader.flag("applyAdditionalParamsToAll"), None, budget)?
     } else {

@@ -6,7 +6,7 @@ pub use crate::common::tools::{DecodedToolCall, ToolResponsePart};
 use crate::common::tools::tool_call_matches;
 use super::settings::{Settings, ThinkingType};
 use super::BuildError;
-use crate::common::built::{finish, utf8};
+use crate::common::built::{finish, url_text};
 pub use crate::common::built::BuiltRequest;
 use crate::common::js::{self, J};
 use crate::common::params;
@@ -370,8 +370,8 @@ pub fn build_request(
         let mut tools = Vec::new();
         for tool in &call.tools {
             let mut entry = js::new_object();
-            js::set_str(&mut entry, "name", J::Str(tool.name.copy(budget)?), budget)?;
-            js::set_str(&mut entry, "description", J::Str(tool.description.copy(budget)?), budget)?;
+            js::set_str(&mut entry, "name", js::from_value(&tool.name, budget)?, budget)?;
+            js::set_str(&mut entry, "description", js::from_value(&tool.description, budget)?, budget)?;
             js::set_str(&mut entry, "input_schema", simplify_schema(&js::from_value(&tool.input_schema, budget)?, budget)?, budget)?;
             tools.push(entry);
         }
@@ -384,7 +384,7 @@ pub fn build_request(
     if settings.claude_one_hour_caching { betas.push("extended-cache-ttl-2025-04-11"); }
     if !betas.is_empty() && !custom_beta { js::set_str(&mut headers, "anthropic-beta", s(&betas.join(","), budget)?, budget)?; }
 
-    finish(utf8(&url)?, body, &headers, call.stream, budget)
+    finish(url_text(&url), body, &headers, call.stream, budget)
 }
 
 /// Whether an additional parameter enables streaming in the final request.

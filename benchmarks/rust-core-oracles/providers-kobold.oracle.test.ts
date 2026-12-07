@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
+import { fetchTarget } from './providerFetch'
 
 // This oracle has no mounted UI. Application startup effects remain suspended.
 vi.mock('svelte/internal/client', async (original) => {
@@ -96,8 +97,10 @@ beforeEach(() => {
     captured.length = 0
     for (const level of ['log', 'warn', 'error', 'debug'] as const) vi.spyOn(console, level).mockImplementation(() => {})
     vi.stubGlobal('fetch', async (input: unknown, init: RequestInit = {}) => {
+        const target = await fetchTarget(input)
         const body = init.body
-        captured.push({ url: String(input), method: String(init.method ?? 'GET'), headers: headerPairs(init.headers), body: typeof body === 'string' ? body : null })
+        captured.push({ url: target.url, method: String(init.method ?? 'GET'), headers: headerPairs(init.headers), body: typeof body === 'string' ? body : null })
+        if (target.data) return target.data
         const next = replyQueue.shift()
         if (next?.throws !== undefined) throw new TypeError(next.throws)
         return makeResponse(next)

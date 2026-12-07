@@ -138,6 +138,8 @@ export interface NativeGenerationStatus {
     luaOutputTriggerNotice?: { kind: 'error' | 'timeout' }
     /** The `@@emo` names the committed reply's output scripts matched, in order (at most the last five). */
     emotions?: string[]
+    /** The `alertError` texts of the Send's tool rounds, in order. */
+    toolAlerts?: string[]
 }
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,

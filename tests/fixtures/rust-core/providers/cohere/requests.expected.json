@@ -1,16 +1,17 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-cohere.oracle.test.ts",
-  "fixtureSha256": "7e26081a8a32aee92eae8c66a4cfae1bdcbfd644ff8cc8a3f08d62f4c6cd315b",
+  "fixtureSha256": "7e7597157085a838a542de7dde439a100063cf5978363c8a720308a97958b5a7",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "e9c47045779ac1011f2e5870faa0489d28a6bc50a139b4d24ce57e5aa62ca5c3",
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
-    "src/ts/globalApi.svelte.ts": "74c285e0038f8e1d033e267e1f3374fd925e1d3d73870cb97e811712e1ff2f0c",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf"
   },
   "node": "v24.12.0",
+  "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
     {
@@ -2410,7 +2411,7 @@
       }
     },
     {
-      "id": "reverse-proxy-no-url-declines",
+      "id": "reverse-proxy-no-url-fails",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -2446,7 +2447,7 @@
       }
     },
     {
-      "id": "reverse-proxy-userinfo-declines",
+      "id": "reverse-proxy-userinfo-fails",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -2475,25 +2476,9 @@
           "type": "success",
           "result": "{\"url\":\"https://u:p@proxy.example.test/chat\",\"body\":{\"message\":\"system: Be brief.\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
         },
-        "requests": [
-          {
-            "url": "https://u:p@proxy.example.test/chat",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ]
-            ],
-            "body": "{\"message\":\"system: Be brief.\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"}"
-          }
-        ],
+        "requests": [],
         "outcome": {
-          "type": "success"
+          "type": "fail"
         }
       }
     },

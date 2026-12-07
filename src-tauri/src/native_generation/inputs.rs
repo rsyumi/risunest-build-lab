@@ -65,6 +65,12 @@ pub(crate) struct PreparationSnapshot {
 }
 
 impl PreparationSnapshot {
+    /// The delivery the send asks for before the provider's own rule: the choice pinned at reservation, else
+    /// `useStreaming` unless the character escapes its output, which turns streaming off for every provider.
+    pub(crate) fn requested_streaming(&self) -> bool {
+        self.streaming.unwrap_or_else(|| truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"]))
+    }
+
     pub(crate) fn streaming_display_deferred(&self) -> bool {
         self.defer_streaming_display.unwrap_or_else(|| truth(&self.root["streamingDeferDisplayProcessing"]))
     }

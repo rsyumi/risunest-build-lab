@@ -1,6 +1,6 @@
 import { get } from 'svelte/store'
 import { language } from 'src/lang'
-import { alertStore } from '../alert'
+import { alertError, alertStore } from '../alert'
 import { CharEmotion } from '../stores.svelte'
 import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
@@ -383,6 +383,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
         // The names belong to the adopted reply, even when the send then fails or stops.
         if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
+        // TS shows each one while the tool rounds run.
+        for (const message of status.toolAlerts ?? []) alertError(message)
         options.onProgress?.(2)
         // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.
         if (!signal?.aborted && (status.phase === 'stale'

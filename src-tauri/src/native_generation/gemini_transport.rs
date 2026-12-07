@@ -80,7 +80,7 @@ impl GeminiConfig {
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let mut tools = Vec::new();
         for tool in &self.offered {
-            tools.push(ToolSpec { name: tool.name.copy(budget)?, description: tool.description.copy(budget)?,
+            tools.push(ToolSpec { name: copy_value(&tool.name, 0, budget)?, description: copy_value(&tool.description, 0, budget)?,
                 input_schema: copy_value(&tool.input_schema, 0, budget)? });
         }
         let call = ProviderCall {
@@ -91,7 +91,7 @@ impl GeminiConfig {
         let built = build_request(&call, &projected.inputs(), &mut |marker| records.decode(marker, budget), budget)?;
         if (built.spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
         #[cfg(test)]
-        let built = if let Some(origin) = &self.origin {
+        let built = if let Some(origin) = self.origin.as_ref().filter(|_| built.fetch_error.is_none()) {
             // The request keeps its path and query on the loopback, a Custom API URL's included.
             let mut built = built;
             let sent = reqwest::Url::parse(&built.spec.url).expect("request URL").origin().ascii_serialization();
@@ -202,9 +202,13 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
             (wire, charge, retry_wire)
         }
         kept => {
-            let mut spec = match kept {
-                Some((Retry::Built(spec, _), _)) => spec,
-                _ => config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?.spec,
+            // A kept request already passed `fetch`.
+            let (mut spec, fetch_error) = match kept {
+                Some((Retry::Built(spec, _), _)) => (spec, None),
+                _ => {
+                    let built = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?;
+                    (built.spec, built.fetch_error)
+                }
             };
             let built = match anti_server_overloads && context.interceptors.is_some() {
                 true => Some(Retry::Built(spec.clone(), budget.reserve_owned(spec.body.capacity()).map_err(|error| transport::at(Stage::Request, error))?)),
@@ -212,6 +216,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
             };
             let label = if config.streaming { "gemini_base_stream" } else { "gemini_base" };
             http::intercept(&mut spec, label, http::BodyForm::Text, context).await?;
+            http::fetch_refusal(fetch_error)?;
             let (wire, charge) = http::prepare_request(spec, limits, budget)?;
             let retry_wire = built.or_else(|| anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body"))));
             (wire, charge, retry_wire)
@@ -327,8 +332,8 @@ mod tests {
             serde_json::from_slice(&config.build(messages, &budget).unwrap().spec.body).unwrap()
         };
         let projected = || risunest_providers::google::project::project(&source, &budget).unwrap();
-        let lookup = ToolSpec { name: Text::from_str("synthetic_lookup", &budget).unwrap(),
-            description: Text::from_str("Synthetic lookup.", &budget).unwrap(),
+        let lookup = ToolSpec { name: risunest_ir::Value::Text(Text::from_str("synthetic_lookup", &budget).unwrap()),
+            description: risunest_ir::Value::Text(Text::from_str("Synthetic lookup.", &budget).unwrap()),
             input_schema: risunest_ir::json::parse_json(r#"{"type":"object","properties":{"query":{"type":"string"}}}"#, &budget).unwrap() };
         let offered = body(GeminiConfig::new(projected(), false).with_tool_records(records()).with_offered_tools(vec![lookup]));
         assert_eq!(offered["contents"], serde_json::json!([

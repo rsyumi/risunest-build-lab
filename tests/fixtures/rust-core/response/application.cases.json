@@ -56,5 +56,6 @@
 {"id":"decline-output-trigger","character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"setvar","operator":"=","var":"seen","value":"yes"}]}]},"hooks":1,"replies":[{"suffix":" [h]"}],"reply":{"content":"Triggered."},"decline":"outputTrigger"},
 {"id":"decline-chat-output","listeners":1,"hooks":1,"replies":[{"suffix":" [h]"}],"reply":{"content":"Listened."},"decline":"chatOutput"},
 {"id":"decline-tts","root":{"ttsAutoSpeech":true},"hooks":1,"replies":[{"suffix":" [h]"}],"reply":{"content":"Spoken."},"decline":"ttsAutoSpeech"},
-{"id":"decline-inlay-imggen","character":{"inlayViewScreen":true,"viewScreen":"imggen","newGenData":{"prompt":"best quality, {{slot}}","negative":"","instructions":"Describe the scene.","emotionInstructions":""}},"hooks":1,"replies":[{"suffix":" [h]"}],"reply":{"content":"No image tag."},"decline":"inlayImageGeneration"}
+{"id":"decline-inlay-imggen","character":{"inlayViewScreen":true,"viewScreen":"imggen","newGenData":{"prompt":"best quality, {{slot}}","negative":"","instructions":"Describe the scene.","emotionInstructions":""}},"hooks":1,"replies":[{"suffix":" [h]"}],"reply":{"content":"No image tag."},"decline":"inlayImageGeneration"},
+{"id":"stream-incomplete-trim","root":{"removeIncompleteResponse":true},"character":{"customscript":[{"comment":"","in":"Sec$","out":"Sec.","type":"editoutput"}]},"reply":{"stream":["No stop yet",". Sec","ond"," part! Tail"]}}
 ]}

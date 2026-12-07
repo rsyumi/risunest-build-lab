@@ -151,7 +151,7 @@ pub fn build_request(call: &ProviderCall, inputs: &NovelListInputs<'_>, budget: 
     js::set_str(&mut headers, "Authorization", J::Str(js::concat(&js::text("Bearer ", budget)?, &inputs.settings.api_key, budget)?), budget)?;
     js::set_str(&mut headers, "Content-Type", js::str_value("application/json", budget)?, budget)?;
     params::apply_additional_parameters(&mut body, &mut headers, &inputs.settings.additional_params, budget)?;
-    let url = match inputs.custom_url { Some(url) => crate::common::built::utf8(url)?, None => DEFAULT_URL.to_owned() };
+    let url = match inputs.custom_url { Some(url) => crate::common::built::url_text(url), None => DEFAULT_URL.to_owned() };
     let mut built = finish(url, body, &headers, false, budget)?;
     built.raw_url = DEFAULT_URL.to_owned();
     Ok(built)

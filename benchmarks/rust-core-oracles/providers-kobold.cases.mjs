@@ -76,8 +76,13 @@ function writeRequests() {
     add('url-trailing-slash-replaced', { db: { koboldURL: 'https://kobold.example.test/' } })
     add('url-query-kept', { db: { koboldURL: 'http://kobold.example.test/?key=1' } })
     add('url-default-port-dropped', { db: { koboldURL: 'HTTP://Kobold.Example.Test:80' } })
-    add('url-userinfo-declines', { declines: 'url-form', db: { koboldURL: 'http://user:pw@kobold.example.test/' } })
-    add('url-invalid-declines', { declines: 'url-form', db: { koboldURL: 'not a url' } })
+    // `fetch` rejects a URL with credentials or with a scheme other than HTTP, so `globalFetch` fails, and it answers a
+    // `data:` URL with its decoded body.
+    add('url-userinfo-fails', { db: { koboldURL: 'http://user:pw@kobold.example.test/' } })
+    add('url-refused-scheme-fails', { db: { koboldURL: 'ftp://kobold.example.test/' } })
+    add('url-data-answered', { db: { koboldURL: `data:application/json;base64,${Buffer.from(JSON.stringify({ results: [{ text: 'From data.' }] })).toString('base64')}` } })
+    add('url-invalid-throws', { db: { koboldURL: 'not a url' } })
+    add('url-relative-throws', { db: { koboldURL: '/api/v1/generate' } })
     add('max-context', { db: { maxContext: 8192 } })
     add('temperature-disabled', { db: { temperature: -1000 } })
     add('top-k-zero-kept', { db: { top_k: 0 } })

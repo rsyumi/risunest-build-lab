@@ -3,7 +3,7 @@
 //! bytes.
 
 use super::BuildError;
-use crate::common::built::{finish, utf8, BuiltRequest};
+use crate::common::built::{finish, url_text, utf8, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::params;
 use crate::common::sha256::{hex, hmac_sha256, sha256};
@@ -176,7 +176,7 @@ pub(crate) fn build(
     if !region.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') { return Err(BuildError::Unsupported("bedrock-region-form")); }
 
     let Some(internal_id) = internal_id else { return Err(thrown("Cannot read properties of undefined (reading 'match')", budget)) };
-    let model = utf8(internal_id)?;
+    let model = url_text(internal_id);
     if !model.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-')) {
         return Err(BuildError::Unsupported("bedrock-model-form"));
     }

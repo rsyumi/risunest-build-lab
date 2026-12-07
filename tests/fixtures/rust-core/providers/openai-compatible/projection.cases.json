@@ -308,15 +308,13 @@
       "id": "forceReplaceUrl-absent",
       "omit": [
         "forceReplaceUrl"
-      ],
-      "declines": "url-form"
+      ]
     },
     {
       "id": "forceReplaceUrl-null",
       "set": {
         "forceReplaceUrl": null
-      },
-      "declines": "url-form"
+      }
     },
     {
       "id": "proxyKey-absent",

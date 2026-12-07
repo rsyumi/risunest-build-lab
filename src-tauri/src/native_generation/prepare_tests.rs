@@ -144,7 +144,6 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         (json!({"preset":{"fallbackModels":{"model":["fallback"]}}}), "fallbackModels"),
         (json!({"root":{"ttsAutoSpeech":true}}), "ttsAutoSpeech"),
-        (json!({"root":{"removeIncompleteResponse":true,"useStreaming":true}}), "removeIncompleteResponse"),
         (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
         (json!({"root":{"autoTranslate":true}}), "autoTranslate"),
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
@@ -405,7 +404,6 @@ fn effective_unsupported_options_are_rejected_before_any_reservation() {
 fn response_features_decline_before_the_reservation() {
     use crate::native_generation::service::{self, GenerationError};
     for (patch, name) in [
-        (json!({"root":{"useStreaming":true},"character":{"escapeOutput":true}}), "escapeOutput"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"v2SetVar","operator":"=","var":"width","valueType":"value","value":"{{screenwidth}}","indent":0}
         ]}]}}), "triggers"),
@@ -447,9 +445,63 @@ fn response_features_decline_before_the_reservation() {
         json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
         json!({"root":{"autoContinueMinTokens":-1,"igpPrompt":["ignored"]},"conversation":{"escapeOutput":true}}),
         json!({"root":{"removeIncompleteResponse":true},"character":{"escapeOutput":true}}),
+        json!({"root":{"removeIncompleteResponse":true,"useStreaming":true}}),
     ] {
         let (_directory, mut store, intent) = stored(&database(&patch));
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
+    }
+}
+
+// `requestChatData` turns streaming off before any request when the character escapes its output, so the send is
+// reserved buffered on every family and takes the buffered rules.
+#[test]
+fn escape_output_reserves_a_buffered_send_on_every_family() {
+    use crate::native_generation::{cbs::PluginCapture, inputs::SendMode, prepare::admit_ollama, service::GenerationError};
+    let card = |patch: &Value, escape: bool| {
+        let mut card = database(patch);
+        card["useStreaming"] = json!(true);
+        card["characters"][0]["escapeOutput"] = json!(escape);
+        for (key, value) in [("openAIKey", json!("synthetic-escape-openai-key")), ("claudeAPIKey", json!("synthetic-escape-claude-key")),
+            ("google", json!({"accessToken":"synthetic-escape-gemini-key","projectId":""})), ("mistralKey", json!("synthetic-escape-mistral-key")),
+            ("ollamaApiKey", json!("synthetic-escape-ollama-key")), ("ollamaCloudModel", json!("synthetic-cloud-model"))] {
+            card[key] = value;
+        }
+        card
+    };
+    for (model, streamed) in [("ollama-hosted", true), ("ollama-cloud", true), ("gpt-5.5", true), ("claude-sonnet-4-6", true),
+        ("gemini-flash-latest", true), ("mistral-small-latest", false)] {
+        for escape in [false, true] {
+            let (_directory, mut store, intent) = stored(&card(&json!({"preset":{"aiModel":model}}), escape));
+            let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+            assert_eq!(admit_ollama(&snapshot).map(|admission| admission.streaming), Ok(streamed && !escape), "{model} {escape}");
+            let (_, reserved, _) = store.generation_reserve_ollama(&intent, None).unwrap();
+            assert_eq!(reserved, streamed && !escape, "{model} {escape}");
+        }
+    }
+
+    // A streamed send refuses these; the escaped one runs them as a buffered send does.
+    let output_trigger = json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"v2StopTrigger"}]}]}});
+    let continuing = SendMode::Continue { used_continue_tokens: 0 };
+    for (patch, mode, edit_output, refused) in [
+        (output_trigger, SendMode::Ordinary, 0, "triggers"),
+        (json!({"root":{"autoContinueChat":true}}), SendMode::Ordinary, 0, "autoContinueChat"),
+        (json!({}), SendMode::Ordinary, 1, "plugins.editOutput"),
+        (json!({}), continuing, 0, "useStreaming"),
+    ] {
+        for escape in [false, true] {
+            let (_directory, mut store, mut intent) = stored(&card(&patch, escape));
+            intent.mode = mode;
+            let mut host = lore_host();
+            host.plugins = Some(PluginCapture { settled: true, edit_output, ..Default::default() });
+            intent.host = Some(host);
+            let reserved = store.generation_reserve_ollama(&intent, None).map(|(_, streaming, _)| streaming);
+            if escape {
+                assert!(matches!(reserved, Ok(false)), "{patch}: {reserved:?}");
+            } else {
+                assert!(matches!(reserved, Err(GenerationError::Preparation(PreparationError::Unsupported(ref name))) if name == refused),
+                    "{patch}: {reserved:?}");
+            }
+        }
     }
 }
 
@@ -985,7 +1037,6 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     };
     for (model, patch, field) in [
         // The Custom API in the Gemini format falls under the same static declines.
-        ("reverse_proxy", custom(json!({"customProxyRequestModel":"gem ini/x"}), json!({})), "url-form"),
         ("reverse_proxy", custom(json!({"customAPIFormat":6}), json!({})), "model"),
         // The count API prints the stored key into its URL.
         ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
@@ -994,8 +1045,6 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         ("gemini-unregistered-flash", json!({}), "model"),
         ("gemini-flash-latest-vertex", json!({}), "model"),
-        // The projection checks the key's form before any request is built.
-        ("gemini-flash-latest", json!({"root":{"google":{"accessToken":"synthetic&extra=value"}}}), "google-key-form"),
         ("gemini-2.5-flash-image", json!({}), "model"),
     ] {
         let mut card = database(&patch);
@@ -1126,7 +1175,6 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
-        ("escapeOutput", json!({"root":{"useStreaming":true},"character":{"escapeOutput":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"__proto__"}})),
@@ -1364,10 +1412,10 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 17] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate",
+    const BUILT: [&str; 15] = ["ttsAutoSpeech", "autoTranslate",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
-        "memory-local-embedding", "google-key-form"];
+        "memory-local-embedding"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1381,11 +1429,10 @@ fn every_admission_refusal_is_in_the_ledger() {
         r#"\bliteral\([^;\n]*?, "([A-Za-z]+)"\)\?"#, r#"\b(?:js::string|js::number|text_or)\([^;\n]*?, "([A-Za-z.]+)", &?budget\)"#,
         r#"\bto_number\([^;\n]*?, "([A-Za-z-]+)", budget\)"#, r#"\.truthy_text\("([A-Za-z-]+)"\)"#]
         .map(|pattern| regex::Regex::new(pattern).unwrap());
-    // The buffered reverse proxy also forwards the shared request parameter and URL refusals.
+    // The buffered reverse proxy also forwards the shared request parameter refusals.
     let mut sources = vec![manifest.join("src/persistent_store/generation.rs"), manifest.join("src/native_tokenizer.rs"),
         manifest.join("src/cbs_records.rs"),
         manifest.join("../crates/core/providers/src/common/params.rs"),
-        manifest.join("../crates/core/providers/src/common/url.rs"),
         manifest.join("../crates/core/providers/src/google/project.rs")];
     for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {
         for entry in std::fs::read_dir(manifest.join(directory)).unwrap() {

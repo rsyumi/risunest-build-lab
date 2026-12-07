@@ -99,7 +99,7 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Result<Prepared,
     let messages = reformat(messages, &descriptor.flags, &SystemReplacement { content: replacement.as_ref(), role }, b)?;
     let sampling = params::apply_parameters(&descriptor.parameters, &sampling_settings(&db, b), &t(&mode, b), &descriptor.id, b)?;
     let tools: Vec<ToolSpec> = entry.get("tools").map(|items| items.list().iter().map(|tool| ToolSpec {
-        name: tool.need("name").text(b), description: tool.need("description").text(b), input_schema: to_value(tool.need("inputSchema"), b),
+        name: risunest_ir::Value::Text(tool.need("name").text(b)), description: risunest_ir::Value::Text(tool.need("description").text(b)), input_schema: to_value(tool.need("inputSchema"), b),
     }).collect()).unwrap_or_default();
     let decodings = entry.get("decodings").map(|table| table.entries().to_vec()).unwrap_or_default();
     let call = ProviderCall { model: descriptor, messages, sampling, bias: Vec::new(), tools, schema: None, stream, mode: t(&mode, b) };
@@ -146,8 +146,11 @@ fn sent_headers(request: &Jv) -> Vec<(String, String)> {
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 113;
-const REQUEST_DECLINED: [&str; 3] = ["proxy-empty-url-is-kept", "custom-model-empty-url-is-kept", "custom-model-userinfo-url"];
+const REQUEST_CASES: usize = 114;
+/// The URLs `fetch` rejects before any request.
+const REQUEST_REFUSED: [&str; 4] = [
+    "proxy-empty-url-fails", "custom-model-empty-url-fails", "custom-model-userinfo-url-fails", "custom-model-userinfo-url-stream-throws",
+];
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
@@ -159,19 +162,31 @@ fn request_bytes_match_the_typescript_requests() {
     let observed = expected.need("cases").list();
     assert_eq!(cases.len(), observed.len());
     assert_eq!(cases.len(), REQUEST_CASES, "the number of request cases changed");
-    assert_eq!(ids_of(cases, "declines"), REQUEST_DECLINED, "the declined request cases changed");
-    let (mut sent, mut failed, mut thrown) = (0, Vec::new(), Vec::new());
+    assert!(ids_of(cases, "declines").is_empty(), "the declined request cases changed");
+    let (mut sent, mut failed, mut thrown, mut refused) = (0, Vec::new(), Vec::new(), Vec::new());
     for (entry, record) in cases.iter().zip(observed) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
         let result = record.need("result");
         let outcome = prepare(&fixture, entry, result.need("model"), &b).and_then(|prepared| build(&prepared, &b));
-        if entry.has("declines") {
-            let name = entry.need("declines").string();
-            assert!(matches!(&outcome, Err(BuildError::Unsupported(found)) if *found == name), "{id}: expected the decline `{name}`, got {outcome:?}");
-            continue;
-        }
         let requests = result.need("requests").list();
+        if let Ok(built) = &outcome {
+            if let Some(error) = built.fetch_error {
+                // `fetch` throws before any request: a buffered request fails, a streaming one throws.
+                assert!(requests.is_empty(), "{id}");
+                assert_eq!(s(&built.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
+                let streaming = built.spec.response == risunest_ir::provider::ResponseKind::Sse;
+                assert_eq!(result.need("outcome").need("type").string(), if streaming { "thrown" } else { "fail" }, "{id}: {error:?}");
+                if !streaming {
+                    let empty = t("", &b);
+                    let context = ParseContext { extract_json: None, additional_output: &empty, bedrock: false };
+                    let read = read_buffered(&BufferedReply::Transport { error: &t(error.error_text(), &b) }, &context, &b).unwrap();
+                    assert!(matches!(read.result, Buffered::Fail { .. }) && read.failure.is_some(), "{id}");
+                }
+                refused.push(id);
+                continue;
+            }
+        }
         if requests.is_empty() {
             match outcome {
                 Err(BuildError::Fail(text)) => { assert_eq!(s(&text), result.need("preview").need("result").string(), "{id}"); failed.push(id); }
@@ -200,7 +215,8 @@ fn request_bytes_match_the_typescript_requests() {
     }
     assert_eq!(failed, ["legacy-no-input-fails", "legacy-function-only-fails"]);
     assert_eq!(thrown, ["first-system-only-throws"]);
-    assert_eq!(sent + failed.len() + thrown.len(), REQUEST_CASES - REQUEST_DECLINED.len());
+    assert_eq!(refused, REQUEST_REFUSED, "the request cases `fetch` refuses changed");
+    assert_eq!(sent + failed.len() + thrown.len() + refused.len(), REQUEST_CASES);
 }
 
 /// A case marked `declines` must end as the decline it names: before a snapshot or a tool run the owner falls back, and

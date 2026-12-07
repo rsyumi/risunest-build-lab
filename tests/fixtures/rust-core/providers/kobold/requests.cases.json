@@ -206,7 +206,7 @@
       }
     },
     {
-      "id": "url-userinfo-declines",
+      "id": "url-userinfo-fails",
       "model": "kobold",
       "messages": [
         {
@@ -218,13 +218,12 @@
           "content": "Hello"
         }
       ],
-      "declines": "url-form",
       "db": {
         "koboldURL": "http://user:pw@kobold.example.test/"
       }
     },
     {
-      "id": "url-invalid-declines",
+      "id": "url-refused-scheme-fails",
       "model": "kobold",
       "messages": [
         {
@@ -236,9 +235,59 @@
           "content": "Hello"
         }
       ],
-      "declines": "url-form",
+      "db": {
+        "koboldURL": "ftp://kobold.example.test/"
+      }
+    },
+    {
+      "id": "url-data-answered",
+      "model": "kobold",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "koboldURL": "data:application/json;base64,eyJyZXN1bHRzIjpbeyJ0ZXh0IjoiRnJvbSBkYXRhLiJ9XX0="
+      }
+    },
+    {
+      "id": "url-invalid-throws",
+      "model": "kobold",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
       "db": {
         "koboldURL": "not a url"
+      }
+    },
+    {
+      "id": "url-relative-throws",
+      "model": "kobold",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "koboldURL": "/api/v1/generate"
       }
     },
     {

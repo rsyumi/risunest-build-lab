@@ -12,7 +12,7 @@
 
 use super::response::render_content;
 use super::BuildError;
-use crate::common::built::{utf8, wire_headers, BuiltRequest};
+use crate::common::built::{utf8, wire_headers, wire_url, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::jsprop::{read, read_optional, to_text, truthy, Failed, Prop};
 use crate::common::owner::{error_message, json_parse_error, response_text};
@@ -71,6 +71,14 @@ pub struct BatchSession {
     phase: Phase,
 }
 
+/// The URL `fetchNative` sends. One it refuses throws before any request; the batch id keeps every later URL valid.
+fn sent_url(url: String, budget: &Budget) -> Result<String, BuildError> {
+    match wire_url(&url, budget)? {
+        Ok(href) => Ok(href),
+        Err(error) => Err(BuildError::Thrown(js::text(error.message(), budget)?)),
+    }
+}
+
 fn request(method: HttpMethod, url: String, headers: &[(String, String)], body: Vec<u8>, abortable: bool) -> Step {
     Step::Send(BatchRequest { spec: HttpRequestSpec { method, url, headers: headers.to_vec(), body, response: ResponseKind::Buffered }, abortable })
 }
@@ -92,15 +100,18 @@ impl BatchSession {
         // `fetchNative` receives the URL and the headers as built.
         let headers = wire_headers(&built.headers, ResponseKind::Sse)?;
         let base_url = built.raw_url.clone();
-        let session = Self { base_url: base_url.clone(), headers: headers.clone(), id: None, start_ms: 0, cancel_requested: false, phase: Phase::Creating };
-        let step = request(HttpMethod::Post, format!("{base_url}/batches"), &headers, bytes, true);
+        let create = sent_url(format!("{base_url}/batches"), budget)?;
+        let session = Self { base_url, headers: headers.clone(), id: None, start_ms: 0, cancel_requested: false, phase: Phase::Creating };
+        let step = request(HttpMethod::Post, create, &headers, bytes, true);
         Ok((session, step))
     }
 
     /// Whether the batch exists and the stream has begun.
     pub fn is_streaming(&self) -> bool { !matches!(self.phase, Phase::Creating) && self.id.is_some() }
 
-    fn url(&self, suffix: &str) -> String { format!("{}/batches/{}{suffix}", self.base_url, self.id.as_deref().unwrap_or_default()) }
+    fn url(&self, suffix: &str, budget: &Budget) -> Result<String, BuildError> {
+        sent_url(format!("{}/batches/{}{suffix}", self.base_url, self.id.as_deref().unwrap_or_default()), budget)
+    }
 
     fn finish(&mut self, step: Step) -> Step { self.phase = Phase::Finished; step }
 
@@ -112,7 +123,7 @@ impl BatchSession {
         if aborted && !self.cancel_requested {
             self.cancel_requested = true;
             self.phase = Phase::Cancelling;
-            return Ok(request(HttpMethod::Post, self.url("/cancel"), &self.headers, b"{}".to_vec(), false));
+            return Ok(request(HttpMethod::Post, self.url("/cancel", budget)?, &self.headers, b"{}".to_vec(), false));
         }
         self.poll_or_time_out(now_ms, budget)
     }
@@ -123,7 +134,7 @@ impl BatchSession {
             return Ok(self.finish(Step::Error(message)));
         }
         self.phase = Phase::Status;
-        Ok(request(HttpMethod::Get, self.url(""), &self.headers, Vec::new(), !self.cancel_requested))
+        Ok(request(HttpMethod::Get, self.url("", budget)?, &self.headers, Vec::new(), !self.cancel_requested))
     }
 
     /// The reply to the last [`Step::Send`].
@@ -188,7 +199,7 @@ impl BatchSession {
         };
         if !ended { return Ok(self.sleep()); }
         self.phase = Phase::Results;
-        Ok(request(HttpMethod::Get, self.url("/results"), &self.headers, Vec::new(), !self.cancel_requested))
+        Ok(request(HttpMethod::Get, self.url("/results", budget)?, &self.headers, Vec::new(), !self.cancel_requested))
     }
 
     fn results(&mut self, reply: BatchReply<'_>, budget: &Budget) -> Result<Step, BuildError> {

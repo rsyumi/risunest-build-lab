@@ -3,6 +3,10 @@
   "cases": [
     { "id": "basic", "reply": "completion" },
     { "id": "basic-unchanged", "reply": "completion", "chain": ["falsy", "throw"] },
-    { "id": "streaming", "reply": "stream", "streaming": true }
+    { "id": "streaming", "reply": "stream", "streaming": true },
+    { "id": "relative-url", "reply": "completion", "preset": { "aiModel": "reverse_proxy", "forceReplaceUrl": "/v1/chat/completions" } },
+    { "id": "credentials-url", "reply": "completion",
+      "preset": { "aiModel": "reverse_proxy", "forceReplaceUrl": "https://user:pw@synthetic-proxy.invalid/v1/chat/completions" } },
+    { "id": "relative-url-streaming", "reply": "stream", "streaming": true, "preset": { "aiModel": "reverse_proxy", "forceReplaceUrl": "/v1/chat/completions" } }
   ]
 }

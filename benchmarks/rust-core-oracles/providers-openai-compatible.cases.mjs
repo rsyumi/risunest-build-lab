@@ -225,7 +225,8 @@ function writeRequests() {
   add('xcustom-flex-official-url', { model: 'xcustom:::one', db: { openAIFlexProcessing: true }, customModels: [customModel({ url: 'https://api.openai.com/v1/chat/completions' })], messages: chat })
   add('xcustom-flags', { model: 'xcustom:::one', customModels: [customModel({ flags: [14, 13] })], messages: chat })
 
-  // The URL a buffered request hands to fetch is `new URL(url).href`; a streaming request hands over the string as built.
+  // `fetch` sends `new Request(url).url` for a buffered and a streaming request alike. A URL it rejects fails a buffered
+  // request and throws out of a streaming one.
   const urlCase = (id, forceReplaceUrl, extra = {}) => add(id, { model: 'reverse_proxy', db: { ...proxy, forceReplaceUrl }, messages: chat, ...extra })
   urlCase('proxy-url-uppercase-default-port', 'HTTPS://Proxy.Example.TEST:443/v1/chat/completions')
   urlCase('proxy-url-uppercase-default-port-stream', 'HTTPS://Proxy.Example.TEST:443/v1/chat/completions', { stream: true })
@@ -235,13 +236,31 @@ function writeRequests() {
   urlCase('proxy-url-query-space-fragment', 'https://proxy.example.test:8080/v1/a b?x=1 2&y="q"&z=it#f g')
   urlCase('proxy-url-backslash-and-unicode-path', 'https://proxy.example.test\\v1\\chat/한국{a}')
   urlCase('proxy-url-surrounding-space-and-tab', '  https://proxy.example.test/v1/\tchat/completions  ')
-  urlCase('proxy-url-userinfo-declines', 'https://user:pw@proxy.example.test/v1/chat/completions', { declines: 'url-form' })
-  urlCase('proxy-url-dot-segment-declines', 'https://proxy.example.test/v1/../v2/chat/completions', { declines: 'url-form' })
-  urlCase('proxy-url-numeric-host-declines', 'https://127.1/v1/chat/completions', { declines: 'url-form' })
-  urlCase('proxy-url-not-a-url-declines', 'proxy.example.test/v1', { declines: 'url-form' })
-  urlCase('proxy-url-not-a-url-stream-keeps-raw', 'proxy.example.test/v1', { stream: true })
-  // A canonical dotted-decimal IPv4 host passes through `new URL` unchanged; every other numeric host is rewritten or
-  // rejected there and declines.
+  urlCase('proxy-url-userinfo-fails', 'https://user:pw@proxy.example.test/v1/chat/completions')
+  urlCase('proxy-url-userinfo-stream-throws', 'https://user:pw@proxy.example.test/v1/chat/completions', { stream: true })
+  urlCase('proxy-url-empty-userinfo', 'https://@proxy.example.test/v1/chat/completions')
+  urlCase('proxy-url-empty-userinfo-stream', 'https://@proxy.example.test/v1/chat/completions', { stream: true })
+  urlCase('proxy-url-dot-segment', 'https://proxy.example.test/v1/../v2/./chat/completions')
+  urlCase('proxy-url-dot-segment-stream', 'https://proxy.example.test/v1/../v2/./chat/completions', { stream: true })
+  urlCase('proxy-url-numeric-host', 'https://127.1/v1/chat/completions')
+  urlCase('proxy-url-numeric-host-stream', 'http://1.2.3/v1/chat/completions', { stream: true })
+  urlCase('proxy-url-missing-slashes', 'https:proxy.example.test/v1/chat/completions')
+  urlCase('proxy-url-missing-slashes-stream', 'https:proxy.example.test/v1/chat/completions', { stream: true })
+  urlCase('proxy-url-ipv6', 'http://[2001:DB8::1]:8080/v1/chat/completions')
+  urlCase('proxy-url-ipv6-stream', 'http://[2001:DB8::1]:8080/v1/chat/completions', { stream: true })
+  urlCase('proxy-url-not-a-url-fails', 'proxy.example.test/v1')
+  urlCase('proxy-url-not-a-url-stream-throws', 'proxy.example.test/v1', { stream: true })
+  urlCase('proxy-url-relative-fails', '/v1/chat/completions')
+  urlCase('proxy-url-relative-stream-throws', '/v1/chat/completions', { stream: true })
+  urlCase('proxy-url-host-space-fails', 'https://proxy .example.test/v1/chat/completions')
+  urlCase('proxy-url-host-space-stream-throws', 'https://proxy .example.test/v1/chat/completions', { stream: true })
+  urlCase('proxy-url-invalid-punycode-fails', 'https://xn--a.example.test/v1/chat/completions')
+  urlCase('proxy-url-invalid-punycode-stream-throws', 'https://xn--a.example.test/v1/chat/completions', { stream: true })
+  urlCase('proxy-url-refused-scheme-fails', 'ftp://proxy.example.test/v1/chat/completions')
+  urlCase('proxy-url-refused-scheme-stream-throws', 'ftp://proxy.example.test/v1/chat/completions', { stream: true })
+  urlCase('proxy-url-data-answered', `data:application/json;base64,${Buffer.from(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'From data.' } }] })).toString('base64')}`)
+  add('proxy-flex-official-url-idna', { model: 'reverse_proxy', db: { ...proxy, openAIFlexProcessing: true, forceReplaceUrl: 'https://ＡＰＩ.openai.com/v1/chat/completions' }, messages: chat })
+  // `new URL` rewrites a numeric host that is not canonical dotted decimal, or rejects it.
   urlCase('proxy-url-ipv4-port', 'http://127.0.0.1:8080/v1/chat/completions')
   urlCase('proxy-url-ipv4-port-stream', 'http://127.0.0.1:8080/v1/chat/completions', { stream: true })
   urlCase('proxy-url-ipv4-private-no-port', 'http://192.168.1.20/v1/chat/completions')
@@ -250,12 +269,12 @@ function writeRequests() {
   urlCase('proxy-url-ipv4-zero-and-broadcast', 'http://0.0.0.0:5000/v1/chat/completions')
   urlCase('proxy-url-ipv4-max-labels', 'http://255.255.255.255/v1/chat/completions')
   add('proxy-url-ipv4-autofill', { model: 'reverse_proxy', db: { ...proxy, autofillRequestUrl: true, forceReplaceUrl: 'http://127.0.0.1:8080' }, messages: chat })
-  urlCase('proxy-url-ipv4-three-labels-declines', 'http://1.2.3/v1/chat/completions', { declines: 'url-form' })
-  urlCase('proxy-url-ipv4-leading-zero-declines', 'http://010.0.0.1/v1/chat/completions', { declines: 'url-form' })
-  urlCase('proxy-url-ipv4-trailing-dot-declines', 'http://127.0.0.1./v1/chat/completions', { declines: 'url-form' })
-  urlCase('proxy-url-ipv4-five-labels-declines', 'http://1.2.3.4.5/v1/chat/completions', { declines: 'url-form' })
-  urlCase('proxy-url-ipv4-out-of-range-declines', 'http://256.0.0.1/v1/chat/completions', { declines: 'url-form' })
-  urlCase('proxy-url-ipv4-hex-declines', 'http://0x7f.0.0.1/v1/chat/completions', { declines: 'url-form' })
+  urlCase('proxy-url-ipv4-three-labels', 'http://1.2.3/v1/chat/completions')
+  urlCase('proxy-url-ipv4-leading-zero', 'http://010.0.0.1/v1/chat/completions')
+  urlCase('proxy-url-ipv4-trailing-dot', 'http://127.0.0.1./v1/chat/completions')
+  urlCase('proxy-url-ipv4-five-labels-fails', 'http://1.2.3.4.5/v1/chat/completions')
+  urlCase('proxy-url-ipv4-out-of-range-fails', 'http://256.0.0.1/v1/chat/completions')
+  urlCase('proxy-url-ipv4-hex', 'http://0x7f.0.0.1/v1/chat/completions')
 
   // `json::` values and `header::` keys of `applyAdditionalParameters`, which `reverse_proxy` always applies.
   const params = (id, additionalParams, extra = {}) => add(id, { model: 'reverse_proxy', db: { ...proxy, additionalParams }, messages: chat, ...extra })
@@ -857,7 +876,6 @@ function writeProjection() {
 
   const settings = {
     aiModel: { declines: 'model' },
-    forceReplaceUrl: { declines: 'url-form' },
     reverseProxyOobaArgs: { set: { reverseProxyOobaMode: true } },
     seperateParametersEnabled: { mode: 'memory' },
     seperateParametersByModel: { set: { seperateParametersEnabled: true } },

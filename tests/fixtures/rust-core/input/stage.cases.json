@@ -918,7 +918,8 @@
             ]
           }
         ]
-      }
+      },
+      "decline": "trigger-with-handlers"
     }
   ]
 }
