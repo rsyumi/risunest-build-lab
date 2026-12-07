@@ -2604,7 +2604,10 @@ describe('ordinary native Send', () => {
             expect(seen).toEqual([])
             await h.finish()
             await expect(sending).resolves.toBe(true)
-            expect(seen).toEqual(['Synthetic first tool alert', 'Synthetic second tool alert'])
+            // Error dialogs queue: the second is shown once the first is closed.
+            expect(seen).toEqual(['Synthetic first tool alert'])
+            alerts.set({ type: 'none', msg: '' })
+            await vi.waitFor(() => expect(seen).toEqual(['Synthetic first tool alert', 'Synthetic second tool alert']))
             expect(await h.storedReply()).toBe('Synthetic native reply')
         } finally {
             unsubscribe()

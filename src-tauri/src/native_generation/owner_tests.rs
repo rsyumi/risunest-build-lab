@@ -907,6 +907,25 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
         let persisted = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
         assert_eq!(persisted.value["message"], json!(rows), "{id}");
     }
+
+    // A reply with no choices commits nothing, and TS speaks only inside its loop over the result messages.
+    let server = serve(vec![Reply::Respond { status: "200 OK", body: json!({"choices":[]}).to_string().into_bytes() }]).await;
+    let mut database = buffered_oracle_database(first, first, &server.origin);
+    database["ttsAutoSpeech"] = json!(true);
+    let mut harness = setup_database(database);
+    harness.intent.host = Some(output_host(false));
+    let spoken = Arc::new(Mutex::new(Vec::new()));
+    let sink = spoken.clone();
+    harness.host = harness.host.clone().with_speech(Arc::new(move |text: String, streamed: bool| sink.lock().unwrap().push((text, streamed))));
+    let mut ready = harness.ready().await;
+    ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
+    let execution = finish(harness.execute(ready)).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap()["n"], first["request"]["n"]);
+    assert!(execution.output.is_none(), "{execution:?}");
+    assert_eq!(harness.messages().len(), harness.message_count);
+    assert_eq!(*spoken.lock().unwrap(), Vec::<(String, bool)>::new());
 }
 
 #[tokio::test]

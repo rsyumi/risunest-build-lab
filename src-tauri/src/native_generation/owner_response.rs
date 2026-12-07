@@ -352,7 +352,8 @@ impl Response {
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
                     return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
                 }
-                speak(&applied.result);
+                // TS speaks inside its loop over the result messages, so a multiline reply with no results speaks nothing.
+                if applied.target == response::OutputTarget::Committed { speak(&applied.result); }
                 let (follow_up, failure) = match if previous.is_none() {
                     // TS counts its semantic result, even if a later parser or output trigger edited the stored row.
                     follow_up(snapshot, &applied.result, budget)

@@ -2,8 +2,8 @@
   "schema": 1,
   "scope": "Every name the native generation routes return as an unsupported reservation or preparation, with the lane that removes the refusal. Lane IDs follow the Rust core completion program; route marks an exactness guard of the route itself.",
   "refusals": {
-    "additional-parameter-prototype-key": { "lane": "L06", "reason": "An OpenAI-compatible request parameter traverses an inherited property or assigns __proto__." },
-    "additional-parameter-receiver": { "lane": "L06", "reason": "An OpenAI-compatible request parameter traverses a body field that is not a plain object." },
+    "additional-parameter-prototype-key": { "lane": "L06", "reason": "An additional request parameter of an OpenAI-compatible request or a plain text route traverses an inherited property or assigns __proto__." },
+    "additional-parameter-receiver": { "lane": "L06", "reason": "An additional request parameter of an OpenAI-compatible request or a plain text route traverses a body field that is not a plain object." },
     "additionalParams": { "lane": "L06/L17/L18", "reason": "Global additional request parameters for Ollama or direct Gemini." },
     "additionalText": { "lane": "L14", "reason": "additionalInformations searches the text with embeddings." },
     "assetPrompt": { "lane": "L28", "reason": "A history message that adds an asset prompt." },
