@@ -1069,13 +1069,13 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("no plugin report", true, Some(None), Some("plugins")),
         ("empty report", true, Some(Some(empty.clone())), None),
         ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
-        ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), Some("plugins.editProcess")),
+        ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
         ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), None),
         ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), None),
         ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), None),
         ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), None),
-        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), Some("plugins.editProcess")),
+        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
     ];
     for (name, enabled, plugins, unsupported) in cases {
         let card = database(&json!({"root":{"plugins":[{"name":"synthetic", "enabled":enabled, "version":"3.0"}]}}));
@@ -2347,7 +2347,7 @@ fn lore_variable(name: &str, budget: &risunest_ir::Budget) -> risunest_ir::stage
 
 #[test]
 fn variable_plan_keeps_assignment_order_and_original_presence() {
-    use crate::native_generation::preparation_effects::{preparation_plan, preparation_variables};
+    use crate::native_generation::preparation_effects::preparation_variables;
     let (_directory, mut store, intent) = stored(&database(&json!({"conversation":{"scriptstate":{
         "$__internal_ka_null":null,"$__internal_da_value":{"nested":[1,false]},"unrelated":"preserved"}}})));
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -2379,7 +2379,6 @@ fn variable_plan_keeps_assignment_order_and_original_presence() {
         assert_eq!(plan.assignments, names.map(|name| (name.to_owned(), json!("true"))));
         assert!(plan.original.values().all(Option::is_none));
         assert_eq!(plan.malformed_scriptstate.as_ref(), snapshot.history.conversation.get("scriptstate"));
-        assert_eq!(preparation_plan(&snapshot, &effects), (plan, Ok(())));
     }
 }
 
