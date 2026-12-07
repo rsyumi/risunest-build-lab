@@ -123,15 +123,15 @@ function observeSync() {
             hold = gate.promise
             return () => gate.resolve()
         },
-        /** The bound LWW store's deferred-receive drain, as the native store answers it. */
-        bind(store: PersistentDataStore) {
+        /** The bound LWW store's deferred-receive drain, as the native store answers it; `protects` stands for native's journal. */
+        bind(store: PersistentDataStore, protects = () => false) {
             store.lwwBindingState = async () => ({ targetAuthority: 'synthetic-target' })
             store.lwwDrainDeferred = async (request) => {
                 drains.push(request)
                 await hold
                 const { revision } = await store.readRoot()
                 // The rows stay deferred while the request still lists their conversation as generating.
-                if (listsTarget(request.generating)) {
+                if (protects() || listsTarget(request.generating)) {
                     return { revision, affectedKeys: [], heldKeys: [], deferredKeys: deferredRows.length ? [MESSAGES_KEY] : [] }
                 }
                 const messages = deferredRows.splice(0)
@@ -157,6 +157,8 @@ async function nativeRuntime(options: {
     settle?: boolean
     /** Announces native settlement to sync as the app runtime does, over a store bound once loading finished. */
     sync?: boolean
+    /** Announces as `sync` does, over a store bound before loading that holds rows received before a restart. */
+    boundBeforeLoad?: { deferredRows: Message[]; protects(): boolean }
     officialPublisher?: OfficialRevisionPublisher
 } = {}) {
     const windowed = options.windowed ?? false
@@ -185,6 +187,11 @@ async function nativeRuntime(options: {
     selectedCharID.set(selected ? 1 : -1)
     const native = createNativePort(options.active ?? [])
     options.prepare?.(native)
+    const early = options.boundBeforeLoad ? observeSync() : undefined
+    if (early) {
+        early.deferredRows.push(...options.boundBeforeLoad!.deferredRows)
+        early.bind(store, options.boundBeforeLoad!.protects)
+    }
     const saveFailures: unknown[] = []
     const backgroundErrors: unknown[] = []
     const runtime: PersistentDataRuntime = createPersistentDataRuntime({
@@ -195,15 +202,15 @@ async function nativeRuntime(options: {
         startNativeLiveReply: (status, read) => startNativeLiveReply(status, 'off', read),
         nativeGenerationRetry: { attempts: 2, delayMs: 0 },
         officialPublisher: options.officialPublisher,
-        onNativeGenerationSettled: options.sync
+        onNativeGenerationSettled: options.sync || early
             ? (event) => announceNativeGenerationSettlement(runtime, event, (error) => backgroundErrors.push(error))
             : undefined,
     })
     await runtime.initializeActiveWorkingSet(getDatabase())
     if (options.settle ?? true) await runtime.flushPendingDataLocally('native-generation-settle')
     expect(runtime.getSelectedConversationMode()).toBe(selected ? (windowed ? 'windowed' : 'complete') : null)
-    const sync = observeSync()
-    if (options.sync) sync.bind(store)
+    const sync = early ?? observeSync()
+    if (options.sync && !early) sync.bind(store)
     return { store, runtime, native, sync, saveFailures, backgroundErrors }
 }
 
@@ -1329,6 +1336,41 @@ describe('native generation guard in the save path', () => {
             await vi.waitFor(() => expect(sync.announced).toEqual([[revision + 1, 'generation-complete']]))
             expect(sync.drains).toHaveLength(1)
             expect(liveRows()).toEqual(DRAINED_ROWS)
+            expect(runtime.getNativeGenerationGuards()).toEqual([])
+            expect(backgroundErrors).toEqual([])
+        })
+
+        it.each([
+            { output: 'none', cause: 'edit' },
+            { output: 'committed', cause: 'generation-complete' },
+        ] as const)("drains the rows deferred before a crash once recovery settles the dead session's ticket at the first status read (output=$output)", async ({ output, cause }) => {
+            const first = await nativeRuntime()
+            const recovery = deferred<void>()
+            let recovered = false
+            const { store, runtime, sync, backgroundErrors } = await nativeRuntime({
+                store: first.store, active: [routeStatus('running', 'none')],
+                boundBeforeLoad: { deferredRows: [row('remote-1', 'deferred remote row')], protects: () => !recovered },
+                prepare(native) {
+                    // Recovery settles a record the dead session left running when the first status read reaches it.
+                    native.port.status = async () => {
+                        await recovery.promise
+                        const revision = output === 'committed' ? await commitNativeRow(first.store) : (await first.store.readRoot()).revision
+                        native.proofs.set('1', proofAt(revision, 'interrupted', output === 'committed' ? [MESSAGES_KEY] : []))
+                        recovered = true
+                        return routeStatus('interrupted', output, revision)
+                    }
+                },
+            })
+            // The startup drain ran while the journal still protected the conversation.
+            expect(sync.drains).toHaveLength(1)
+            expect(sync.deferredRows).toHaveLength(1)
+            expect(await storedRows(store)).toEqual(OUTPUT_ROWS.slice(0, 2))
+            recovery.resolve()
+            const expected = [...OUTPUT_ROWS.slice(0, output === 'committed' ? 3 : 2), ['remote-1', 'deferred remote row']]
+            await vi.waitFor(() => expect(sync.announced).toEqual([[runtime.revision, cause]]))
+            expect(await storedRows(store)).toEqual(expected)
+            expect(liveRows()).toEqual(expected)
+            expect(sync.deferredRows).toEqual([])
             expect(runtime.getNativeGenerationGuards()).toEqual([])
             expect(backgroundErrors).toEqual([])
         })

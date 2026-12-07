@@ -99,7 +99,6 @@
     "continue.base": { "lane": "L03/L04", "reason": "The stored Continue base requires CBS outside the supported output parser proof." },
     "sendMode.reroll": { "lane": "L29", "reason": "Native output tracking requires a valid generating reroll record and a buffered Send or its automatic Continue." },
     "seperateParameters": { "lane": "L17", "reason": "The effective preset enables mode parameters and the root enables model-specific overrides on a profile that has not enabled them." },
-    "syncBinding": { "lane": "L27", "reason": "Sync-bound devices stay on the TS route until receive protection lands (route S4)." },
     "thinking": { "lane": "L17", "reason": "A buffered Anthropic request would enable budget or adaptive thinking." },
     "tokenizer": { "lane": "L08", "reason": "The selected tokenizer has no native send counter, or Gemini is configured to count tokens through Google instead of using the local Gemma model." },
     "tokenizerModel": { "lane": "L08", "reason": "The installed model artifact for the selected tokenizer is missing or unusable." },
