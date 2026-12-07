@@ -258,3 +258,25 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         ai_model,
     })
 }
+
+/// The database fields [`project_ollama_cloud`] reads besides [`FIELDS`].
+pub const OLLAMA_CLOUD_FIELDS: &[&str] = &["ollamaApiKey", "ollamaCloudModel", "ollamaModel", "ollamaModelName"];
+
+/// [`project`] for `ollama-cloud` when `ollamaRequestFormat` selects this format: `requestOllama` passes `ollamaApiKey`,
+/// an empty one included, the ollama.com chat completions URL and `ollamaCloudModel` as the `internalID` to
+/// `requestOpenAI`, which builds every format but Mistral as a chat completions request.
+pub fn project_ollama_cloud(source: &dyn Source, descriptor: ModelDescriptor, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
+    if !descriptor.id.equals_ascii(b"ollama-cloud") { return Err(BuildError::Unsupported("model")); }
+    let reader = Reader { source, budget };
+    let mut projected = project(source, descriptor, mode, budget)?;
+    let model = reader.text("ollamaCloudModel")?;
+    // `sendChat` records `getGenerationModelString()`, which names the local Ollama model, since this reply names no model.
+    let local = reader.text("ollamaModel")?;
+    let name = reader.optional_text("ollamaModelName")?.filter(|name| name.len_units() != 0);
+    projected.label = js::concat(&Text::from_str("Ollama Local ", budget)?, name.as_ref().unwrap_or(&local), budget)?;
+    projected.model.internal_id = Some(model);
+    projected.model.format = LlmFormat::OpenAICompatible;
+    projected.key = Some(reader.text("ollamaApiKey")?);
+    projected.custom_url = Some(Text::from_str("https://ollama.com/v1/chat/completions", budget)?);
+    Ok(projected)
+}

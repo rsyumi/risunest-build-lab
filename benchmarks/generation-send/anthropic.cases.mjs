@@ -37,6 +37,30 @@ const cacheTemplate = [plain('Synthetic cache prompt.'), chat]
 const cacheCardTemplate = [...cacheTemplate, { type: 'cache', role: 'user', depth: 1, name: 'Cache' }]
 const proxy = { aiModel: 'reverse_proxy', customAPIFormat: 2, customProxyRequestModel: 'synthetic-proxy-claude' }
 
+// Stored tool call markers: two in one row beside text, a text and an image result, a part of another type, a string
+// and an object arg, an unknown id, an id only the object prototype has, a record without a response, and a marker
+// whose inner text starts with another open tag.
+const marker = (id, name) => `<tool_call>${id}${name}</tool_call>`
+const toolCalls = {
+    call_text: { call: { id: 'call_text', name: 'synthetic_lookup', arg: '{"query":"cats"}' },
+        response: [{ type: 'text', text: 'Synthetic fact.' }, { type: 'text', text: 'Second line 한글.' }] },
+    stored_image: { call: { id: 'call_image', name: 'synthetic_picture', arg: { query: 'picture', size: 2 } },
+        response: [{ type: 'image', mimeType: 'image/png', data: 'c3ludGhldGlj' }, { type: 'text', text: 'Image caption.' },
+            { type: 'resource', uri: 'synthetic://resource' }] },
+    call_no_response: { call: { id: 'call_no_response', name: 'synthetic_lookup', arg: {} } },
+}
+const toolRows = [
+    user('Find facts.', 'message-a'),
+    assistant(`Before.${marker('call_text', 'synthetic_lookup')}\n\nMiddle.${marker('stored_image', 'synthetic_picture')}\n\nAfter.`, 'message-b'),
+    user('Second question.', 'message-c'),
+    assistant(marker('call_missing', 'synthetic_lookup') + marker('constructor', 'synthetic_lookup')
+        + marker('call_no_response', 'synthetic_lookup') + '\n\nUnknown marker text.', 'message-d'),
+    user('Third question.', 'message-e'),
+    assistant(`<tool_call>${marker('call_text', 'synthetic_lookup')}Quirk text.`, 'message-f'),
+    user('Last question.', 'message-g'),
+]
+const toolHistory = { conversation: { toolCalls }, messages: toolRows }
+
 const send = [
     { id: 'default-sonnet', shippedPreset: true },
     { id: 'synthetic-sonnet' },
@@ -87,6 +111,9 @@ const send = [
             { type: 'thinking', thinking: 'Synthetic proxy thought.' },
             { type: 'text', text: 'Synthetic proxy reply.' },
         ] } }] },
+    { id: 'stored-tool-calls', ...toolHistory },
+    { id: 'stored-tool-calls-reverse-proxy', preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/v1' },
+        expectPath: '/fixture/v1/messages', ...toolHistory },
 ]
 
 const overloaded = { kind: 'json', status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'Synthetic overload.' } } }
@@ -106,13 +133,38 @@ const owner = [
     { id: 'stop-while-response-held', action: 'stop-held', root: { requestRetrys: 0 } },
 ]
 
+// Ollama Cloud in `ollamaRequestFormat` 2 (Anthropic Messages) and 0 (OpenAI-compatible chat), sent to ollama.com.
+const cloudPreset = { aiModel: 'ollama-cloud' }
+const cloudRoot = { ollamaCloudModel: 'synthetic-cloud:latest', ollamaCloudModelName: 'Synthetic Cloud', ollamaModel: 'synthetic-local:latest', ollamaModelName: '' }
+// `requestOpenAI` throws on a record without a response and on an id only the object prototype has, so the chat
+// history leaves those two markers out.
+const { call_no_response: _, ...chatToolCalls } = toolCalls
+const chatToolHistory = { conversation: { toolCalls: chatToolCalls }, messages: toolRows.map(row => row.chatId === 'message-d'
+    ? assistant(marker('call_missing', 'synthetic_lookup') + '\n\nUnknown marker text.', 'message-d') : row) }
+const cloud = [
+    { id: 'cloud-messages', preset: cloudPreset, root: { ...cloudRoot, ollamaRequestFormat: 2 } },
+    { id: 'cloud-chat', preset: cloudPreset, root: { ...cloudRoot, ollamaModelName: 'Synthetic Local', ollamaRequestFormat: 0 },
+        expectPath: '/v1/chat/completions', replies: [{ kind: 'json', body: { choices: [{ message: { role: 'assistant', content: 'Synthetic reply.' } }] } }] },
+    // Both keys empty: native sends this request for an empty Ollama key even when the Claude key is set.
+    { id: 'cloud-messages-empty-keys', preset: cloudPreset, credential: 'empty', ollamaKey: 'empty', root: { ...cloudRoot, ollamaRequestFormat: 2 } },
+    { id: 'cloud-chat-empty-keys', preset: cloudPreset, credential: 'empty', ollamaKey: 'empty', root: { ...cloudRoot, ollamaRequestFormat: 0 },
+        expectPath: '/v1/chat/completions', replies: [{ kind: 'json', body: { choices: [{ message: { role: 'assistant', content: 'Synthetic reply.' } }] } }] },
+    // Stored tool call markers replay in both formats as they do on the direct routes.
+    { id: 'cloud-messages-stored-tool-calls', preset: cloudPreset, root: { ...cloudRoot, ollamaRequestFormat: 2 }, ...toolHistory },
+    { id: 'cloud-chat-stored-tool-calls', preset: cloudPreset, root: { ...cloudRoot, ollamaRequestFormat: 0 }, ...chatToolHistory,
+        expectPath: '/v1/chat/completions', replies: [{ kind: 'json', body: { choices: [{ message: { role: 'assistant', content: 'Synthetic reply.' } }] } }] },
+]
+
 // Retrieval caching: the Send, then the observer's 20-second ticks driven past its five keep-alive requests.
 const keepalive = [
     { id: 'retrieval-caching', root: { claudeRetrivalCaching: true }, keepAliveTicks: 100 },
     { id: 'retrieval-caching-proxy', root: { claudeRetrivalCaching: true }, preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/v1' },
         expectPath: '/fixture/v1/messages', keepAliveTicks: 15 },
+    // Ollama Cloud in the Messages format registers its request with the same observer.
+    { id: 'retrieval-caching-cloud', preset: cloudPreset, root: { ...cloudRoot, ollamaRequestFormat: 2, claudeRetrivalCaching: true },
+        keepAliveTicks: 15 },
 ]
 
-for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive]]) {
+for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive], ['cloud-send', cloud]]) {
     writeFileSync(new URL(name + '.cases.json', output), JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
 }

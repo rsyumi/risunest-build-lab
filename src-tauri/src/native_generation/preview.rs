@@ -76,9 +76,6 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, ho
         PreviewKind::Body => match service::preview_config(&mut prepared, &snapshot, host) {
             Ok(ReadyConfig::Ollama(config)) => transport::preview(&prepared, &config.captured(), config.cloud(),
                 &ollama_source(&snapshot.root), ollama_stream(&snapshot.root).as_ref(), limits.transport, &budget).map(Outcome::Body),
-            // `requestEcho` ignores `previewBody`: it waits, then the preview shows its answer.
-            Ok(ReadyConfig::Compatible { provider: CompatibleProvider::Echo(config), .. }) => config.preview(&budget).await
-                .map(|text| String::from_utf16_lossy(&text.units().collect::<Vec<_>>())).map(Outcome::Body),
             Ok(ReadyConfig::Compatible { provider, messages, before_request }) => body(provider, messages, before_request, &budget).map(Outcome::Body),
             Err(error) => return Outcome::Preparation(error),
         },
@@ -103,9 +100,6 @@ fn body(provider: CompatibleProvider, mut messages: Vec<PromptMessage>, before_r
         CompatibleProvider::Anthropic(config) => super::anthropic_transport::preview(messages, config, budget)?,
         CompatibleProvider::Gemini(config) => config.preview(messages, budget)?,
         CompatibleProvider::Mistral(config) => config.preview(messages, budget)?,
-        CompatibleProvider::NovelAi(config) => config.preview(budget)?,
-        CompatibleProvider::LegacyInstruct(config) => config.preview(budget)?,
-        CompatibleProvider::Echo(_) => unreachable!("an Echo preview has no request body"),
     };
     text.as_unicode().map(str::to_owned).ok_or(Failure::Type { stage: Stage::Request, operation: "serialize-request" })
 }
@@ -118,8 +112,9 @@ fn ollama_source(root: &Value) -> Value {
     }
 }
 
-// `db.useStreaming && arg.useStreaming` as `requestChatDataMain` sets it for a send without `escapeOutput`, which admission
-// refuses: the stored value when it is falsy, otherwise true; none when it is not stored.
+// `db.useStreaming && arg.useStreaming` as `requestChatDataMain` sets it. `escapeOutput` turns `arg.useStreaming` off, but
+// admission takes it only when the stored value is falsy, so this is the stored value when it is falsy, otherwise true;
+// none when it is not stored.
 fn ollama_stream(root: &Value) -> Option<Value> {
     root.get("useStreaming").map(|value| if truth(value) { Value::Bool(true) } else { value.clone() })
 }

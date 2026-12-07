@@ -130,7 +130,8 @@ const providerEnvelopeIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-
     'number-without-thinking', 'text-cbs', 'continue-array', 'continue-high-unit']
 const ownerOutputIds = ['output-order-modes', 'output-excluded', 'output-index-cbs', 'output-random',
     'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-static-unsupported',
-    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults']
+    'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults',
+    'script-emo', 'output-escaped-reply', 'output-incomplete-trim']
 // Configured output and midflight owner cases belong to the dedicated actual owner oracle.
 // This core response projection does not execute or qualify those owner scenarios.
 const providerEnvelope = ollamaCorpus.cases.filter(entry => entry.oracleScope === 'provider-envelope')

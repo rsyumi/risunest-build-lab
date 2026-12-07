@@ -124,22 +124,27 @@
       "preset": { "aiModel": "ollama-cloud" }
     },
     {
-      "id": "novelai",
-      "family": "novelai",
-      "root": { "novelai": { "token": "synthetic-preview-novelai-token-5d8c" } },
-      "preset": { "aiModel": "novelai_kayra" }
+      "id": "mistral-direct",
+      "family": "mistral",
+      "root": { "mistralKey": "synthetic-preview-mistral-key-5d9c" },
+      "preset": { "aiModel": "mistral-small-latest" }
     },
     {
-      "id": "openai-legacy-instruct",
-      "family": "openai-legacy-instruct",
-      "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e" },
-      "preset": { "aiModel": "instructgpt35" }
+      "id": "mistral-reverse-proxy",
+      "family": "mistral",
+      "preset": { "customAPIFormat": 4, "customProxyRequestModel": "synthetic-proxy-mistral" }
     },
     {
-      "id": "echo",
-      "family": "echo",
-      "root": { "echoMessage": "{\"echo\":\"Synthetic preview echo\"}", "echoDelay": 0 },
-      "preset": { "aiModel": "echo_model" }
+      "id": "ollama-cloud-messages",
+      "family": "anthropic",
+      "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaRequestFormat": 2 },
+      "preset": { "aiModel": "ollama-cloud" }
+    },
+    {
+      "id": "ollama-cloud-chat",
+      "family": "openai-compatible",
+      "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaRequestFormat": 0 },
+      "preset": { "aiModel": "ollama-cloud" }
     }
   ]
 }

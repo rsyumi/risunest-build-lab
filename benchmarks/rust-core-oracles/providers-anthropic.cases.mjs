@@ -801,3 +801,77 @@ function writeProjection() {
 }
 
 writeProjection()
+
+// Ollama Cloud in `ollamaRequestFormat` 2 (`requestClaude`) and 0 (`requestOpenAI`), as `requestOllama` hands it over.
+function writeCloud() {
+    // The stored fields each projection reads: `messages` for format 2, `chat` for format 0. The replay also offers the
+    // `offered` keys of other providers, which no Cloud request may carry.
+    const fields = {
+        messages: [
+            'aiModel', 'enableCustomFlags', 'customFlags', 'ollamaApiKey', 'ollamaCloudModel', 'ollamaModel', 'ollamaModelName', 'maxResponse',
+            'temperature', 'top_k', 'top_p', 'frequencyPenalty', 'PresensePenalty', 'repetition_penalty', 'min_p', 'top_a',
+            'thinkingTokens', 'reasoningEffort', 'verbosity', 'seperateParametersEnabled', 'seperateParametersByModel',
+            'seperateParameters', 'claude1HourCaching', 'thinkingType', 'adaptiveThinkingEffort', 'usePlainFetch',
+            'additionalParams', 'applyAdditionalParamsToAll', 'requestRetrys', 'antiServerOverloads',
+            'systemContentReplacement', 'systemRoleReplacement',
+        ],
+        chat: [
+            'aiModel', 'enableCustomFlags', 'customFlags', 'customAPIFormat', 'forceReplaceUrl', 'proxyKey', 'proxyRequestModel',
+            'customProxyRequestModel', 'reverseProxyOobaMode', 'reverseProxyOobaArgs', 'newOAIHandle', 'gptVisionQuality',
+            'openrouterRequestModel', 'generationSeed', 'jsonSchemaEnabled', 'strictJsonSchema', 'extractJson', 'OAIPrediction',
+            'openrouterFallback', 'openrouterMiddleOut', 'openrouterProvider', 'useInstructPrompt', 'deepseekThinkingType',
+            'deepseekReasoningEffort', 'autofillRequestUrl', 'openAIFlexProcessing', 'openAIKey', 'openrouterKey', 'nanogptKey',
+            'nanogptRequestModel', 'nanogptRequestModelName', 'nanogptUseSubscriptionEndpoint', 'nanogptProvider', 'OaiCompAPIKeys', 'genTime',
+            'additionalParams', 'applyAdditionalParamsToAll', 'systemContentReplacement', 'systemRoleReplacement', 'maxResponse',
+            'temperature', 'top_k', 'repetition_penalty', 'min_p', 'top_a', 'top_p', 'frequencyPenalty', 'PresensePenalty',
+            'thinkingTokens', 'reasoningEffort', 'verbosity', 'seperateParametersEnabled', 'seperateParametersByModel',
+            'seperateParameters', 'ollamaApiKey', 'ollamaCloudModel', 'ollamaModel', 'ollamaModelName',
+        ],
+        offered: ['claudeAPIKey', 'openAIKey'],
+    }
+    const cloudDb = {
+        ...baseDb,
+        openAIKey: 'sk-openai-synthetic',
+        ollamaApiKey: 'synthetic-ollama-cloud-key',
+        ollamaCloudModel: 'synthetic-cloud:latest',
+        ollamaCloudModelName: 'Synthetic Cloud',
+        ollamaModel: 'synthetic-local:latest',
+        ollamaModelName: '',
+    }
+    const cases = []
+    const add = (id, format, entry = {}) => {
+        const { db, ...rest } = entry
+        cases.push({ id, model: 'ollama-cloud', format, messages: chat, db: { ollamaRequestFormat: format, ...db }, ...rest })
+    }
+    const answer = { reply: { json: { choices: [{ message: { role: 'assistant', content: 'ok' } }] } } }
+    const extra = { applyAdditionalParamsToAll: true, additionalParams: [['top_k', '7'], ['header::x-route', 'r']] }
+
+    add('messages-basic', 2)
+    add('messages-stream', 2, { stream: true })
+    add('messages-multi-turn', 2, { messages: talk })
+    add('messages-system-after-chat', 2, { messages: [sys('Be brief.'), user('One'), sys('Reminder'), bot('Two')] })
+    add('messages-large-max-tokens-beta', 2, { db: { maxResponse: 20000 } })
+    add('messages-one-hour-cache', 2, { db: { claude1HourCaching: true }, messages: [sys('Be brief.'), user('Hello', { cachePoint: true })] })
+    add('messages-thinking-settings-are-unused', 2, { db: { thinkingTokens: 4096, thinkingType: 'adaptive', reasoningEffort: 3 } })
+    add('messages-custom-flags', 2, { db: flags('hasFirstSystemPrompt', 'hasStreaming'), messages: talk })
+    add('messages-separate-parameters', 2, { db: separate })
+    add('messages-local-model-name-label', 2, { db: { ollamaModelName: 'Synthetic Local' } })
+    add('messages-empty-model', 2, { db: { ollamaCloudModel: '' } })
+    add('messages-additional-params', 2, { db: extra })
+    add('messages-batching-is-ignored', 2, { db: { claudeBatching: true } })
+    // TS sends the Claude key to ollama.com for an empty Ollama key; native sends the request TS sends with both keys empty.
+    add('messages-empty-key-sends-the-claude-key', 2, { db: { ollamaApiKey: '' }, difference: 'cloud-anthropic-key', twin: 'messages-both-keys-empty' })
+    add('messages-both-keys-empty', 2, { db: { ollamaApiKey: '', claudeAPIKey: '' } })
+
+    add('chat-basic', 0, answer)
+    add('chat-stream', 0, { stream: true })
+    add('chat-multi-turn', 0, { messages: talk, ...answer })
+    add('chat-empty-key', 0, { db: { ollamaApiKey: '' }, ...answer })
+    add('chat-empty-model-uses-the-id', 0, { db: { ollamaCloudModel: '' }, ...answer })
+    add('chat-local-model-name-label', 0, { db: { ollamaModelName: 'Synthetic Local' }, ...answer })
+    add('chat-additional-params', 0, { db: extra, ...answer })
+
+    writeFileSync(out + '/cloud.cases.json', JSON.stringify({ schema: 1, fields, baseDb: cloudDb, cases }, null, 2) + '\n')
+}
+
+writeCloud()
