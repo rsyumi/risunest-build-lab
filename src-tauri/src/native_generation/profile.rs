@@ -2,7 +2,6 @@ use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     anthropic_transport::AnthropicConfig,
     gemini_transport::GeminiConfig,
-    mistral_transport::MistralConfig,
     openai_transport::{has_responses_tool_reference, OpenAiConfig},
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
@@ -12,7 +11,6 @@ use risunest_providers::{
     anthropic::{project as anthropic, response::supports_literal_json_extraction},
     catalog::{self, Source},
     google::project as gemini,
-    mistral::project as mistral,
     openai_compatible::{project as openai, BuildError},
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
@@ -21,18 +19,22 @@ use serde_json::Value;
 use std::{sync::{atomic::AtomicBool, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral }
+pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
+        Self::select_model(preset["aiModel"].as_str(), preset)
+    }
+
+    /// The profile of `model` read with the effective preset's format and routing settings.
+    pub(super) fn select_model(model: Option<&str>, preset: &Value) -> Result<Self, PreparationError> {
         // A bound preset resets the root's unprotected model and format mirrors before applying its values.
-        match preset["aiModel"].as_str() {
+        match model {
             Some("ollama-hosted") => Ok(Self::Ollama),
             Some("ollama-cloud") => Ok(Self::OllamaCloud),
             Some("reverse_proxy") => match preset["customAPIFormat"].as_f64() {
                 Some(2.0) => Ok(Self::Anthropic),
                 Some(0.0) => Ok(Self::OpenAiCompatible),
-                Some(4.0) => Ok(Self::Mistral),
                 None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
                 _ => Err(unsupported("model")),
             },
@@ -46,7 +48,6 @@ impl Profile {
                 || catalog::is_direct_deepseek(id) => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
-            Some(id) if catalog::is_direct_mistral(id) => Ok(Self::Mistral),
             _ => Err(unsupported("model")),
         }
     }
@@ -62,8 +63,6 @@ impl Profile {
             if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         }
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
-        // The Mistral branch sends the buffered request whatever `useStreaming` says.
-        if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
         let streaming = reserved.unwrap_or_else(|| truth(&root["useStreaming"]));
         if mode.is_ordinary() || !streaming { Ok(streaming) } else { Err(unsupported("useStreaming")) }
     }
@@ -80,11 +79,6 @@ impl Profile {
         }
         if self == Self::Gemini {
             if truth(&db["googleClaudeTokenizing"]) { return Err(unsupported("tokenizer")); }
-            if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
-            return Ok(());
-        }
-        if self == Self::Mistral {
-            if db["aiModel"] == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
             if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
             return Ok(());
         }
@@ -126,7 +120,6 @@ impl Profile {
                 &provider_fields
             }
             Self::Gemini => gemini::FIELDS,
-            Self::Mistral => mistral::FIELDS,
         };
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -158,22 +151,17 @@ impl Profile {
                 let projected = gemini::project(&source, &budget).map_err(build_error)?;
                 CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_ids(stored_tool_ids(snapshot))))
             }
-            Self::Mistral => {
-                let projected = mistral::project(&source, &budget).map_err(build_error)?;
-                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_stored_tool_ids(stored_tool_ids(snapshot))))
-            }
         };
         Ok(Some(provider))
     }
 }
 
-fn stored_tool_ids(snapshot: &PreparationSnapshot) -> Vec<String> {
+pub(super) fn stored_tool_ids(snapshot: &PreparationSnapshot) -> Vec<String> {
     snapshot.history.conversation["toolCalls"].as_object().into_iter().flatten()
         .filter(|(_, call)| truth(call)).map(|(id, _)| id.clone()).collect()
 }
 
-fn has_stored_tool_history(snapshot: &PreparationSnapshot) -> bool {
+pub(super) fn has_stored_tool_history(snapshot: &PreparationSnapshot) -> bool {
     let Some(calls) = snapshot.history.conversation["toolCalls"].as_object() else { return false; };
     let messages = &snapshot.history.messages;
     let start = messages.iter().rposition(|entry| entry["disabled"] == "allBefore").map_or(0, |index| index + 1);
@@ -189,7 +177,6 @@ pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, bud
     let model = model.as_str().ok_or_else(|| unsupported("model"))?;
     let direct_gemini = catalog::is_direct_gemini(model);
     let direct_deepseek = catalog::is_direct_deepseek(model);
-    let mistral = catalog::is_direct_mistral(model) || model == "reverse_proxy";
     let openrouter = model == "openrouter";
     let invalid = |_| unsupported("requestBudget");
     let model = Text::from_str(model, budget).map_err(invalid)?;
@@ -202,7 +189,6 @@ pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, bud
         Ok(id @ (TokenizerId::Cl100kBase | TokenizerId::O200kBase | TokenizerId::Claude)) => Ok(id),
         Ok(TokenizerId::Gemma) if direct_gemini || openrouter => Ok(TokenizerId::Gemma),
         Ok(id @ (TokenizerId::DeepSeek | TokenizerId::DeepSeekV4)) if direct_deepseek => Ok(id),
-        Ok(TokenizerId::Mistral) if mistral => Ok(TokenizerId::Mistral),
         _ => Err(unsupported("tokenizer")),
     }
 }
@@ -274,54 +260,6 @@ fn deepseek_stock_models_use_shipped_generation_counters() {
     });
 }
 
-#[cfg(test)]
-#[test]
-fn mistral_routes_send_buffered_whatever_the_streaming_setting() {
-    for id in ["mistral-small-latest", "mistral-medium-latest", "mistral-large-2411", "open-mistral-nemo", "mistral-large-latest"] {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(Profile::Mistral)), "{id}");
-    }
-    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":4})), Ok(Profile::Mistral)));
-    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"mistral-tiny"})), Err(_)));
-    let streamed = serde_json::json!({"useStreaming": true});
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, None), Ok(false));
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, Some(true)), Ok(false));
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, None),
-        Err(unsupported("sendMode.continue")));
-}
-
-#[cfg(test)]
-#[test]
-fn mistral_routes_count_with_the_mistral_model() {
-    use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
-
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
-    let direct = ["mistral-small-latest", "mistral-medium-latest", "mistral-large-2411", "open-mistral-nemo", "mistral-large-latest"];
-    let routes: Vec<_> = direct.map(|id| (id, Some("tik"))).into_iter().chain([("reverse_proxy", Some("mistral"))]).collect();
-    for (model, choice) in &routes {
-        assert_eq!(route_tokenizer(&serde_json::json!(model), *choice, &budget), Ok(TokenizerId::Mistral), "{model}");
-    }
-    assert_eq!(route_tokenizer(&serde_json::json!("reverse_proxy"), Some("llama"), &budget), Err(unsupported("tokenizer")));
-
-    // Token counts of the TypeScript `web-tokenizers` Mistral SentencePiece model.
-    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.cases.json")).unwrap();
-    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.expected.json")).unwrap();
-    let counts: Vec<(&str, usize)> = ["mistral:ascii-word", "mistral:korean", "mistral:japanese", "mistral:source-code", "mistral:synthetic-chat-segment"]
-        .into_iter().map(|id| {
-            let input = cases["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["input"].as_str().unwrap();
-            let ids = &expected["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["result"]["ids"];
-            (input, ids.as_array().unwrap().len())
-        }).collect();
-    with_generation_assets(public_asset, || {
-        for (model, choice) in &routes {
-            let counter = route_counter(&serde_json::json!(model), *choice, &budget).unwrap();
-            for (input, tokens) in &counts {
-                let text = Text::from_str(input, &budget).unwrap();
-                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, *tokens, "{model}: {input}");
-            }
-        }
-    });
-}
-
 // The catalog and projector read only a small list of resolved settings. Keep failures budgeted while
 // collecting those values, before the projector's infallible lookup interface is used.
 pub(super) struct ProviderSource<'a> {
@@ -340,7 +278,7 @@ impl<'a> ProviderSource<'a> {
         Ok(Self { settings: values, defaults: Ir::Undefined })
     }
 
-    fn with_defaults(mut self, budget: &Budget) -> Result<Self, Error> {
+    pub(super) fn with_defaults(mut self, budget: &Budget) -> Result<Self, Error> {
         self.defaults = risunest_ir::parse_json(DEFAULTS, budget)?;
         Ok(self)
     }
@@ -372,12 +310,17 @@ pub(super) fn build_error(error: BuildError) -> PreparationError {
 }
 
 fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
-    let id = Text::from_str(id, budget).map_err(|_| unsupported("requestBudget"))?;
-    let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
-    let model = catalog::describe(&id, source, budget).map_err(build_error)?;
-    let projected = openai::project(source, model, &mode, budget).map_err(build_error)?;
+    openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)
+}
+
+pub(super) fn openai_config_in_mode(id: &str, source: &dyn Source, raw_root: &Value, mode: &'static str, no_multi_gen: bool,
+    budget: &Budget) -> Result<OpenAiConfig, BuildError> {
+    let id = Text::from_str(id, budget)?;
+    let model_mode = Text::from_str(mode, budget)?;
+    let model = catalog::describe(&id, source, budget)?;
+    let projected = openai::project(source, model, &model_mode, budget)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-    Ok(OpenAiConfig::new(projected, retry_count))
+    Ok(OpenAiConfig::new(projected, retry_count).with_mode(mode, no_multi_gen))
 }
 
 #[cfg(test)]
@@ -408,26 +351,29 @@ fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<Anth
         && source.get("seperateParametersByModel").is_some_and(Ir::truthy) {
         return Err(unsupported("seperateParameters"));
     }
-    let projected = anthropic::project(source, budget).map_err(build_error)?;
+    anthropic_config_in_mode(source, "model", budget).map_err(build_error)
+}
+
+pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget) -> Result<AnthropicConfig, BuildError> {
+    let projected = anthropic::project_in_mode(source, &Text::from_str(mode, budget)?, budget)?;
     if !projected.ai_model.equals_ascii(b"reverse_proxy") && !projected.settings.additional_params.is_empty() {
-        return Err(unsupported("additionalParams"));
+        return Err(BuildError::Unsupported("additionalParams"));
     }
     // The Anthropic reply parser tests extractJson but reads the format from jsonSchema.
     let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
         && source.get("extractJson").is_some_and(Ir::truthy) {
         let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
-            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))
-            .map_err(|_| unsupported("requestBudget"))?;
+            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))?;
         let units: Vec<_> = format.units().collect();
         if !supports_literal_json_extraction(&format) || risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
-            return Err(unsupported("jsonSchema"));
+            return Err(BuildError::Unsupported("jsonSchema"));
         }
         Some(format)
     } else { None };
-    Ok(AnthropicConfig::new(projected, format))
+    Ok(AnthropicConfig::new(projected, format).with_mode(mode))
 }
 
-fn provider_record(record: &Value, preset: bool, fields: &[&str], budget: &Budget) -> Result<Ir, Error> {
+pub(super) fn provider_record(record: &Value, preset: bool, fields: &[&str], budget: &Budget) -> Result<Ir, Error> {
     let mut result = Ir::Object(OwnedVec::new(budget)?);
     let protection = ["disableSeperateParameterChangeOnPresetChange", "protectedPresetValues"];
     for &name in fields.iter().chain(protection.iter().take(if preset { 0 } else { protection.len() })) {

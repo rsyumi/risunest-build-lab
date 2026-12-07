@@ -1073,14 +1073,13 @@ describe('ordinary native Send', () => {
         { name: 'native, OpenAI-compatible Custom API', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false, openAi: true },
         { name: 'native, supported binding with different root mirrors', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'openai' },
         { name: 'native, Anthropic Messages Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'anthropic' },
-        { name: 'native, Mistral Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'mistral' },
-        { name: 'TypeScript, unsupported binding with supported root mirrors', complete: false, historyLimit: false, nativeReply: false, triesNative: false, cbs: false, boundFormat: 'nanogpt' },
+        { name: 'TypeScript, unsupported binding with supported root mirrors', complete: false, historyLimit: false, nativeReply: false, triesNative: false, cbs: false, boundFormat: 'mistral' },
     ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, cbs, openAi, claude, boundFormat }) => {
         const messageCount = 96
         const h = await fixture({ messageCount, hypaV3: cbs })
         let bound: string | undefined
         if (claude) h.database.aiModel = 'claude-sonnet-4-6'
-        if (openAi || boundFormat === 'nanogpt') {
+        if (openAi || boundFormat === 'mistral') {
             h.database.aiModel = 'reverse_proxy'
             h.database.customAPIFormat = LLMFormat.OpenAICompatible
         }
@@ -1089,12 +1088,11 @@ describe('ordinary native Send', () => {
             bound = await h.current.database.addPresetFrom(selected.id, preset => {
                 preset.aiModel = 'reverse_proxy'
                 preset.customAPIFormat = boundFormat === 'anthropic' ? LLMFormat.Anthropic
-                    : boundFormat === 'openai' ? LLMFormat.OpenAICompatible
-                    : boundFormat === 'mistral' ? LLMFormat.Mistral : LLMFormat.NanoGPT
+                    : boundFormat === 'openai' ? LLMFormat.OpenAICompatible : LLMFormat.Mistral
                 preset.forceReplaceUrl = 'https://synthetic-openai.invalid/v1/chat/completions'
                 preset.customProxyRequestModel = 'synthetic-model'
             })
-            if (boundFormat !== 'nanogpt') h.database.aiModel = 'gpt4o'
+            if (boundFormat !== 'mistral') h.database.aiModel = 'gpt4o'
             h.current.selected().chats[0].promptPresetId = bound
             expect(h.current.database.getEffectivePresetId()).toBe(selected.id)
             h.database.usePlainFetch = true
@@ -1149,7 +1147,7 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests.map(request => request.historyWindow)).toEqual(triesNative ? [historyLimit ? { multiplier: 1.5 } : undefined] : [])
             expect(windowedAtReserve).toBe(triesNative ? !complete && !cbs : undefined)
             if (bound && triesNative) expect(h.reserveRequests[0].effectivePresetId).toBe(bound)
-            if (boundFormat === 'nanogpt') expect(h.current.fullReads.length).toBeGreaterThan(0)
+            if (boundFormat === 'mistral') expect(h.current.fullReads.length).toBeGreaterThan(0)
             if (nativeReply && !complete && !cbs) {
                 expect(isMetadataOnlySelectedConversation(selectedChat())).toBe(true)
                 expect(h.current.fullReads).toEqual([])
@@ -1721,6 +1719,7 @@ describe('ordinary native Send', () => {
         const locale = await import('src/lang')
         if (lost) locale.changeLanguage('ko')
         const hanuraiContextLimitError = locale.language.errors.toomuchtoken
+        const httpErrorPrefix = locale.language.errors.httpError
         const sending = run.capture(() => h.sendChat({ nativeIntent: 'ordinary' }))
         try { await h.pending() } finally {
             if (lost) locale.changeLanguage('en')
@@ -1735,6 +1734,7 @@ describe('ordinary native Send', () => {
             timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
             hanuraiContextLimitError,
+            httpErrorPrefix,
             localMiniLM: true,
             plugins: {
                 settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
@@ -1791,8 +1791,7 @@ describe('ordinary native Send', () => {
 
     it.each([
         { name: 'default OpenAI format on the bound preset', selectedModel: 'gpt4o', selectedFormat: LLMFormat.Mistral, boundFormat: undefined, native: true },
-        { name: 'Mistral on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.Mistral, native: true },
-        { name: 'NanoGPT format on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.NanoGPT, native: false },
+        { name: 'Mistral on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.Mistral, native: false },
         { name: 'the OpenAI-compatible bound preset on web', selectedModel: 'ollama-hosted', selectedFormat: LLMFormat.Mistral, boundFormat: LLMFormat.OpenAICompatible, native: false, web: true },
     ])('uses $name even when the selected preset points to a different route', async ({ selectedModel, selectedFormat, boundFormat, native, web }) => {
         const h = await fixture({ messageCount: 2 })
@@ -1972,29 +1971,6 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests).toEqual([])
         },
     )
-
-    it.each([
-        { model: 'mistral-small-latest' }, { model: 'mistral-medium-latest' }, { model: 'mistral-large-2411' },
-        { model: 'open-mistral-nemo' }, { model: 'mistral-large-latest' }, { model: 'reverse_proxy', format: LLMFormat.Mistral },
-    ])('routes ordinary Mistral $model for the bound preset', async ({ model, format }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = model
-            if (format !== undefined) preset.customAPIFormat = format
-        })
-        await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = 'mistral-tiny'
-        })
-        const chat = h.current.selected().chats[0]
-        const intent = { nativeIntent: 'ordinary' as const }
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
-        chat.promptPresetId = bound
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
-        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('unavailable')
-        expect(h.reserveRequests).toEqual([])
-    })
 
     it.each([
         { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const },

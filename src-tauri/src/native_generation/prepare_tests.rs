@@ -731,7 +731,7 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (directory, store, intent, snapshot)
     };
     let refusals = [
-        (json!({"root":{"customTokenizer":"llama"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
+        (json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
             "tokenizer"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
@@ -852,7 +852,7 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
-        ("tokenizer", json!({"root":{"customTokenizer":"llama"}})),
+        ("tokenizer", json!({"root":{"customTokenizer":"mistral"}})),
         ("plugins", json!({})),
         ("plugins", json!({"root":{"useStreaming":true}})),
     ];
@@ -1017,33 +1017,6 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
     let (_directory, mut store, intent) = stored(&card);
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(admitted(&snapshot), Ok(()));
-}
-
-#[test]
-fn mistral_routes_decline_stored_tool_history_before_dispatch() {
-    use crate::native_generation::service::{self, GenerationError};
-    let card = |preset: &Value, id: &str| database(&json!({
-        "preset": preset,
-        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
-        "messages": [
-            {"role":"char","chatId":"assistant","data":format!("Looked it up.<tool_call>{id}\u{f100}synthetic</tool_call>")},
-            {"role":"user","chatId":"user","data":"Continue the story."}
-        ]
-    }));
-    for preset in [json!({"aiModel":"mistral-small-latest"}),
-        json!({"aiModel":"reverse_proxy","customAPIFormat":4,"forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"})] {
-        let (_directory, mut store, intent) = stored(&card(&preset, "known"));
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported("toolCallHistory".into());
-        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{preset}");
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
-        assert!(service::active_generations(&store).unwrap().is_empty());
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
-        // A marker no stored call answers is dropped from the request, as `decodeToolCall` finds nothing for it.
-        let (_directory, mut store, intent) = stored(&card(&preset, "missing"));
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()), "{preset}");
-    }
 }
 
 #[test]
@@ -1559,7 +1532,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
-    snapshot.preset["seperateModels"]["memory"] = json!("gpt4om");
+    snapshot.preset["seperateModels"]["memory"] = json!("novelai");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(4000);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1577,7 +1550,11 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.root["additionalParams"] = json!([["temperature","1"]]);
     snapshot.preset["aiModel"] = json!("reverse_proxy");
     snapshot.preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
-    assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory".into())));
+    assert_eq!(admitted(&snapshot), refuse("additionalParams"));
+    // The parameters are sent with a summary from a model whose request takes them.
+    snapshot.preset["seperateModels"]["memory"] = json!("reverse_proxy");
+    assert_eq!(admitted(&snapshot), Ok(()));
+    snapshot.preset["seperateModels"]["memory"] = json!("ollama-hosted");
     snapshot.preset["aiModel"] = json!("ollama-hosted");
     snapshot.root["applyAdditionalParamsToAll"] = json!(false);
 
@@ -1613,7 +1590,7 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
         if mode == "HypaV2" {
             // The summary model and its hooks refuse whether or not the history reaches a summary.
             snapshot.preset["maxContext"] = json!(280);
-            snapshot.preset["subModel"] = json!("gpt4om");
+            snapshot.preset["subModel"] = json!("novelai");
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["maxContext"] = json!(4000);
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
@@ -2374,7 +2351,7 @@ fn lore_variable(name: &str, budget: &risunest_ir::Budget) -> risunest_ir::stage
 
 #[test]
 fn variable_plan_keeps_assignment_order_and_original_presence() {
-    use crate::native_generation::preparation_effects::preparation_variables;
+    use crate::native_generation::preparation_effects::{preparation_plan, preparation_variables};
     let (_directory, mut store, intent) = stored(&database(&json!({"conversation":{"scriptstate":{
         "$__internal_ka_null":null,"$__internal_da_value":{"nested":[1,false]},"unrelated":"preserved"}}})));
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -2406,6 +2383,7 @@ fn variable_plan_keeps_assignment_order_and_original_presence() {
         assert_eq!(plan.assignments, names.map(|name| (name.to_owned(), json!("true"))));
         assert!(plan.original.values().all(Option::is_none));
         assert_eq!(plan.malformed_scriptstate.as_ref(), snapshot.history.conversation.get("scriptstate"));
+        assert_eq!(preparation_plan(&snapshot, &effects), (plan, Ok(())));
     }
 }
 

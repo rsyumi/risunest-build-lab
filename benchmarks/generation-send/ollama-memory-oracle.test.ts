@@ -178,3 +178,89 @@ afterAll(() => {
     writeFileSync(artifactPath, JSON.stringify({ schema: 1, sdkVersion: sdk.version, authority: 'application-transform; Fetch diagnostics are boundary-controlled',
         expectedCases: fixture.cases.length, records }, null, 2) + '\n', { flag: 'wx' })
 })
+
+// The summary request of each wired compatible family, as requestChatData sends it in the memory mode.
+type CompatibleReply = { status: number; reason: string; contentType: string; body: string }
+type CompatibleOutcome = { kind: 'resolved'; type: unknown; result: unknown } | { kind: 'thrown'; name: string; message: string }
+type CompatibleObservation = { requests: { url: string; body: unknown }[]; outcome: CompatibleOutcome }
+type CompatibleCase = { id: string; settings?: Record<string, unknown>; lifecycle?: 'caller-cancel-inflight'; replies: CompatibleReply[]
+    expected: CompatibleObservation }
+type CompatibleFixture = { schema: number; family: string; settings: Record<string, unknown>; messages: ChatMessage[]; cases: CompatibleCase[] }
+const writeCompatibleFixtures = process.env.RISUNEST_AUX_MEMORY_WRITE_FIXTURE === '1'
+const providerOrigins = ['https://api.openai.com/', 'https://api.anthropic.com/', 'https://generativelanguage.googleapis.com/']
+const compatibleFixtures = ['openai', 'anthropic', 'gemini'].map(family => {
+    const path = resolve(`tests/fixtures/native-generation/aux-memory-${family}.json`)
+    return { path, fixture: JSON.parse(readFileSync(path, 'utf8')) as CompatibleFixture }
+})
+const compatibleCaptures = new Map<CompatibleCase, CompatibleObservation>()
+
+for (const { fixture: family } of compatibleFixtures) for (const row of family.cases) it(`compatible memory request: ${family.family} ${row.id}`, async () => {
+    expect(family.schema).toBe(1)
+    const database = normalizeDatabaseDefaults({
+        selectedPersona: 0, personas: [{ id: 'selected', name: 'Synthetic User', personaPrompt: '', note: '', icon: '' }],
+        characters: [{ type: 'character', chaId: 'synthetic-character', name: 'Synthetic Character', chatPage: 0,
+            chats: [{ id: 'synthetic-chat', name: 'Synthetic chat', message: [] }], customscript: [], triggerscript: [], globalLore: [], bias: [] }],
+        botPresets: [], plugins: [], modules: [], enabledModules: [], ...family.settings, ...row.settings,
+    } as unknown as Database)
+    deriveEffectivePersonaMirrors(database)
+    setDatabaseLite(database)
+    selectedCharID.set(0)
+    const requests: CompatibleObservation['requests'] = []
+    const caller = new AbortController()
+    const aborted = new Promise<void>(resolve => caller.signal.addEventListener('abort', () => resolve(), { once: true }))
+    let requestSeen!: () => void
+    const seen = new Promise<void>(resolve => { requestSeen = resolve })
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (!providerOrigins.some(origin => url.startsWith(origin))) { testNetwork.check(input); throw Error('Unexpected process boundary') }
+        const text = typeof init?.body === 'string' ? init.body : init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : undefined
+        if (text === undefined) throw Error('Expected a JSON request body')
+        requests.push({ url, body: JSON.parse(text) })
+        const signal = init?.signal
+        requestSeen()
+        if (row.lifecycle === 'caller-cancel-inflight') {
+            await aborted
+            // A fetch given the caller's signal rejects; a request sent without one completes.
+            if (signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError')
+        }
+        const spec = row.replies[requests.length - 1]
+        if (!spec) throw Error('Missing synthetic response')
+        return new Response(spec.body, { status: spec.status, statusText: spec.reason, headers: { 'Content-Type': spec.contentType } })
+    })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const guard = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(Error('EXTERNAL COMPLETION GUARD EXPIRED')), 8000) })
+    try {
+        const pending = requestChatData({ formated: family.messages.map(entry => ({ ...entry })), bias: {}, tools: [], useStreaming: false,
+            noMultiGen: true }, 'memory', caller.signal)
+        if (row.lifecycle === 'caller-cancel-inflight') {
+            await Promise.race([seen, pending.then(() => { throw Error('Settled before cancellation') }), guard])
+            caller.abort()
+        }
+        let outcome: CompatibleOutcome
+        try {
+            const value = await Promise.race([pending, guard])
+            outcome = { kind: 'resolved', type: value.type, result: value.result }
+        } catch (caught) {
+            const error = caught as Error
+            if (error.message === 'EXTERNAL COMPLETION GUARD EXPIRED') throw error
+            outcome = { kind: 'thrown', name: error.name, message: error.message }
+        }
+        if (writeCompatibleFixtures) compatibleCaptures.set(row, { requests, outcome })
+        else expect({ requests, outcome }).toEqual(row.expected)
+    } finally { clearTimeout(timer); caller.abort(); vi.restoreAllMocks() }
+}, 12000)
+
+afterAll(() => {
+    if (!writeCompatibleFixtures) return
+    for (const { path, fixture: family } of compatibleFixtures) {
+        for (const row of family.cases) {
+            const captured = compatibleCaptures.get(row)
+            if (!captured) throw Error('Refusing to write a partial compatible memory fixture capture')
+            row.expected = captured
+        }
+        writeFileSync(path, JSON.stringify(family, null, 2) + '\n')
+    }
+})

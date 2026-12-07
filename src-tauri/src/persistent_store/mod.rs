@@ -2230,7 +2230,7 @@ impl PersistentStore {
         commit: &WorkingSetCommit,
         hold: impl FnOnce(&Self) -> StoreResult<G>,
     ) -> StoreResult<RevisionResult> {
-        self.commit_holding_inner(commit, None, None, hold)
+        self.commit_holding_inner(commit, None, hold)
     }
 
     pub(crate) fn commit_holding_checked<G>(
@@ -2239,20 +2239,18 @@ impl PersistentStore {
         before_reserve: impl Fn() -> StoreResult<()>,
         hold: impl FnOnce(&Self) -> StoreResult<G>,
     ) -> StoreResult<RevisionResult> {
-        self.commit_holding_inner(commit, Some(&before_reserve), None, hold)
+        self.commit_holding_inner(commit, Some(&before_reserve), hold)
     }
 
-    /// `on_reserve` writes in the device transaction that reserves the commit's intent.
     fn commit_holding_inner<G>(
         &mut self,
         commit: &WorkingSetCommit,
         before_reserve: Option<&dyn Fn() -> StoreResult<()>>,
-        on_reserve: Option<&dyn Fn(&rusqlite::Connection) -> StoreResult<()>>,
         hold: impl FnOnce(&Self) -> StoreResult<G>,
     ) -> StoreResult<RevisionResult> {
         let document = crate::generation_diagnostics::commit_document();
         let mut committed_revision = None;
-        let result = self.lww_commit_holding(commit, &[], &mut committed_revision, before_reserve, on_reserve, hold);
+        let result = self.lww_commit_holding(commit, &[], &mut committed_revision, before_reserve, hold);
         crate::generation_diagnostics::commit_finished(document, commit.expected_revision, &result, committed_revision);
         result
     }

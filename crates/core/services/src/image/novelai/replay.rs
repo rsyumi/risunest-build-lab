@@ -190,8 +190,7 @@ fn check_result(id: &str, entry: &Value, expected: &Value, generated: Generated,
             same_message(id, &string(rejected), &units(&message), engine);
         }
     }
-    assert!(generated.alerts.len() <= 1, "{id}: alerted {:?}", generated.alerts);
-    match (generated.alerts.into_iter().next(), alerts.first()) {
+    match (generated.alert, alerts.first()) {
         (None, None) => {}
         (Some(Alert::Message(message)), Some(alert)) => {
             let wanted = get(alert, "message", b).unwrap_or_else(|| panic!("{id}: alerted a message where TS alerted an error"));

@@ -4,9 +4,8 @@
 //! A thrown message of an operation the case marks as engine text matches up to the error name.
 
 use super::{Action, Call, Client, Event, Outcome, RefreshRecord};
-use crate::exchange::{HttpNeed, Transport};
 use crate::js::{lossy, units};
-use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
+use risunest_ir::provider::HttpMethod;
 use risunest_ir::rng::Rng;
 use risunest_ir::{json, Budget, Error, Limits, Text, Value};
 use sha2::{Digest, Sha256};
@@ -30,7 +29,7 @@ const STDIO: (&[u8], &[u8]) = (
     include_bytes!("../../../../../tests/fixtures/rust-core/services/mcp/stdio.expected.json"),
 );
 
-pub(super) fn budget() -> Budget {
+fn budget() -> Budget {
     Budget::new(Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 28, max_text_units: 1 << 28, max_values: 1 << 26, max_depth: 100, max_work: 1 << 40 },
         Arc::new(AtomicBool::new(false))).unwrap()
 }
@@ -47,11 +46,11 @@ fn string(value: &Value) -> String { match value { Value::Text(text) => lossy(&u
 fn number(value: &Value) -> u64 { match value { Value::Number(number) => *number as u64, other => panic!("not a number: {other:?}") } }
 fn copy(value: &Value, b: &Budget) -> Value { risunest_ir::chat::copy_value(value, 0, b).unwrap() }
 fn encoded(value: &Value, b: &Budget) -> String { json::stringify(value, b).unwrap().map_or_else(|| "undefined".to_owned(), |text| lossy(&units(&text))) }
-pub(super) fn text(value: &str, b: &Budget) -> Text { Text::from_str(value, b).unwrap() }
+fn text(value: &str, b: &Budget) -> Text { Text::from_str(value, b).unwrap() }
 
 /// The `n`th id `v4()` gives in the oracle is `${pad8(n)}-0000-4000-8000-${pad12(n)}`: its sixteen draws are the bytes
 /// of that id.
-pub(super) struct Numbered { draws: Arc<AtomicUsize> }
+struct Numbered { draws: Arc<AtomicUsize> }
 
 impl Rng for Numbered {
     fn random(&mut self) -> Result<f64, Error> {
@@ -294,16 +293,16 @@ fn oracle_oauth() { assert_ne!(replay(OAUTH), 0); }
 #[test]
 fn oracle_stdio() { assert_ne!(replay(STDIO), 0); }
 
-pub(super) fn numbered() -> Box<Numbered> { Box::new(Numbered { draws: Arc::new(AtomicUsize::new(0)) }) }
+fn numbered() -> Box<Numbered> { Box::new(Numbered { draws: Arc::new(AtomicUsize::new(0)) }) }
 
-pub(super) fn run(client: &mut Client, events: Vec<Event>, b: &Budget) -> Vec<Action> {
+fn run(client: &mut Client, events: Vec<Event>, b: &Budget) -> Vec<Action> {
     let mut actions = Vec::new();
     for event in events { actions.extend(client.handle(event, b).unwrap()); }
     actions
 }
 
-// The stdio server's output is read a line at a time: a line may arrive in pieces, or several in one piece with the start
-// of the next, one that is not UTF-8 or not JSON is dropped, and the end of the output ends the last line.
+// The stdio server's output is read a line at a time: a line may arrive in pieces, one that is not UTF-8 or not JSON is
+// dropped, and the end of the output ends the last line.
 #[test]
 fn stdio_output_is_framed_by_line() {
     let b = budget();
@@ -318,7 +317,7 @@ fn stdio_output_is_framed_by_line() {
     ], &b);
     let Some(Action::Write { write: 2, bytes }) = actions.last() else { panic!("{actions:?}") };
     assert!(String::from_utf8_lossy(bytes).contains("\"method\":\"initialize\""));
-    let answer = r#"{"jsonrpc":"2.0","id":"00000003-0000-4000-8000-000000000003","result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}}"#;
+    let answer = r#"{"jsonrpc":"2.0","id":"00000003-0000-4000-8000-000000000003","result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#;
     let (first, second) = answer.as_bytes().split_at(40);
     let actions = run(&mut client, vec![
         Event::Written { write: 2, error: None },
@@ -326,19 +325,10 @@ fn stdio_output_is_framed_by_line() {
         Event::Stdout { bytes: second.to_vec() },
     ], &b);
     assert!(actions.is_empty(), "a line without its end waits: {actions:?}");
-    let actions = run(&mut client, vec![Event::Stdout { bytes: b"\n".to_vec() }], &b);
+    let actions = run(&mut client, vec![Event::StdoutClosed], &b);
     let Some(Action::Write { write: 3, bytes }) = actions.last() else { panic!("{actions:?}") };
     assert_eq!(bytes, b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
-    // A message without an id ends the handshake; the tool list's answer after it waits for its line end.
-    let mut output = b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n".to_vec();
-    output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"result\":{\"tools\":[]}}");
-    let actions = run(&mut client, vec![Event::Written { write: 3, error: None }, Event::Stdout { bytes: output }], &b);
-    assert!(matches!(actions.as_slice(), [Action::Settled { op: 1, outcome: Outcome::Returned(_) }]), "{actions:?}");
-    let actions = run(&mut client, vec![Event::Start { op: 2, call: Call::ListTools }], &b);
-    assert!(matches!(actions.as_slice(), [Action::Write { write: 4, .. }]), "{actions:?}");
-    let actions = run(&mut client, vec![Event::Written { write: 4, error: None }, Event::StdoutClosed], &b);
-    assert!(matches!(actions.as_slice(), [Action::Settled { op: 2, outcome: Outcome::Returned(Value::Array(tools)) }] if tools.as_slice().is_empty()), "{actions:?}");
-    assert!(client.pending().is_empty());
+    assert_eq!(client.pending(), [1]);
 }
 
 // What a request carries and what a user typed never reach `Debug` output.
@@ -359,12 +349,7 @@ fn debug_output_hides_payloads() {
         Event::Start { op: 2, call: Call::CallTool { name: text(secret, &b), arguments: None } },
     ];
     shown.extend(events.iter().map(|event| format!("{event:?}")));
-    let request = HttpRequestSpec {
-        method: HttpMethod::Post, url: format!("https://mcp.synthetic.test/{secret}"), headers: vec![("Authorization".into(), secret.into())],
-        body: secret.as_bytes().to_vec(), response: ResponseKind::Sse,
-    };
     let actions = [
-        Action::Send { request: 1, need: HttpNeed { request, transport: Transport::Native, max_response_bytes: u64::MAX } },
         Action::OpenUrl { url: secret.into() },
         Action::Write { write: 1, bytes: secret.as_bytes().to_vec() },
         Action::Unhandled { error: text(secret, &b) },

@@ -1,9 +1,9 @@
 use super::{
     anthropic_transport::{self, AnthropicConfig},
+    aux_request::BufferedAttempts,
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
-    mistral_transport::{self, MistralConfig},
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
@@ -20,7 +20,7 @@ use crate::persistent_store::{
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use async_trait::async_trait;
 use risunest_ir::{self as ir, chat::PromptMessage, Budget, Error as CompatError, Text};
-use risunest_providers::common::attempts::{AttemptRule, Next};
+use risunest_providers::common::attempts::Next;
 use std::{sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
 use tokio::task::JoinHandle;
 
@@ -454,20 +454,18 @@ pub(super) enum CompatibleProvider {
     OpenAiCompatible(Box<OpenAiConfig>),
     Anthropic(Box<AnthropicConfig>),
     Gemini(Box<GeminiConfig>),
-    Mistral(Box<MistralConfig>),
 }
 
 impl CompatibleProvider {
-    fn attempts(&self) -> BufferedAttempts {
+    pub(super) fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
-            Self::Mistral(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
         }
     }
 
-    async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
+    pub(super) async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
         sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
         match self {
             Self::OpenAiCompatible(config) if config.is_streaming() => {
@@ -482,38 +480,6 @@ impl CompatibleProvider {
                 let (outcome, overloaded) = Box::pin(anthropic_transport::generate(prompt, config, limits, context, sink)).await;
                 (outcome, overloaded, true)
             }
-            Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
-        }
-    }
-}
-
-enum BufferedAttempts {
-    OpenAi { remaining: u32 },
-    Anthropic { rule: AttemptRule, tries: f64 },
-    Gemini { rule: AttemptRule, tries: f64 },
-}
-
-impl BufferedAttempts {
-    fn may_retry(&self) -> bool {
-        match *self {
-            Self::OpenAi { remaining } => remaining != 0,
-            // Overloads spend the smallest possible share of the remaining budget.
-            Self::Anthropic { rule, mut tries } | Self::Gemini { rule, mut tries } =>
-                matches!(rule.after_failure(&mut tries, true), Next::Retry { .. }),
-        }
-    }
-
-    fn after_failure(&mut self, failure: &Failure, overloaded: bool, offered: bool) -> Next {
-        if offered { return Next::Stop; }
-        match self {
-            Self::OpenAi { remaining } if *remaining != 0 && openai_transport::retryable(failure) => {
-                *remaining -= 1;
-                Next::Retry { wait_ms: 0 }
-            }
-            Self::Anthropic { rule, tries } if anthropic_transport::retryable(failure) => rule.after_failure(tries, overloaded),
-            Self::Gemini { rule, .. } if overloaded && rule.half_on_overload => Next::Retry { wait_ms: 0 },
-            Self::Gemini { rule, tries } => rule.after_failure(tries, false),
-            _ => Next::Stop,
         }
     }
 }
@@ -525,7 +491,6 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
-            Self::Compatible { provider: CompatibleProvider::Mistral(_), .. } => false,
         }
     }
 
@@ -539,7 +504,6 @@ impl ReadyConfig {
                 CompatibleProvider::OpenAiCompatible(config) => config.model_label(),
                 CompatibleProvider::Anthropic(config) => config.model_label(),
                 CompatibleProvider::Gemini(config) => config.model_label(),
-                CompatibleProvider::Mistral(config) => config.model_label(),
             },
         }
     }
@@ -638,14 +602,6 @@ impl ReadyOllama {
     pub(super) fn set_gemini_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Gemini");
-        };
-        config.set_test_origin(origin);
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_mistral_test_origin(&mut self, origin: &str) {
-        let ReadyConfig::Compatible { provider: CompatibleProvider::Mistral(config), .. } = &mut self.config else {
-            panic!("expected the stored preset to select Mistral");
         };
         config.set_test_origin(origin);
     }
@@ -1463,9 +1419,10 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 if !allow_retry { break outcome; }
                 let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
                 let offered = sink.response.is_none() || outcome.last_accepted.is_some() || outcome.in_flight.is_some();
-                if overloaded && matches!(attempts, BufferedAttempts::Gemini { rule, .. } if !rule.half_on_overload) {
+                let overload_wait = attempts.overload_wait_ms(overloaded);
+                if overload_wait != 0 {
                     // requestChatData waits even if this overload exhausts the outer retry count.
-                    if let Err(error) = wait_for_retry(&context.cancel, 1000).await {
+                    if let Err(error) = wait_for_retry(&context.cancel, overload_wait).await {
                         break transport::Delivery::new(&context, &mut sink).settle(Err(error));
                     }
                 }

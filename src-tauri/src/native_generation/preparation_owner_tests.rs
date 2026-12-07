@@ -439,8 +439,8 @@ fn supa_core(snapshot: &PreparationSnapshot, state: Arc<PersistentStoreState>, o
         char_name: Text::from_str("Synthetic character", budget).unwrap(), user_name: Text::from_str("Synthetic user", budget).unwrap() },
         None, counter(), retrieval(state, Arc::new(|| {}), origin, &operation), summary);
     let core = prepare::lower_machine(snapshot, budget, Box::new(stage)).ok().unwrap();
-    let config = MemoryConfig::capture("ollama-hosted", &Text::from_str("Synthetic user", budget).unwrap(), CapturedOllamaConfig {
-        host: origin, model: "owned-submodel", streaming: false, think: None, browser_user_agent: "synthetic owner" }, budget).unwrap();
+    let config = MemoryConfig::new(&Text::from_str("Synthetic user", budget).unwrap(),
+        AuxPlan::ollama(origin, "owned-submodel", "synthetic owner"), budget).unwrap();
     (core, config)
 }
 
