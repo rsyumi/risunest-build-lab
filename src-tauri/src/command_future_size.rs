@@ -239,7 +239,6 @@ async_commands![
     native_mcp::native_mcp_call_tool,
     native_mcp::native_mcp_page_next,
     native_generation::commands::native_generation_preview,
-    native_script::input_host::native_script_input_host_exchange,
 ];
 
 fn compact(path: &str) -> String {
