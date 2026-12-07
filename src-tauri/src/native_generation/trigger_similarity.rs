@@ -47,7 +47,7 @@ pub(super) fn may_search(snapshot: &PreparationSnapshot) -> bool {
 pub(super) fn stage(snapshot: &PreparationSnapshot, db: &Value, trigger: &TriggerInput, cut: DependencyCut,
     cache: Option<(&Operation, NativeCache)>, budget: &Budget) -> Result<Option<Box<dyn SimilaritySearch + Send>>, StageError> {
     let Some(model) = admit(snapshot, db, trigger, budget)? else { return Ok(None); };
-    Ok(Some(Box::new(Search::capture(db, model, cut, cache, budget)?)))
+    Ok(Some(Box::new(Search::capture(snapshot, db, model, cut, cache, budget)?)))
 }
 
 struct Running { retrieval: Box<dyn Retrieval + Send>, query: Option<Text> }
@@ -58,19 +58,25 @@ pub(super) struct Search {
     _charge: Charge,
     model: Model,
     cut: DependencyCut,
+    dependency: Dependency,
     cache: Option<(Operation, NativeCache)>,
     running: Option<Running>,
 }
 
 impl Search {
-    pub(super) fn capture(db: &Value, model: Model, cut: DependencyCut, cache: Option<(&Operation, NativeCache)>, budget: &Budget)
-        -> Result<Self, StageError> {
+    pub(super) fn capture(snapshot: &PreparationSnapshot, db: &Value, model: Model, cut: DependencyCut,
+        cache: Option<(&Operation, NativeCache)>, budget: &Budget) -> Result<Self, StageError> {
         let custom = &db["hypaCustomSettings"];
         let settings = json!({ "hypaModel": db["hypaModel"], "supaMemoryKey": db["supaMemoryKey"],
             "hypaCustomSettings": { "url": custom["url"], "model": custom["model"], "key": custom["key"] } });
         let bytes = serde_json::to_vec(&settings).map_err(|_| invalid("trigger-similarity-settings"))?.len();
         let charge = budget.reserve_owned(bytes)?;
-        Ok(Self { settings, _charge: charge, model, cut, cache: cache.map(|(operation, cache)| (operation.clone(), cache)), running: None })
+        // TS's HypaProcesser has no abort signal, so a user Stop lets the search finish, unless the page stops its
+        // embedding call on Stop for a HypaV3 search of the same send.
+        let stops = model == Model::MiniLm && snapshot.host.as_ref().is_some_and(|host| !host.finish_local_embedding_on_stop);
+        let dependency = if stops { Dependency::StoppableTriggerSearch } else { Dependency::TriggerSearch };
+        Ok(Self { settings, _charge: charge, model, cut, dependency,
+            cache: cache.map(|(operation, cache)| (operation.clone(), cache)), running: None })
     }
 
     fn advance(&mut self, mut step: Result<Step<RetrievalOutput>, StageError>, budget: &Budget) -> Result<Step<Vec<Text>>, StageError> {
@@ -104,9 +110,8 @@ impl SimilaritySearch for Search {
     fn search(&mut self, documents: Vec<Text>, query: Text, budget: &Budget) -> Result<Step<Vec<Text>>, StageError> {
         if self.running.is_some() { return Err(invalid("trigger-similarity")); }
         let cache = self.cache.as_ref().map(|(operation, cache)| (operation, cache.clone()));
-        // TS's HypaProcesser has no abort signal, so a user Stop lets the search finish.
         let retrieval = super::memory::search_retrieval(&self.settings, self.model == Model::MiniLm, self.cut.clone(),
-            Dependency::TriggerSearch, cache, budget)?;
+            self.dependency, cache, budget)?;
         let mut running = Running { retrieval: Box::new(retrieval), query: Some(query) };
         let step = running.retrieval.prepare(documents, budget);
         self.running = Some(running);
