@@ -40,3 +40,6 @@ mod sub_request_tests;
 pub(crate) mod commands;
 #[cfg(test)]
 mod commands_tests;
+mod preview;
+#[cfg(test)]
+mod preview_tests;

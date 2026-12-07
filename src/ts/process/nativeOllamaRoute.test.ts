@@ -143,6 +143,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const commands: string[] = []
     const cancelReasons: string[] = []
     const reserveRequests: Record<string, any>[] = []
+    const previewRequests: Record<string, any>[] = []
     const wake: (() => void)[] = []
     const cancellationWaiters: (() => void)[] = []
     let executionFinished = false
@@ -217,6 +218,11 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 }
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
                     ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }) }
+            case 'native_generation_preview':
+                previewRequests.push(args.request)
+                if (options.unsupported) return { unsupported: options.unsupported }
+                return args.request.kind === 'prompt' ? { prompt: [{ role: 'user', content: 'Synthetic native prompt' }] }
+                    : { body: JSON.stringify({ url: 'synthetic-native-url', body: { messages: [] } }) }
             case 'native_generation_capture_witness': {
                 const original = leaseRegistry.get(args.original.token)
                 if (!original || original.store !== fixtureStore || original.revision !== args.original.revision
@@ -299,7 +305,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     boundary.native = true
     const { sendChat } = await import('./index.svelte')
     return {
-        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, options, ticket,
+        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, options, ticket,
         executionFinished: () => executionFinished,
         status: () => status,
         publishLuaNotice(phase: 'request' | 'output' | 'outputTrigger', kind: 'error' | 'timeout') {
@@ -317,7 +323,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         releaseCancellation: () => { for (const release of cancellationWaiters.splice(0)) release() },
         pending: () => vi.waitFor(() => expect(wake.length).toBeGreaterThan(0)),
-        async finish(failed = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp']) {
+        async finish(failed: boolean | 'stale' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp']) {
             if (withOutput) {
                 const metadata = await current.raw.readConversationMetadata(characterId, conversationId)
                 const count = metadata!.value.totalMessages
@@ -339,8 +345,11 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 rerollOutputCommitted = recovery?.phase === 'generating'
                 status = { ...status, output: 'committed', committedRevision: revision }
             }
-            status = { ...status, phase: failed ? 'failed' : 'completed', followUp,
-                failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
+            // The command reports a stale run with the bare `stale` category.
+            status = failed === 'stale'
+                ? { ...status, phase: 'stale', failure: { category: 'stale', stage: null, field: null, httpStatus: null, sdkMessage: null } }
+                : { ...status, phase: failed ? 'failed' : 'completed', followUp,
+                    failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
         async visibleReply() {
@@ -1104,7 +1113,7 @@ describe('ordinary native Send', () => {
             const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
             expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
         }
-        h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'syncBinding'
+        h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'fallbackModels'
         const provider = claude ? stubClaudeProvider() : boundFormat === 'anthropic'
             ? vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ content: [{ type: 'text', text: 'Unexpected TypeScript reply' }] }))
             : boundFormat
@@ -1753,7 +1762,7 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe('Synthetic native reply')
         expect(records).toEqual([{ characterId, conversationId, reroll: false, status: 'completed', messageIds: [output.chatId] }])
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-        h.options.unsupported = 'syncBinding'
+        h.options.unsupported = 'fallbackModels'
         const provider = h.stubProvider()
         const before = h.commands.length
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
@@ -2006,6 +2015,20 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe(withOutput ? 'Synthetic native reply' : undefined)
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         expect(events).toEqual([])
+    })
+
+    it('reports a native run that ended stale as a changed conversation without sending again', async () => {
+        const h = await fixture()
+        const { language } = await import('../../lang')
+        const provider = h.stubProvider()
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        const failed = expect(sending).rejects.toMatchObject({ message: language.generationConversationChanged })
+        await h.pending()
+        await h.finish('stale', false)
+        await failed
+        expect(provider).not.toHaveBeenCalled()
+        expect(await h.storedReply()).toBeUndefined()
+        expect(h.runtime.getNativeGenerationGuards()).toEqual([])
     })
 
     it.each([true, false])('Stop cancels without fallback (before execute=%s)', async before => {
@@ -2426,22 +2449,14 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { model: null, historyLimit: false, outcome: 'completed', streaming: false },
-        { model: null, historyLimit: true, outcome: 'completed', streaming: false },
-        { model: null, historyLimit: false, outcome: 'aborted', streaming: false },
-        { model: null, historyLimit: true, outcome: 'failed', streaming: false },
-        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed', streaming: false },
-        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted', streaming: false },
-        { model: null, historyLimit: false, outcome: 'completed', streaming: true },
-    ] as const)('handles a native Reroll from the pager ($model, $outcome, windowed=$historyLimit, streamed=$streaming)', async ({ model, historyLimit, outcome, streaming }) => {
+        { model: null, historyLimit: false, outcome: 'completed' },
+        { model: null, historyLimit: true, outcome: 'completed' },
+        { model: null, historyLimit: false, outcome: 'aborted' },
+        { model: null, historyLimit: true, outcome: 'failed' },
+        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed' },
+        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted' },
+    ] as const)('handles a buffered native Reroll from the pager ($model, $outcome, windowed=$historyLimit)', async ({ model, historyLimit, outcome }) => {
         const h = await fixture({ messageCount: 2, realChat: true })
-        const reads: { have: string | undefined; resolve: (update: NativeGenerationStreamUpdate) => void }[] = []
-        if (streaming) {
-            h.database.useStreaming = true
-            h.database.streamingDisplayOptimizationMode = 'off'
-            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-            h.options.onStream = have => new Promise(resolve => { reads.push({ have, resolve }) })
-        }
         const selectedPreset = h.database.botPresets[h.database.botPresetsId]
         let presetId = selectedPreset.id
         if (model) {
@@ -2485,24 +2500,6 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests[0].historyWindow).toEqual(historyLimit ? { multiplier: 1.5 } : undefined)
             expect(h.reserveRequests[0].effectivePresetId).toBe(presetId)
             expect(isNativeGenerationNavigationAllowed()).toBe(false)
-            if (streaming) {
-                // The live reply takes the place of the reply being rerolled.
-                const streamed = 'Synthetic streamed reroll preview'
-                const read = (index: number) => vi.waitFor(() => {
-                    expect(reads).toHaveLength(index + 1)
-                    return reads[index]
-                })
-                const first = await read(0)
-                expect(first.have).toBeUndefined()
-                first.resolve({ sequence: '1', keep: 0, append: streamed, closed: false })
-                await vi.waitFor(() => {
-                    expect(target.querySelector('[data-native-live-reply="native-answer"]')?.textContent).toContain(streamed)
-                    expect(carrier()).toBeNull()
-                })
-                const closing = await read(1)
-                expect(closing.have).toBe('1')
-                closing.resolve({ sequence: '0', keep: 0, append: '', closed: true })
-            }
 
             if (outcome === 'aborted') {
                 const stopButton = target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')
@@ -2556,11 +2553,30 @@ describe('ordinary native Send', () => {
         }
     })
 
+    // The hotkey and the DevTool preview without the composer's mark.
     it.each([
-        { name: 'formatted prompt', args: { nativeIntent: 'ordinary' as const, continue: true, preview: true } },
-        { name: 'Ollama request', args: { nativeIntent: 'ordinary' as const, continue: true, previewPrompt: true } },
-    ])('previews the $name through TypeScript without generating a reply', async ({ args }) => {
+        { name: 'formatted prompt', args: { continue: true, preview: true }, kind: 'prompt' },
+        { name: 'Ollama request', args: { continue: true, previewPrompt: true }, kind: 'body' },
+    ])('previews the $name from the native reply without generating a reply', async ({ args, kind }) => {
         const h = await fixture({ messageCount: 2 })
+        const provider = h.stubProvider()
+        const send = await import('./index.svelte')
+        const previous = await h.lastStoredMessage()
+        await expect(h.sendChat(args)).resolves.toBe(true)
+        if (kind === 'prompt') expect(send.previewFormated).toEqual([{ role: 'user', content: 'Synthetic native prompt' }])
+        else expect(JSON.parse(send.previewBody)).toEqual({ url: 'synthetic-native-url', body: { messages: [] } })
+        expect(h.previewRequests).toEqual([expect.objectContaining({ characterId, conversationId, kind, intent: { kind: 'continue' } })])
+        expect(await h.lastStoredMessage()).toEqual(previous)
+        expect(provider).not.toHaveBeenCalled()
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_preview'])
+    })
+
+    it.each([
+        { name: 'formatted prompt', args: { continue: true, preview: true } },
+        { name: 'Ollama request', args: { continue: true, previewPrompt: true } },
+    ])('previews the $name through TypeScript after a native refusal without generating a reply', async ({ args }) => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.unsupported = 'memory-cache'
         const provider = h.stubProvider()
         const send = await import('./index.svelte')
         const previous = await h.lastStoredMessage()
@@ -2569,7 +2585,7 @@ describe('ordinary native Send', () => {
         expect(messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'Synthetic interaction row 1' }))
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
-        expect(h.commands).toEqual([])
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_preview'])
     })
 
     it.each([

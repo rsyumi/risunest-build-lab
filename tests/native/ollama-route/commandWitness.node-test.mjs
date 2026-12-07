@@ -185,6 +185,16 @@ test('reserve records the ordinary intent and history multiplier without retaini
     assert.equal(JSON.stringify(events).includes('unobserved payload'), false)
 })
 
+test('a body preview is recorded by its reply shape without the key it holds', async () => {
+    const body = JSON.stringify({ url: 'https://ollama.com/api/chat', headers: { Authorization: 'Bearer synthetic-preview-key' } })
+    const { witness } = boundary(async () => ({ body }))
+    witness.begin()
+    assert.deepEqual(await witness.invoke('native_generation_preview', { request: { kind: 'body' } }), { body })
+    const { events } = witness.end()
+    assert.deepEqual(events.map(event => [event.command, event.state, event.previewReply]), [['native_generation_preview', 'resolved', 'body']])
+    assert.equal(JSON.stringify(events).includes('synthetic-preview-key'), false)
+})
+
 test('reserve-only mode blocks execution and other IPC before and during observation', async () => {
     const forwarded = []
     const { witness } = boundary(async command => { forwarded.push(command) })

@@ -2,7 +2,7 @@ use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, Prepa
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::Profile;
-use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, sync_selection::SyncTarget, PersistentStore, StoreError, StoreResult};
+use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, PersistentStore, StoreError, StoreResult};
 use risunest_memory::hypa_v3::{HistoryWindowMemos, HistoryWindowPlan};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -109,7 +109,10 @@ impl CapturedSettings {
 
     fn ready(self, prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost) -> ReadyConfig {
         match self {
-            Self::Ollama(config) => ReadyConfig::Ollama(config.ready(host)),
+            Self::Ollama(config) => {
+                prepared.buffered_messages = None;
+                ReadyConfig::Ollama(config.ready(host))
+            }
             Self::Compatible(provider) => {
                 let messages = prepared.buffered_messages.take().expect("profile prepared a provider prompt");
                 let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
@@ -117,6 +120,12 @@ impl CapturedSettings {
             }
         }
     }
+}
+
+// The provider configuration a send of `prepared` would dispatch with, captured from the same snapshot.
+pub(super) fn preview_config(prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost)
+    -> Result<ReadyConfig, PreparationError> {
+    Ok(CapturedSettings::capture(snapshot)?.ready(prepared, snapshot, host))
 }
 
 struct CapturedOllama { host: String, cloud: Option<CloudRequest>, model: String, streaming: bool, think: Option<Think>, model_label: String }
@@ -161,10 +170,6 @@ pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent)
 pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent,
     parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
     owner::reconcile(store)?;
-    // Decision O4: sync-bound devices stay on the TS route until native receive protection lands.
-    if matches!(store.external_selection()?.target, SyncTarget::Server(_) | SyncTarget::External(_)) {
-        return Err(PreparationError::Unsupported("syncBinding".into()).into());
-    }
     store.generation_reserve_ollama(intent, parent_ticket)
 }
 
@@ -441,7 +446,7 @@ struct PreparationPayload {
     retention: super::preparation_owner::PreparationRetention,
 }
 
-fn owner_error(error: &super::preparation_owner::OwnerError) -> PreparationError {
+pub(super) fn owner_error(error: &super::preparation_owner::OwnerError) -> PreparationError {
     use super::preparation_owner::OwnerError;
     use risunest_ir::stage::StageError;
     use risunest_providers::embeddings::Failure;
@@ -495,7 +500,7 @@ fn retained_error(value: &super::preparation_owner::CompletionValue) -> Preparat
     raw.and_then(super::prepare::RawMachineCompletion::diagnostic).unwrap_or_else(|| owner_error(error))
 }
 
-fn completion_diagnostic(value: &super::preparation_owner::CompletionValue) -> Option<PreparationError> {
+pub(super) fn completion_diagnostic(value: &super::preparation_owner::CompletionValue) -> Option<PreparationError> {
     use super::preparation_owner::CompletionValue;
     match value {
         CompletionValue::Prepared { attempt, .. } => attempt.result.as_ref().err().cloned(),

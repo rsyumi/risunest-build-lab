@@ -5,7 +5,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::PreparedVariablePlan;
-use crate::native_generation::{cbs::{Entropy, HostCapture}, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ const MAX_RESERVED: usize = 64;
 const MAX_ACTIVE: usize = 16;
 const MAX_TERMINAL: usize = 64;
 const MAX_HISTORY_MESSAGES: i64 = 4096;
-const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_WINDOW_MESSAGES: usize = 4096;
 const MAX_WINDOW_BYTES: usize = 8 * 1024 * 1024;
 
@@ -320,7 +320,6 @@ fn pin_preparation_end(record: &mut Record, end: PreparationEnd) -> StoreResult<
         PreparationEnd::Failed(_) => preparation.error = error,
         PreparationEnd::Stopped => preparation.stopped = true,
     }
-    preparation.entropy = None;
     preparation.host = None;
     Ok(())
 }
@@ -433,10 +432,6 @@ struct Preparation {
     normalized_at: Option<u64>,
     #[serde(default)]
     ready_at: Option<u64>,
-    // The clock reading and random draws a reservation's admission recorded before the reservation stopped recording
-    // them, which the preparation replays; a record without them draws afresh.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    entropy: Option<Entropy>,
     // The WebView's host capture of the reservation, which the preparation reads; a record without it declines what
     // reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -829,7 +824,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         }
         if let Some(preparation) = &record.preparation {
             if preparation.reroll_attempt.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512
-                || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
+                || preparation.streaming || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
                 return Err(invalid("protection-preparation"));
             }
             if preparation.continued_message_id.as_ref().is_some_and(|id| !preparation.mode.is_continue() || preparation.streaming
@@ -1100,10 +1095,7 @@ fn same_generation_target(left: &Target, right: &Target) -> bool {
 fn reroll_matches(record: &Record, conversation: &Value) -> bool {
     record.preparation.as_ref().is_none_or(|preparation| match preparation.reroll_attempt.as_deref() {
         Some(attempt) => send_mode::generating_reroll(conversation) == Some(attempt),
-        None => {
-            let recovery = &conversation["rerollRecovery"];
-            recovery.is_null() || recovery["phase"] == "prepared"
-        }
+        None => conversation["rerollRecovery"].is_null(),
     })
 }
 
@@ -1762,7 +1754,7 @@ impl PersistentStore {
     {
         let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
-        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, entropy: None, host: intent.host.clone(),
+        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
             hypa_v3_window: None }, fence))
     }
 
@@ -1862,7 +1854,7 @@ impl PersistentStore {
             hypa_v3_window, streaming: admission.streaming,
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
-            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None, entropy: None,
+            ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None,
             host: intent.host.clone().map(|mut host| {
                 host.local_mini_lm = admission.local_embedding.is_some();
                 host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
@@ -1870,6 +1862,21 @@ impl PersistentStore {
             }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, stopped: false,
         }), parent_ticket)?;
         Ok((ticket, admission.streaming, admission.local_embedding))
+    }
+
+    // The reservation's reads and static admission for a preview, which writes nothing: the snapshot an owned run of
+    // the same send would prepare from.
+    pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent) -> Result<PreparationSnapshot, GenerationError> {
+        let (mut snapshot, _, _) = self.generation_reservation_snapshot(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map_err(|error| match error {
+            GenerationError::Store(error) => history_read_decline(error),
+            error => error,
+        })?;
+        send_mode::admit(&snapshot, intent.mode, false)?;
+        normalized_history_fits(&snapshot.history.messages, MAX_HISTORY_BYTES).map_err(history_read_decline)?;
+        let admission = crate::native_generation::prepare::admit_preview(&snapshot)?;
+        snapshot.streaming = Some(admission.streaming);
+        snapshot.defer_streaming_display = Some(admission.streaming && snapshot.streaming_display_deferred());
+        Ok(snapshot)
     }
 
     // The service registers this exact owner/lifecycle before this Reserved-only acknowledgement.
@@ -2047,7 +2054,6 @@ impl PersistentStore {
         if !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         preparation.ready = true;
         preparation.ready_at = Some(now_millis()?);
-        preparation.entropy = None;
         preparation.host = None;
         next.preparing = None;
         next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None });
@@ -2116,7 +2122,6 @@ impl PersistentStore {
         let mut next = previous.clone();
         next.phase = phase;
         if let Some(preparation) = next.preparation.as_mut() {
-            preparation.entropy = None;
             preparation.host = None;
         }
         self.generation_replace_record(ticket, previous, &next)?;
@@ -2187,7 +2192,7 @@ impl PersistentStore {
                 snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: memos.into_effective_memos() });
             }
             Ok((PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
-                entropy: preparation.entropy.clone(), ..snapshot }, fence))
+                ..snapshot }, fence))
         })();
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
@@ -2585,7 +2590,6 @@ impl PersistentStore {
         if end.is_none() && !matches!(preparation.normalization, Normalization::Settled { .. }) { return Err(invalid("normalization-pending")); }
         if lifecycle.is_some() && preparation.ready { return Err(invalid("ready-unowned")); }
         preparation.ready = end.is_none();
-        preparation.entropy = None;
         preparation.host = None;
         if preparation.ready { preparation.ready_at = Some(now_millis()?); }
         preparation.error = end.and_then(PreparationEnd::durable_error);

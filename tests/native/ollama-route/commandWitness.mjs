@@ -34,6 +34,7 @@ export function installCommandWitness(internals) {
         'native_generation_host_init', 'native_generation_reserve_ollama', 'native_generation_execute',
         'native_generation_cancel', 'native_generation_status', 'native_generation_proof',
         'native_generation_capture_witness', 'native_generation_active', 'native_generation_stream',
+        'native_generation_preview',
     ])
     const openedModuleDetail = (command, args, result) => {
         switch (command) {
@@ -190,7 +191,10 @@ export function installCommandWitness(internals) {
             event.completionOrder = ++order
             event.state = 'resolved'
             // Host input, request settings and witness hashes are deliberately omitted.
-            if (command !== 'native_generation_host_init' && command !== 'native_generation_capture_witness') {
+            if (command === 'native_generation_preview') {
+                // A body preview holds the provider key, so only the reply's shape is kept.
+                event.previewReply = Object.keys(result ?? {})[0] ?? null
+            } else if (command !== 'native_generation_host_init' && command !== 'native_generation_capture_witness') {
                 event.result = clone(result)
             }
             const matches = barrier === 'before-execute' && command === 'native_generation_capture_witness'
