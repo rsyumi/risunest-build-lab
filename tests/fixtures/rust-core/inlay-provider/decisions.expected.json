@@ -1,0 +1,567 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/inlay-provider.oracle.test.ts",
+  "fixtureSha256": "74769f17b39d213d8abe4920c9b0ab87b290d842c0815b904be0ec16987fb645",
+  "tsSourceSha256": {
+    "src/ts/process/files/inlayProviderImage.ts": "da3a67dd720e1b54f83f83dbe5b32fa6b7829473bfb00a78655ea345ce003c89",
+    "src/ts/process/files/inlayImageEncoding.ts": "49df472fdb061111afaeb8732a7cad2731635b5ce7fb2c20a7df775eb4405b1d"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "png-800x600-with-dims",
+      "result": {
+        "kind": "stored",
+        "decoded": false
+      }
+    },
+    {
+      "id": "png-without-dims-under-budget",
+      "result": {
+        "kind": "stored",
+        "decoded": true
+      }
+    },
+    {
+      "id": "png-without-dims-at-budget",
+      "result": {
+        "kind": "stored",
+        "decoded": true
+      }
+    },
+    {
+      "id": "png-without-dims-over-budget",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 1073,
+        "height": 975,
+        "canvas": [
+          1073,
+          975
+        ],
+        "draw": [
+          0,
+          0,
+          1073,
+          975
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "png-without-dims-one-row-over",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 1023,
+        "height": 1024,
+        "canvas": [
+          1023,
+          1024
+        ],
+        "draw": [
+          0,
+          0,
+          1023,
+          1024
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "png-3000x2000-with-dims",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 1254,
+        "height": 836,
+        "canvas": [
+          1254,
+          836
+        ],
+        "draw": [
+          0,
+          0,
+          1254,
+          836
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "jpeg-3000x2000-with-dims",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 1254,
+        "height": 836,
+        "canvas": [
+          1254,
+          836
+        ],
+        "draw": [
+          0,
+          0,
+          1254,
+          836
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "png-1025x1025",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 1024,
+        "height": 1024,
+        "canvas": [
+          1024,
+          1024
+        ],
+        "draw": [
+          0,
+          0,
+          1024,
+          1024
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "png-1000x333-with-dims",
+      "result": {
+        "kind": "stored",
+        "decoded": false
+      }
+    },
+    {
+      "id": "gif-1000x333",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 1000,
+        "height": 333,
+        "canvas": [
+          1000,
+          333
+        ],
+        "draw": [
+          0,
+          0,
+          1000,
+          333
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "png-200000x10",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 144815,
+        "height": 7,
+        "canvas": [
+          144815,
+          7
+        ],
+        "draw": [
+          0,
+          0,
+          144815,
+          7
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "png-1x2000000",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 1,
+        "height": 1448154,
+        "canvas": [
+          1,
+          1448154
+        ],
+        "draw": [
+          0,
+          0,
+          1,
+          1448154
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "png-1x1048577",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 1,
+        "height": 1048576,
+        "canvas": [
+          1,
+          1048576
+        ],
+        "draw": [
+          0,
+          0,
+          1,
+          1048576
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "gif-still-frame-on",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 40,
+        "height": 20,
+        "canvas": [
+          40,
+          20
+        ],
+        "draw": [
+          0,
+          0,
+          40,
+          20
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "gif-still-frame-off",
+      "result": {
+        "kind": "stored",
+        "decoded": false
+      }
+    },
+    {
+      "id": "gif-still-frame-unset",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 40,
+        "height": 20,
+        "canvas": [
+          40,
+          20
+        ],
+        "draw": [
+          0,
+          0,
+          40,
+          20
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "gif-over-budget",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 1448,
+        "height": 724,
+        "canvas": [
+          1448,
+          724
+        ],
+        "draw": [
+          0,
+          0,
+          1448,
+          724
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "animated-webp",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 40,
+        "height": 20,
+        "canvas": [
+          40,
+          20
+        ],
+        "draw": [
+          0,
+          0,
+          40,
+          20
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "animated-webp-still-frame-off",
+      "result": {
+        "kind": "stored",
+        "decoded": false
+      }
+    },
+    {
+      "id": "apng",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 40,
+        "height": 20,
+        "canvas": [
+          40,
+          20
+        ],
+        "draw": [
+          0,
+          0,
+          40,
+          20
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "apng-still-frame-off",
+      "result": {
+        "kind": "stored",
+        "decoded": false
+      }
+    },
+    {
+      "id": "avif",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 640,
+        "height": 480,
+        "canvas": [
+          640,
+          480
+        ],
+        "draw": [
+          0,
+          0,
+          640,
+          480
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "not-a-data-uri",
+      "result": {
+        "kind": "stored",
+        "decoded": false
+      }
+    },
+    {
+      "id": "decode-failure",
+      "result": {
+        "kind": "stored",
+        "decoded": true
+      }
+    },
+    {
+      "id": "quality-1",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 40,
+        "height": 20,
+        "canvas": [
+          40,
+          20
+        ],
+        "draw": [
+          0,
+          0,
+          40,
+          20
+        ],
+        "type": "image/webp",
+        "quality": 0.01
+      }
+    },
+    {
+      "id": "quality-85",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 40,
+        "height": 20,
+        "canvas": [
+          40,
+          20
+        ],
+        "draw": [
+          0,
+          0,
+          40,
+          20
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "quality-100",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 40,
+        "height": 20,
+        "canvas": [
+          40,
+          20
+        ],
+        "draw": [
+          0,
+          0,
+          40,
+          20
+        ],
+        "type": "image/webp",
+        "quality": 1
+      }
+    },
+    {
+      "id": "quality-unset",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 40,
+        "height": 20,
+        "canvas": [
+          40,
+          20
+        ],
+        "draw": [
+          0,
+          0,
+          40,
+          20
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "webp-without-dims",
+      "result": {
+        "kind": "stored",
+        "decoded": true
+      }
+    },
+    {
+      "id": "gif-bytes-under-png-type",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 40,
+        "height": 20,
+        "canvas": [
+          40,
+          20
+        ],
+        "draw": [
+          0,
+          0,
+          40,
+          20
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "png-bytes-under-bmp-type",
+      "result": {
+        "kind": "converted",
+        "decoded": true,
+        "mime": "image/webp",
+        "width": 64,
+        "height": 48,
+        "canvas": [
+          64,
+          48
+        ],
+        "draw": [
+          0,
+          0,
+          64,
+          48
+        ],
+        "type": "image/webp",
+        "quality": 0.85
+      }
+    },
+    {
+      "id": "png-zero-stored-width",
+      "result": {
+        "kind": "stored",
+        "decoded": true
+      }
+    },
+    {
+      "id": "png-stored-dims-oversized-decoded-small",
+      "result": {
+        "kind": "stored",
+        "decoded": true
+      }
+    },
+    {
+      "id": "png-upper-case-type",
+      "result": {
+        "kind": "stored",
+        "decoded": false
+      }
+    }
+  ]
+}

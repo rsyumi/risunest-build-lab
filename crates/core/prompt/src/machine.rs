@@ -211,6 +211,13 @@ pub fn admit_records(input: &PromptInput, modules: &SelectedModules, budget: &Bu
         .map(|_| ())
 }
 
+/// `promptInfo` as `sendChat` builds it from these records before it prepares the request; `None` while
+/// `promptInfoInsideChat` is off.
+pub fn prompt_info(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<Option<Value>, StageError> {
+    let db = settings(input, budget)?;
+    notes::prompt_info(&db, input.preset.as_ref(), Conversation::new(&input.conversation)?, modules, budget)
+}
+
 /// The `prebuiltAssetCommand` decline of the template the run reads, without running it.
 pub fn admit_template(input: &PromptInput, budget: &Budget) -> Result<(), StageError> {
     let db = settings(input, budget)?;
@@ -2265,8 +2272,7 @@ pub(crate) mod tests {
     #[test]
     fn captured_modules_admit_only_supported_contributions_before_lore() {
         use risunest_records::modules::ModuleSources;
-        for contribution in [r#""trigger":[{}]"#, r#""assets":[["name","path","ext"]]"#,
-            r#""customModuleToggle":"toggle""#, r#""mcp":{"url":"https://example.invalid"}"#] {
+        for contribution in [r#""trigger":[{}]"#, r#""assets":[["name","path","ext"]]"#, r#""mcp":{"url":"https://example.invalid"}"#] {
             let (mut replay, budget) = base_replay(|_, _, _| {});
             set(&mut replay.input.root, "modules", &format!(r#"[{{"id":"selected",{contribution}}}]"#), &budget);
             set(&mut replay.input.character, "modules", r#"["selected"]"#, &budget);
@@ -2278,7 +2284,7 @@ pub(crate) mod tests {
             assert!(matches!(machine.start(&budget).unwrap(), Step::Done(PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), effects }) if name == "modules" && effects.is_empty()));
         }
         let (mut replay, budget) = base_replay(|_, _, _| {});
-        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":{},"assets":true,"customModuleToggle":"","mcp":{},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
+        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":{},"assets":true,"customModuleToggle":"toggle=Toggle","mcp":{},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
         set(&mut replay.input.character, "modules", "[7]", &budget);
         let sources = ModuleSources::for_conversation(&replay.input.root, &replay.input.character, &replay.input.conversation, &budget).unwrap();
         let modules = SelectedModules::capture(&sources, None, &budget).unwrap();

@@ -44,7 +44,7 @@ import {
     projectScalableWorkingSetAtRevision,
 } from './workingSetCatalog'
 import { workingSetResidency } from './workingSetResidency'
-import { canonicalJson, PersistentMutationFencedError, SaveCoordinator, type PersistentCharacterAssetOwnerHead } from './saveCoordinator'
+import { canonicalJson, PersistentMutationFencedError, SaveCoordinator, WindowedConversationRequiresCompatibilityError, type PersistentCharacterAssetOwnerHead } from './saveCoordinator'
 import { capturePersistentRoot, createPersistentDataRuntime } from './persistentDataRuntime'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import { prepareUpstreamImport } from './importedIdentity'
@@ -1855,6 +1855,48 @@ describe('received removal of the selected character or conversation', () => {
         expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-1' })
         expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
         await runtime.flushPendingDataLocally('after-conversation-order')
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('detects a same-length edit of a long character and conversation field (windowed=%s)', async (windowed) => {
+        const { store, runtime, receive, saveFailures } = await receiveRuntime(windowed, 1)
+        const long = (letter: string) => letter.repeat(60)
+        await receive([
+            { key: '["character","char-b","desc"]', type: 'set', value: long('a') },
+            { key: '["conversation","char-b","b-chat-1","note"]', type: 'set', value: long('a') },
+        ])
+        const selected = getDatabase().characters[1]
+        expect([selected.desc, selected.chats[0].note]).toEqual([long('a'), long('a')])
+        // A flush with nothing to save leaves the baseline sharing the capture, so only the digests can find the edit below.
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('settle-after-receive')
+        const commit = vi.spyOn(store, 'commit')
+        selected.desc = long('b')
+        selected.chats[0].note = long('b')
+        runtime.markPersistentDataDirty(1)
+        const flush = runtime.flushPendingDataLocally('same-length-long-fields')
+        const desc = { key: '["character","char-b","desc"]', type: 'set', value: long('b') }
+        const note = { key: '["conversation","char-b","b-chat-1","note"]', type: 'set', value: long('b') }
+        if (windowed) {
+            // A direct detail edit of a windowed selection needs the complete conversation, which this fixture does not provide.
+            await expect(flush).rejects.toThrow(WindowedConversationRequiresCompatibilityError)
+            expect(commit.mock.calls.map(([input]) => input.unitMutations)).toEqual([[note]])
+            return
+        }
+        await flush
+        expect(saveFailures).toEqual([])
+        expect(commit.mock.calls.map(([input]) => input.unitMutations)).toEqual([[desc, note]])
+    })
+
+    it('saves a same-length edit of a long message in a complete conversation', async () => {
+        const { store, runtime, saveFailures } = await receiveRuntime(false, 1)
+        // After the first save the baseline shares the capture, so only the digests can find the second edit.
+        for (const letter of ['a', 'b']) {
+            getDatabase().characters[1].chats[0].message[0].data = letter.repeat(60)
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally(`long-message-${letter}`)
+            expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message[0].data).toBe(letter.repeat(60))
+        }
         expect(saveFailures).toEqual([])
     })
 

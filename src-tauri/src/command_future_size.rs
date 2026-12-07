@@ -157,6 +157,7 @@ async_commands![
     native_media::ipc::native_media_inlay_input_chunk_raw,
     native_media::ipc::native_media_encode_inlay_finish,
     native_media::ipc::native_media_inlay_output_read,
+    native_media::provider_image::native_media_provider_image,
     asset_repository::commands::asset_cas_read_bytes,
     asset_repository::commands::asset_cas_stat_object,
     asset_repository::commands::asset_cas_stat_objects,
