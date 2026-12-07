@@ -16,6 +16,7 @@ mod deepseek;
 mod google;
 mod mistral;
 mod openai;
+mod text_template;
 
 /// The stored database fields a projector reads, by their TS names ([`crate::openai_compatible::project::FIELDS`]).
 pub trait Source {
@@ -135,7 +136,7 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
     ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::FLASH)
-        .chain(openai::CHAT).chain(mistral::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
+        .chain(openai::CHAT).chain(mistral::ENTRIES).chain(text_template::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
 }
 
@@ -162,6 +163,9 @@ pub fn is_direct_gemini(id: &str) -> bool { google::FLASH.iter().any(|entry| ent
 
 /// Stock models of the Mistral API.
 pub fn is_direct_mistral(id: &str) -> bool { mistral::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// The stock Kobold, Ooba and Mancer models, which send the rendered chat template.
+pub fn is_text_template(id: &str) -> bool { text_template::ENTRIES.iter().any(|entry| entry.id == id) }
 
 /// The static model's `LLMTokenizer` number.
 pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }

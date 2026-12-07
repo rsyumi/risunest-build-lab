@@ -112,16 +112,11 @@ impl HostCapture {
 
     pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
         self.has_before_request() || self.has_after_request(streaming) || self.has_edit_process() || self.has_edit_output(streaming)
-            || self.has_body_intercepters()
     }
 
     /// `editoutput` handlers a buffered reply runs; a streamed send with them is refused before it starts.
     pub(super) fn has_edit_output(&self, streaming: bool) -> bool {
         !streaming && self.plugins.as_ref().is_some_and(|report| report.settled && report.edit_output != 0)
-    }
-
-    pub(super) fn has_body_intercepters(&self) -> bool {
-        self.plugins.as_ref().is_some_and(|report| report.settled && report.body_intercepters != 0)
     }
 }
 
@@ -192,7 +187,8 @@ fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, budget:
                 || risunest_providers::catalog::is_direct_deepseek(id)
                 || risunest_providers::catalog::is_direct_deepinfra(id)
                 || risunest_providers::catalog::is_direct_gemini(id)
-                || risunest_providers::catalog::is_direct_mistral(id)) => {
+                || risunest_providers::catalog::is_direct_mistral(id)
+                || risunest_providers::catalog::is_text_template(id)) => {
             let source = super::profile::ProviderSource::new(settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
             use risunest_providers::openai_compatible::BuildError;
             Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {

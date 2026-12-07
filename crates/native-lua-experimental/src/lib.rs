@@ -158,34 +158,7 @@ pub struct Runtime {
     declined: Rc<RefCell<Option<String>>>,
     profile: Option<wasmoon::Profile>,
     panicked: Rc<Cell<bool>>,
-    /// The instant timer due times count from.
-    origin: Instant,
-    timer_wait: TimerWait,
 }
-
-/// What a timer function does with one call's arguments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TimerCall {
-    /// Returns nothing, as TS does for a call its permission check refuses.
-    Refused,
-    /// Declines the invocation.
-    Declined,
-    /// Returns a promise that fulfills with `true` once the timer, due after this long, has run.
-    Start(Duration),
-}
-
-/// How the host's wait for a due timer ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Waited {
-    Elapsed,
-    /// The invocation ends as cancelled.
-    Cancelled,
-}
-
-type TimerWait = Rc<RefCell<Option<Rc<dyn Fn(Instant) -> Waited>>>>;
-
-/// The invocation deadline after a host wait of `waited`: the wait does not count against it.
-fn resumed_deadline(deadline: Instant, waited: Duration) -> Instant { deadline.checked_add(waited).unwrap_or(deadline) }
 
 /// Runs host code a Lua callback calls. A panic retires the VM before it resumes into mlua, so card code that catches
 /// the resumed error (`coroutine.resume`) cannot continue, and `Runtime::panicked` reports it.
@@ -290,7 +263,7 @@ impl Runtime {
         "#).call(new_request)?;
         lua.globals().set("hostAwait", host_await)?;
         Ok(Self { lua, limits, budget, active: None, retired: false, entry, fresh: true,
-            declined: Rc::new(RefCell::new(None)), profile: None, panicked, origin: Instant::now(), timer_wait: Rc::new(RefCell::new(None)) })
+            declined: Rc::new(RefCell::new(None)), profile: None, panicked })
     }
 
     /// The callback completes synchronously, including inside gsub/sort callbacks.
@@ -778,58 +751,8 @@ impl Runtime {
     /// on a fresh runtime, before any source runs or host function is registered.
     pub fn install_wasmoon_profile(&mut self, modules: &[(&str, &str)]) -> mlua::Result<()> {
         if !self.fresh || self.retired || self.profile.is_some() { return Err(mlua::Error::runtime("runtime is not fresh")); }
-        let (budget, origin, wait, panicked) = (self.budget.clone(), self.origin, self.timer_wait.clone(), self.panicked.clone());
-        // `wait_until(due)`: the prelude's wait for its earliest timer, `due` milliseconds after `origin`.
-        let wait_until = self.lua.create_function(move |lua, due: f64| guarded(lua, &panicked, || {
-            let due = origin.checked_add(Duration::try_from_secs_f64(due / 1000.0).unwrap_or(Duration::MAX)).unwrap_or(origin);
-            if let Some(reason) = budget.borrow_mut().as_mut().and_then(Budget::check) {
-                lua.retire_terminal(match reason { Terminal::Cancelled => TerminalReason::Cancelled, Terminal::Deadline => TerminalReason::Deadline });
-                return Err(mlua::Error::runtime("invocation already terminated"));
-            }
-            let wait = wait.borrow().clone();
-            let started = Instant::now();
-            let waited = match wait { Some(wait) => guarded(lua, &panicked, || wait(due)), None => Waited::Cancelled };
-            if waited == Waited::Cancelled {
-                lua.retire_terminal(TerminalReason::Cancelled);
-                return Err(mlua::Error::runtime("invocation cancelled"));
-            }
-            let mut current = budget.borrow_mut();
-            let current = current.as_mut().ok_or_else(|| mlua::Error::runtime("no active invocation"))?;
-            current.deadline = resumed_deadline(current.deadline, started.elapsed());
-            // The VM polls its own copy of the deadline right after this callback returns.
-            lua.disarm_terminal_budget();
-            lua.arm_terminal_budget(current.deadline, current.cancellation.0.clone())
-        }))?;
-        self.profile = Some(wasmoon::install(&self.lua, &self.declined, &self.entry, &self.panicked, modules, wait_until)?);
+        self.profile = Some(wasmoon::install(&self.lua, &self.declined, &self.entry, &self.panicked, modules)?);
         Ok(())
-    }
-
-    /// A host function that starts a timer, as `sleep` returns the promise of `setTimeout` resolving `true`. When an
-    /// awaited promise has no job left to run, the VM runs its earliest timer, equal ones in start order: it calls
-    /// `wait` with the timer's due time and settles the timer's promise once `wait` returns. The time `wait` takes does
-    /// not count against the invocation's deadline. A timer still pending when the invocation ends never runs.
-    pub fn register_timer(&mut self, name: &str, gate: impl Fn(&[GateArgument]) -> TimerCall + 'static,
-        wait: impl Fn(Instant) -> Waited + 'static) -> mlua::Result<()> {
-        if self.active.is_some() || self.retired { return Err(mlua::Error::runtime("runtime is not idle")); }
-        if name.len() > self.limits.values.utf8_bytes || name.contains('\0') { return Err(mlua::Error::runtime("invalid host name")); }
-        let timer = self.profile.as_ref().ok_or_else(|| mlua::Error::runtime("Wasmoon profile is not installed"))?.timer.clone();
-        *self.timer_wait.borrow_mut() = Some(Rc::new(wait));
-        let (label, slot, panicked, origin) = (format!("lua-host:{name}"), self.declined.clone(), self.panicked.clone(), self.origin);
-        let gc_running = self.lua.gc_is_running();
-        self.lua.gc_stop();
-        let result = (|| {
-            let function = self.lua.create_function_with_argument_limit(self.limits.values.nodes, move |lua, arguments: MultiValue| guarded(lua, &panicked, || {
-                let arguments = wasmoon::gate_arguments(&arguments);
-                match guarded(lua, &panicked, || gate(&arguments)) {
-                    TimerCall::Refused => Ok(MultiValue::new()),
-                    TimerCall::Declined => Err(wasmoon::decline_error(lua, &slot, label.as_bytes())),
-                    TimerCall::Start(delay) => timer.call::<MultiValue>(origin.elapsed().saturating_add(delay).as_secs_f64() * 1000.0),
-                }
-            }))?;
-            self.lua.globals().raw_set(name, function)
-        })();
-        if gc_running { self.lua.gc_restart(); }
-        result
     }
 
     /// A host function this VM cannot serve. When `admitted` passes the TS permission check on its arguments the

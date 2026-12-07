@@ -73,7 +73,7 @@ function shared(add) {
     add('user-prefix-empty', { db: { ooba: { ...ooba, formating: { ...ooba.formating, userPrefix: '' } } } })
     add('user-prefix-missing', { db: { ooba: { ...ooba, formating: { systemPrefix: '', assistantPrefix: '', seperator: '', useName: false } } } })
     add('local-stop-strings-empty', { db: { localStopStrings: [] } })
-    add('local-stop-strings-declines', { declines: 'local-stop-strings', db: { localStopStrings: ['STOP\\n'] } })
+    add('local-stop-strings', { db: { localStopStrings: ['STOP\\n', 'a\\nb\\\\n'] } })
     const extra = pairs => ({ db: { additionalParams: pairs, applyAdditionalParamsToAll: true } })
     add('additional-not-applied-without-flag', { db: { additionalParams: [['seed', '7']] } })
     add('additional-number', extra([['seed', '7']]))
