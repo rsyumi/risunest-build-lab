@@ -193,6 +193,8 @@ const anthropicScenarios = {
     'ANTHROPIC-OVERLOAD': { ownerCase: 'overload-default' },
     'ANTHROPIC-STOP': { ownerCase: 'stop-while-response-held' },
     ...anthropicStreamScenarios,
+    'ANTHROPIC-THINKING': { sendCase: 'budget-thinking', refusal: 'thinking' },
+    'ANTHROPIC-CACHE': { sendCase: 'cache-card', refusal: 'promptCache' },
 }
 export const isAnthropicScenario = name => Object.hasOwn(anthropicScenarios, name)
 const anthropicHeader = 'x-synthetic-header'
@@ -241,10 +243,6 @@ export const memoryControlFor = name => memoryScenarios[name]?.control ?? embedd
 const viewportBudget = 64
 const noPromotionHistoryRows = 96
 export const poScenario = 'PO-FILE-NATIVE'
-// An `editinput` regex script rewrites the composer text, so the input stage runs before the native Send.
-export const inputScenario = 'INPUT-EDITINPUT'
-const inputScript = { comment: '', type: 'editinput', in: 'composer', out: 'native composer', flag: 'g', ableFlag: true }
-const processedInput = 'Synthetic native composer question.'
 export const duplicateChatScenario = 'DUPLICATE-CHAT-NATIVE'
 const duplicateSourceId = 'duplicate-source'
 const duplicateSourceName = 'Synthetic inactive source'
@@ -262,7 +260,7 @@ const singleChatTxtBytes = Buffer.from(
 export const allChatsImportScenario = 'IMPORT-ALL-CHATS'
 export const singleChatImportScenario = 'IMPORT-SINGLE-CHAT-JSON'
 export const chatImportScenarios = [allChatsImportScenario, singleChatImportScenario]
-export const scenarios = ['SUCC', 'SUCC-UNHELD', 'MULTISEND-NATIVE', poScenario, inputScenario, duplicateChatScenario, ...chatExportScenarios, ...chatImportScenarios,
+export const scenarios = ['SUCC', 'SUCC-UNHELD', 'MULTISEND-NATIVE', poScenario, duplicateChatScenario, ...chatExportScenarios, ...chatImportScenarios,
     directOpenRouterReserve, directNanoGptReserve, directDeepSeekReserve, directRerollReserve, ...Object.keys(directGeminiReserveModels), ...rerollScenarios, 'REROLL-AUTO-CONTINUE', ...continueScenarios, ...autoContinueScenarios, coldModuleScenario, 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'LORE', 'MODULE', 'LORE-MODULE',
     ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
@@ -656,7 +654,7 @@ export class UiDriver {
     invoke(command, args = {}) {
         return this.evaluate(`globalThis.__risunestOllamaUi.witness.inspect(${q(command)}, ${q(args)})`)
     }
-    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null, seedFixture = null, rootOverrides = {}, customscript = null) {
+    async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null, seedFixture = null, rootOverrides = {}) {
         this.diagnostic({ event: 'seed-started' })
         await this.invoke('native_startup_status')
         this.diagnostic({ event: 'native-startup-ready' })
@@ -664,7 +662,6 @@ export class UiDriver {
         assert.equal(opened.revision, 0, 'Only a fresh store can be seeded')
         this.diagnostic({ event: 'fresh-store-confirmed' })
         const base = structuredClone(seedFixture ?? fixtureData)
-        if (customscript) base.character.customscript = structuredClone(customscript)
         if (triggerscript) base.character.triggerscript = structuredClone(triggerscript)
         if (responseVariables) {
             base.conversation.scriptstate = structuredClone(responseVariables)
@@ -1397,7 +1394,6 @@ function memorySetup({ caseId, historyWindow }, origin) {
 
 export async function startScenario(driver, name, origin) {
     assert.ok(scenarios.includes(name))
-    if (name === unsupportedRunScenario) return startUnsupportedRun(driver, origin)
     if (name === miniLmUnavailableScenario) {
         driver.memory = memorySetup({ caseId: 'hypav3-remote-similarity-picks-middle' }, origin)
         const { seed } = driver.memory
@@ -1603,8 +1599,6 @@ export async function startScenario(driver, name, origin) {
         const { value } = await driver.invoke('pds_read_root', { lease: null })
         assert.deepEqual(value.modules ?? [], [], 'The fresh synthetic profile contains no module')
         await driver.begin({ captureOpenedModule: true })
-    } else if (name === inputScenario) {
-        await driver.seed(origin, true, false, false, null, null, 2, null, 0, null, null, {}, [inputScript])
     } else if (name === 'NATIVE-NO-PROMOTION') {
         await driver.seed(origin, true, false, false, null, null, noPromotionHistoryRows)
     } else if (hasHistoryLimit(name)) {
@@ -1873,12 +1867,12 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
         await driver.barrier('before-execute')
         const reserved = await driver.status(ticket)
         assert.deepEqual([reserved.phase, reserved.dispatch, reserved.output], ['reserved', 'none', 'none'])
-        assert.equal(fixture.requestCount, 0, 'A reserved Lua Send never dispatches before execute')
+        assert.equal(fixture.requestCount, 0, 'Lua request admission never dispatches')
         const stored = await driver.conversation()
-        assert.deepEqual(stored.message.slice(0, -1), beforeReservation.message, 'Reservation preserves the earlier rows')
+        assert.deepEqual(stored.message.slice(0, -1), beforeReservation.message, 'Admission preserves the earlier rows')
         assert.deepEqual([stored.message.at(-1).role, stored.message.at(-1).data], ['user', trigger.input])
-        assert.deepEqual(stored.scriptstate, beforeReservation.scriptstate, 'Reservation does not apply any Lua variable writes')
-        assert.equal(stored.note, beforeReservation.note, 'Reservation does not replace the author note')
+        assert.deepEqual(stored.scriptstate, beforeReservation.scriptstate, 'Admission does not apply any Lua variable writes')
+        assert.equal(stored.note, beforeReservation.note, 'Admission does not replace the author note')
         await driver.resume()
     }
     await fixture.waitForRequests(1)
@@ -1944,9 +1938,8 @@ async function waitForSyntheticPlugin(driver, expected = {}) {
 }
 
 async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle }) {
+    const native = name === 'PLUGIN-NATIVE'
     const editOutput = name === 'PLUGIN-EDITOUTPUT'
-    // A buffered reply runs its `editoutput` handlers through the native plugin host.
-    const native = name === 'PLUGIN-NATIVE' || editOutput
     const plugin = await waitForSyntheticPlugin(driver, { editOutput: Number(editOutput) })
     const before = await driver.messages()
     const outputText = editOutput ? reply + pluginSuffix : reply
@@ -1981,14 +1974,13 @@ async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle
         verifyNativeEvents(witness)
         verifyTerminalWitness(witness, ticket, 'completed')
         assertNoJsProcessing(snapshot, manifest)
-        if (editOutput) {
-            assert.equal(witness.pluginCalls.count, 1, 'One call serves the entire editoutput chain')
-            const [call] = witness.pluginCalls.delivered
-            assert.deepEqual({ kind: call.kind, mode: call.mode }, { kind: 'script', mode: 'editoutput' })
-        }
     } else {
         verifyJsControl(snapshot, manifest)
-        assert.deepEqual(witness.events, [], 'Opt-out uses no native generation commands')
+        if (editOutput) {
+            verifyUnsupportedReservation(witness, 'plugins.editOutput', name)
+            verifyNativeEvents(witness, { execute: false })
+            assert.ok(!witness.events.some(event => ['native_generation_capture_witness', 'native_generation_proof'].includes(event.command)))
+        } else assert.deepEqual(witness.events, [], 'Opt-out uses no native generation commands')
     }
     // Match generated IDs to their actual rows above, then compare the two independent sends with route timings normalized.
     const normalizedRows = structuredClone(stored)
@@ -2001,12 +1993,7 @@ async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle
     normalizedRows.at(-1).generationInfo.stageTiming = Object.fromEntries(Object.entries(timing).map(([stage, value]) =>
         [stage, stage === 'stage2' ? value : typeof value]))
     const observation = { rows: normalizedRows, generationEnds: witness.generationEnds.map(event => ({ ...event, messageIds: ['output'] })) }
-    if (native) {
-        // The handler's suffix is the only difference from the TypeScript send without it.
-        const expected = structuredClone(pluginOracle)
-        expected.rows.at(-1).data = outputText
-        assert.deepEqual(observation, expected, 'Real TypeScript and native plugin sends persist the same rows and event')
-    }
+    if (native) assert.deepEqual(observation, pluginOracle, 'Real TypeScript and native plugin sends persist the same rows and event')
     return { name, passed: true, witness, snapshot, plugin, observation, requests: fixture.requestCount }
 }
 
@@ -4162,55 +4149,10 @@ async function runChatsImport({ name, driver, fixture, importFile, restart }) {
         allChatsSourceReads: witness.allChatsSourceReads, allChatsPluginReads: witness.allChatsPluginReads }
 }
 
-/** The composer text an `editinput` script rewrites is stored by the native input stage, and the native Send reads it. */
-async function runInputScenario({ name, driver, fixture, manifest, restart }) {
-    // The input stage and its trigger mode run natively, like every other processing entry of the Send.
-    const nativeModes = ['editinput', 'input']
-    fixture.setReply({ content: reply })
-    fixture.hold()
-    await driver.begin()
-    await driver.send()
-    const ticket = await driver.ticket()
-    await fixture.waitForRequests(1)
-    await until(() => driver.status(ticket), value => value.dispatch === 'issued', 'Input Issued')
-    assertNoJsProcessing(await driver.profile(), manifest, { nativeModes })
-    fixture.release()
-    const status = await driver.settled(ticket)
-    assert.equal(status.phase, 'completed')
-    assert.equal(status.output, 'committed')
-    await driver.idle()
-    assert.deepEqual(await driver.errorDialogs(), [], 'The native input stage shows no error dialog')
-    const witness = await driver.witness()
-    verifyNativeEvents(witness)
-    verifyTerminalWitness(witness, ticket, 'completed')
-    assert.deepEqual(witness.inputCalls.map(call => [call.text, call.historyWindow, call.state, call.reply?.kind]),
-        [[input, null, 'resolved', 'committed']], 'One native input stage commits the composer text')
-    const snapshot = await driver.profile(true)
-    assertNoJsProcessing(snapshot, manifest, { nativeModes })
-    const [request] = fixture.requests
-    assert.ok(request.json.messages.some(message => message.content.includes(processedInput)), 'The provider request carries the processed input')
-    assert.ok(!request.json.messages.some(message => message.content.includes(input)), 'The provider request omits the raw composer text')
-    const rows = await driver.messages()
-    assert.equal(rows.length, 2 + 2)
-    const [composer, output] = rows.slice(-2)
-    assert.deepEqual([composer.role, composer.data, typeof composer.chatId, typeof composer.time], ['user', processedInput, 'string', 'number'],
-        'The stored composer row is the native input stage output')
-    assert.deepEqual([output.role, output.data, output.chatId], ['char', reply, status.messageId])
-    await driver.shown(status.messageId, reply)
-    assert.equal(fixture.requestCount, 1)
-    const restarted = await restart(driver)
-    const restartEvidence = await verifyRestart(restarted, manifest, snapshot, async current => {
-        assert.deepEqual(await current.messages(), rows, 'Full ordered rows survive actual app restart')
-    })
-    assert.equal(fixture.requestCount, 1, 'Restart never redispatches')
-    return { name, passed: true, requests: fixture.requestCount, ticket, status, witness, snapshot, rows, restartEvidence, restartVerified: true }
-}
-
 export async function runScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, nativeControl = null, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle, memoryOracle, rerollOracle, continueOracle, autoContinueOracle, checkpoint, poFile, exportFile, importFile }) {
     assert.ok(scenarios.includes(name))
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
     else assert.ok(!Object.hasOwn(nativeGateCases, name), 'Native gates require the explicit test executable')
-    if (name === unsupportedRunScenario) return runUnsupportedRun({ name, driver, fixture, manifest, restart })
     if (Object.hasOwn(streamScenarios, name)) return runStreamScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, checkpoint })
     if (name === miniLmUnavailableScenario) return runUnavailableMiniLm({ name, driver, fixture, manifest, restart })
     if (isEmbeddingMemoryScenario(name)) return runEmbeddingMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle })
@@ -4244,7 +4186,6 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     if (chatImportScenarios.includes(name)) return runChatsImport({ name, driver, fixture, importFile, restart })
     if (name === duplicateChatScenario) return runDuplicateChat({ name, driver, fixture, restart })
     if (name === coldModuleScenario) return runColdModuleScenario({ name, driver, fixture, restart })
-    if (name === inputScenario) return runInputScenario({ name, driver, fixture, manifest, restart })
     const nativeGate = nativeControl ? nativeGateCases[name] ?? 'none' : null
     const response = driver.response
     fixture.setReply({ content: response?.content ?? reply })
@@ -4559,53 +4500,5 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         committedSnapshot: beforeCommittedRows ? { beforeRows: beforeCommittedRows, recoveredRows: recoveredCommittedRows } : null,
         restartEvidence, restartVerified: true, nativeGateObservation, preAdmissionCancellation, nativeTrace, staleNativeToken,
         nativeGateRows: nativeControl ? { beforeRestart: rows, afterRestart: restartedRows } : null }
-}
-
-// A decline only the run reaches: the reservation admits the send, and the owned run ends it failed before dispatch with
-// the app's message for it on screen and only the composer row stored.
-export const unsupportedRunScenario = 'UNSUPPORTED-RUN'
-scenarios.push(unsupportedRunScenario)
-const unsupportedRunPrompt = 'Synthetic main {{screenheight}}.'
-
-async function startUnsupportedRun(driver, origin) {
-    const seed = structuredClone(fixtureData)
-    seed.preset.mainPrompt = unsupportedRunPrompt
-    await driver.seed(origin, true, false, false, null, null, 2, null, 0, null, seed)
-    await driver.startApp()
-}
-
-async function runUnsupportedRun({ name, driver, fixture, manifest, restart }) {
-    fixture.setReply({ content: reply })
-    const before = await driver.conversation()
-    await driver.begin()
-    await driver.send()
-    const ticket = await driver.ticket()
-    const status = await driver.settled(ticket)
-    assert.deepEqual([status.phase, status.dispatch, status.output], ['failed', 'none', 'none'], 'The run fails the send before dispatch')
-    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['unsupported', 'cbs.screenheight', 'preparation'])
-    const message = languageEnglish.risuNest.nativeGeneration.unsupported
-    await driver.error(message, { exact: true })
-    const dialogs = await driver.errorDialogs()
-    assert.equal(dialogs.length, 1, 'One error dialog')
-    assert.ok(dialogs[0].includes(message.slice(0, 64)), 'The dialog shows the app message')
-    await driver.idle()
-    const after = await settledRead(() => driver.conversation(), value => value.message.length === before.message.length + 1,
-        'Only the composer row is stored after a run decline')
-    assert.deepEqual(after.message.slice(0, -1), before.message, 'The earlier rows are unchanged')
-    assert.deepEqual([after.message.at(-1).role, after.message.at(-1).data], ['user', input], 'The composer row is stored')
-    await driver.shown(after.message.at(-1).chatId, input)
-    assert.equal(fixture.requestCount, 0, 'A run decline sends no provider request')
-    const witness = await driver.witness()
-    verifyNativeEvents(witness)
-    verifyTerminalWitness(witness, ticket, 'failed', { requireStatus: false })
-    const snapshot = await driver.profile(true)
-    assertNoJsProcessing(snapshot, manifest)
-    const restartEvidence = await verifyRestart(await restart(driver), manifest, snapshot, async current => {
-        assert.deepEqual(await current.conversation(), after, 'The stored rows survive restart')
-        assert.deepEqual(await current.errorDialogs(), [], 'Restart does not repeat the message')
-    })
-    assert.equal(fixture.requestCount, 0, 'Restart never dispatches the failed send')
-    return { name, passed: true, ticket, status, message, dialog: dialogs[0], requests: fixture.requestCount,
-        rows: after.message, witness, snapshot, restartEvidence, restartVerified: true }
 }
 

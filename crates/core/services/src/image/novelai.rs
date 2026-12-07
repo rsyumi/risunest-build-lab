@@ -18,7 +18,6 @@ use super::{is, stored_string, Finish, Flow, Generation, Orientation, Session, W
 use crate::exchange::{Need, Reply, ServiceError};
 use crate::js::{self, json_string, lossy, read, thrown, to_string, units, utf16, Fault, Js, Units};
 use crate::url::href;
-use risunest_ir::budget::Charge;
 use risunest_ir::chat::AssetRef;
 use risunest_ir::num::to_number;
 use risunest_ir::{json, Budget, Error, Text, Value};
@@ -50,20 +49,6 @@ pub(super) struct Draft {
     /// The JSON of the vibe encoding and strength pushed onto the reference arrays.
     vibe: Option<(Units, Units)>,
     reference: Option<Image>,
-    /// The owned bytes of `prompt` and `vibe`, charged once the draft waits on a need.
-    kept: Option<Charge>,
-}
-
-impl Draft {
-    /// Charges the copies the draft keeps while the branch waits on a need; a draft charged before keeps its charge.
-    fn keep(&mut self, budget: &Budget) -> Result<(), Error> {
-        if self.kept.is_none() {
-            let units = self.prompt.len() + self.vibe.as_ref().map_or(0, |(encoding, strength)| encoding.len() + strength.len());
-            budget.work(units + 1)?;
-            self.kept = Some(budget.reserve_owned(units.saturating_mul(2))?);
-        }
-        Ok(())
-    }
 }
 
 enum Action {
@@ -355,15 +340,14 @@ impl Generation {
         let extra_noise_seed = lodash_random(session, 4_294_967_295.0)?;
         let mut skip_cfg = None;
         if read(config, "variety_plus", budget)?.truthy() {
-            // Each family's branch converts the stored size itself; a model in neither converts nothing.
-            let sigma = || -> Result<f64, Fault> { Ok((number(stored_width, budget)? * number(stored_height, budget)?).sqrt()) };
-            if family.v4_full || family.v4_curated || family.v3 { skip_cfg = Some(sigma()? * 0.01889); }
-            if family.v45_full || family.v45_curated { skip_cfg = Some(sigma()? * 0.05766); }
+            let sigma = (number(stored_width, budget)? * number(stored_height, budget)?).sqrt();
+            if family.v4_full || family.v4_curated || family.v3 { skip_cfg = Some(sigma * 0.01889); }
+            if family.v45_full || family.v45_curated { skip_cfg = Some(sigma * 0.05766); }
         }
         let vibe = self.vibe(family, budget)?;
         let reference = is(read(config, "reference_mode", budget)?, "character") && (family.v45_full || family.v45_curated);
         let character_image = read(config, "character_image", budget)?.truthy();
-        let draft = Draft { prompt, width, height, family, seed, extra_noise_seed, skip_cfg, vibe, reference: None, kept: None };
+        let draft = Draft { prompt, width, height, family, seed, extra_noise_seed, skip_cfg, vibe, reference: None };
         if !reference { return self.novelai_source(session, draft, budget); }
         if !character_image { return self.read_character(Progress::ReferenceAsset(draft), budget); }
         self.letterbox(session, draft, Image::Stored("character_base64image"), budget)
@@ -420,11 +404,10 @@ impl Generation {
     }
 
     /// `readImage(currentChar.image)`, which throws for `undefined` before it reads anything.
-    fn read_character(&mut self, mut progress: Progress, budget: &Budget) -> Result<Flow, Fault> {
+    fn read_character(&mut self, progress: Progress, budget: &Budget) -> Result<Flow, Fault> {
         let Some(image) = &self.character_image else {
             return Err(thrown("TypeError: Cannot read properties of undefined (reading 'startsWith')"));
         };
-        if let Progress::ReferenceAsset(draft) | Progress::SourceAsset(draft) = &mut progress { draft.keep(budget)?; }
         let need = Need::ReadAsset(AssetRef(js::text(image, budget)?));
         self.waiting = Waiting::NovelAi(Box::new(progress));
         Ok(Flow::Need(need))
@@ -467,7 +450,7 @@ impl Generation {
     }
 
     /// The canvas: the image loads from `data:image/png;base64,${base64img}` and is drawn by the host.
-    fn letterbox(&mut self, session: &mut Session, mut draft: Draft, image: Image, budget: &Budget) -> Result<Flow, Fault> {
+    fn letterbox(&mut self, session: &mut Session, draft: Draft, image: Image, budget: &Budget) -> Result<Flow, Fault> {
         let bytes = match &image {
             Image::Text(text) => data_url_bytes(text, budget)?,
             Image::Stored(key) => match to_string(self.stored_image(key, budget)?, budget) {
@@ -479,7 +462,6 @@ impl Generation {
         };
         match bytes {
             Some(bytes) if !bytes.is_empty() => {
-                draft.keep(budget)?;
                 self.waiting = Waiting::NovelAi(Box::new(Progress::Letterbox(draft, image)));
                 Ok(Flow::Need(Need::Letterbox { image: bytes, side: REFERENCE_SIDE }))
             }

@@ -79,8 +79,6 @@ fn decode_base64(source: &[u16]) -> Vec<u8> {
 }
 
 fn reply(entry: &Value, b: &Budget) -> Reply {
-    // The native plugin rejects with its error's text, a string.
-    if let Some(message) = get(entry, "rejects", b) { return Reply::Failed { error: text(message, b) }; }
     if let Some(message) = get(entry, "throws", b) {
         let mut error = utf16("TypeError: ");
         error.extend(string(message));
@@ -182,7 +180,7 @@ fn check_result(id: &str, entry: &Value, expected: &Value, generated: Generated,
 }
 
 fn replay((cases, expected): (&[u8], &[u8])) {
-    let mut b = budget();
+    let b = budget();
     let fixture = parse(cases, &b);
     let expected = parse(expected, &b);
     let digest: String = Sha256::digest(cases).iter().map(|byte| format!("{byte:02x}")).collect();
@@ -211,8 +209,6 @@ fn replay((cases, expected): (&[u8], &[u8])) {
                 Step::Need(other) => panic!("{id}: unexpected need {other:?}"),
                 Step::Done(generated) => break generated,
             };
-            // The replay stands for the host, which starts a new interval before every resume.
-            b.restart_interval().unwrap();
             step = machine.resume(&mut session, answer, &b).unwrap_or_else(|error| panic!("{id}: {error:?}"));
         };
         assert!(replies.next().is_none(), "{id}: replies left over");
@@ -318,24 +314,6 @@ fn replies_answer_the_outstanding_need() {
     assert!(matches!(machine.start(&mut session, &b), Ok(Step::Need(Need::Http(_)))));
     assert_eq!(machine.resume(&mut session, Reply::Cancelled, &b).unwrap_err(), ServiceError::Cancelled);
     assert_eq!(machine.start(&mut session, &b).unwrap_err(), ServiceError::Protocol("image-step-order"));
-}
-
-// A call that ends where its result does not fit the budget is over: a second start does not run it again.
-#[test]
-fn a_call_ending_on_a_limit_does_not_run_again() {
-    let b = budget();
-    let fixture = parse(WEBUI.0, &b);
-    let limit = 1 << 16;
-    let small = Budget::new(Limits { max_owned_bytes: limit, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16, max_depth: 100, max_work: 1 << 30 },
-        Arc::new(AtomicBool::new(false))).unwrap();
-    let call = Call { prompt: Text::from_str("a", &small).unwrap(), negative: Text::from_str("", &small).unwrap(), return_sd_data: Text::from_str("inlay", &small).unwrap(), orientation: None, character_image: None };
-    // openai-compat without a URL ends at once with an alert, whose text then finds eight bytes left.
-    let settings = stored(&[("sdProvider", "\"openai-compat\""), ("openaiCompatImage", "{}")], &b);
-    let mut machine = Generation::new(settings, call, &small).unwrap();
-    let _rest = small.reserve_owned(limit - small.owned_bytes() - 8).unwrap();
-    let mut session = session(&fixture, &b);
-    assert!(matches!(machine.start(&mut session, &small), Err(ServiceError::Limit(_))));
-    assert_eq!(machine.start(&mut session, &small).unwrap_err(), ServiceError::Protocol("image-step-order"));
 }
 
 // A response close to the owned-byte limit ends on that limit before its copies are built: stability's data URL and

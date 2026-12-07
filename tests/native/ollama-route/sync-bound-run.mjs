@@ -336,6 +336,39 @@ async function bind(device, { replace }) {
     return { answered, tone: view.tone }
 }
 
+// What the main screen offers: the composer, an enabled Send, Stop, the settings, the character list and any dialog.
+function chatView(driver) {
+    return driver.evaluate(`(() => {
+        const visible = element => element.getClientRects().length > 0
+        const modal = [...document.querySelectorAll('.z-modal')].find(visible)
+        return { composer: !!document.querySelector('textarea.text-input-area'),
+            send: !!document.querySelector('.button-icon-send:not(:disabled)'),
+            stop: !!document.querySelector('button[aria-labelledby="cancel"]'),
+            settings: !!document.querySelector('.rs-setting-cont'),
+            sidebar: [...document.querySelectorAll('.rs-sidebar')].some(visible),
+            characters: new Set([...document.querySelectorAll('[data-char-id]')].map(element => element.dataset.charId)).size,
+            loading: document.body.textContent.includes(${q(languageEnglish.loadingChatData)}),
+            modal: modal ? modal.textContent.replace(/\\s+/g, ' ').trim().slice(0, 256) : null }
+    })()`)
+}
+
+// Once settings close, A is expected to show the chat it had open. Otherwise the screen is recorded, and when no chat
+// is open at all, the character is opened again from the list, as a person would, and the report says so.
+async function chatAfterBinding(device, characterId) {
+    const label = 'chat shown after binding'
+    const shown = await until(() => chatView(device.driver), view => view.composer && view.send && !view.stop, label)
+        .catch(error => { if (error?.message === `ollama-ui:timeout:${label}`) return null; throw error })
+    if (shown) return { reopened: false }
+    const view = await chatView(device.driver)
+    run.chatAfterBinding = { reopened: false, view }
+    report()
+    if (view.composer || view.stop || view.settings || view.modal) throw new Error(`sync-bound:chat-not-ready-after-binding:${q(view)}`)
+    await device.driver.openSidebar()
+    await device.driver.click(`[data-char-id=${q(characterId)}]`)
+    await device.driver.idle()
+    return { reopened: true, view }
+}
+
 async function stored(device, reply) {
     const rows = await device.driver.messages().catch(() => [])
     return rows.filter(value => value.data === reply)
@@ -428,6 +461,8 @@ try {
     await verifyRoot(a)
     await a.driver.seed(fixture.origin, true, false)
     await a.driver.startApp()
+    const characters = await a.driver.evaluate(`[...new Set([...document.querySelectorAll('[data-char-id]')].map(element => element.dataset.charId))]`)
+    assert.equal(characters.length, 1, 'Device A lists its one synthetic character')
     step('device-A-started')
     await verifyRoot(b)
     await seedEmpty(b.driver, fixture.origin)
@@ -447,7 +482,8 @@ try {
         step('device-B-connected')
         await verifyRoot(a)
         await closeSettings(a.driver)
-        await a.driver.idle()
+        run.chatAfterBinding = await chatAfterBinding(a, characters[0])
+        step(run.chatAfterBinding.reopened ? 'device-A-chat-reopened' : 'device-A-chat-shown')
         for (const entry of sends) {
             run.phases.push(await sendOnA(a, b, fixture, entry))
             step(`${entry.name}-received-on-B`)

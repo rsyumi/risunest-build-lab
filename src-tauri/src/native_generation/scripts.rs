@@ -53,7 +53,7 @@ pub(super) fn with_modules(snapshot: &PreparationSnapshot, base: &[&Value], modu
 }
 
 /// The prompt machine's CBS processor, which the script runner shares: TS runs every `risuChatParser` of a send
-/// against one chat, so the runner's CBS takes the next draw and reads what the machine's CBS wrote.
+/// against one chat, so the runner's CBS takes the next recorded draw and reads what the machine's CBS wrote.
 #[derive(Clone)]
 pub(super) struct SharedText(Arc<Mutex<Box<dyn TextProcessor + Send>>>);
 
@@ -238,12 +238,6 @@ impl ScriptRunner for ResponseScripts {
 impl ResponseScripts {
     pub(super) fn enable_lua_output(&mut self) {
         self.0.config_mut().expect("response script runner has not started").lua_listeners = true;
-    }
-
-    /// Hands each run's text to the sampled `editoutput` handlers: the WebView runs the whole chain as one host
-    /// request, as `processScriptFull` loops over `pluginV2.editoutput`.
-    pub(super) fn enable_plugin_output(&mut self) {
-        self.0.config_mut().expect("response script runner has not started").plugin_hooks.edit_output = 1;
     }
 }
 

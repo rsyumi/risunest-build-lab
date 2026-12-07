@@ -183,7 +183,7 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 }
 
 interface NativePluginHostOptions {
-    /** Settles when calls other than `editprocess` may run; until then such a call waits after it is taken. */
+    /** Settles when calls other than `script` may run; until then such a call waits after it is taken. */
     requestPhase?: Promise<void>
 }
 
@@ -233,8 +233,7 @@ async function pumpHost(ticket: NativeGenerationTicket, controller: AbortControl
             holding = reply.id
             void watchCancellation()
             preparation?.assertCurrent()
-            const preparing = reply.call.kind === 'script' && reply.call.mode === 'editprocess'
-            if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
+            if (options.requestPhase && reply.call.kind !== 'script') await waitWhileLive(options.requestPhase, signal)
             const work = preparation ? runEmbeddingCall(reply.call, signal, preparation) : runPluginCall(reply.call, signal)
             const json = await waitWhileLive(work, signal)
             const parts = encodeAnswer(holding, json)

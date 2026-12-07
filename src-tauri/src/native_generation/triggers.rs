@@ -12,7 +12,7 @@ use risunest_prompt::{machine::PromptInput, response::OutputTriggers};
 use risunest_records::{modules::SelectedModules, preset::Preset, root::{copy, Root}, settings::Settings};
 use risunest_regex::engine::JsPatternEngine;
 use risunest_triggers::input::{RandomIds, TriggerInput};
-use risunest_triggers::runner::{self, Dependencies, SimilaritySearch, TriggerRun};
+use risunest_triggers::runner::{self, Dependencies, TriggerRun};
 use std::borrow::Cow;
 
 // The request the prompt machine runs the start trigger with.
@@ -38,17 +38,7 @@ pub(super) fn input(input: &PromptInput, modules: &SelectedModules, budget: &Bud
     let mut triggers = TriggerInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?;
     triggers.history_start = input.history_start.unwrap_or_default();
     triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
-    read_personas(&mut triggers, input, &input.conversation, budget)?;
     Ok(triggers)
-}
-
-/// The persona fields the persona effects read: the stored personas and the root `personaPrompt` as the load resolves
-/// it from the selected persona.
-fn read_personas(triggers: &mut TriggerInput, input: &PromptInput, conversation: &Value, budget: &Budget) -> Result<(), StageError> {
-    let preset = input.preset.as_ref().map(Preset::new).transpose()?;
-    let settings = Settings::derive(Root::new(&input.root)?, preset, budget)?;
-    let prompt = settings.get("personaPrompt", budget)?.map(|prompt| copy(prompt, budget)).transpose()?.unwrap_or(Value::Undefined);
-    triggers.read_personas(&input.root, conversation, &prompt, budget)
 }
 
 pub(super) fn has_card_output(character: &serde_json::Value) -> bool {
@@ -126,7 +116,6 @@ fn output_input(input: &PromptInput, card: &Value, conversation: &Value, modules
     };
     triggers.history_start = input.history_start.unwrap_or_default();
     triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, conversation, budget)?;
-    read_personas(&mut triggers, input, conversation, budget)?;
     Ok(triggers)
 }
 
@@ -168,30 +157,19 @@ pub(super) fn reaches_counts(input: &TriggerInput, budget: &Budget) -> Result<bo
 }
 
 /// The declines the machine's admission of the start trigger gives before the run, with the dependencies [`stage`]
-/// wires: Lua and the similarity search, and no model host.
+/// wires: Lua, and no search or model host.
 pub(super) fn admit_start(input: &TriggerInput, budget: &Budget) -> Result<(), StageError> {
-    runner::admit(input, &start(), Dependencies { lua: true, similarity: true, ..Dependencies::default() }, budget).map_err(route_error)
-}
-
-/// Whether a start trigger that [`admit_start`] admits can reach a `checkSimilarity` or `v2CheckSimilarity` search:
-/// the same admission without a search declines one.
-pub(super) fn reaches_similarity(input: &TriggerInput, budget: &Budget) -> Result<bool, StageError> {
-    match runner::admit(input, &start(), Dependencies { lua: true, ..Dependencies::default() }, budget) {
-        Ok(()) => Ok(false),
-        Err(StageError::Unsupported(name)) => Ok(matches!(&*name, "trigger-effect-checkSimilarity" | "trigger-effect-v2CheckSimilarity")),
-        Err(error) => Err(route_error(error)),
-    }
+    runner::admit(input, &start(), Dependencies { lua: true, ..Dependencies::default() }, budget).map_err(route_error)
 }
 
 /// The start trigger stage: CBS through the prompt's snapshot under the trigger's variables, `Math.random()` from the
 /// prompt's draws, the route's token counts, and appended message IDs from operating-system entropy, as TS draws them
-/// with `v4()`. The route answers no model request, so a run that can reach a low-level model call declines before it
-/// starts; a similarity search runs through `search`, which a run that reaches none does not hold. A `triggerlua`
-/// effect asks the owner for its Lua call. A run that sets `stopSending` ends the send with its writes stored.
-pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng,
-    search: Option<Box<dyn SimilaritySearch + Send>>) -> Box<dyn TriggerRunner + Send> {
+/// with `v4()`. The route answers no model or embedding request, so a run that can reach a low-level model call or a
+/// similarity search declines before it starts. A `triggerlua` effect asks the owner for its Lua call. A run that sets
+/// `stopSending` ends the send with its writes stored.
+pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng)
+    -> Box<dyn TriggerRunner + Send> {
     let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua();
-    let run = match search { Some(search) => run.with_similarity(search), None => run };
     Box::new(StartTrigger { run })
 }
 

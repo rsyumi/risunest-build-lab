@@ -201,11 +201,6 @@ fn build_failure(failure: BuildError) -> Failure {
     }
 }
 
-// The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
-pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<Text, Failure> {
-    build(messages, config, budget).and_then(|built| built.preview(budget)).map_err(build_failure)
-}
-
 async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(build_failure)?;

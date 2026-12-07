@@ -31,7 +31,7 @@ pub(super) fn active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
         || truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) || truth(&db["hypaV3"]))
 }
 
-pub(super) fn remote_embedding(db: &Value) -> Option<&str> {
+fn remote_embedding(db: &Value) -> Option<&str> {
     db["hypaModel"].as_str().filter(|model| matches!(*model, "ada" | "openai3small" | "openai3large" | "custom"))
 }
 
@@ -478,12 +478,6 @@ fn route_retrieval(db: &Value, local: bool, cut: DependencyCut, dependency: Depe
     let inner = PolicyRetrieval::new(target, cache, capture, CACHE_BATCH, operation, local).map_err(policy_error)?;
     let inner = if matches!(dependency, Dependency::HypaV3Embedding) { inner.for_summary_chunks() } else { inner };
     Ok(RouteRetrieval { inner: Some(inner), cut, dependency, credential })
-}
-
-/// The retrieval of one trigger similarity search, built as Hanurai builds its `new HypaProcesser()`.
-pub(super) fn search_retrieval(db: &Value, local: bool, cut: DependencyCut, dependency: Dependency,
-    cache: Option<(&Operation, NativeCache)>, budget: &Budget) -> Result<impl Retrieval + Send + 'static, StageError> {
-    route_retrieval(db, local, cut, dependency, cache, false, budget)
 }
 
 struct V2Stage<T, R> {

@@ -68,9 +68,6 @@ pub(crate) struct PreparedOllamaTurn {
     /// The response row's `promptInfo` from the start of the send; `None` keeps `{}`.
     #[serde(skip)]
     pub(super) prompt_info: Option<Value>,
-    /// The evaluated `db.localStopStrings` an Ooba or Mancer request sends; `None` sends `getStopStrings`.
-    #[serde(skip)]
-    pub(super) stop_strings: Option<Vec<Text>>,
 }
 
 #[cfg(test)]
@@ -118,13 +115,10 @@ fn active_triggers(value: &Value, streaming: bool) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool,
-    streaming: bool) -> Result<(), PreparationError> {
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
-        // A buffered reply calls the handlers once at its end. A stream would call them for partial text, which needs
-        // to know whether the WebView is reading it.
-        Some(report) if streaming && report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
+        Some(report) if report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
@@ -185,7 +179,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display, streaming)?;
+    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
@@ -430,7 +424,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
             super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
@@ -505,12 +499,11 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
 // meets them: building its stages, the records and messages it reads before its first host request, then the
-// `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
-// start trigger can reach a MiniLM similarity search.
+// `editprocess` rules and the memory summary policy, which a run checks only where it uses them.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<bool, PreparationError> {
+    -> Result<(), PreparationError> {
     profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<bool, StageError> {
+    let check = || -> Result<(), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
@@ -518,11 +511,10 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         admit_stored_messages(snapshot, input, budget)?;
         super::triggers::admit_start(&trigger, budget)?;
-        let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget).map(|()| search == Some(super::trigger_similarity::Model::MiniLm))
+        super::memory::admit_summary(snapshot, db, budget)
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -568,7 +560,7 @@ fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariabl
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
-struct Machine { outcome: Result<PromptOutcome, PreparationError>, effects: Vec<Effect>, text: Option<SharedText> }
+struct Machine { outcome: Result<PromptOutcome, PreparationError>, effects: Vec<Effect> }
 
 #[derive(Default)]
 struct MachineTrace {
@@ -577,8 +569,6 @@ struct MachineTrace {
     memory_cut: super::rng::DependencyCut,
     /// Why the plugin call this core yielded last failed, and whether its message is shown.
     plugin_failure: Option<(&'static str, bool)>,
-    /// The run's CBS processor, which the request's own CBS reads after the machine finishes.
-    text: Option<SharedText>,
 }
 
 impl MachineTrace {
@@ -631,17 +621,11 @@ impl MachineCore {
     pub(super) fn waiting_on_hypa_v3_embedding(&self) -> bool { self.trace.memory_cut.pending(Dependency::HypaV3Embedding) }
     pub(super) fn waiting_on_local_embedding(&self) -> bool {
         self.trace.memory_cut.pending(Dependency::LocalEmbedding) || self.waiting_on_hypa_v3_embedding()
-            || self.waiting_on_trigger_search()
     }
     pub(super) fn waiting_on_memory_http(&self) -> bool {
         self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
-            || self.waiting_on_hypa_v3_embedding() || self.waiting_on_trigger_search()
+            || self.waiting_on_hypa_v3_embedding()
     }
-    pub(super) fn waiting_on_trigger_search(&self) -> bool {
-        self.trace.memory_cut.pending(Dependency::TriggerSearch) || self.trigger_search_stops()
-    }
-    /// A trigger's MiniLM search under a page that stops its embedding calls on a user Stop.
-    pub(super) fn trigger_search_stops(&self) -> bool { self.trace.memory_cut.pending(Dependency::StoppableTriggerSearch) }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
@@ -701,16 +685,15 @@ impl RawMachineCompletion {
         }
     }
     fn report(self) -> Machine {
-        let Self { outcome, effects, mut trace } = self;
-        let text = trace.text.take();
-        Machine { outcome: outcome.map_err(|error| trace.error(error)), effects, text }
+        let Self { outcome, effects, trace } = self;
+        Machine { outcome: outcome.map_err(|error| trace.error(error)), effects }
     }
-    pub(super) fn finish(self, snapshot: &PreparationSnapshot, names: Names, budget: &Budget) -> PreparationAttempt {
+    pub(super) fn finish(self, snapshot: &PreparationSnapshot, names: Names) -> PreparationAttempt {
         let stoppable_embedding_failure = self.trace.memory_cut.pending(Dependency::StoppableEmbeddingFailure)
             || matches!(&self.outcome, Err(StageError::Invalid(name)) if name == LEGACY_QUERY_MEMO);
         let machine = self.report();
         let mut variables = PreparedVariablePlan::default();
-        let result = finish_preparation(snapshot, machine, names, &mut variables, budget);
+        let result = finish_preparation(snapshot, machine, names, &mut variables);
         PreparationAttempt { result, variables, stoppable_embedding_failure }
     }
 }
@@ -736,16 +719,13 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         trace.memory_cut = runtime.cut.clone();
         let text = SharedText::new(super::cbs::processor_with_runtime(&input, budget, runtime.rng.clone(), runtime.clock.clone(),
             snapshot.host.as_ref())?);
-        trace.text = Some(text.clone());
         // The trigger evaluates CBS against its own variables, drawing from the same `Math.random()`.
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
         let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(),
-            cache.as_ref().map(|(operation, cache)| (*operation, cache.clone())), budget)?;
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search);
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone());
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
@@ -863,15 +843,14 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     -> Result<PreparedOllamaTurn, PreparationError>
 {
     let (messages, before_request, buffered_messages) = match profile {
-        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral | Profile::TextTemplate(_) =>
-            (Vec::new(), None, Some(output.messages)),
+        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
-        Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
+        Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, None),
     };
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
-        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, stop_strings: None })
+        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info })
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.
@@ -895,17 +874,8 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
-    let local_search = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
-    // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
-    let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding })
-}
-
-// A preview cannot fill nullish history IDs before its run, so it refuses them as the owned start does.
-pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    let admission = admit_ollama(snapshot)?;
-    admit(snapshot, &effective_settings(snapshot)?, false)?;
-    Ok(admission)
+    admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    Ok(Admission { streaming, local_embedding: super::memory::local_embedding(snapshot, &db) })
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
@@ -941,25 +911,13 @@ pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> Preparatio
 #[cfg(test)]
 pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws) -> PreparationAttempt {
     match start_owned_with(snapshot, draws, None, || evaluation(snapshot)) {
-        Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names, &budget),
+        Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names),
         Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), stoppable_embedding_failure: false },
     }
 }
 
-// `db.localStopStrings.map((v) => risuChatParser(v.replace(/\\n/g, "\n")))`, which `requestOoba` and `requestOobaLegacy`
-// send in place of `getStopStrings` when the stored list is truthy, evaluated with the run's CBS.
-fn local_stop_strings(snapshot: &PreparationSnapshot, profile: Profile, text: Option<SharedText>, budget: &Budget)
-    -> Result<Option<Vec<Text>>, PreparationError> {
-    if !matches!(profile, Profile::TextTemplate(profile::TextModel::Ooba | profile::TextModel::Mancer)) { return Ok(None); }
-    let Some(entries) = profile::local_stop_strings(snapshot, budget)? else { return Ok(None) };
-    let mut text = text.ok_or_else(|| PreparationError::Invalid("localStopStrings".into()))?;
-    let context = risunest_ir::stage::TextContext::default();
-    entries.iter().map(|entry| text.process(entry, &context, budget).map(|output| output.text)
-        .map_err(|error| preparation_error(error, &TokenizerFailure::default()))).collect::<Result<_, _>>().map(Some)
-}
-
-fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: Names, variables: &mut PreparedVariablePlan,
-    budget: &Budget) -> Result<PreparedSend, PreparationError>
+fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: Names, variables: &mut PreparedVariablePlan)
+    -> Result<PreparedSend, PreparationError>
 {
     let (plan, conversion) = preparation_variables(snapshot, &machine.effects);
     *variables = plan;
@@ -970,10 +928,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
             qualify_continue_edits(snapshot, variables)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
             let profile = Profile::select(&snapshot.preset)?;
-            let stop_strings = local_stop_strings(snapshot, profile, machine.text, budget)?;
-            let mut turn = prepared_turn(output, variables, names, profile, before_request)?;
-            turn.stop_strings = stop_strings;
-            Ok(PreparedSend::Turn(turn))
+            prepared_turn(output, variables, names, profile, before_request).map(PreparedSend::Turn)
         }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }
         PromptOutcome::Failed { reason: PromptFailure::ContextLimit { .. }, .. } => Err(PreparationError::ContextLimit),
@@ -994,7 +949,7 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let mut variables = PreparedVariablePlan::default();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
-    let result = finish_preparation(snapshot, Machine { outcome, effects, text: None }, names, &mut variables, &budget);
+    let result = finish_preparation(snapshot, Machine { outcome, effects }, names, &mut variables);
     PreparationAttempt { result, variables, stoppable_embedding_failure: false }
 }
 

@@ -183,8 +183,6 @@ impl std::fmt::Debug for HttpResponse {
 pub enum Reply {
     Http(HttpResponse),
     /// The request did not complete. `error` is `String(error)` of what `fetch` threw, such as `TypeError: fetch failed`.
-    /// On a [`Transport::Native`] request it is a transport failure of the native plugin, which TypeScript receives as a
-    /// thrown string rather than an `Error`: `error` is that string, and where TypeScript alerts it, it is alerted whole.
     /// For the other needs that can fail, `String(error)` of what the TypeScript operation threw, or the host's own
     /// diagnostic where the need says so.
     Failed { error: Text },
@@ -249,10 +247,6 @@ pub trait Machine {
     /// The first step. Called once.
     fn start(&mut self, context: &mut Self::Context, budget: &Budget) -> Result<Step<Self::Output>, ServiceError>;
     /// The reply to the need the last step returned.
-    ///
-    /// One budget spans a call. A host starts a new interval ([`Budget::restart_interval`]) before every resume that
-    /// delivers an external event (a reply, a timer), so the work and JSON value counters bound one event. Whatever a
-    /// machine keeps from one event to the next is charged as owned bytes, because the value count no longer covers it.
     fn resume(&mut self, context: &mut Self::Context, reply: Reply, budget: &Budget) -> Result<Step<Self::Output>, ServiceError>;
 }
 

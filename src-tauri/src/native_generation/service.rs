@@ -109,28 +109,14 @@ impl CapturedSettings {
 
     fn ready(self, prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost) -> ReadyConfig {
         match self {
-            Self::Ollama(config) => {
-                prepared.buffered_messages = None;
-                ReadyConfig::Ollama(config.ready(host))
-            }
-            Self::Compatible(mut provider) => {
-                if let CompatibleProvider::TextTemplate(config) = &mut provider {
-                    let char_name = (!snapshot.history.character["name"].is_null()).then(|| prepared.character_name.clone());
-                    config.set_names(char_name, prepared.user_name.clone());
-                    config.set_stop_strings(prepared.stop_strings.take());
-                }
+            Self::Ollama(config) => ReadyConfig::Ollama(config.ready(host)),
+            Self::Compatible(provider) => {
                 let messages = prepared.buffered_messages.take().expect("profile prepared a provider prompt");
                 let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
                 ReadyConfig::Compatible { provider, messages, before_request }
             }
         }
     }
-}
-
-// The provider configuration a send of `prepared` would dispatch with, captured from the same snapshot.
-pub(super) fn preview_config(prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost)
-    -> Result<ReadyConfig, PreparationError> {
-    Ok(CapturedSettings::capture(snapshot)?.ready(prepared, snapshot, host))
 }
 
 struct CapturedOllama { host: String, cloud: Option<CloudRequest>, model: String, streaming: bool, think: Option<Think>, model_label: String }
@@ -451,7 +437,7 @@ struct PreparationPayload {
     retention: super::preparation_owner::PreparationRetention,
 }
 
-pub(super) fn owner_error(error: &super::preparation_owner::OwnerError) -> PreparationError {
+fn owner_error(error: &super::preparation_owner::OwnerError) -> PreparationError {
     use super::preparation_owner::OwnerError;
     use risunest_ir::stage::StageError;
     use risunest_providers::embeddings::Failure;
@@ -505,7 +491,7 @@ fn retained_error(value: &super::preparation_owner::CompletionValue) -> Preparat
     raw.and_then(super::prepare::RawMachineCompletion::diagnostic).unwrap_or_else(|| owner_error(error))
 }
 
-pub(super) fn completion_diagnostic(value: &super::preparation_owner::CompletionValue) -> Option<PreparationError> {
+fn completion_diagnostic(value: &super::preparation_owner::CompletionValue) -> Option<PreparationError> {
     use super::preparation_owner::CompletionValue;
     match value {
         CompletionValue::Prepared { attempt, .. } => attempt.result.as_ref().err().cloned(),
@@ -738,8 +724,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     }).await?;
     let (session, snapshot) = match captured { CapturedPreparation::Snapshot { session, snapshot } => (session, snapshot), CapturedPreparation::Finished(result) => return Ok(result) };
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
-        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_remote_active(&snapshot)
-        || super::trigger_similarity::may_search(&snapshot) {
+        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_remote_active(&snapshot) {
         Some(access.memory_cache()?)
     } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,

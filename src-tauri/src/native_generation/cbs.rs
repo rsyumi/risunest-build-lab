@@ -1,13 +1,17 @@
 //! The route's CBS stage: the native CBS processor over the stored records `risuChatParser` reads during a send.
 
-use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot, Source, TimeZone};
+use risunest_cbs_experimental::cbs::processor::{text_units, Character as Card, Chat, Database, LocalTime, Processor, Snapshot, Source,
+    TimeZone};
+use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::clock::Clock;
 use risunest_ir::stage::{Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{json::parse_json, Budget, Text, Value};
 use risunest_prompt::machine::PromptInput;
-use risunest_records::settings::Settings;
+use risunest_records::root::{copy, is_text, Root};
+use risunest_records::{character::Character, conversation::Conversation, persona, preset::Preset, settings::Settings};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The registrations whose host state the route does not capture: the trigger ID store and the window size.
@@ -70,6 +74,9 @@ pub(super) fn admit_output_trigger_sources(input: &PromptInput, host: Option<&Ho
 pub(crate) const OLLAMA_HOSTED: &str = r#"{"id":"ollama-hosted","name":"Local","fullName":"Ollama Local","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Local","internalID":"ollama-hosted"}"#;
 pub(crate) const OLLAMA_CLOUD: &str = r#"{"id":"ollama-cloud","name":"Cloud","fullName":"Ollama Cloud","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Cloud","internalID":"ollama-cloud"}"#;
 
+/// The most local offset changes a capture holds; a zone with more declines what reads it.
+const MAX_TRANSITIONS: usize = 1024;
+
 /// The WebView state sampled at reservation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -111,12 +118,7 @@ impl HostCapture {
     }
 
     pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
-        self.has_before_request() || self.has_after_request(streaming) || self.has_edit_process() || self.has_edit_output(streaming)
-    }
-
-    /// `editoutput` handlers a buffered reply runs; a streamed send with them is refused before it starts.
-    pub(super) fn has_edit_output(&self, streaming: bool) -> bool {
-        !streaming && self.plugins.as_ref().is_some_and(|report| report.settled && report.edit_output != 0)
+        self.has_before_request() || self.has_after_request(streaming) || self.has_edit_process()
     }
 }
 
@@ -157,8 +159,36 @@ impl HostCapture {
 
     pub(crate) fn regex_excluded(&self) -> bool { self.regex_excluded }
 
+    // At least one start, in increasing order before `end`, each a valid time value, and offsets within a day, as the
+    // local time conversion assumes; any other capture declines what reads it.
     fn time_zone(&self) -> Option<TimeZone> {
-        crate::cbs_records::local_time_zone(&self.time_zone.transitions, self.time_zone.end)
+        let Zone { transitions, end } = &self.time_zone;
+        let time = |t: i64| t.unsigned_abs() <= 8_640_000_000_000_000;
+        let valid = transitions.len() <= MAX_TRANSITIONS && time(*end)
+            && transitions.iter().all(|&(start, offset)| time(start) && offset.unsigned_abs() < 86_400_000)
+            && transitions.windows(2).all(|pair| pair[0].0 < pair[1].0) && transitions.last().is_some_and(|last| last.0 < *end);
+        valid.then(|| TimeZone { transitions: transitions.iter().map(|&(start, offset)| (start as f64, offset as f64)).collect(),
+            end: *end as f64 })
+    }
+}
+
+fn optional(value: Option<&Value>, budget: &Budget) -> Result<Option<Units>, StageError> {
+    Ok(value.unwrap_or(&Value::Undefined).stored_text(budget)?.as_ref().map(text_units))
+}
+
+fn strings(value: Option<&Value>, budget: &Budget) -> Result<HashMap<Units, Units>, StageError> {
+    let mut strings = HashMap::new();
+    for (key, value) in value.unwrap_or(&Value::Undefined).stored_fields() {
+        budget.work(key.len_units().saturating_add(1))?;
+        if let Some(value) = optional(Some(value), budget)? { strings.insert(text_units(key), value); }
+    }
+    Ok(strings)
+}
+
+fn values(value: Option<&Value>, budget: &Budget) -> Result<Option<Vec<Value>>, StageError> {
+    match value {
+        None | Some(Value::Null | Value::Undefined) => Ok(None),
+        Some(entries) => entries.stored_list().iter().map(|entry| copy(entry, budget)).collect::<Result<_, _>>().map(Some),
     }
 }
 
@@ -169,27 +199,89 @@ fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) ->
 
 fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>, host_state: &[&'static str])
     -> Result<Snapshot, StageError> {
-    let crate::cbs_records::Records { user, mut database } =
-        crate::cbs_records::read(input, budget, |settings, model| send_model_info(settings, model, budget))?;
-    database.model_metadata_only = true;
-    database.local_time = host.and_then(HostCapture::time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() });
-    let declined = host_state.iter().chain(&UNPROVEN).copied().chain(database.model_info.is_none().then_some("metadata")).collect();
-    Ok(Snapshot { user, source: Source::Database(Box::new(database)), declined, ..Snapshot::default() })
-}
-
-/// `getModelInfo(db.aiModel)` for the models whose record the route builds, from the stored `aiModel`.
-fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, budget: &Budget) -> Result<Option<Value>, StageError> {
-    Ok(match model_value {
+    let root = Root::new(&input.root)?;
+    let preset = input.preset.as_ref().map(Preset::new).transpose()?;
+    let settings = Settings::derive(root, preset, budget)?;
+    let character = Character::new(&input.character)?;
+    let conversation = Conversation::new(&input.conversation)?;
+    let author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
+    let note = risunest_records::author_note::resolve(author_note_binding.as_ref(), conversation.get("note", budget)?, budget)?
+        .map(|note| copy(note, budget)).transpose()?;
+    let field = |name: &str| character.get(name, budget);
+    let setting = |name: &str| settings.get(name, budget);
+    let field_text = |name: &str| optional(field(name)?, budget);
+    let setting_text = |name: &str| optional(setting(name)?, budget);
+    let (user, persona_prompt) = match persona::bound(root, conversation, budget)? {
+        Some(bound) => (
+            optional(bound.get("name", budget)?, budget)?.unwrap_or_default(),
+            optional(bound.get("personaPrompt", budget)?, budget)?.unwrap_or_default(),
+        ),
+        None => (setting_text("username")?.unwrap_or_else(|| units("User")), setting_text("personaPrompt")?.unwrap_or_default()),
+    };
+    let mut author_notes = Vec::new();
+    for card in setting("promptTemplate")?.unwrap_or(&Value::Undefined).stored_list() {
+        if !is_text(card.get(b"type", budget)?, "authornote") { continue; }
+        if let Some(note) = optional(card.get(b"defaultText", budget)?, budget)?.filter(|note| !note.is_empty()) {
+            author_notes.push(note);
+            break;
+        }
+    }
+    let max_context = settings.number("maxContext", budget)?.filter(|value| value.is_finite()).unwrap_or(4000.0);
+    let mut variables = HashMap::new();
+    for (key, value) in conversation.get("scriptstate", budget)?.unwrap_or(&Value::Undefined).stored_fields() {
+        budget.work(key.len_units().saturating_add(1))?;
+        let mut key = key.units();
+        if key.next() != Some(0x24) { continue; }
+        if let Some(value) = optional(Some(value), budget)? { variables.insert(key.collect(), value); }
+    }
+    let first_message_index = match conversation.greeting_index(budget)? {
+        Some(index) => index,
+        None => character.fields().number("firstMsgIndex", budget)?.unwrap_or(-1.0),
+    };
+    let messages = conversation.get("message", budget)?.unwrap_or(&Value::Undefined).stored_list()
+        .iter().map(|row| copy(row, budget)).collect::<Result<_, _>>()?;
+    let alternate_greetings = character.alternate_greetings(budget)?.iter()
+        .map(|greeting| optional(Some(greeting), budget).map(Option::unwrap_or_default)).collect::<Result<_, _>>()?;
+    let card = Card {
+        id: field_text("chaId")?.unwrap_or_default(),
+        name: field_text("name")?.unwrap_or_default(),
+        nickname: field_text("nickname")?.unwrap_or_default(),
+        personality: Some(field_text("personality")?.unwrap_or_default()),
+        description: Some(field_text("desc")?.unwrap_or_default()),
+        scenario: Some(field_text("scenario")?.unwrap_or_default()),
+        example_message: Some(field_text("exampleMessage")?.unwrap_or_default()),
+        first_message: field_text("firstMessage")?,
+        alternate_greetings,
+        default_variables: field_text("defaultVariables")?.unwrap_or_default(),
+        global_lore: Vec::new(),
+        emotion_images: values(field("emotionImages")?, budget)?,
+        additional_assets: values(field("additionalAssets")?, budget)?,
+        prebuilt_asset_command: character.truthy("prebuiltAssetCommand", budget)?,
+        prebuilt_asset_exclude: values(field("prebuiltAssetExclude")?, budget)?,
+        chat: Chat {
+            id: optional(conversation.get("id", budget)?, budget)?,
+            first_message_index,
+            note,
+            author_note_binding,
+            variables,
+            unreadable_variables: Default::default(),
+            local_variables: strings(conversation.get("GLGlobalVariables", budget)?, budget)?,
+            messages,
+            local_lore: Vec::new(),
+            window_start: input.history_start,
+        },
+    };
+    let model_value = setting("aiModel")?;
+    let model = optional(model_value, budget)?;
+    let model_info = match model_value {
         Some(Value::Text(id)) if id.equals_ascii(b"reverse_proxy") || id.equals_ascii(b"openrouter") || id.equals_ascii(b"nanogpt")
             || id.as_unicode().is_some_and(|id| risunest_providers::catalog::is_direct_anthropic(id)
                 || risunest_providers::catalog::is_direct_openai_chat(id)
                 || risunest_providers::catalog::is_direct_openai_responses(id)
                 || risunest_providers::catalog::is_direct_deepseek(id)
                 || risunest_providers::catalog::is_direct_deepinfra(id)
-                || risunest_providers::catalog::is_direct_gemini(id)
-                || risunest_providers::catalog::is_direct_mistral(id)
-                || risunest_providers::catalog::is_text_template(id)) => {
-            let source = super::profile::ProviderSource::new(settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
+                || risunest_providers::catalog::is_direct_gemini(id)) => {
+            let source = super::profile::ProviderSource::new(&settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
             use risunest_providers::openai_compatible::BuildError;
             Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {
                 BuildError::Budget(error) => StageError::from(error),
@@ -201,7 +293,28 @@ fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, budget:
         Some(Value::Text(id)) if id.equals_ascii(b"ollama-cloud") && !settings.truthy("enableCustomFlags", budget)? =>
             Some(parse_json(OLLAMA_CLOUD, budget)?),
         _ => None,
-    })
+    };
+    let model_captured = model_info.is_some();
+    let database = Database {
+        character: Some(card),
+        persona_prompt,
+        main_prompt: setting_text("mainPrompt")?,
+        jailbreak: setting_text("jailbreak")?,
+        global_note: setting_text("globalNote")?,
+        author_notes,
+        template_default_variables: setting_text("templateDefaultVariables")?.unwrap_or_default(),
+        global_variables: strings(setting("globalChatVariables")?, budget)?,
+        model,
+        sub_model: setting_text("subModel")?,
+        jailbreak_toggle: settings.truthy("jailbreakToggle", budget)?,
+        max_context,
+        model_info,
+        model_metadata_only: true,
+        local_time: host.and_then(HostCapture::time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() }),
+        ..Database::default()
+    };
+    let declined = host_state.iter().chain(&UNPROVEN).copied().chain((!model_captured).then_some("metadata")).collect();
+    Ok(Snapshot { user, source: Source::Database(Box::new(database)), declined, ..Snapshot::default() })
 }
 
 // A host-dependent form keeps its route refusal name.
@@ -298,9 +411,6 @@ pub(super) fn scoped_processor(input: &PromptInput, budget: &Budget, rng: super:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use risunest_cbs_experimental::cbs::processor::{Character as Card, Chat, Database};
-    use risunest_cbs_experimental::cbs::Units;
-    use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
 
     #[test]
@@ -328,143 +438,6 @@ mod tests {
             "{{getglobalvar::localNull}}|{{getglobalvar::localEmpty}}|{{getglobalvar::override}}"), &budget).unwrap();
         let output = processor.process(&source, &TextContext::default(), &budget).unwrap();
         assert_eq!(output.text.as_unicode(), Some("null||root|root|local"));
-    }
-
-    // The send snapshot field by field: maps sorted, values as `JSON.stringify` writes them, and the author note link by
-    // what it resolves the stored note to.
-    fn describe(snapshot: Snapshot, input: &PromptInput, budget: &Budget) -> String {
-        use std::collections::BTreeMap;
-        use std::fmt::Write as _;
-        let text = |units: &[u16]| String::from_utf16_lossy(units);
-        let opt = |units: &Option<Units>| units.as_deref().map_or("<undefined>".to_owned(), |units| format!("{:?}", text(units)));
-        let json = |value: &Value| risunest_ir::json::stringify(value, budget).unwrap()
-            .map_or("<undefined>".to_owned(), |text| String::from_utf16_lossy(&text.units().collect::<Vec<_>>()));
-        let list = |values: &[Value]| format!("[{}]", values.iter().map(json).collect::<Vec<_>>().join(","));
-        let entries = |values: &Option<Vec<Value>>| values.as_deref().map_or("<undefined>".to_owned(), list);
-        let map = |values: &HashMap<Units, Units>| {
-            format!("{:?}", values.iter().map(|(key, value)| (text(key), text(value))).collect::<BTreeMap<_, _>>())
-        };
-        let Snapshot { user, source, consistant_char, tokenize_accurate, arg, declined } = snapshot;
-        let Source::Database(database) = source else { panic!("a send snapshot without a database") };
-        let Database { character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
-            global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules, module_lorebooks,
-            model_info, model_metadata_only, language, platform, local_time } = *database;
-        let mut out = String::new();
-        writeln!(out, "user={:?} consistant_char={consistant_char} tokenize_accurate={tokenize_accurate} arg={arg:?}", text(&user)).unwrap();
-        writeln!(out, "declined={declined:?}").unwrap();
-        writeln!(out, "persona_prompt={:?} main_prompt={} jailbreak={} global_note={}", text(&persona_prompt), opt(&main_prompt),
-            opt(&jailbreak), opt(&global_note)).unwrap();
-        writeln!(out, "author_notes={:?} template_default_variables={:?}", author_notes.iter().map(|note| text(note)).collect::<Vec<_>>(),
-            text(&template_default_variables)).unwrap();
-        writeln!(out, "global_variables={}", map(&global_variables)).unwrap();
-        writeln!(out, "model={} sub_model={} jailbreak_toggle={jailbreak_toggle} max_context={max_context} trigger_id={}", opt(&model),
-            opt(&sub_model), opt(&trigger_id)).unwrap();
-        writeln!(out, "viewport={viewport:?} language={} platform={platform:?} local_time={local_time:?}", opt(&language)).unwrap();
-        let modules = modules.iter().map(|module| format!("{}:{}", json(&module.namespace), entries(&module.assets))).collect::<Vec<_>>();
-        writeln!(out, "modules={modules:?} module_lorebooks={}", list(&module_lorebooks)).unwrap();
-        writeln!(out, "model_info={} model_metadata_only={model_metadata_only}", model_info.as_ref().map_or("<none>".to_owned(), json)).unwrap();
-        let Some(Card { id, name, nickname, personality, description, scenario, example_message, first_message, alternate_greetings,
-            default_variables, global_lore, emotion_images, additional_assets, prebuilt_asset_command, prebuilt_asset_exclude, chat }) = character
-        else {
-            writeln!(out, "character=<none>").unwrap();
-            return out;
-        };
-        writeln!(out, "character id={:?} name={:?} nickname={:?} personality={} description={} scenario={} example_message={}",
-            text(&id), text(&name), text(&nickname), opt(&personality), opt(&description), opt(&scenario), opt(&example_message)).unwrap();
-        writeln!(out, "first_message={} alternate_greetings={:?} default_variables={:?}", opt(&first_message),
-            alternate_greetings.iter().map(|greeting| text(greeting)).collect::<Vec<_>>(), text(&default_variables)).unwrap();
-        writeln!(out, "global_lore={} emotion_images={} additional_assets={} prebuilt_asset_command={prebuilt_asset_command} \
-            prebuilt_asset_exclude={}", list(&global_lore), entries(&emotion_images), entries(&additional_assets),
-            entries(&prebuilt_asset_exclude)).unwrap();
-        let Chat { id, first_message_index, note, author_note_binding, variables, unreadable_variables, local_variables, messages,
-            local_lore, window_start } = chat;
-        let stored_note = input.conversation.get(b"note", budget).unwrap();
-        let linked = risunest_records::author_note::resolve(author_note_binding.as_ref(), stored_note, budget).unwrap();
-        writeln!(out, "chat id={} first_message_index={first_message_index} note={} binding={} resolves={}", opt(&id),
-            note.as_ref().map_or("<undefined>".to_owned(), json), author_note_binding.is_some(),
-            linked.map_or("<undefined>".to_owned(), json)).unwrap();
-        writeln!(out, "variables={} unreadable_variables={:?} local_variables={}", map(&variables),
-            unreadable_variables.iter().map(|key| text(key)).collect::<std::collections::BTreeSet<_>>(), map(&local_variables)).unwrap();
-        writeln!(out, "messages={} local_lore={} window_start={window_start:?}", list(&messages), list(&local_lore)).unwrap();
-        out
-    }
-
-    // The snapshots the send's CBS reads for a battery of stored records, compared with the committed rendering; with
-    // `RUST_CORE_SEND_SNAPSHOT_WRITE=1` the rendering is written instead.
-    #[test]
-    fn send_snapshot_reads_the_stored_records_as_pinned() {
-        let budget = Budget::new(risunest_ir::Limits {
-            max_owned_bytes: 1 << 24, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16,
-            max_depth: 64, max_work: 1 << 28,
-        }, Arc::new(AtomicBool::new(false))).unwrap();
-        let parse = |json: &str| parse_json(json, &budget).unwrap();
-        let input = |root: &str, preset: Option<&str>, character: &str, conversation: &str, history_start| PromptInput {
-            root: parse(root), preset: preset.map(parse), character: parse(character), conversation: parse(conversation), history_start,
-            history_ended_at_all_before: false, continue_instruction: false,
-        };
-        let rich = input(
-            r#"{"username":"Root User","personaPrompt":"root persona","personas":[{"id":"p-1","name":"Bound Name",
-                "personaPrompt":"bound prompt {{char}}","note":"","icon":""}],"selectedPersona":"p-1",
-                "authorNotePresets":[{"id":"an-1","name":"Preset","text":"preset note text"}],
-                "globalChatVariables":{"g1":"root","g2":null,"g3":5,"g4":{"x":1}},"templateDefaultVariables":"t1=template\nt2=two",
-                "language":"ko","enabledModules":["m-1"],"modules":[{"id":"m-1","name":"M","namespace":"ns"}]}"#,
-            Some(r#"{"name":"P","aiModel":"claude-sonnet-4-6","subModel":"sub","mainPrompt":"main {{user}}","jailbreak":"jb",
-                "globalNote":"gn","jailbreakToggle":true,"maxContext":12345,"templateDefaultVariables":"t1=preset",
-                "promptTemplate":[{"type":"plain","text":"x","role":"system","type2":"normal"},{"type":"authornote","defaultText":""},
-                {"type":"authornote","defaultText":"template note"}]}"#),
-            r#"{"chaId":"char-1","name":"Card","nickname":"Nick","personality":"pers","desc":"desc","scenario":"scen",
-                "exampleMessage":"ex","firstMessage":"first","alternateGreetings":["alt0",7,null],"defaultVariables":"d1=char\nt1=char",
-                "emotionImages":[["happy","asset-1"]],"additionalAssets":[["bg","asset-2","png"]],"prebuiltAssetCommand":true,
-                "prebuiltAssetExclude":["x"],"firstMsgIndex":0,"globalLore":[{"key":"k","content":"c"}]}"#,
-            r#"{"id":"chat-1","fmIndex":1,"authorNotePreset":{"id":"an-1","fingerprint":"0:811c9dc5"},
-                "scriptstate":{"$a":"1","$b":null,"$c":2,"$d":{"o":1},"$e":"","plain":"kept"},
-                "GLGlobalVariables":{"g1":"local","g2":"null","g5":""},"bindedPersona":"p-1","localLore":[{"key":"l"}],
-                "modules":["m-1"],"message":[{"role":"user","data":"hi","chatId":"m0","time":1000},{"role":"char","data":"yo","chatId":"m1"}]}"#,
-            Some(2),
-        );
-        let plain = input(
-            r#"{"username":"Root User","personaPrompt":"root persona"}"#,
-            None,
-            r#"{"chaId":"char-2","name":"Plain"}"#,
-            r#"{"id":"chat-2","note":"raw note","authorNotePreset":{"id":"an-1","fingerprint":"1:00000000"},"message":[]}"#,
-            None,
-        );
-        let host = HostCapture::new(vec![(0, 32_400_000)], 4_000_000_000_000);
-        let mut out = String::new();
-        out.push_str("## rich\n");
-        out.push_str(&describe(snapshot(&rich, &budget, Some(&host)).unwrap(), &rich, &budget));
-        out.push_str("## rich scoped\n");
-        out.push_str(&describe(snapshot_declining(&rich, &budget, None, &SCOPED_DECLINED).unwrap(), &rich, &budget));
-        out.push_str("## plain\n");
-        out.push_str(&describe(snapshot(&plain, &budget, None).unwrap(), &plain, &budget));
-        for (model, extra) in [
-            (r#""reverse_proxy""#, r#","customAPIFormat":2,"enableCustomFlags":true,"customFlags":[1,99]"#),
-            (r#""openrouter""#, ""), (r#""nanogpt""#, ""), (r#""claude-sonnet-4-6""#, ""), (r#""gpt-5.5""#, ""),
-            (r#""gpt-5.5-response-api""#, ""), (r#""deepseek-chat""#, ""), (r#""gemini-flash-lite-latest""#, ""),
-            (r#""ollama-hosted""#, ""), (r#""ollama-hosted""#, r#","enableCustomFlags":true"#), (r#""ollama-cloud""#, ""),
-            (r#""unknown-model""#, ""), ("17", ""),
-        ] {
-            let preset = format!(r#"{{"name":"P","aiModel":{model}{extra}}}"#);
-            let arm = input(r#"{}"#, Some(&preset), r#"{"chaId":"c"}"#, r#"{"message":[]}"#, None);
-            let Snapshot { source: Source::Database(database), declined, .. } = snapshot(&arm, &budget, None).unwrap() else {
-                panic!("a send snapshot without a database")
-            };
-            let info = database.model_info.as_ref().map_or("<none>".to_owned(), |value| {
-                String::from_utf16_lossy(&risunest_ir::json::stringify(value, &budget).unwrap().unwrap().units().collect::<Vec<_>>())
-            });
-            out.push_str(&format!("## model {model}{extra}\nmodel_info={info}\ndeclined={declined:?}\n"));
-        }
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/rust-core/native-generation/send-cbs-snapshot.txt");
-        if std::env::var("RUST_CORE_SEND_SNAPSHOT_WRITE").as_deref() == Ok("1") {
-            std::fs::write(&path, &out).unwrap();
-            return;
-        }
-        let expected = include_str!("../../../tests/fixtures/rust-core/native-generation/send-cbs-snapshot.txt");
-        assert!(!expected.is_empty(), "the pinned rendering is missing");
-        for (line, (actual, expected)) in out.lines().zip(expected.lines()).enumerate() {
-            assert_eq!(actual, expected, "line {}", line + 1);
-        }
-        assert_eq!(out.lines().count(), expected.lines().count());
     }
 }
 

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
-  "fixtureSha256": "7d4bbc22a9723385bcf66cd498ceaf03f3d76bd6853cdca7c5e4d0b2cdb56712",
+  "fixtureSha256": "e8682e4040647bd281b703c66e20c16eff59824c5e12e9f89dbd48314d78e32f",
   "tsSourceSha256": {},
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -96,93 +96,6 @@
     },
     {
       "id": "route-send-ai-without-low-level-is-a-no-op",
-      "result": {
-        "contract": "route",
-        "decline": null
-      }
-    },
-    {
-      "id": "route-records-v2ModifyLorebook",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2ModifyLorebook",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-v2SetLorebookActivation",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2SetLorebookActivation",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-v2CreateLorebook",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2CreateLorebook",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-v2ModifyLorebookByIndex",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2ModifyLorebookByIndex",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-v2DeleteLorebookByIndex",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2DeleteLorebookByIndex",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-v2SetLorebookAlwaysActive",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2SetLorebookAlwaysActive",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-v2SetCharacterDesc",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2SetCharacterDesc",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-v2SetPersonaDesc",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2SetPersonaDesc",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-v2SetReplaceGlobalNote",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2SetReplaceGlobalNote",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-write-in-a-called-trigger",
-      "result": {
-        "contract": "route",
-        "decline": "trigger-effect-v2SetCharacterDesc",
-        "phase": "admission"
-      }
-    },
-    {
-      "id": "route-records-reads-without-the-switch",
       "result": {
         "contract": "route",
         "decline": null

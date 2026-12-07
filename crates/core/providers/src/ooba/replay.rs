@@ -3,7 +3,7 @@
 //! `benchmarks/rust-core-oracles/providers-ooba.oracle.test.ts` from the real `requestChatDataMain`; the rendered chat
 //! template and the character and user names are recorded TS inputs.
 
-use super::{completions, legacy, unescape_stop_string, OobaBuffered, OobaInputs, OobaOutcome, OobaSettings};
+use super::{completions, legacy, OobaBuffered, OobaInputs, OobaOutcome, OobaSettings};
 use crate::common::built::BuiltRequest;
 use crate::common::js::tests::budget;
 use crate::common::owner::{settle, Progress, Settled};
@@ -33,8 +33,7 @@ fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Built {
     let user_prefix = db.need("ooba").get("formating").and_then(|formating| formating.get("userPrefix")).map(|value| value.text(b));
     let settings = OobaSettings {
         blocking_url: db.text("textgenWebUIBlockingURL", b), ooba, user_prefix, username: db.text("username", b),
-        // The cases hold no CBS, so `risuChatParser` leaves each unescaped entry as it is.
-        local_stop_strings: db.get("localStopStrings").map(|items| items.list().iter().map(|item| unescape_stop_string(&item.text(b), b).unwrap()).collect()),
+        local_stop_strings: db.get("localStopStrings").map(|items| items.list().iter().map(|item| item.text(b)).collect()),
         top_p: db.num("top_p"), presence_penalty: db.num("PresensePenalty"), frequency_penalty: db.num("frequencyPenalty"),
         max_response: db.num("maxResponse"), temperature: db.num("temperature"), ooba_args: to_value(db.need("reverseProxyOobaArgs"), b),
         mancer_header: db.text("mancerHeader", b), additional_params: common.additional_params,
@@ -114,9 +113,10 @@ fn request_bytes_match_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
     assert_eq!(ids_of(fixture.need("cases").list(), "declines"), [
-        "ooba-url-invalid-declines", "ooba-url-userinfo-declines", "legacy-url-invalid-declines", "legacy-stream-declines",
+        "ooba-local-stop-strings-declines", "ooba-url-invalid-declines", "ooba-url-userinfo-declines", "legacy-local-stop-strings-declines",
+        "legacy-url-invalid-declines", "legacy-stream-declines",
     ]);
-    assert_eq!(replay(0, false), (55, 4, 0));
+    assert_eq!(replay(0, false), (53, 6, 0));
 }
 
 #[test]

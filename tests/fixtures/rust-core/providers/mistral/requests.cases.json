@@ -548,7 +548,7 @@
       "declines": "multimodal-user-message"
     },
     {
-      "id": "tool-call-marker-decoded",
+      "id": "tool-call-marker-declines",
       "model": "mistral-large-latest",
       "messages": [
         {
@@ -582,10 +582,11 @@
             }
           ]
         }
-      }
+      },
+      "declines": "tool-call-marker"
     },
     {
-      "id": "tool-call-marker-in-user-dropped",
+      "id": "tool-call-marker-in-user-declines",
       "model": "mistral-large-latest",
       "messages": [
         {
@@ -596,53 +597,8 @@
           "role": "user",
           "content": "Hi <tool_call>k1</tool_call>"
         }
-      ]
-    },
-    {
-      "id": "tool-call-marker-new-chat-memo",
-      "model": "mistral-large-latest",
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hi"
-        },
-        {
-          "role": "assistant",
-          "content": "A<tool_call>k1</tool_call>B<tool_call>k2</tool_call>C",
-          "memo": "NewChatExample"
-        },
-        {
-          "role": "user",
-          "content": "Again"
-        }
       ],
-      "decodings": {
-        "k1": {
-          "call": {
-            "id": "call_1",
-            "name": "lookup",
-            "arg": "{}"
-          },
-          "response": [
-            {
-              "type": "text",
-              "text": "ok"
-            },
-            {
-              "type": "image",
-              "data": "AAAA"
-            },
-            {
-              "type": "text",
-              "text": "done"
-            }
-          ]
-        }
-      }
+      "declines": "tool-call-marker"
     },
     {
       "id": "ooba-mode-declines",
