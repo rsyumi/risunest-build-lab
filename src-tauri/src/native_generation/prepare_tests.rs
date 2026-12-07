@@ -860,8 +860,6 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
-        ("plugins", json!({})),
-        ("plugins", json!({"root":{"useStreaming":true}})),
     ];
     for (field, case) in cases {
         let mut card = database(&case);
@@ -870,8 +868,7 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
         let (_directory, mut store, mut intent) = stored(&card);
         let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1,
-            body_intercepters: u32::from(field == "plugins"), ..Default::default() });
+        host.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1, ..Default::default() });
         intent.host = Some(host);
         let root = store.read_root(None).unwrap().value;
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -937,11 +934,19 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
 #[test]
 fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
+    let tool_history = json!({
+        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages": [
+            {"role":"char","chatId":"assistant","data":"<tool_call>known\u{f100}synthetic</tool_call>"},
+            {"role":"user","chatId":"user","data":"Continue the story."}
+        ]
+    });
     for (model, patch, field) in [
         ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}), "tokenizer"),
         ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
+        ("gemini-3-flash-preview", tool_history, "toolCallHistory"),
         ("gemini-unregistered-flash", json!({}), "model"),
         ("gemini-flash-latest-vertex", json!({}), "model"),
         // The projection checks the key's form before any request is built.
@@ -991,7 +996,7 @@ fn send_triggers_read_the_captured_model_metadata() {
 }
 
 #[test]
-fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
+fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
     let tool_history = |id: &str| json!({
         "preset": {"aiModel":"gpt-5.5-response-api"},
@@ -1007,6 +1012,7 @@ fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
         (json!({"preset":{"modelTools":"websearch"}}), "tools"),
         (json!({"preset":{"modelTools":{"search":true}}}), "tools"),
         (json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
+        (tool_history("known"), "toolCallHistory"),
     ] {
         let mut card = database(&patch);
         card["botPresets"][0]["aiModel"] = json!("gpt-5.5-response-api");
@@ -1018,13 +1024,11 @@ fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
-    for id in ["known", "missing"] {
-        let mut card = database(&tool_history(id));
-        card["openAIKey"] = json!("synthetic-responses-tool-history-key");
-        let (_directory, mut store, intent) = stored(&card);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()), "{id}");
-    }
+    let mut card = database(&tool_history("missing"));
+    card["openAIKey"] = json!("synthetic-responses-tool-history-key");
+    let (_directory, mut store, intent) = stored(&card);
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    assert_eq!(admitted(&snapshot), Ok(()));
     // `buildResponsesBody` adds a tool only for `search`, and no other request body reads `modelTools`.
     for (model, tools) in [("gpt-5.5-response-api", json!(["synthetic"])), ("gpt-5.5-response-api", json!("synthetic")),
         ("gpt-5.5-response-api", json!(null)), ("gpt-5.5", json!(["search"])), ("ollama-hosted", json!(["search"]))] {
@@ -1037,7 +1041,8 @@ fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
 }
 
 #[test]
-fn mistral_routes_admit_stored_tool_history() {
+fn mistral_routes_decline_stored_tool_history_before_dispatch() {
+    use crate::native_generation::service::{self, GenerationError};
     let card = |preset: &Value, id: &str| database(&json!({
         "preset": preset,
         "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
@@ -1048,11 +1053,17 @@ fn mistral_routes_admit_stored_tool_history() {
     }));
     for preset in [json!({"aiModel":"mistral-small-latest"}),
         json!({"aiModel":"reverse_proxy","customAPIFormat":4,"forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"})] {
-        for id in ["known", "missing"] {
-            let (_directory, mut store, intent) = stored(&card(&preset, id));
-            let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-            assert_eq!(admitted(&snapshot), Ok(()), "{preset} {id}");
-        }
+        let (_directory, mut store, intent) = stored(&card(&preset, "known"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported("toolCallHistory".into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{preset}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        // A marker no stored call answers is dropped from the request, as `decodeToolCall` finds nothing for it.
+        let (_directory, mut store, intent) = stored(&card(&preset, "missing"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()), "{preset}");
     }
 }
 
@@ -1064,7 +1075,6 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("model", json!({"preset":{"aiModel":"anthropic.claude-3-opus-20240229-v1:0"}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
-        ("plugins", json!({"root":{"useStreaming":true}})),
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
@@ -1072,14 +1082,13 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"__proto__"}})),
-        ("plugins", json!({})),
     ];
     for (name, patch) in cases {
         let mut data = database(&patch);
         if patch["preset"]["aiModel"].is_null() { data["botPresets"][0]["aiModel"] = json!("claude-sonnet-4-6"); }
         let (_directory, mut store, mut intent) = stored(&data);
         let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, body_intercepters: u32::from(name == "plugins"), ..Default::default() });
+        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
         intent.host = Some(host);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let expected = PreparationError::Unsupported(name.into());
@@ -1172,31 +1181,6 @@ fn time_checks_the_host_capture_and_case_uses_rust_tables() {
         ("{{date}}", zone(vec![(start, 0), (now - 1_000, -day + 1)]), None),
     ] {
         assert_eq!(reserve(prompt, host).as_deref(), refusal, "{prompt}");
-    }
-}
-
-#[test]
-fn ollama_cloud_declines_registered_body_interceptors_before_either_request_mode() {
-    use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
-    for streaming in [false, true] {
-        let card = database(&json!({
-            "root": {"useStreaming": streaming, "ollamaRequestFormat": 15, "ollamaCloudModel": "synthetic-cloud:latest"},
-            "preset": {"aiModel": "ollama-cloud"}
-        }));
-        let (_directory, mut store, mut intent) = stored(&card);
-        let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
-        intent.host = Some(host);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()));
-
-        intent.host.as_mut().unwrap().plugins.as_mut().unwrap().body_intercepters = 1;
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported("plugins".into());
-        assert_eq!(admitted(&snapshot), Err(refusal.clone()));
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
-        assert!(service::active_generations(&store).unwrap().is_empty());
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
 }
 
