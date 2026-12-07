@@ -2321,14 +2321,30 @@ fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutati
         "anchorId": "synthetic-user", "original": [{"role":"char","data":"Original."}], "responseCount": 1, "outputs": {} });
     let mut generating = recovery.clone();
     generating["phase"] = json!("generating");
-    for (patch, mode, refusal) in [
-        (json!({ "conversation": { "rerollRecovery": recovery }, "preset": { "mainPrompt": "{{screenheight}}" } }),
-            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
-        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": generating } }),
-            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
+    // A Send leaves a prepared record alone and pins a generating one, streamed or buffered.
+    for (patch, attempt, streaming) in [
+        (json!({ "conversation": { "rerollRecovery": recovery } }), None, false),
+        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": recovery } }), None, true),
+        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": generating } }), Some("synthetic-reroll"), true),
         (json!({ "root": { "useStreaming": true }, "preset": { "aiModel": "gpt-5-mini" },
-            "conversation": { "rerollRecovery": generating } }),
+            "conversation": { "rerollRecovery": generating } }), Some("synthetic-reroll"), true),
+    ] {
+        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
+        let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+        let preparation = store.generation_record(&ticket).unwrap().preparation.unwrap();
+        assert_eq!((preparation.reroll_attempt.as_deref(), preparation.streaming), (attempt, streaming), "{patch}");
+    }
+    let mut malformed = generating.clone();
+    malformed["responseCount"] = json!(0);
+    let mut unknown = recovery.clone();
+    unknown["phase"] = json!("synthetic-unknown");
+    for (patch, mode, refusal) in [
+        (json!({ "conversation": { "rerollRecovery": malformed } }),
             SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
+        (json!({ "conversation": { "rerollRecovery": unknown } }),
+            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
+        (json!({ "conversation": { "rerollRecovery": recovery } }),
+            SendMode::Continue { used_continue_tokens: 0 }, PreparationError::Unsupported("sendMode.reroll".into())),
         (json!({ "messages": [], "preset": { "mainPrompt": "{{screenheight}}" } }),
             SendMode::Continue { used_continue_tokens: 0 }, PreparationError::Invalid("continue-empty-conversation".into())),
     ] {
@@ -2346,6 +2362,34 @@ fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutati
         assert_eq!(store.revision().unwrap(), revision);
         assert_eq!(effects_conversation(&store), before);
     }
+}
+
+// TypeScript tracks a reroll output only while its record is generating.
+#[test]
+fn a_send_over_a_prepared_reroll_record_commits_without_tracking_the_reply() {
+    let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "prepared", "startIndex": 1,
+        "anchorId": "synthetic-user", "original": [{"role":"char","data":"Original."}], "responseCount": 1, "outputs": {} });
+    let database = super::preparation_tests::database(&json!({ "conversation": { "rerollRecovery": recovery } }));
+    let (directory, mut store, intent) = super::preparation_tests::stored(&database);
+    let (owner, _) = issued(&mut store, &intent);
+    let status = store.generation_status(&owner.ticket).unwrap();
+    let before = effects_conversation(&store)["message"].as_array().unwrap().clone();
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+        max_context: 200.into(), stage3: 0, stage4_started: None };
+    let output = checkpoint(1, "Synthetic reply.");
+    assert_eq!(store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &info).unwrap().checkpoint.0, 1);
+    assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    let saved = effects_conversation(&reopened);
+    let rows = saved["message"].as_array().unwrap();
+    assert_eq!(&rows[..before.len()], before.as_slice());
+    assert_eq!(rows.len(), before.len() + 1);
+    assert_eq!((rows[before.len()]["chatId"].as_str(), rows[before.len()]["data"].as_str()),
+        (Some(status.message_id.as_str()), Some("Synthetic reply.")));
+    assert_eq!(saved["rerollRecovery"], recovery);
+    let evidence = reopened.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+    assert!(!evidence.affected_unit_keys.iter().any(|key| key == r#"["conversation","character","conversation","rerollRecovery"]"#));
 }
 
 #[test]
@@ -2581,8 +2625,7 @@ fn receipt_count(store: &PersistentStore) -> i64 {
 }
 
 // A reservation keeps the WebView's host capture until the preparation settles. An earlier capture can still supply
-// local time, a record without a host capture prepares when it needs none, and a record that still carries the draws
-// earlier releases replayed prepares with fresh ones.
+// local time, and a record without a host capture prepares when it needs none.
 #[test]
 fn a_reservation_keeps_its_host_capture_until_preparation_and_a_record_without_it_prepares() {
     use crate::native_generation::cbs::{HostCapture, PluginCapture};
@@ -2600,14 +2643,14 @@ fn a_reservation_keeps_its_host_capture_until_preparation_and_a_record_without_i
         assert_eq!(preparation["host"]["timeZone"]["transitions"], json!([[now - 86_400_000, 0]]), "{preparation:?}");
         assert_eq!(preparation["host"]["regexExcluded"], false);
         assert_eq!(preparation["host"]["plugins"]["settled"], true);
-        if removed == "plugins" {
-            preparation.get_mut("host").unwrap().as_object_mut().unwrap().remove("plugins");
-        } else if removed == "capture" {
-            preparation.remove("host");
-        } else {
-            preparation.insert("entropy".into(), json!({"now": 1_700_000_000_000f64.to_bits(), "draws": [0.5f64.to_bits()]}));
+        if removed != "none" {
+            if removed == "plugins" {
+                preparation.get_mut("host").unwrap().as_object_mut().unwrap().remove("plugins");
+            } else {
+                preparation.remove("host");
+            }
+            write_body(&store, &serde_json::to_string(&body).unwrap());
         }
-        write_body(&store, &serde_json::to_string(&body).unwrap());
         assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }), "{removed}");
         let settled: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
         assert_eq!(settled["journal"]["records"][&key]["preparation"]["ready"], true);
@@ -5029,7 +5072,7 @@ fn preparing_failure_before_normalization_rolls_back_and_retries_without_effects
     let failed = store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Failed(&error), &PreparedVariablePlan::default()).unwrap();
     assert_eq!((failed.phase.clone(), failed.preparation_error.clone(), failed.pending_commit), (Phase::Failed, Some(error), false));
     let record = store.generation_record(&owner.ticket).unwrap();
-    assert!(record.preparation.as_ref().unwrap().host.is_none());
+    assert!(record.preparation.as_ref().unwrap().entropy.is_none() && record.preparation.as_ref().unwrap().host.is_none());
     assert!(record.execution.is_none() && record.attempt.is_none());
     assert!(store.generation_effects_evidence(&owner.ticket).unwrap().unwrap().receipts.is_empty());
     assert_eq!(store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Failed(&PreparationError::ContextLimit), &PreparedVariablePlan::default()).unwrap(), failed);
