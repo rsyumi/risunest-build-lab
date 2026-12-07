@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { loadedStore } from '../stores.svelte'
 import { language } from 'src/lang'
@@ -167,41 +167,6 @@ describe('native plugin host exchange', () => {
             oversize: { ok: false, message: language.risuNest.plugins.generationFailure },
         }
         expect(JSON.parse(answers[0].text)).toEqual(outcomes[result])
-    })
-
-    it.each([
-        { label: 'openai_basic', body: { model: 'synthetic', stream: false }, edit: true, outcome: { ok: true, value: { model: 'synthetic', stream: false, first: 'openai_basic' } } },
-        { label: 'gemini_base', body: '{"contents":[]}', edit: true, outcome: { ok: true, value: '{"contents":[]} [first gemini_base]' } },
-        { label: 'gemini_base', body: '{"contents":[]}', edit: false, outcome: { ok: true } },
-        { label: 'meta_gemini', body: { usageMetadata: { totalTokenCount: 3 } }, edit: true, outcome: { ok: true } },
-    ])('runs the registered v3 body interceptors for $label (edit=$edit)', async ({ label, body, edit, outcome }) => {
-        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-        onTestFinished(() => logged.mockRestore())
-        const seen: unknown[] = []
-        if (edit) {
-            await api.registerBodyIntercepter((value: unknown, type: string) => {
-                seen.push(value)
-                return typeof value === 'string' ? `${value} [first ${type}]` : { ...value as object, first: type }
-            })
-        }
-        await api.registerBodyIntercepter(() => { throw new Error('Synthetic interceptor failure') })
-        await api.registerBodyIntercepter((value: unknown) => {
-            seen.push(value)
-            return undefined
-        })
-        const call = { state: 'call', id: '9007199254740996', call: { kind: 'bodyIntercepter', label, body } } satisfies NativeHostExchange
-        const answers: NativeHostAnswerPart[] = []
-        await serve(args => {
-            if (!args.serve) return observation.promise
-            if (!args.answer) return call
-            answers.push(args.answer)
-            return closed
-        }).finished
-        expect(answers).toMatchObject([{ id: call.id, index: 0, last: true }])
-        expect(JSON.parse(answers[0].text)).toEqual(outcome)
-        // Every metadata observer receives the response's own value, with all three fields.
-        const meta = { usageMetadata: { totalTokenCount: 3 }, modelStatus: undefined, promptFeedback: undefined }
-        expect(seen).toStrictEqual(label === 'meta_gemini' ? [meta, meta] : edit ? [body, outcome.value] : [body])
     })
 
     it.each([undefined, null])('lets a later v3 replacer recover an intermediate %s', async intermediate => {

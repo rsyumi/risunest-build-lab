@@ -122,17 +122,6 @@
       "family": "ollama-cloud",
       "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaThinkingMode": "high" },
       "preset": { "aiModel": "ollama-cloud" }
-    },
-    {
-      "id": "mistral-direct",
-      "family": "mistral",
-      "root": { "mistralKey": "synthetic-preview-mistral-key-5d9c" },
-      "preset": { "aiModel": "mistral-small-latest" }
-    },
-    {
-      "id": "mistral-reverse-proxy",
-      "family": "mistral",
-      "preset": { "customAPIFormat": 4, "customProxyRequestModel": "synthetic-proxy-mistral" }
     }
   ]
 }

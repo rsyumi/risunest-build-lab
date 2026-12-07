@@ -7,8 +7,7 @@ use super::BuildError;
 use crate::common::js::{self, J};
 use crate::common::jsprop::{nullish, read, read_optional, truthy, Thrown};
 use crate::common::jsprop::stringify;
-use crate::common::wire;
-use risunest_ir::{json, Budget, Error, OwnedVec, Text, Utf8Decoder, Value};
+use risunest_ir::{json, Budget, Error, Text, Utf8Decoder};
 
 /// `readed['__usageMetadata']` and `readed['__modelStatus']`: the `JSON.stringify` of the last values seen.
 #[derive(Clone, Debug, Default)]
@@ -24,8 +23,6 @@ struct State {
     last_thought: Option<usize>,
     saw_text: bool,
     meta: StreamMeta,
-    /// `readed.__modelStatus` was assigned before `readed.__usageMetadata`.
-    status_first: bool,
     /// `JSON.parse(readed.__tool_calls)`.
     calls: Vec<J>,
     /// `readed.__sign_text` and `readed.__sign_function`.
@@ -68,7 +65,6 @@ pub struct StreamSession {
     visible_calls: usize,
     visible_sign_text: Option<J>,
     visible_sign_function: Option<J>,
-    visible_status_first: bool,
 }
 
 impl StreamSession {
@@ -78,7 +74,7 @@ impl StreamSession {
         Self { decoder: Utf8Decoder::new(), line: Vec::new(), line_bytes: 0, state: State::default(),
             preview: State::default(), visible_content: 0, visible_thoughts: 0, visible_last_thought: None,
             poisoned: false, stream_thoughts, save_signatures, last_meta: None,
-            rounds: false, visible_calls: 0, visible_sign_text: None, visible_sign_function: None, visible_status_first: false }
+            rounds: false, visible_calls: 0, visible_sign_text: None, visible_sign_function: None }
     }
 
     /// A session for the tool loop: a function call is collected for [`Self::round`] instead of declined.
@@ -102,38 +98,6 @@ impl StreamSession {
 
     /// The `meta_gemini_stream` payload for the interceptors, once the body has ended.
     pub fn finish(self) -> Option<StreamMeta> { self.last_meta }
-
-    /// `initStreamState(lastValue)`, which `wrapToolStream` passes to the `meta_gemini_stream` interceptors when the body
-    /// ends without a function call (`google.ts:1099-1100,1278-1285`), in the key order of that object.
-    pub fn last_value(&self, budget: &Budget) -> Result<Value, Error> {
-        let mut thoughts = self.state.thoughts[..self.visible_thoughts].to_vec();
-        let split = if self.preview.saw_text { thoughts.len() + self.preview.last_thought.unwrap_or(self.preview.thoughts.len()) }
-            else { self.visible_last_thought.unwrap_or(thoughts.len()) };
-        thoughts.extend_from_slice(&self.preview.thoughts);
-        let mut content = self.state.content[..self.visible_content].to_vec();
-        content.extend_from_slice(&self.preview.content);
-        let text = |units: &[u16]| Text::from_units(units, budget).map(Value::Text);
-        let sign = |preview: &Option<J>, visible: &Option<J>| match preview.as_ref().or(visible.as_ref()) {
-            Some(value) => wire::to_value(value, budget),
-            None => text(&[]),
-        };
-        let mut fields = vec![
-            ("0", text(&content)?),
-            ("__sign_text", sign(&self.preview.sign_text, &self.visible_sign_text)?),
-            ("__sign_function", sign(&self.preview.sign_function, &self.visible_sign_function)?),
-            ("__last_thought", text(&thoughts[split..])?),
-            ("__thoughts", text(&thoughts[..split])?),
-            ("__tool_calls", text(&js::utf16("[]")[..])?),
-        ];
-        let meta = self.last_meta.clone().unwrap_or_default();
-        let usage = meta.usage_metadata.map(|json| ("__usageMetadata", json));
-        let status = meta.model_status.map(|json| ("__modelStatus", json));
-        let ordered = if self.visible_status_first { [status, usage] } else { [usage, status] };
-        for (name, json) in ordered.into_iter().flatten() { fields.push((name, Value::Text(Text::from_str(&json, budget)?))); }
-        let mut value = Value::Object(OwnedVec::new(budget)?);
-        for (name, field) in fields { value.define(Text::from_str(name, budget)?, field, budget)?; }
-        Ok(value)
-    }
 
     /// The last value the TypeScript transform enqueued, even if a later chunk was dropped.
     pub fn snapshot(&self, budget: &Budget) -> Result<Text, Error> {
@@ -218,10 +182,7 @@ impl StreamSession {
         let usage = read(Some(&data), "usageMetadata").unwrap_or(None);
         if truthy(usage) { state.meta.usage_metadata = Some(String::from_utf16_lossy(&js::units(&stringify(usage.expect("truthy"), budget)?))); }
         let status = read(Some(&data), "modelStatus").unwrap_or(None);
-        if truthy(status) {
-            state.status_first |= state.meta.usage_metadata.is_none() && state.meta.model_status.is_none();
-            state.meta.model_status = Some(String::from_utf16_lossy(&js::units(&stringify(status.expect("truthy"), budget)?)));
-        }
+        if truthy(status) { state.meta.model_status = Some(String::from_utf16_lossy(&js::units(&stringify(status.expect("truthy"), budget)?))); }
         Ok(Flow::Continue)
     }
 
@@ -262,10 +223,6 @@ impl StreamSession {
         self.visible_content = self.state.content.len();
         self.visible_thoughts = self.state.thoughts.len();
         self.visible_last_thought = self.state.last_thought;
-        // The earlier lines of the buffer created the keys first.
-        let status_first = |state: &State| state.meta.usage_metadata.is_none() || state.status_first;
-        let seen = self.state.meta.usage_metadata.is_some() || self.state.meta.model_status.is_some();
-        self.visible_status_first = if seen { status_first(&self.state) } else { status_first(&preview) };
         let meta = StreamMeta {
             usage_metadata: preview.meta.usage_metadata.take().or_else(|| self.state.meta.usage_metadata.clone()),
             model_status: preview.meta.model_status.take().or_else(|| self.state.meta.model_status.clone()),

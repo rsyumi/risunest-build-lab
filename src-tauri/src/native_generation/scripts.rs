@@ -41,13 +41,10 @@ pub(super) fn with_modules(snapshot: &PreparationSnapshot, base: &[&Value], modu
     budget: &Budget) -> Result<Vec<Ir>, StageError> {
     let mut scripts = base.iter().map(|script| super::prepare::ir_value(script, 2, budget)).collect::<Result<Vec<_>, _>>()?;
     if snapshot.host.as_ref().is_some_and(|host| host.regex_excluded()) { return Ok(scripts); }
-    for module in modules.records() {
-        let Some(regex) = module.get(b"regex", budget)? else { continue };
-        for script in regex.stored_list() {
-            if !matches!(script.get(b"type", budget)?, Some(Ir::Text(value)) if value.equals_ascii(mode.as_bytes())) { continue; }
-            if snapshot.host.is_none() { return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))); }
-            scripts.push(copy(script, budget)?);
-        }
+    for script in crate::script_records::module_scripts(modules, budget)? {
+        if !matches!(script.get(b"type", budget)?, Some(Ir::Text(value)) if value.equals_ascii(mode.as_bytes())) { continue; }
+        if snapshot.host.is_none() { return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))); }
+        scripts.push(copy(script, budget)?);
     }
     Ok(scripts)
 }
@@ -74,17 +71,7 @@ pub(super) struct RouteScripts(Runner<SharedText>);
 pub(super) struct ResponseScripts(Runner<SharedText>);
 
 fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<Vec<(Text, Text)>>, StageError> {
-    if matches!(character.get(b"type", budget)?, Some(Ir::Text(kind)) if kind.equals_ascii(b"simple")) {
-        return Ok(None);
-    }
-    let Some(images) = character.get(b"emotionImages", budget)?.and_then(Ir::array) else { return Ok(None) };
-    let mut emotions = Vec::new();
-    for image in images {
-        if let Some([Ir::Text(name), Ir::Text(path), ..]) = image.array() {
-            emotions.push((name.copy(budget)?, path.copy(budget)?));
-        }
-    }
-    Ok(Some(emotions))
+    crate::script_records::emotion_images(character, budget)
 }
 
 impl RouteScripts {
@@ -117,16 +104,13 @@ impl RouteScripts {
         (self.0.processor().clone(), ResponseScripts(self.0))
     }
 
-    pub(super) fn admit_output(&mut self, chat_index: i64, streaming: bool, budget: &Budget,
+    pub(super) fn admit_output(&mut self, chat_index: i64, budget: &Budget,
         mut replacement: impl FnMut(&[u16]) -> Result<(), StageError>) -> Result<(), StageError> {
         self.0.admit_static(ScriptMode::EditOutput, chat_index, budget, |entry| {
             if entry.dynamic_pattern { return Err(StageError::Unsupported(Cow::Borrowed("regex.dynamicPattern"))); }
             if directives::repeats_back(entry, chat_index) { return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))); }
             match directives::on_match(entry, chat_index) {
-                // TS records the names again for every streamed snapshot it processes.
-                Directive::Emotion if streaming => return Err(StageError::Unsupported(Cow::Borrowed("regex.emo"))),
-                // The owner returns the matched names with the terminal status.
-                Directive::Emotion => {}
+                Directive::Emotion => return Err(StageError::Unsupported(Cow::Borrowed("regex.emo"))),
                 Directive::Inject => return Err(StageError::Unsupported(Cow::Borrowed("regex.inject"))),
                 _ => replacement(&entry.replacement)?,
             }

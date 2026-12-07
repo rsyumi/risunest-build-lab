@@ -20,7 +20,7 @@ use risunest_ir::stage::{CbsConditions, ScriptMode, ScriptRequest, ScriptRunner,
 use risunest_ir::{json::parse_json, Budget, Text, Value as Ir};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::history_window::{token_budget, Selector, PAGE_SIZE};
-use risunest_records::modules::{ModuleSources, SelectedModules};
+use risunest_records::modules::SelectedModules;
 use risunest_records::root::{copy, is_text, Root};
 use risunest_records::{character::Character, conversation::Conversation, persona, preset::Preset, settings::Settings};
 use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
@@ -289,9 +289,7 @@ fn snapshot(input: &PromptInput, host: &InputHost, budget: &Budget) -> Result<Sn
 
 /// The modules `getModules()` selects for the conversation.
 fn modules(input: &PromptInput, budget: &Budget) -> Result<SelectedModules, StageError> {
-    let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
-    let sources = ModuleSources::for_conversation(&input.root, &input.character, &input.conversation, budget)?;
-    SelectedModules::capture(&sources, settings.get("moduleIntergration", budget)?, budget)
+    crate::script_records::selected_modules(input, budget)
 }
 
 /// The decline the stored triggers call for: Lua listeners first, then any trigger that runs for input.
@@ -321,30 +319,11 @@ fn trigger_decline(input: &PromptInput, modules: &SelectedModules, budget: &Budg
 /// `presetRegex`, the character's scripts and the module scripts in that order, or only the character's scripts when
 /// the start excludes regex.
 fn scripts(input: &PromptInput, modules: &SelectedModules, regex_excluded: bool, budget: &Budget) -> Result<Vec<CustomScript>, StageError> {
-    let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
-    let mut records = Vec::new();
-    if !regex_excluded {
-        if let Some(list) = settings.get("presetRegex", budget)? { records.extend(list.stored_list().iter()); }
-    }
-    if let Some(list) = input.character.get(b"customscript", budget)? { records.extend(list.stored_list().iter()); }
-    if !regex_excluded {
-        for module in modules.records() {
-            if let Some(list) = module.get(b"regex", budget)? { records.extend(list.stored_list().iter()); }
-        }
-    }
-    records.into_iter().map(|record| CustomScript::from_value(record, budget)).collect()
+    crate::script_records::stored_scripts(input, modules, regex_excluded, budget)
 }
 
 fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<Vec<(Text, Text)>>, StageError> {
-    if is_text(character.get(b"type", budget)?, "simple") { return Ok(None); }
-    let Some(images) = character.get(b"emotionImages", budget)?.and_then(Ir::array) else { return Ok(None) };
-    let mut emotions = Vec::new();
-    for image in images {
-        if let Some([Ir::Text(name), Ir::Text(path), ..]) = image.array() {
-            emotions.push((name.copy(budget)?, path.copy(budget)?));
-        }
-    }
-    Ok(Some(emotions))
+    crate::script_records::emotion_images(character, budget)
 }
 
 fn lossy(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }

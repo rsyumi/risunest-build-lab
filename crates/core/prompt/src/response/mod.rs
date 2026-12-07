@@ -128,13 +128,6 @@ pub trait OutputScripts: ScriptRunner {
 /// host-free, non-mutating scripts. The caller discards the runtime if it requests a host or returns effects.
 pub fn stream_snapshot(scripts: &mut dyn OutputScripts, cumulative: &Text, absolute_index: usize,
     remove_incomplete_response: bool, budget: &Budget) -> Result<Text, StageError> {
-    stream_snapshot_text(stream_snapshot_run(scripts, cumulative, absolute_index, remove_incomplete_response, budget)?)
-}
-
-/// [`stream_snapshot`] for a caller that answers the run's host requests itself with `scripts.resume`, then passes
-/// the last step to [`stream_snapshot_text`].
-pub fn stream_snapshot_run(scripts: &mut dyn OutputScripts, cumulative: &Text, absolute_index: usize,
-    remove_incomplete_response: bool, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
     let snapshot;
     let input = if remove_incomplete_response {
         snapshot = trim_until_punctuation(cumulative, budget)?;
@@ -142,12 +135,7 @@ pub fn stream_snapshot_run(scripts: &mut dyn OutputScripts, cumulative: &Text, a
     } else { cumulative };
     let input = input.trim(budget)?;
     let request = output_script_request(scripts, input, absolute_index as i64, absolute_index + 1)?;
-    scripts.run(request, budget)
-}
-
-/// The preview text of a finished [`stream_snapshot_run`].
-pub fn stream_snapshot_text(step: Step<ScriptOutput>) -> Result<Text, StageError> {
-    match step {
+    match scripts.run(request, budget)? {
         Step::Done(output) if output.effects.is_empty() => Ok(output.text),
         Step::Done(_) => Err(invalid("stream-snapshot-effects")),
         Step::NeedsHost(_) => Err(invalid("stream-snapshot-host")),
