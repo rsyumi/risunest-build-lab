@@ -299,6 +299,17 @@ def command_shard(args):
     return 0 if ok else 1
 
 
+def command_filter(args):
+    plan, executable = place_executable(args.binary)
+    log = logs_dir() / f'{args.job}-filter.log'
+    code, seconds, text = stream([str(executable), '--test-threads=1', *args.filters], log, env=test_environment(), direct=True)
+    counts, failures, ok, children = classify('cargo', code, text)
+    ok = ok and counts['suites'] == 1
+    counts.update(listed=plan['listed'])
+    append(args.job, dict(job=args.job, label='app library filter ' + ' '.join(args.filters), kind='app-filter', exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures, child_runs=children))
+    return 0 if ok else 1
+
+
 def command_comparators(args):
     plan, executable = place_executable(args.binary)
     status = 0
@@ -399,6 +410,10 @@ def main():
     shard.add_argument('--job', required=True)
     shard.add_argument('--binary', required=True)
     shard.add_argument('--index', type=int, required=True)
+    filtered = commands.add_parser('filter')
+    filtered.add_argument('--job', required=True)
+    filtered.add_argument('--binary', required=True)
+    filtered.add_argument('filters', nargs='+')
     comparators = commands.add_parser('comparators')
     comparators.add_argument('--job', required=True)
     comparators.add_argument('--binary', required=True)
@@ -407,7 +422,7 @@ def main():
     summary.add_argument('--dir', required=True)
     summary.add_argument('--out', required=True)
     args = parser.parse_args()
-    handler = dict(verify=command_verify, exec=command_exec, build=command_build, shard=command_shard, comparators=command_comparators, summary=command_summary)[args.name]
+    handler = dict(verify=command_verify, exec=command_exec, build=command_build, shard=command_shard, filter=command_filter, comparators=command_comparators, summary=command_summary)[args.name]
     sys.exit(handler(args) or 0)
 
 

@@ -12,13 +12,21 @@ on:
         type: string
         required: true
       jobs:
-        description: all, or a comma-separated list of core, native-harness, app-check, app, comparators, frontend-checks, frontend-vitest, harness, node, boundary, linux
+        description: all, or a comma-separated list of core, native-harness, app-check, app, app-filter, comparators, frontend-checks, frontend-vitest, vitest-filter, harness, node, boundary, linux
         type: string
         default: all
+      app_filter:
+        description: Space-separated libtest name filters for app-filter
+        type: string
+        default: ''
+      vitest_filter:
+        description: Space-separated test file filters for vitest-filter
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
-  group: windows-rust-gate-${{ inputs.source_sha }}-${{ inputs.jobs }}
+  group: windows-rust-gate-${{ inputs.source_sha }}-${{ inputs.jobs }}-${{ inputs.app_filter }}-${{ inputs.vitest_filter }}
   cancel-in-progress: true
 env:
   SNAPSHOT_SHA: ${{ inputs.source_sha }}
@@ -165,7 +173,7 @@ jobs:
         if: always()
         with: { name: gate-results-app-check, path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
   app-build:
-    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',app,') || contains(format(',{0},', inputs.jobs), ',comparators,')
+    if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',app,') || contains(format(',{0},', inputs.jobs), ',comparators,') || contains(format(',{0},', inputs.jobs), ',app-filter,')
     runs-on: windows-2022
     timeout-minutes: 150
     defaults:
@@ -194,7 +202,15 @@ jobs:
         with: { prefix-key: rust-gate-v1, key: windows-app-test, workspaces: source/src-tauri -> target, cache-bin: false, cache-on-failure: true }
       - name: Build and partition the app library tests
         run: python ../../control/scripts/rust-gate.py build --job app-build --out "$RUNNER_TEMP/app-binary" --shards 4 -- cargo test --lib --locked --no-run --message-format=json-render-diagnostics --config profile.test.package.risunest.codegen-units=256
+      - name: App library tests that match the filter
+        if: contains(format(',{0},', inputs.jobs), ',app-filter,')
+        env:
+          APP_FILTER: ${{ inputs.app_filter }}
+        run: |
+          set -f
+          python ../../control/scripts/rust-gate.py filter --job app-build --binary "$RUNNER_TEMP/app-binary" $APP_FILTER
       - uses: actions/upload-artifact@v4
+        if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',app,') || contains(format(',{0},', inputs.jobs), ',comparators,')
         with: { name: app-test-binary, path: '${{ runner.temp }}/app-binary/', retention-days: 3 }
       - uses: actions/upload-artifact@v4
         if: always()
@@ -354,6 +370,43 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'gate-results-frontend-vitest-${{ matrix.shard }}', path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
+  vitest-filter:
+    if: contains(format(',{0},', inputs.jobs), ',vitest-filter,')
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v6
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
+      - run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - uses: pnpm/action-setup@v5
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
+      - name: Fetch the Cargo registry sources that the IPC fixture test compares
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - name: Vitest files that match the filter
+        env:
+          VITEST_FILTER: ${{ inputs.vitest_filter }}
+        run: |
+          set -f
+          test -n "$VITEST_FILTER"
+          python ../control/scripts/rust-gate.py exec --job vitest-filter --label 'vitest filter' --kind vitest --report "$GITHUB_WORKSPACE/gate/vitest-filter.json" -- pnpm exec vitest run --project=!harness --maxWorkers=1 -t "$VITEST_SKIP_PATTERN" --reporter=default --reporter=json "--outputFile.json=$GITHUB_WORKSPACE/gate/vitest-filter.json" $VITEST_FILTER
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gate-results-vitest-filter, path: '${{ github.workspace }}/gate/', if-no-files-found: ignore, retention-days: 7 }
   harness:
     if: inputs.jobs == 'all' || contains(format(',{0},', inputs.jobs), ',harness,')
     runs-on: windows-2022
@@ -519,7 +572,7 @@ jobs:
         with: { name: gate-results-linux, path: gate/, if-no-files-found: ignore, retention-days: 7 }
   summary:
     if: always()
-    needs: [core, native-harness, app-check, app-build, app-test, comparators, frontend-checks, frontend-vitest, harness, node, boundary, linux]
+    needs: [core, native-harness, app-check, app-build, app-test, comparators, frontend-checks, frontend-vitest, vitest-filter, harness, node, boundary, linux]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
