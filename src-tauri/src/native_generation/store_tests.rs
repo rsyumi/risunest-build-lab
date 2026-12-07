@@ -739,13 +739,12 @@ fn reserve_window_uses_the_global_o200k_override_on_each_native_profile() {
     let cl100k = count_generation_text(Encoding::Cl100kBase, text).unwrap();
     let o200k = count_generation_text(Encoding::O200kBase, text).unwrap();
     assert!(cl100k > o200k);
-    // Mistral counts the newest row as 12 tokens, past the budget, where o200k would also take the earlier row.
     for (model, configured, overridden, expected_start) in [
-        ("ollama-hosted", "tik", false, 1),
-        ("ollama-hosted", "tik", true, 0),
-        ("reverse_proxy", "tik", false, 0),
-        ("reverse_proxy", "mistral", false, 1),
-        ("reverse_proxy", "mistral", true, 0),
+        ("ollama-hosted", "tik", false, Some(1)),
+        ("ollama-hosted", "tik", true, Some(0)),
+        ("reverse_proxy", "tik", false, Some(0)),
+        ("reverse_proxy", "mistral", false, None),
+        ("reverse_proxy", "mistral", true, Some(0)),
     ] {
         let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
             "root":{"maxContext":4000,"googleClaudeTokenizing":overridden,"customTokenizer":configured},
@@ -754,7 +753,11 @@ fn reserve_window_uses_the_global_o200k_override_on_each_native_profile() {
         })));
         intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
         let snapshot = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES);
-        assert_eq!(snapshot.unwrap().0.history.offset(), expected_start, "{model} {configured}, override={overridden}");
+        if let Some(expected_start) = expected_start {
+            assert_eq!(snapshot.unwrap().0.history.offset(), expected_start, "{model}, override={overridden}");
+        } else {
+            assert!(matches!(snapshot, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "tokenizer"));
+        }
     }
 }
 

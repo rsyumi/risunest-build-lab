@@ -181,7 +181,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
-    if truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
+    // TS turns streaming off to escape the reply; this route escapes only a buffered send's reply.
+    if streaming && truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     if !array(&db["modelTools"]).is_empty() { return Err(unsupported("tools")); }
@@ -190,8 +191,9 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
+    // A streamed reply trims each snapshot it shows, which this route does not do.
     for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-        if truth(&db[field]) { return Err(unsupported(field)); }
+        if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
     let start = snapshot.history.messages.iter().rposition(|entry| entry["disabled"] == "allBefore");
@@ -419,7 +421,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse", "promptInfoInsideChat"] {
-            if truth(&db[field]) { return Err(unsupported(field)); }
+            if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
         admit_module_lua(snapshot, &evaluation, streaming)?;
