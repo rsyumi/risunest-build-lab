@@ -118,6 +118,8 @@ export interface NativeOllamaRouteOptions {
         releaseNavigation(): void
         releaseMessageEdit(): void
     } | undefined
+    /** Speaks a buffered reply that a later failure keeps, before the failure is thrown, as TS speaks it first. */
+    speakFailedOutput?(speech: NonNullable<NativeGenerationStatus['speech']>): Promise<void>
 }
 
 /**
@@ -127,7 +129,8 @@ export interface NativeOllamaRouteOptions {
  */
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
     | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean;
-        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket } }
+        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket };
+        speech?: NonNullable<NativeGenerationStatus['speech']> }
     | { completed: false; stopped?: boolean }
     | { refused: string }
 > {
@@ -147,6 +150,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveEditOutput = false
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
+    let serveBodyIntercepters = false
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
@@ -235,6 +239,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
+            serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
@@ -322,7 +327,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status)
         const outputHandlers = serveEditOutput && !status.streaming
-        if (!pluginHost && (serveBeforeRequest || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
+        if (!pluginHost && (serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.
@@ -349,13 +354,17 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         // The names belong to the adopted reply, even when the send then fails or stops.
         if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
         options.onProgress?.(2)
+        if (status.phase === 'failed' && status.output === 'committed' && status.speech && !status.speech.streamed) {
+            await options.speakFailedOutput?.(status.speech)
+        }
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
         if (status.output !== 'committed') throw new Error('Native generation completed without an attached output')
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)
         return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled,
-            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }) }
+            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
+            ...(status.speech && { speech: status.speech }) }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {

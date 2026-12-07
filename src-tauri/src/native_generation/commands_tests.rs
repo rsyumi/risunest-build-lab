@@ -561,8 +561,10 @@ async fn assert_committed_reply_shape(windowed: bool) {
 
     let value = serde_json::to_value(&status).unwrap();
     assert_eq!(keys(&value), BTreeSet::from(["ticket", "characterId", "conversationId", "phase", "messageId", "checkpoint", "committedRevision",
-        "pendingCommit", "preparationReady", "preparationError", "stopped", "dispatch", "output", "cancelDecision", "failure", "diagnosticsAvailable", "streaming"]));
+        "pendingCommit", "preparationReady", "preparationError", "stopped", "dispatch", "output", "cancelDecision", "failure", "diagnosticsAvailable", "streaming",
+        "speech"]));
     assert_eq!(value["streaming"], false);
+    assert_eq!(value["speech"], json!({"text":"Synthetic response.","streamed":false}));
     assert!(value["ticket"]["epoch"].is_string() && value["ticket"]["sequence"].is_string() && value["checkpoint"] == "1");
     assert_eq!((&value["phase"], &value["dispatch"], &value["output"]), (&json!("completed"), &json!("issued"), &json!("committed")));
 
@@ -712,7 +714,9 @@ async fn reservation_declines_missing_unknown_and_invalid_intents_before_work() 
 async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
     let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-continue.json")).unwrap();
     let seed = fixture();
-    for (windowed, stop, compatible) in [(false, false, false), (true, false, false), (true, true, false), (false, false, true)] {
+    // `overflow`: the automatic Continue count passes the native limit after the commit, which fails the run.
+    for (windowed, stop, compatible, overflow) in [(false, false, false, false), (true, false, false, false), (true, true, false, false),
+        (false, false, true, false), (false, false, false, true)] {
         let (suffix, output) = if windowed {
             let name = seed["character"]["name"].as_str().unwrap();
             (json!(" continued for {{char}}.  "), json!(format!("Synthetic partial reply: continued for {name}.")))
@@ -725,6 +729,7 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
         let harness = if compatible {
             let mut root = seed["root"].clone();
             root["customTokenizer"] = json!("tik");
+            root["ttsAutoSpeech"] = json!(true);
             let mut preset = seed["preset"].clone();
             preset["aiModel"] = json!("reverse_proxy");
             preset["proxyRequestModel"] = json!("custom");
@@ -735,7 +740,7 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
             let mut character = seed["character"].clone();
             character["chats"] = json!([conversation]);
             setup_database(root, preset, character)
-        } else { setup(&server.origin, json!({}), Some(messages)) };
+        } else { setup(&server.origin, json!({"ttsAutoSpeech":true,"autoContinueMinTokens":if overflow { 1e300 } else { 0.0 }}), Some(messages)) };
         let before = harness.messages();
         let original = before.last().unwrap();
         let mut request = harness.reserve_request();
@@ -785,7 +790,8 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
             assert_eq!(harness.revision(), revision);
             assert_eq!(rows, before);
         } else {
-            assert_eq!(settled.phase, Phase::Completed);
+            assert_eq!((settled.phase.clone(), settled.failure.as_ref().map(|failure| (failure.category.as_str(), failure.field.as_deref()))),
+                if overflow { (Phase::Failed, Some(("limit", Some("continue-tokens")))) } else { (Phase::Completed, None) });
             assert_eq!(settled.checkpoint.0, 1);
             assert!(proof.receipts.output.is_some());
             assert_eq!(proof.output_message_id.as_deref(), Some(settled.message_id.as_str()));
@@ -794,6 +800,8 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
             assert_eq!(rows[..rows.len() - 1], before[..before.len() - 1]);
             let saved = rows.last().unwrap();
             assert_eq!(saved["data"], output);
+            // TS speaks the continued message's whole text, not the reply alone.
+            assert_eq!(serde_json::to_value(&settled).unwrap()["speech"], json!({"text": output, "streamed": false}));
             assert_eq!(saved["chatId"], settled.message_id);
             assert_eq!(saved["generationInfo"]["generationId"], settled.message_id);
             assert_eq!(saved["futureMessage"], original["futureMessage"]);
@@ -934,6 +942,55 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
         json!({"kind":"continue","usedContinueTokens":count,"unfinished":false}));
     assert_eq!(harness.execute(&ticket).await.follow_up, settled.follow_up);
     assert_eq!(server.requests(), 1);
+}
+
+// TS speaks the stage's result, not the stored row: a buffered reply after its scripts and before its output trigger,
+// a stream's raw final snapshot. The status carries it whatever Auto Speech is, which the page reads when it would speak,
+// and with a reply that a later failure keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_speech_reports_the_text_typescript_speaks_with_the_committed_reply() {
+    let script = json!([{"type":"editoutput","in":"Raw","out":"Scripted","flag":"g","ableFlag":true}]);
+    let trigger = json!([{"type":"output","conditions":[],"effect":[{
+        "type":"v2ModifyChat","index":"3","indexType":"value","value":"Stored by the trigger.","valueType":"value","indent":0
+    }]}]);
+    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
+        "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
+            "replacerBeforeRequest": 0, "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 } });
+    for (streamed, speech, stored, spoken) in [
+        (false, true, "Stored by the trigger.", Some("Scripted reply.")),
+        (true, true, "Scripted reply.", Some("Raw reply.")),
+        (false, false, "Stored by the trigger.", Some("Scripted reply.")),
+    ] {
+        let server = serve("200 OK", &(reply(json!("Raw reply.")) + "\n"), false).await;
+        let character = if streamed { json!({"customscript":script}) } else { json!({"customscript":script,"triggerscript":trigger}) };
+        let root = json!({"useStreaming":streamed,"ttsAutoSpeech":speech,"autoTranslate":true});
+        let harness = setup_character(&server.origin, root, None, character);
+        let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host.clone()).await else { panic!("{streamed}: not reserved") };
+        harness.execute(&ticket).await;
+        let settled = harness.settled(&ticket).await;
+        assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed), "{streamed}");
+        assert_eq!(harness.messages().last().unwrap()["data"], stored, "{streamed}");
+        assert_eq!(serde_json::to_value(&settled).unwrap().get("speech"),
+            spoken.map(|text| json!({"text":text,"streamed":streamed})).as_ref(), "{streamed}, {speech}");
+    }
+
+    // The output trigger fails after the reply's commit, as `output-trigger-failure-prefix` of the owner corpus does in TS:
+    // a legacy extraction that matches nothing throws, and its tentative edit is not stored.
+    let server = serve("200 OK", &(reply(json!("Raw reply.")) + "\n"), false).await;
+    let failing = json!([{"type":"output","conditions":[],"effect":[
+        {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0},
+        {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Tentative trigger edit.","valueType":"value","indent":0},
+        {"type":"extractRegex","value":"{{getvar::triggerSaw}}","regex":"^matches only$","flags":"","result":"$0","inputVar":"neverWritten"}
+    ]}]);
+    let harness = setup_character(&server.origin, json!({"ttsAutoSpeech":true}), None,
+        json!({"customscript":script,"triggerscript":failing,"lowLevelAccess":true}));
+    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("failing trigger: not reserved") };
+    harness.execute(&ticket).await;
+    let settled = harness.settled(&ticket).await;
+    let failure = settled.failure.as_ref().map(|failure| (failure.category.as_str(), failure.field.as_deref()));
+    assert_eq!((settled.phase.clone(), settled.output, failure), (Phase::Failed, RouteOutput::Committed, Some(("invalid", Some("trigger-extract-null")))));
+    assert_eq!(harness.messages().last().unwrap()["data"], "Scripted reply.");
+    assert_eq!(serde_json::to_value(&settled).unwrap()["speech"], json!({"text":"Scripted reply.","streamed":false}));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

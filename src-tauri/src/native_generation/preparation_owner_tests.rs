@@ -34,7 +34,7 @@ async fn owned_preparation_matches_sync_prompt_prefix_stop_and_failures() {
     for (patch, stopped, failure) in [
         (json!({"preset":{"mainPrompt":"{{random::SAME::SAME}}"}}), false, None),
         (json!({"preset":{"maxContext":1,"maxResponse":0}}), false, Some(PreparationError::ContextLimit)),
-        (json!({"root":{"ttsAutoSpeech":true}}), false, Some(PreparationError::Unsupported("ttsAutoSpeech".into()))),
+        (json!({"root":{"inlayErrorResponse":true}}), false, Some(PreparationError::Unsupported("inlayErrorResponse".into()))),
         (json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
             {"type":"v2SetVar","operator":"=","var":"beforeFailure","valueType":"value","value":"kept","indent":0}]}]},
             "messages":[{"role":"user","chatId":"tokenizer-after-trigger","data":"<|endoftext|>"}]}),

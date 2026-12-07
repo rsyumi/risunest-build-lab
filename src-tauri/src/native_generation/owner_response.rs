@@ -8,6 +8,10 @@ use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::{inputs::SendMode, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
 use super::host_port::{HostAnswer, HostCall, HostPort};
 use risunest_ir::stage::PluginHookKind;
+use std::sync::Arc;
+
+// Receives the text TS speaks for a reply with Auto Speech on, and whether the reply was streamed.
+pub(super) type SpeechSink = Arc<dyn Fn(String, bool) + Send + Sync>;
 
 // Text admitted for storage. A failure means output application wrote this fallback and then rethrew.
 pub(super) struct StorageText {
@@ -18,7 +22,6 @@ pub(super) struct StorageText {
     /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
     pub message: Option<Vec<u16>>,
     pub emotions: Vec<String>,
-    pub count: Option<super::output_count::OutputCount>,
 }
 
 const MAX_EMOTIONS: usize = 5;
@@ -82,20 +85,21 @@ pub(super) struct Response {
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     #[cfg(test)]
     entropy: Option<super::cbs::Entropy>,
-    #[cfg(test)]
-    count_origin: Option<url::Url>,
+    speech: Option<SpeechSink>,
 }
 
 impl Response {
     pub(super) fn new(snapshot: PreparationSnapshot, message_id: String) -> Self {
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None }
+            #[cfg(test)] entropy: None, speech: None }
     }
 
     pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
         self.output_listener_notice = listener;
         self.output_trigger_notice = trigger;
     }
+
+    pub(super) fn set_speech(&mut self, speech: Option<SpeechSink>) { self.speech = speech; }
 
     fn refresh_host(&self, current: &mut PreparationSnapshot) -> Result<(), Refusal> {
         let previous = &self.snapshot;
@@ -125,8 +129,6 @@ impl Response {
 
     #[cfg(test)]
     pub(super) fn pin_entropy(&mut self, entropy: super::cbs::Entropy) { self.entropy = Some(entropy); }
-    #[cfg(test)]
-    pub(super) fn set_count_origin(&mut self, origin: url::Url) { self.count_origin = Some(origin); }
 
     pub(super) fn apply(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>) -> Result<StorageText, Refusal> {
@@ -292,12 +294,20 @@ impl Response {
             };
         }
         let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
+        // TS speaks this text, not the stored row: a buffered reply before its current-chat pass and output trigger, a
+        // stream's raw final snapshot. The page reads Auto Speech when it would speak.
+        let speak = |result: &Text| if let Some(speech) = self.speech.as_ref() {
+            if result.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes) {
+                speech(preparation_effects::saved_text(result), previous.is_some());
+            }
+        };
         let mut message = None;
-        let (output, effects, failure, follow_up, count) = match step {
+        let (output, effects, failure, follow_up) = match step {
             Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
                     return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
                 }
+                speak(&applied.result);
                 let (follow_up, failure) = match if previous.is_none() {
                     // TS counts its semantic result, even if a later parser or output trigger edited the stored row.
                     follow_up(snapshot, &applied.result, budget)
@@ -306,24 +316,15 @@ impl Response {
                     Err(Refusal::Failed(failure)) => (None, Some(failure)),
                     Err(Refusal::Cancelled) => return Err(Refusal::Cancelled),
                 };
-                let count = match failure {
-                    Some(_) => Ok(None),
-                    None => super::output_count::request(snapshot, applied.result, budget),
-                };
-                #[cfg(test)]
-                let count = count.map(|count| count.map(|count| count.send_to(self.count_origin.clone())));
-                let (count, failure) = match count {
-                    Ok(count) => (count, failure),
-                    Err(Refusal::Failed(failure)) => (None, Some(failure)),
-                    Err(Refusal::Cancelled) => return Err(Refusal::Cancelled),
-                };
-                (applied.output, applied.effects, failure, follow_up, count)
+                (applied.output, applied.effects, failure, follow_up)
             }
             Ok(Step::Done(ResponseOutcome::Stale { .. })) => return Err(missing_output()),
             Err(error) if previous.is_some() => return Err(stage_error(error)),
             Err(error) => match stage_error(error) {
                 Refusal::Cancelled => return Err(Refusal::Cancelled),
                 Refusal::Failed(failure) => {
+                    // A failure after the output's commit comes after TS spoke it.
+                    if let Some(result) = stage.result() { speak(result); }
                     let failure = match plugin_failure {
                         Some(PluginFailure { cause, message: shown }) => {
                             message = shown;
@@ -331,7 +332,7 @@ impl Response {
                         }
                         None => failure,
                     };
-                    (output_at, stage.take_effects(), Some(failure), None, None)
+                    (output_at, stage.take_effects(), Some(failure), None)
                 }
             },
             Ok(Step::NeedsHost(_)) => unreachable!("response host step was answered"),
@@ -350,7 +351,7 @@ impl Response {
         let emotions = emotion_names(&effects);
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text, effects, failure, follow_up, message, emotions, count })
+        Ok(StorageText { text, effects, failure, follow_up, message, emotions })
     }
 }
 
@@ -442,7 +443,7 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
     Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None,
-        emotions: Vec::new(), count: None })
+        emotions: Vec::new() })
 }
 
 fn missing_output() -> Refusal {
@@ -460,7 +461,7 @@ fn bounded_text(text: &Text, budget: &Budget, max_bytes: usize, stage: &str) -> 
     Ok(preparation_effects::saved_text(text))
 }
 
-pub(super) fn stage_error(error: StageError) -> Refusal {
+fn stage_error(error: StageError) -> Refusal {
     match error {
         StageError::Cancelled => Refusal::Cancelled,
         StageError::Unsupported(name) => Refusal::Failed(descriptor("unsupported-output", Some(&name), Some("output"))),

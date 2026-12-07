@@ -1,15 +1,13 @@
-//! Stored database values for a Google AI Studio text request: a stock Gemini model, or the Custom API in the Gemini
-//! format.
+//! Stored database values for a direct Google AI Studio text request.
 
-use super::{request::{studio_url, RequestInputs}, settings::Settings, BuildError};
+use super::{request::{raw_key, RequestInputs}, settings::Settings, BuildError};
 use crate::catalog::{self, Source};
 use crate::common::attempts::{AttemptRule, DEFAULT_REQUEST_RETRYS};
 use crate::common::reformat::SystemReplacement;
 use crate::common::settings::SamplingSettings;
-use crate::common::{js, params};
 use crate::stored::{self, Reader};
 use risunest_ir::chat::Role;
-use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor};
+use risunest_ir::provider::ModelDescriptor;
 use risunest_ir::{Budget, Error, Text};
 
 pub const FIELDS: &[&str] = &[
@@ -18,18 +16,12 @@ pub const FIELDS: &[&str] = &[
     "seperateParametersByModel", "seperateParameters", "gptVisionQuality", "saveSignatures", "jsonSchemaEnabled",
     "antiServerOverloads", "simplifiedToolUse", "streamGeminiThoughts", "additionalParams", "applyAdditionalParamsToAll",
     "requestRetrys", "systemContentReplacement", "systemRoleReplacement", "outputImageModal",
-    "customAPIFormat", "customProxyRequestModel", "reverseProxyOobaMode", "proxyKey", "forceReplaceUrl",
 ];
 
 pub struct Projected {
     pub descriptor: ModelDescriptor,
     pub attempts: AttemptRule,
     pub settings: Settings,
-    /// `getGenerationModelString()`: the model ID, or `custom-` and the requested model for the Custom API.
-    pub label: Text,
-    /// `arg.key` and `arg.customURL` of the Custom API.
-    key: Option<Text>,
-    custom_url: Option<Text>,
     max_tokens: f64,
     sampling: SamplingSettings,
     system_content: Option<Text>,
@@ -51,14 +43,9 @@ impl Projected {
 
     pub fn inputs(&self) -> RequestInputs<'_> {
         RequestInputs {
-            key: self.key.as_ref(), custom_url: self.custom_url.as_ref(), max_tokens: self.max_tokens, image_response: false,
-            bearer: None, sampling: &self.sampling, settings: &self.settings,
+            key: None, custom_url: None, max_tokens: self.max_tokens, image_response: false, bearer: None,
+            sampling: &self.sampling, settings: &self.settings,
         }
-    }
-
-    /// The key the request URL carries: `arg.key || db.google.accessToken`.
-    pub fn wire_key(&self) -> &Text {
-        self.key.as_ref().filter(|key| key.len_units() != 0).unwrap_or(&self.settings.access_token)
     }
 
     pub fn system_replacement(&self) -> SystemReplacement<'_> {
@@ -69,8 +56,7 @@ impl Projected {
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let model = reader.text("aiModel")?;
-    let reverse = model.equals_ascii(b"reverse_proxy");
-    if !reverse && !model.as_unicode().is_some_and(catalog::is_direct_gemini) { return Err(BuildError::Unsupported("model")); }
+    if !model.as_unicode().is_some_and(catalog::is_direct_gemini) { return Err(BuildError::Unsupported("model")); }
     if reader.flag("outputImageModal") { return Err(BuildError::Unsupported("outputImageModal")); }
     if reader.flag("jsonSchemaEnabled") { return Err(BuildError::Unsupported("jsonSchema")); }
     let anti_server_overloads = reader.flag("antiServerOverloads");
@@ -80,45 +66,14 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         Some(token) => token,
         None => empty()?,
     };
-    let mut descriptor = catalog::describe(&model, source, budget)?;
-    // `requestChatDataMain` takes the Custom API's format, model, URL and key from the stored settings.
-    let (key, custom_url, label) = if reverse {
-        // Profile selection sends only this format here.
-        descriptor.format = catalog::format_of(reader.number("customAPIFormat", f64::NAN)?)
-            .filter(|format| *format == LlmFormat::GoogleCloud).ok_or(BuildError::Unsupported("model"))?;
-        let internal_id = reader.text("customProxyRequestModel")?;
-        let prefix = js::text("custom-", budget)?;
-        let label = if reader.flag("reverseProxyOobaMode") { js::concat(&prefix, &js::text("ooba", budget)?, budget)? }
-            else { js::concat(&prefix, &internal_id, budget)? };
-        descriptor.internal_id = Some(internal_id);
-        let key = if reader.flag("proxyKey") { Some(reader.text("proxyKey")?) } else { None };
-        let custom_url = if reader.flag("forceReplaceUrl") { Some(reader.text("forceReplaceUrl")?) } else { None };
-        (key, custom_url, label)
-    } else { (None, None, model.copy(budget)?) };
-    // Custom flags can ask for image or audio output, which the native reply does not read.
-    if descriptor.flags.iter().any(|flag| matches!(flag, LlmFlag::HasImageOutput | LlmFlag::HasAudioOutput)) {
-        return Err(BuildError::Unsupported("model"));
+    raw_key(&access_token)?;
+    // Direct AI Studio always uses the fixed Gemini URL. Additional parameters can replace the body or set headers.
+    if reader.flag("applyAdditionalParamsToAll")
+        && reader.pair_list("additionalParams")?.iter().any(|(key, value)| key.len_units() != 0 && value.len_units() != 0) {
+        return Err(BuildError::Unsupported("additionalParams"));
     }
-    let internal_id = descriptor.internal_id.as_ref().ok_or(BuildError::Unsupported("model"))?;
-    let wire_key = key.as_ref().filter(|key| key.len_units() != 0).unwrap_or(&access_token);
-    // The URL depends on the stream only through its endpoint name and suffix.
-    studio_url(custom_url.as_ref(), internal_id, wire_key, false).map_err(|error| match error {
-        BuildError::Unsupported("google-key-form") => error,
-        BuildError::Unsupported(_) => BuildError::Unsupported("url-form"),
-        error => error,
-    })?;
-    let additional_params = if reverse {
-        params::additional_parameters(&model, &reader.pair_list("additionalParams")?, reader.flag("applyAdditionalParamsToAll"), None, budget)?
-    } else {
-        // Direct AI Studio always uses the fixed Gemini URL. Additional parameters can replace the body or set headers.
-        if reader.flag("applyAdditionalParamsToAll")
-            && reader.pair_list("additionalParams")?.iter().any(|(key, value)| key.len_units() != 0 && value.len_units() != 0) {
-            return Err(BuildError::Unsupported("additionalParams"));
-        }
-        Vec::new()
-    };
     Ok(Projected {
-        descriptor,
+        descriptor: catalog::describe(&model, source, budget)?,
         attempts: AttemptRule {
             request_retrys: reader.number("requestRetrys", DEFAULT_REQUEST_RETRYS)?,
             half_on_overload: anti_server_overloads,
@@ -133,11 +88,8 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
             anti_server_overloads,
             simplified_tool_use: reader.flag("simplifiedToolUse"),
             stream_gemini_thoughts: reader.flag("streamGeminiThoughts"),
-            additional_params,
+            additional_params: Vec::new(),
         },
-        label,
-        key,
-        custom_url,
         max_tokens: reader.number("maxResponse", 500.0)?,
         sampling: reader.sampling_settings()?,
         system_content: reader.optional_text("systemContentReplacement")?,

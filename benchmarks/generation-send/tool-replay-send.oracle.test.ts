@@ -27,7 +27,7 @@ import {
 } from './openaiOracleSupport'
 
 type RouteName = 'openai-chat' | 'openrouter' | 'nanogpt' | 'deepseek' | 'openai-responses' | 'gemini' | 'deepinfra' | 'mistral'
-    | 'mistral-custom' | 'gemini-legacy' | 'gemini-custom'
+    | 'mistral-custom'
 type ReplayCase = { id: string; route: RouteName; root?: RecordValue; conversation?: RecordValue }
 type Reply = { contentType: 'application/json'; body: string }
 type Route = { url: string; root: RecordValue; preset: RecordValue; reply: Reply; asset?: string }
@@ -44,10 +44,6 @@ const chatReply: Reply = { contentType: 'application/json', body: JSON.stringify
 const mistralReply: Reply = { contentType: 'application/json', body: JSON.stringify({ id: 'synthetic-completion', object: 'chat.completion',
     model: 'synthetic-mistral-upstream-label', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: replyText } }] }) }
 const mistralKey = 'synthetic-tool-replay-mistral-key-8d3a'
-const geminiProxyKey = 'synthetic-tool-replay-gemini-proxy-5a0c'
-const geminiRoot = { google: { accessToken: geminiKey, projectId: '' }, googleClaudeTokenizing: false, antiServerOverloads: false, streamGeminiThoughts: false }
-const geminiReply: Reply = { contentType: 'application/json', body: JSON.stringify({ modelVersion: 'synthetic-gemini-upstream-label',
-    candidates: [{ content: { role: 'model', parts: [{ text: replyText }] }, finishReason: 'STOP' }] }) }
 
 const routes: Record<RouteName, Route> = {
     'openai-chat': {
@@ -101,18 +97,6 @@ const routes: Record<RouteName, Route> = {
         preset: { aiModel: 'reverse_proxy', customAPIFormat: 4, forceReplaceUrl: 'https://synthetic-mistral-proxy.invalid/v1/chat/completions',
             proxyKey: 'synthetic-tool-replay-mistral-proxy-6e91', customProxyRequestModel: 'synthetic-proxy-model', ...sampling },
         reply: mistralReply, asset: '/token/mistral/tokenizer.model',
-    },
-    'gemini-legacy': {
-        url: `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiKey}`,
-        root: geminiRoot, preset: { aiModel: 'gemini-2.0-flash', ...sampling, top_k: 31 }, reply: geminiReply,
-        asset: '/token/gemma/gemma4.json',
-    },
-    'gemini-custom': {
-        url: `https://synthetic-gemini-proxy.invalid/gemini/models/synthetic-proxy-gemini:generateContent?key=${geminiProxyKey}`,
-        root: geminiRoot,
-        preset: { aiModel: 'reverse_proxy', customAPIFormat: 5, forceReplaceUrl: 'https://synthetic-gemini-proxy.invalid/gemini',
-            proxyKey: geminiProxyKey, customProxyRequestModel: 'synthetic-proxy-gemini', ...sampling, top_k: 31 },
-        reply: geminiReply,
     },
 }
 
@@ -208,7 +192,7 @@ it('captures stored tool call replay on every direct route from real Send', asyn
         if (entry.route === 'openai-responses') {
             expect(body.input, entry.id).toContainEqual(expect.objectContaining({ type: 'function_call', call_id: 'call_text', name: 'synthetic_lookup' }))
             expect(body.input, entry.id).toContainEqual({ type: 'function_call_output', call_id: 'call_image', output: 'Image caption.' })
-        } else if (entry.route.startsWith('gemini')) {
+        } else if (entry.route === 'gemini') {
             // Direct Gemini replays only the tools offered with the request, and Send offers none.
             expect(request.body, entry.id).not.toContain('functionCall')
             expect(request.body, entry.id).not.toContain('Synthetic fact.')

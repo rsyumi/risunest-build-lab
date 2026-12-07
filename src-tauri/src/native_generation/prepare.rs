@@ -16,12 +16,11 @@ use risunest_memory::supa::LEGACY_QUERY_MEMO;
 use risunest_prompt::accounting::{message_accounting, MessageAccounting};
 use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
 use risunest_records::{character::Character, preset::Preset, root::Root, settings::Settings};
-use risunest_tokenizer::counter::google::{Answer, GoogleCloud};
 use serde::Serialize;
 use serde_json::{json, Number, Value};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, VecDeque};
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
+use std::collections::BTreeSet;
+use std::sync::{atomic::AtomicBool, Arc, Mutex, PoisonError};
 
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
@@ -198,7 +197,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
     // A streamed reply trims each snapshot it shows, which this route does not do.
-    for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
+    for field in ["removeIncompleteResponse", "inlayErrorResponse"] {
         if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
@@ -340,64 +339,20 @@ type TokenizerFailure = Arc<Mutex<Option<String>>>;
 /// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in `failure`. A run whose lore, start
 /// trigger or memory reads the counts also screens the counter's input limits. Text counts have no message overhead, and
 /// supported tokenizer failures retain their production-boundary identity.
-struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure, google: Option<GoogleCount> }
-
-/// `tokenizeGoogleCloud`: each text the session's answers do not cover asks the count API, and a reply other than 200
-/// counts that text with the profile's Gemma counter. `waiting` tells the owner the machine's request is this count.
-struct GoogleCount { cloud: Arc<GoogleCloud>, pending: Option<CountQueue>, waiting: Arc<AtomicBool> }
-
-// The texts of one count, each with the tokens TS adds after it; the front one is with the host once requested.
-struct CountQueue { texts: VecDeque<(Text, u32)>, total: u32 }
-
-fn tokenizer_failure(failure: &TokenizerFailure, code: String) -> StageError {
-    *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
-    invalid("tokenizer")
-}
-
+struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
 impl Tokens {
     fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
         self.counter.evaluate(text, budget, self.screen).map_err(|error| match error {
             GenerationCountError::Stage(error) => error,
-            GenerationCountError::Tokenizer(code) => tokenizer_failure(&self.failure, code),
+            GenerationCountError::Tokenizer(code) => {
+                *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
+                invalid("tokenizer")
+            }
         })
-    }
-
-    // Counts the queued texts until one needs the count API.
-    fn advance(&mut self, mut queue: CountQueue, budget: &Budget) -> Result<Step<u32>, StageError> {
-        let google = self.google.as_mut().ok_or_else(|| invalid("resume"))?;
-        while let Some((text, extra)) = queue.texts.front() {
-            budget.work(1)?;
-            let Some(total) = google.cloud.cached(text, budget)? else {
-                let request = google.cloud.request(text, budget)?;
-                google.pending = Some(queue);
-                google.waiting.store(true, Ordering::Release);
-                return Ok(Step::NeedsHost(request));
-            };
-            let count = u32::try_from(total.length()?).map_err(|_| invalid("token-count"))?;
-            queue.total = queue.total.saturating_add(count).saturating_add(*extra);
-            queue.texts.pop_front();
-        }
-        Ok(Step::Done(queue.total))
     }
 }
 impl TokenCounter for Tokens {
     fn count(&mut self, input: TokenInput<'_>, budget: &Budget) -> Result<Step<u32>, StageError> {
-        if let Some(google) = &self.google {
-            if google.pending.is_some() { return Err(invalid("token-counter-busy")); }
-            let mut queue = CountQueue { texts: VecDeque::new(), total: 0 };
-            match input {
-                TokenInput::Text(text) => queue.texts.push_back((text.copy(budget)?, 0)),
-                TokenInput::Message(message) => {
-                    queue.total = self.accounting.additional_tokens;
-                    queue.texts.push_back((message.content.copy(budget)?, 0));
-                    if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
-                        queue.texts.push_back((name.copy(budget)?, 1));
-                    }
-                }
-                TokenInput::Messages(_) => return Err(invalid("token-input")),
-            }
-            return self.advance(queue, budget);
-        }
         let message = match input {
             TokenInput::Text(text) => return self.encode(text, budget).map(Step::Done),
             TokenInput::Message(message) => message,
@@ -409,21 +364,7 @@ impl TokenCounter for Tokens {
         }
         Ok(Step::Done(total))
     }
-    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<u32>, StageError> {
-        let google = self.google.as_mut().ok_or_else(|| invalid("resume"))?;
-        let mut queue = google.pending.take().ok_or_else(|| invalid("resume"))?;
-        google.waiting.store(false, Ordering::Release);
-        let (text, extra) = queue.texts.pop_front().ok_or_else(|| invalid("resume"))?;
-        let count = match google.cloud.answer(&text, reply, budget) {
-            Ok(Answer::Api(total)) => u32::try_from(total.length()?).map_err(|_| invalid("token-count"))?,
-            Ok(Answer::Gemma) => self.encode(&text, budget)?,
-            // A failed `fetch` throws out of `encode`.
-            Err(StageError::Host(_)) => return Err(tokenizer_failure(&self.failure, "google_count_failed".into())),
-            Err(error) => return Err(error),
-        };
-        queue.total = queue.total.saturating_add(count).saturating_add(extra);
-        self.advance(queue, budget)
-    }
+    fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> { Err(invalid("resume")) }
 }
 
 // The owner runs no plugin callback but the `editprocess` hooks, nor Lua outside the start trigger and the `editRequest`
@@ -491,7 +432,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
-        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
+        for field in ["removeIncompleteResponse", "inlayErrorResponse"] {
             if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
@@ -635,8 +576,6 @@ struct MachineTrace {
     memory_cut: super::rng::DependencyCut,
     /// Why the plugin call this core yielded last failed, and whether its message is shown.
     plugin_failure: Option<(&'static str, bool)>,
-    /// Set while a counter waits on the Google count API.
-    count_http: Arc<AtomicBool>,
 }
 
 impl MachineTrace {
@@ -696,7 +635,6 @@ impl MachineCore {
             || self.waiting_on_hypa_v3_embedding() || self.waiting_on_trigger_search()
     }
     pub(super) fn waiting_on_trigger_search(&self) -> bool { self.trace.memory_cut.pending(Dependency::TriggerSearch) }
-    pub(super) fn waiting_on_count(&self) -> bool { self.trace.count_http.load(Ordering::Acquire) }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
@@ -780,7 +718,6 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
             _ => invalid("provider-profile"),
         };
         let counter = profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
-        let google = profile::google_count(&snapshot.preset["aiModel"], db, budget).map_err(to_stage)?.map(Arc::new);
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
         let capture = super::lore::capture(&input, &modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
@@ -795,8 +732,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
-        let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone(),
-            google: google.clone().map(|cloud| GoogleCount { cloud, pending: None, waiting: trace.count_http.clone() }) };
+        let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
         let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(),
             cache.as_ref().map(|(operation, cache)| (*operation, cache.clone())), budget)?;

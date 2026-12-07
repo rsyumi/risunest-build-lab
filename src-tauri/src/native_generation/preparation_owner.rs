@@ -20,15 +20,6 @@ pub(super) fn admit(live: Arc<()>) -> Result<Operation, Failure> {
     Operation::new_with_liveness(SLOTS.get_or_init(|| Arc::new(Semaphore::new(64))).clone(), prepare::PREPARATION_LIMITS, live)
 }
 
-/// The limits of the HTTP requests a Send makes besides its provider request.
-pub(super) fn http_limits(transport: TransportLimits) -> http::Limits {
-    http::Limits {
-        url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
-        response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
-        decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
-    }
-}
-
 pub(super) struct MemoryConfig {
     model_id: Text, user_name: Text, host: Text, model: Text, user_agent: Text, think: Option<Think>,
     _charge: Charge,
@@ -220,7 +211,12 @@ impl Resources {
     }
     fn memory_http(&mut self) -> Result<Executor, Failure> {
         if let Some(executor) = self.executor.take() { return Ok(executor); }
-        Executor::new(self.operation.clone(), http_limits(self.transport))
+        let transport = self.transport;
+        Executor::new(self.operation.clone(), http::Limits {
+            url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
+            response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
+            decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
+        })
     }
     fn capture_ollama(&mut self, snapshot: &PreparationSnapshot, names: &Names) -> Result<(), OwnerError> {
         if self.memory.is_some() { return Ok(()); }
@@ -483,7 +479,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         }
                     }
                     HostRequest::Http(request) if resources.host.is_none() && resources.executor.is_some()
-                        || resources.host.is_some() && (core.waiting_on_memory_http() || core.waiting_on_count()) => {
+                        || resources.host.is_some() && core.waiting_on_memory_http() => {
                         let mut executor = match resources.memory_http() {
                             Ok(executor) => executor,
                             Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),

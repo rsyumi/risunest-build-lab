@@ -186,13 +186,15 @@ add('trigger-start-only', {
     reply: { content: 'After start.' },
 })
 
+// The WebView speaks the stage's result after the send, so Auto Speech leaves the stage to apply the reply.
+add('tts-auto-speech', { root: { ttsAutoSpeech: true }, hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Spoken.' } })
+
 // Declines. Each case also registers an editoutput hook, so the decline must come before its request.
 add('decline-output-trigger', {
     character: { triggerscript: [{ comment: '', type: 'output', conditions: [], effect: [{ type: 'setvar', operator: '=', var: 'seen', value: 'yes' }] }] },
     hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Triggered.' }, decline: 'outputTrigger',
 })
 add('decline-chat-output', { listeners: 1, hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Listened.' }, decline: 'chatOutput' })
-add('decline-tts', { root: { ttsAutoSpeech: true }, hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Spoken.' }, decline: 'ttsAutoSpeech' })
 add('decline-inlay-imggen', {
     character: { inlayViewScreen: true, viewScreen: 'imggen', newGenData: genData({ prompt: 'best quality, {{slot}}', instructions: 'Describe the scene.' }) }, hooks: 1, replies: [{ suffix: ' [h]' }],
     reply: { content: 'No image tag.' }, decline: 'inlayImageGeneration',

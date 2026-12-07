@@ -17,10 +17,9 @@ use risunest_providers::{
     openai_compatible::{project as openai, BuildError},
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
-use risunest_tokenizer::counter::google::{GoogleCloud, GoogleCloudMemo};
 use risunest_tokenizer::id::{self, ModelTokenizer, TokenizerId, TokenizerSettings};
 use serde_json::Value;
-use std::{sync::{atomic::AtomicBool, Arc, OnceLock}, time::Duration};
+use std::{sync::{atomic::AtomicBool, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral }
@@ -35,7 +34,6 @@ impl Profile {
                 Some(2.0) => Ok(Self::Anthropic),
                 Some(0.0) => Ok(Self::OpenAiCompatible),
                 Some(4.0) => Ok(Self::Mistral),
-                Some(5.0) => Ok(Self::Gemini),
                 None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
                 _ => Err(unsupported("model")),
             },
@@ -56,7 +54,11 @@ impl Profile {
 
     pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
 
-    pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
+    // A family whose TS request passes through the plugin body interceptors without a native call to them. Hosted
+    // Ollama has no label; every other family calls them from its transport.
+    pub(super) fn uses_body_interceptors(self) -> bool {
+        match self { Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral => false }
+    }
 
     pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
@@ -80,9 +82,7 @@ impl Profile {
             return Ok(());
         }
         if self == Self::Gemini {
-            // The count API prints the stored key into its URL; the Custom API counts with its own tokenizer setting.
-            if truth(&db["googleClaudeTokenizing"]) && db["aiModel"] != "reverse_proxy"
-                && google_access_token(db).is_some_and(|token| !token.is_string()) { return Err(unsupported("tokenizer")); }
+            if truth(&db["googleClaudeTokenizing"]) { return Err(unsupported("tokenizer")); }
             return Ok(());
         }
         if self == Self::Mistral {
@@ -193,37 +193,6 @@ pub(super) fn route_counter(model: &Value, custom_tokenizer: Option<&str>, budge
     crate::native_tokenizer::GenerationCounter::resolve(id).map_err(|_| unsupported("tokenizerModel"))
 }
 
-// `db.google?.accessToken`: absent when `google` is not an object or has no key.
-fn google_access_token(db: &Value) -> Option<&Value> { db.get("google").and_then(|google| google.get("accessToken")) }
-
-struct NoFields;
-impl Source for NoFields {
-    fn get(&self, _: &str) -> Option<&Ir> { None }
-    fn default(&self, _: &str) -> Option<&Ir> { None }
-}
-
-/// `tokenizeGoogleCloud`, which `encode` reaches for a stock Gemini model under `googleClaudeTokenizing` in place of
-/// Gemma. Its answers are kept for the session, as TypeScript keeps its count cache.
-pub(super) fn google_count(model: &Value, db: &Value, budget: &Budget) -> Result<Option<GoogleCloud>, PreparationError> {
-    static MEMO: OnceLock<GoogleCloudMemo> = OnceLock::new();
-    let Some(name) = model.as_str().filter(|name| catalog::is_direct_gemini(name)) else { return Ok(None) };
-    let invalid = |_| unsupported("requestBudget");
-    let model = Text::from_str(name, budget).map_err(invalid)?;
-    let model_tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
-    let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: None,
-        google_claude_tokenizing: truth(&db["googleClaudeTokenizing"]),
-        model_tokenizer: ModelTokenizer::from_number(f64::from(model_tokenizer)), plugin: None };
-    if !matches!(id::select(&settings), Ok(TokenizerId::GoogleCloud)) { return Ok(None); }
-    let internal_id = catalog::describe(&model, &NoFields, budget).map_err(build_error)?.internal_id
-        .ok_or_else(|| unsupported("model"))?;
-    let access_token = match google_access_token(db) {
-        None => None,
-        Some(Value::String(token)) => Some(Text::from_str(token, budget).map_err(invalid)?),
-        Some(_) => return Err(unsupported("tokenizer")),
-    };
-    Ok(Some(GoogleCloud { internal_id, access_token, memo: MEMO.get_or_init(GoogleCloudMemo::new).clone() }))
-}
-
 #[cfg(test)]
 #[test]
 fn the_anthropic_catalog_capture_selects_only_direct_messages_models() {
@@ -239,26 +208,6 @@ fn the_anthropic_catalog_capture_selects_only_direct_messages_models() {
         } else {
             assert!(!matches!(Profile::select(&preset), Ok(Profile::Anthropic)), "{}", record["id"]);
         }
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn the_google_catalog_capture_selects_text_models_and_the_custom_gemini_format() {
-    let catalog: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/providers/google/catalog.expected.json")).unwrap();
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
-    let result = &catalog["cases"][0]["result"];
-    for entry in result["entries"].as_array().unwrap() {
-        let preset = serde_json::json!({"aiModel":entry["record"]["id"]});
-        assert!(matches!(Profile::select(&preset), Ok(Profile::Gemini)), "{}", preset["aiModel"]);
-        assert_eq!(route_tokenizer(&preset["aiModel"], None, &budget).unwrap(), TokenizerId::Gemma);
-    }
-    for id in result["refused"].as_array().unwrap() {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Err(error) if error == unsupported("model")), "{id}");
-    }
-    for (format, gemini) in [(serde_json::json!(5), true), (serde_json::json!(6), false), (serde_json::json!("5"), false)] {
-        let selected = Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":format}));
-        assert_eq!(matches!(selected, Ok(Profile::Gemini)), gemini, "{format}");
     }
 }
 

@@ -947,17 +947,25 @@ fn exposes_cloud_credential(history: &[Url], next: &Url) -> bool {
     previous.scheme() == "https" && next.scheme() == "http" && history.iter().all(same_authority)
 }
 
-async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, budget: &Budget, cancel: &Cancellation) -> Result<OpenResponse, Failure> {
+async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, budget: &Budget, cancel: &Cancellation,
+    interceptors: Option<&TransportContext>) -> Result<OpenResponse, Failure> {
     limits.validate()?;
     budget.check().map_err(|error| at(Stage::Request, error))?;
     let (url, _url_charge) = match cloud { Some(cloud) => cloud.endpoint(limits, budget)?, None => endpoint(config.host, limits, budget)? };
     if config.browser_user_agent.len() > limits.max_user_agent_bytes { return Err(Failure::Limit("user-agent-bytes")); }
     let _agent_charge = budget.reserve_owned(config.browser_user_agent.len()).map_err(|error| at(Stage::Request, error))?;
     let agent = user_agent(config.browser_user_agent, limits.max_user_agent_bytes)?;
-    let (bytes, _body_charge, _extra_body_charge) = match payload {
+    let (mut bytes, mut _body_charge, mut _extra_body_charge) = match payload {
         RequestPayload::Main(prepared) => request_body(prepared, config, limits, budget)?,
         RequestPayload::Memory(value) => ir_request_body(value, limits, budget)?,
     };
+    // The Ollama SDK request of Ollama Cloud passes its JSON text through the plugin body interceptors.
+    if let (Some(context), Some(_), RequestPayload::Main(_)) = (interceptors.filter(|context| context.interceptors.is_some()), cloud, &payload) {
+        super::provider_http::intercept_body(&mut bytes, "ollama_sdk", super::provider_http::BodyForm::Text, context).await?;
+        if bytes.len() > limits.max_request_bytes { return Err(Failure::Limit("request-bytes")); }
+        drop((_body_charge, _extra_body_charge.take()));
+        _body_charge = budget.reserve_owned(bytes.capacity()).map_err(|error| at(Stage::Request, error))?;
+    }
     #[cfg(all(test, target_os = "windows"))]
     crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::RequestFormatted);
     let builder = crate::platform_tls::client_builder();
@@ -1042,7 +1050,7 @@ pub(crate) struct BufferedOllamaRequest<'a> {
 // A subrequest shares the main transport's request, decoding and cleanup, without a generation delivery sink.
 pub(crate) async fn buffered(request: BufferedOllamaRequest<'_>, config: &CapturedOllamaConfig<'_>, limits: TransportLimits,
     budget: &Budget, cancel: &Cancellation) -> Result<Value, Failure> {
-    let response = response_body(RequestPayload::Memory(request.body), config, None, limits, budget, cancel).await?;
+    let response = response_body(RequestPayload::Memory(request.body), config, None, limits, budget, cancel, None).await?;
     let names = ReplyNames::Memory { user_name: request.user_name, messages: request.messages };
     let value = buffered_body(response.body, names, limits, budget, cancel).await?;
     budget.check().map_err(|error| at(Stage::Transform, error))?;
@@ -1055,18 +1063,24 @@ pub(crate) async fn buffered(request: BufferedOllamaRequest<'_>, config: &Captur
     Ok(value)
 }
 
-async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
-    let response = response_body(RequestPayload::Main(prepared), config, cloud, limits, delivery.budget, delivery.cancel).await?;
+async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, delivery: &mut Delivery<'_>,
+    context: &TransportContext) -> Result<(), Failure> {
+    let response = response_body(RequestPayload::Main(prepared), config, cloud, limits, delivery.budget, delivery.cancel, Some(context)).await?;
     if config.streaming { return stream(response.body, delivery, limits).await; }
     let value = buffered_body(response.body, ReplyNames::Main(prepared), limits, delivery.budget, delivery.cancel).await?;
     delivery.publish_buffered(value, limits).await
 }
 
-pub(crate) struct TransportContext { pub(super) budget: Budget, pub(super) cancel: Cancellation }
+pub(crate) struct TransportContext {
+    pub(super) budget: Budget,
+    pub(super) cancel: Cancellation,
+    // The WebView's plugin body interceptors, when the capture registered any.
+    pub(super) interceptors: Option<std::sync::Arc<super::host_port::HostPort>>,
+}
 impl TransportContext {
     pub fn new(limits: ir::Limits, cancel: Cancellation) -> Result<Self, Failure> {
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| at(Stage::Request, error))?;
-        Ok(Self { budget, cancel })
+        Ok(Self { budget, cancel, interceptors: None })
     }
 }
 pub(super) async fn generate(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits,
@@ -1079,7 +1093,7 @@ pub(super) async fn generate(prepared: &PreparedOllamaTurn, config: &CapturedOll
             Err(failure) => return delivery.settle(Err(failure)),
         }
     }
-    let result = execute(prepared, config, cloud, limits, &mut delivery).await.map_err(|failure| match cloud {
+    let result = execute(prepared, config, cloud, limits, &mut delivery, context).await.map_err(|failure| match cloud {
         Some(cloud) => cloud.redact_failure(failure, &context.budget).unwrap_or_else(|error| error),
         None => failure,
     });
