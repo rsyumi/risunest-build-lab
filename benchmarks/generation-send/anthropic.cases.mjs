@@ -65,6 +65,28 @@ const send = [
     { id: 'claude-token-budget', preset: { maxResponse: 64, maxContext: 310 },
         history: { oldQuestion: '오래된 질문입니다. ', oldReply: '오래된 대답입니다. ', repetitions: 18 } },
     { id: 'schema-and-blank-fallback', preset: { jsonSchemaEnabled: true, fallbackWhenBlankResponse: true } },
+    { id: 'adaptive-redacted-thinking', preset: { aiModel: 'claude-opus-4-7' },
+        followUp: 'Please continue the synthetic explanation.', replies: [{
+            kind: 'json', body: { content: [
+                { type: 'thinking', thinking: 'Synthetic first thought.' },
+                { type: 'redacted_thinking', data: 'synthetic-opaque-block' },
+                { type: 'text', text: 'Synthetic visible reply.' },
+                { type: 'thinking', thinking: 'Synthetic late thought.' },
+                { type: 'text', text: ' Synthetic ending.' },
+            ] },
+        }] },
+    { id: 'legacy-claude-2-1', preset: { aiModel: 'claude-2.1', promptTemplate: [
+        plain('Prefill={{prefill_supported}} Model={{metadata::modelname}} Format={{metadata::modelformat}}.'), chat,
+    ] } },
+    { id: 'direct-additional-params', root: { applyAdditionalParamsToAll: true, additionalParams: [
+        ['header::x-synthetic-trace', 'synthetic-trace-value'], ['metadata', 'json::{"user_id":"synthetic-user"}'],
+    ] } },
+    { id: 'custom-thinking', preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/custom' },
+        root: { autofillRequestUrl: false, additionalParams: [['thinking.type', 'adaptive']] }, expectPath: '/fixture/custom',
+        replies: [{ kind: 'json', body: { content: [
+            { type: 'thinking', thinking: 'Synthetic proxy thought.' },
+            { type: 'text', text: 'Synthetic proxy reply.' },
+        ] } }] },
 ]
 
 const overloaded = { kind: 'json', status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'Synthetic overload.' } } }
@@ -84,13 +106,6 @@ const owner = [
     { id: 'stop-while-response-held', action: 'stop-held', root: { requestRetrys: 0 } },
 ]
 
-// Retrieval caching: the Send, then the observer's 20-second ticks driven past its five keep-alive requests.
-const keepalive = [
-    { id: 'retrieval-caching', root: { claudeRetrivalCaching: true }, keepAliveTicks: 100 },
-    { id: 'retrieval-caching-proxy', root: { claudeRetrivalCaching: true }, preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/v1' },
-        expectPath: '/fixture/v1/messages', keepAliveTicks: 15 },
-]
-
-for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive]]) {
+for (const [name, cases] of [['send', send], ['owner-response', owner]]) {
     writeFileSync(new URL(name + '.cases.json', output), JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
 }

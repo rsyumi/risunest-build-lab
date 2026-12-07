@@ -510,12 +510,15 @@ impl GenerationCounter {
         Self::with_models(id, &NO_MODELS)
     }
 
+    /// Whether a Send counts `id` here: tiktoken and every bundled model family. The plugin, local Hugging Face and
+    /// Google count API tokenizers have no native counter.
+    pub(crate) fn counts(id: TokenizerId) -> bool { id.encoding().is_some() || MODEL_FAMILIES.contains(&id) }
+
     pub(crate) fn with_models<A: ModelAssets>(id: TokenizerId, models: &Models<A>) -> Result<Self, &'static str> {
         match id {
             TokenizerId::Cl100kBase => Ok(Self::Tiktoken(Encoding::Cl100kBase)),
             TokenizerId::O200kBase => Ok(Self::Tiktoken(Encoding::O200kBase)),
-            TokenizerId::Claude | TokenizerId::Gemma | TokenizerId::DeepSeek | TokenizerId::DeepSeekV4 =>
-                models.ensure(id).map(Self::Model).map_err(|_| "tokenizerModel"),
+            id if MODEL_FAMILIES.contains(&id) => models.ensure(id).map(Self::Model).map_err(|_| "tokenizerModel"),
             _ => Err("tokenizer"),
         }
     }

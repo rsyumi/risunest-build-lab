@@ -4713,6 +4713,7 @@ dependencies = [
  "jni 0.22.4",
  "keyring",
  "libc",
+ "moxcms",
  "native-tls",
  "notify-rust",
  "oauth2",
@@ -4740,6 +4741,7 @@ dependencies = [
  "risunest-regex",
  "risunest-release-update",
  "risunest-render",
+ "risunest-services",
  "risunest-small-object-store",
  "risunest-sync-connect",
  "risunest-sync-server",
@@ -4943,6 +4945,13 @@ dependencies = [
 
 [[package]]
 name = "risunest-render"
+version = "0.1.0"
+dependencies = [
+ "risunest-ir",
+]
+
+[[package]]
+name = "risunest-services"
 version = "0.1.0"
 dependencies = [
  "risunest-ir",

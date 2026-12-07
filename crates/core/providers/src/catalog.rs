@@ -11,6 +11,7 @@ use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 
 mod anthropic;
+mod deepinfra;
 mod deepseek;
 mod google;
 mod openai;
@@ -28,7 +29,7 @@ pub trait Source {
 /// `LLMProvider` (`src/ts/model/types.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Aws = 11, DeepSeek = 12, NanoGPT = 15, Ollama = 16 }
+pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
 pub(crate) struct Entry {
@@ -132,8 +133,8 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
 }
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
-    ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(google::FLASH).chain(openai::CHAT)
-        .find(|entry| id.equals_ascii(entry.id.as_bytes()))
+    ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::FLASH)
+        .chain(openai::CHAT).find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
 }
 
@@ -143,12 +144,16 @@ pub fn is_direct_openai_chat(id: &str) -> bool { openai::CHAT.iter().any(|entry|
 /// Stock DeepSeek Beta Chat Completions models.
 pub fn is_direct_deepseek(id: &str) -> bool { deepseek::ENTRIES.iter().any(|entry| entry.id == id) }
 
+/// Stock DeepInfra OpenAI-compatible Chat Completions models.
+pub fn is_direct_deepinfra(id: &str) -> bool { deepinfra::ENTRIES.iter().any(|entry| entry.id == id) }
+
 /// Stock Responses twins generated from the static OpenAI Chat Completions catalog.
 pub fn is_direct_openai_responses(id: &str) -> bool { direct_responses_entry(id).is_some() }
 
-/// Whether the static catalog entry uses the direct Anthropic Messages API.
+/// Whether the static catalog entry uses the direct Anthropic Messages API, which TS also sends the legacy models through.
 pub fn is_direct_anthropic(id: &str) -> bool {
-    anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Anthropic && entry.format == LlmFormat::Anthropic)
+    anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Anthropic
+        && matches!(entry.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy))
 }
 
 /// Stock ordinary Flash and Flash Lite models of Google AI Studio.
@@ -178,7 +183,11 @@ pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result
         format: if responses { LlmFormat::OpenAIResponseAPI } else { entry.format },
         flags,
         parameters: entry.parameters.iter().map(|name| Text::from_str(name, budget)).collect::<Result<_, _>>()?,
-        endpoint: (entry.provider == Provider::DeepSeek).then(|| Text::from_str(deepseek::ENDPOINT, budget)).transpose()?,
+        endpoint: match entry.provider {
+            Provider::DeepSeek => Some(Text::from_str(deepseek::ENDPOINT, budget)?),
+            Provider::DeepInfra => Some(Text::from_str(deepinfra::ENDPOINT, budget)?),
+            _ => None,
+        },
     })
 }
 
@@ -296,6 +305,38 @@ mod tests {
         }
         for id in ["gpt-5-2025-08-07", "gpt-5.5-response-api", "gpt-4.1-mini", "instructgpt35", "reverse_proxy"] {
             assert!(!is_direct_openai_chat(id), "{id}");
+        }
+    }
+
+    // The DeepInfra entries are the ids `makeDeepInfraModels` lists in `src/ts/model/modellist.ts`, with its descriptor.
+    #[test]
+    fn deepinfra_catalog_is_the_typescript_model_list() {
+        let source = include_str!("../../../../src/ts/model/modellist.ts");
+        let list = source.split_once("...makeDeepInfraModels([").unwrap().1.split_once("])").unwrap().0;
+        let names: Vec<&str> = list.split(',').map(str::trim).filter(|item| !item.is_empty())
+            .map(|item| item.strip_prefix('\'').and_then(|item| item.strip_suffix('\'')).unwrap()).collect();
+        assert_eq!(names.len(), 27);
+        let ids: Vec<String> = names.iter().map(|name| format!("deepinfra_{name}")).collect();
+        assert_eq!(ids, deepinfra::ENTRIES.iter().map(|entry| entry.id).collect::<Vec<_>>());
+        let b = budget();
+        let source = Fields(Vec::new());
+        for (id, name) in ids.iter().zip(names) {
+            assert!(is_direct_deepinfra(id) && !is_direct_deepseek(id), "{id}");
+            let model_id = Text::from_str(id, &b).unwrap();
+            let model = describe(&model_id, &source, &b).unwrap();
+            assert_eq!(model.internal_id.as_ref().and_then(Text::as_unicode), Some(name));
+            assert_eq!(model.endpoint.as_ref().and_then(Text::as_unicode), Some("https://api.deepinfra.com/v1/openai/chat/completions"));
+            assert_eq!(model.format, LlmFormat::OpenAICompatible);
+            assert_eq!(model.flags, [LlmFlag::HasFirstSystemPrompt, LlmFlag::RequiresAlternateRole, LlmFlag::MustStartWithUserInput,
+                LlmFlag::HasPrefill, LlmFlag::DeepSeekThinkingOutput, LlmFlag::HasStreaming]);
+            assert_eq!(model_tokenizer(&model_id), Some(13));
+            let record = risunest_ir::json::stringify(&model_record(&model_id, &source, &b).unwrap(), &b).unwrap().unwrap();
+            let expected = format!(r#"{{"id":"{id}","name":"{name}","shortName":"{name}","internalID":"{name}","provider":13,"format":0,"flags":[7,9,10,4,19,8],"tokenizer":13}}"#);
+            assert!(record.equals(&Text::from_str(&expected, &b).unwrap()), "{id}");
+        }
+        for id in ["deepinfra_", "deepinfra_unlisted/model", "deepseek-ai/DeepSeek-V3"] {
+            assert!(!is_direct_deepinfra(id), "{id}");
+            assert!(matches!(describe(&Text::from_str(id, &b).unwrap(), &source, &b), Err(BuildError::Unsupported("model"))), "{id}");
         }
     }
 

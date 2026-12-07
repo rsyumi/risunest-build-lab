@@ -10,7 +10,8 @@
 //!    plus the reply at that message's index.
 //! 2. `trimUntilPunctuation` when `removeIncompleteResponse` is on, then the emotion inlay.
 //! 3. The commit: the first output is appended (or replaces the continued message); with two or more outputs each one
-//!    becomes a response variant of it (`precomputedResponseVariants`).
+//!    becomes a response variant of it (`precomputedResponseVariants`). A multiline reply with no outputs commits
+//!    nothing and keeps the last message as its output target (`legacyFallbackTarget`).
 //!
 //! Then the current-chat pass parses every stored message with `runVar` ([`ResponseStages::text`]), the output trigger
 //! runs ([`OutputTriggers`], `runTrigger(char, 'output')`), and the output message is found again by its `chatId`.
@@ -26,9 +27,9 @@
 //! request or effect, which becomes `Invalid("<name>-after-host")`. Cancellation and adapter misuse have no fallback.
 //! For a streamed script failure the owner retains its last processed publication.
 //!
-//! Declines, checked over the stored data before the first host request and the first effect: `multilineEmpty` (zero
-//! outputs, where TS keeps the tail message as the output target), `groupChat`, `ttsAutoSpeech` (TS speaks each output
-//! through `sayTTS`), `chatOutput` (registered `pluginV2.chatOutput` listeners, which run after the output trigger),
+//! Declines, checked over the stored data before the first host request and the first effect: `groupChat`,
+//! `ttsAutoSpeech` (TS speaks each output through `sayTTS`),
+//! `chatOutput` (registered `pluginV2.chatOutput` listeners, which run after the output trigger),
 //! `inlayImageGeneration` (`viewScreen: 'imggen'` starts image generation and commits its result later) and
 //! `outputTrigger` (a character or module trigger that runs in output mode, without [`OutputTriggers`]), plus the
 //! declines of [`OutputScripts`] runs and of [`OutputTriggers::admit`].
@@ -211,8 +212,21 @@ pub struct ResponseApplied {
     pub resend_chat: bool,
     /// The output message's index after the trigger.
     pub output: usize,
+    /// What `output` names.
+    pub target: OutputTarget,
     pub effects: Vec<ResponseEffect>,
     pub deferred: OwnedVec<Deferred>,
+}
+
+/// The message [`ResponseApplied::output`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputTarget {
+    /// The message the response appended or continued, whose `chatId` is the generation id.
+    Committed,
+    /// `legacyFallbackTarget`: a multiline reply with no results committed nothing and kept the last message.
+    Tail,
+    /// The same in a conversation without messages: `output` is the message count and names no message.
+    Empty,
 }
 
 #[derive(Debug)]
@@ -226,6 +240,17 @@ pub enum ResponseOutcome {
 /// message at its index has its `chatId`, and found again by that id after an edit that moves messages.
 #[derive(Debug)]
 struct Target { index: usize, id: Option<Text> }
+
+/// `legacyFallbackTarget` (`captureGenerationTailFallbackOperation`), the output target of a multiline reply with no
+/// results, taken before anything runs and never written. It is not the stage's [`Target`]: TS leaves `outputTarget`
+/// unset, so only the refresh after the current-chat pass and the ownership check after the output trigger read it.
+#[derive(Debug)]
+enum Fallback {
+    /// The last message (`continueLast`), followed by its `chatId`.
+    Tail { index: usize, id: Option<Text> },
+    /// No message to continue: owned while the conversation stays without messages.
+    Empty,
+}
 
 enum Phase {
     Ready,
@@ -266,6 +291,7 @@ pub struct ResponseStage {
     progressed: bool,
     next: usize,
     target: Option<Target>,
+    fallback: Option<Fallback>,
     /// `continueBaseData`.
     base: Option<Text>,
     /// `multilineRerolls`.
@@ -301,14 +327,21 @@ impl ResponseStage {
         let streamed = stream_previous.is_some();
         Self { character, module_triggers, conversation, history_start, outputs, multiline, continue_generation, generation_id, saying,
             streamed, stream_previous, generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
-            progressed: false, next: 0, target: None, base: None, variants: Vec::new(), result: None, emotion_changed: false,
-            resend_chat: false, deferred: None }
+            progressed: false, next: 0, target: None, fallback: None, base: None, variants: Vec::new(), result: None,
+            emotion_changed: false, resend_chat: false, deferred: None }
     }
 
     pub fn start(&mut self, budget: &Budget) -> Result<Step<ResponseOutcome>, StageError> {
         if !matches!(self.phase, Phase::Ready) { return Err(invalid("response-started")); }
         self.phase = Phase::Finished;
         self.admit(budget)?;
+        if self.multiline && self.outputs.is_empty() {
+            let rows = messages(&self.conversation, budget)?;
+            self.fallback = Some(match rows.last() {
+                Some(tail) => Fallback::Tail { index: rows.len() - 1, id: message_id(tail, budget)?.map(|id| id.copy(budget)).transpose()? },
+                None => Fallback::Empty,
+            });
+        }
         self.drive(Event::Output, budget)
     }
 
@@ -357,7 +390,6 @@ impl ResponseStage {
     fn admit(&mut self, budget: &Budget) -> Result<(), StageError> {
         if !matches!(self.character, Value::Object(_)) { return Err(invalid("character")); }
         let length = messages(&self.conversation, budget)?.len();
-        if self.multiline && self.outputs.is_empty() { return Err(unsupported("multilineEmpty")); }
         if self.settings.group_chat { return Err(unsupported("groupChat")); }
         if self.settings.tts_auto_speech { return Err(unsupported("ttsAutoSpeech")); }
         if self.settings.output_listeners > 0 { return Err(unsupported("chatOutput")); }
@@ -369,8 +401,9 @@ impl ResponseStage {
             }
         }
         if self.streamed && self.continue_generation { return Err(invalid("streamed-continue")); }
-        // `captureGenerationConversationOperation({ continueLast: true })` throws before any script runs.
-        if self.continue_generation && length == 0 { return Err(invalid("continue-empty-conversation")); }
+        // `captureGenerationConversationOperation({ continueLast: true })` throws before any script runs; the first output
+        // takes it, so a reply with none never does.
+        if self.continue_generation && length == 0 && !self.outputs.is_empty() { return Err(invalid("continue-empty-conversation")); }
         Ok(())
     }
 
@@ -562,6 +595,8 @@ impl ResponseStage {
         }
         if self.target.is_some() && !self.owned(budget)? { return Ok(Event::Stale); }
         self.deferred = Some(self.current_chat_pass(budget)?);
+        // `getOutputTarget()?.refresh()`: the fallback target is found again after the pass, whose writes stay.
+        if self.fallback.is_some() && !self.fallback_owned(budget)? { return Ok(Event::Stale); }
         if !self.output_trigger(budget)? { return Ok(Event::Finish); }
         let Some(triggers) = self.stages.triggers.as_mut() else { return Err(unsupported("outputTrigger")) };
         let mut runner = triggers.runner(&self.conversation, budget)?;
@@ -616,11 +651,22 @@ impl ResponseStage {
         Ok(())
     }
 
-    /// The output message found again by its id (`recaptureGenerationConversationOperation`).
+    /// The output message found again by its id (`recaptureGenerationConversationOperation`). The fallback target is
+    /// only checked for ownership after the trigger (`hasOutputOwnership()`), which follows the tail by its `chatId`.
     fn finish(&mut self, budget: &Budget) -> Result<Step<ResponseOutcome>, StageError> {
         let mut output = None;
-        for (index, message) in messages(&self.conversation, budget)?.iter().enumerate() {
-            if message_id(message, budget)?.is_some_and(|id| id.equals(&self.generation_id)) { output = Some(index); break; }
+        let mut target = OutputTarget::Committed;
+        if self.fallback.is_some() {
+            if self.fallback_owned(budget)? {
+                (output, target) = match &self.fallback {
+                    Some(Fallback::Tail { index, .. }) => (Some(*index), OutputTarget::Tail),
+                    _ => (Some(messages(&self.conversation, budget)?.len()), OutputTarget::Empty),
+                };
+            }
+        } else {
+            for (index, message) in messages(&self.conversation, budget)?.iter().enumerate() {
+                if message_id(message, budget)?.is_some_and(|id| id.equals(&self.generation_id)) { output = Some(index); break; }
+            }
         }
         let Some(output) = output else { return Ok(Step::Done(ResponseOutcome::Stale { effects: self.take_effects() })) };
         if self.streamed && self.inlay(budget)? == Some(true) {
@@ -634,9 +680,32 @@ impl ResponseStage {
         }
         let result = match self.result.take() { Some(result) => result, None => Text::from_str("", budget)? };
         Ok(Step::Done(ResponseOutcome::Applied(ResponseApplied {
-            result, emotion_changed: self.emotion_changed, resend_chat: self.resend_chat, output, effects: self.take_effects(),
+            result, emotion_changed: self.emotion_changed, resend_chat: self.resend_chat, output, target, effects: self.take_effects(),
             deferred: self.deferred.take().expect("current-chat pass"),
         })))
+    }
+
+    /// `refresh()` and `isOwned()` of the fallback target as an active conversation session answers them: the tail is
+    /// the one message with its `chatId`, which it must have; the empty target holds while the conversation has no
+    /// message.
+    fn fallback_owned(&mut self, budget: &Budget) -> Result<bool, StageError> {
+        let rows = messages(&self.conversation, budget)?;
+        match &mut self.fallback {
+            Some(Fallback::Tail { index, id: Some(id) }) => {
+                let mut found = None;
+                for (at, message) in rows.iter().enumerate() {
+                    if !message_id(message, budget)?.is_some_and(|stored| stored.equals(id)) { continue; }
+                    if found.is_some() { return Ok(false); }
+                    found = Some(at);
+                }
+                let Some(at) = found else { return Ok(false) };
+                *index = at;
+                Ok(true)
+            }
+            Some(Fallback::Tail { id: None, .. }) => Ok(false),
+            Some(Fallback::Empty) => Ok(rows.is_empty()),
+            None => Err(invalid("response-fallback")),
+        }
     }
 
     fn commit_fields(&self) -> Commit<'_> {

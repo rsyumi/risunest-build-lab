@@ -11,6 +11,8 @@ import type { OpenAIChat } from "../process/index.svelte";
 import { fetchNative, globalFetch, readImage, saveAsset } from "../globalApi.svelte";
 import { bodyIntercepterStore, DBState, hotReloading } from "../stores.svelte";
 import type { NativePluginParticipation } from "../storage/nativeGeneration";
+import { prepareNativePersistenceValue } from "../storage/nativePersistenceValue";
+import { registeredCustomPluginMCPs } from "../process/mcp/pluginmcp";
 import type { ScriptMode } from "../process/scripts";
 import { areV3PluginScriptsSettled, areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity } from "./apiV3/v3.svelte";
 import { pluginCodeTranspiler } from "./apiV3/transpiler";
@@ -477,6 +479,8 @@ export function capturePluginParticipation(): NativePluginParticipation {
         [Key in keyof typeof pluginParticipationRegistries]:
             typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
     }[keyof typeof pluginParticipationRegistries]) => pluginsOffForThisStart ? 0 : pluginV2[registry].size
+    // Compared with the stored `mcp.url`, so in the form the store keeps text.
+    const mcpIds = prepareNativePersistenceValue([...registeredCustomPluginMCPs.keys()], 'plugin MCP ids')
 
     return {
         settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && activePluginLoads === 0
@@ -488,6 +492,7 @@ export function capturePluginParticipation(): NativePluginParticipation {
         replacerAfterRequest: count('replacerafterRequest'),
         chatOutput: count('chatOutput'),
         bodyIntercepters: pluginsOffForThisStart ? 0 : bodyIntercepterStore.length,
+        ...(mcpIds.length ? { mcpIds } : {}),
     }
 }
 

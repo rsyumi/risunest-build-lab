@@ -71,7 +71,7 @@ fn form_encode(value: &str, output: &mut String) {
 }
 
 /// `new URLSearchParams(pairs).toString()`.
-fn form(pairs: &[(String, String)]) -> String {
+pub(crate) fn form(pairs: &[(String, String)]) -> String {
     let mut output = String::new();
     for (index, (name, value)) in pairs.iter().enumerate() {
         if index != 0 { output.push('&'); }

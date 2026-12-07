@@ -423,7 +423,7 @@ export function createPersistenceCanonicalCapture(read: {
                                         }
                                         let captureMessage = messages.get(message)
                                         if (!captureMessage) {
-                                            const fields = untrack(() => objectCapture(() => message as unknown as Record<string, unknown>, new Set(), false))
+                                            const fields = untrack(() => objectCapture(() => message as unknown as Record<string, unknown>, new Set(), false, undefined, true))
                                             let previousFields: unknown
                                             let previousValue: Chat['message'][number]
                                             captureMessage = () => {

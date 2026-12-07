@@ -16,7 +16,8 @@ async fn live_deepseek_send_matches_fresh_typescript_oracle() {
     assert_eq!(
         cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(),
         ["chat-buffered-prefix", "reasoner-buffered-prefix", "v4-pro-off-buffered",
-         "v4-flash-high-stream", "v4-pro-max-bound-stop"],
+         "v4-flash-high-stream", "v4-pro-max-bound-stop", "deepinfra-v3-buffered", "deepinfra-r1-buffered-reasoning",
+         "deepinfra-gemma-stream-reasoning", "custom-api-mistral-tokenizer"],
     );
     let observed_tokens = |index: usize| cases[index]["output"]["generationInfo"]["inputTokens"].as_u64().unwrap();
     assert_eq!(observed_tokens(0), observed_tokens(1), "both legacy models use the same tokenizer");
@@ -25,10 +26,30 @@ async fn live_deepseek_send_matches_fresh_typescript_oracle() {
     for case in cases {
         let id = case["id"].as_str().unwrap();
         let db = &case["database"];
-        let key = db["root"]["OaiCompAPIKeys"]["deepseek"].as_str().unwrap();
+        let provider = case["provider"].as_str().unwrap();
+        let (key, origin) = match provider {
+            "deepseek" => (db["root"]["OaiCompAPIKeys"]["deepseek"].as_str().unwrap(), "https://api.deepseek.com"),
+            "deepinfra" => (db["root"]["OaiCompAPIKeys"]["deepinfra"].as_str().unwrap(), "https://api.deepinfra.com"),
+            "reverse_proxy" => (db["presets"][0]["proxyKey"].as_str().unwrap(), "https://synthetic-proxy.invalid"),
+            other => panic!("{id}: unexpected provider {other}"),
+        };
         assert!(key.starts_with("synthetic-"), "only synthetic credentials may be replayed");
+        let expected_requests = case["requests"].as_array().unwrap();
+        assert_eq!(expected_requests.len(), 1, "{id}");
+        let expected = &expected_requests[0];
+        let server = loopback::serve(vec![replay_reply(&expected["reply"])]).await;
         let mut database = db["root"].clone();
         database["botPresets"] = db["presets"].clone();
+        // A Custom API sends to its stored URL, so the replay stores the loopback origin there.
+        if provider == "reverse_proxy" {
+            let presets = database["botPresets"].as_array_mut().unwrap();
+            for record in presets.iter_mut() {
+                let url = record["forceReplaceUrl"].as_str().unwrap().replace(origin, &server.origin);
+                record["forceReplaceUrl"] = json!(url);
+            }
+            let root_url = database["forceReplaceUrl"].as_str().map(|url| url.replace(origin, &server.origin));
+            if let Some(url) = root_url { database["forceReplaceUrl"] = json!(url); }
+        }
         database["characters"] = json!([db["character"]]);
         let mut harness = setup_database(database);
         harness.intent.effective_preset_id = case["effectivePresetId"].as_str().unwrap().into();
@@ -40,11 +61,11 @@ async fn live_deepseek_send_matches_fresh_typescript_oracle() {
             other => panic!("{id}: preparation did not become ready: {other:?}"),
         };
 
-        let expected_requests = case["requests"].as_array().unwrap();
-        assert_eq!(expected_requests.len(), 1, "{id}");
-        let expected = &expected_requests[0];
-        let server = loopback::serve(vec![replay_reply(&expected["reply"])]).await;
-        ready.set_deepseek_test_origin(&server.origin);
+        match provider {
+            "deepseek" => ready.set_deepseek_test_origin(&server.origin),
+            "deepinfra" => ready.set_deepinfra_test_origin(&server.origin),
+            _ => {}
+        }
         let running = harness.execute(ready);
         if case["stopped"] == true {
             server.seen().await;
@@ -58,7 +79,7 @@ async fn live_deepseek_send_matches_fresh_typescript_oracle() {
         let execution = finish(running).await;
         let requests = server.requests();
         assert_eq!(requests.len(), 1, "{id}: {execution:?}");
-        assert_request(&requests[0], expected, "https://api.deepseek.com", id);
+        assert_request(&requests[0], expected, origin, id);
         assert_reopened_send(&harness, &ticket, &execution, case, key);
     }
 }
