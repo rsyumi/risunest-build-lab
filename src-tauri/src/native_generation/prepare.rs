@@ -896,7 +896,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
             conversion?;
             qualify_continue_edits(snapshot, variables)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
-            let profile = Profile::select(&snapshot.preset)?.transport(&snapshot.root);
+            let profile = Profile::select(&snapshot.preset)?;
             prepared_turn(output, variables, names, profile, before_request).map(PreparedSend::Turn)
         }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }

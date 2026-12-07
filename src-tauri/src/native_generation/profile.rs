@@ -49,22 +49,12 @@ impl Profile {
 
     pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
 
-    /// The profile whose transport sends the request: Ollama Cloud in the Messages or the OpenAI-compatible format uses
-    /// those transports.
-    pub(super) fn transport(self, root: &Value) -> Self {
-        match (self, cloud_format(root)) {
-            (Self::OllamaCloud, Ok(CloudFormat::Anthropic)) => Self::Anthropic,
-            (Self::OllamaCloud, Ok(CloudFormat::OpenAi)) => Self::OpenAiCompatible,
-            _ => self,
-        }
-    }
-
     pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
 
     pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
-            // The Responses format stays with TS, whatever the send mode.
-            cloud_format(root)?;
+            let format = &root["ollamaRequestFormat"];
+            if !format.is_null() && format.as_f64() != Some(15.0) { return Err(unsupported("ollamaRequestFormat")); }
             if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         }
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
@@ -73,24 +63,6 @@ impl Profile {
     }
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
-        if self == Self::OllamaCloud {
-            return match cloud_format(&snapshot.root)? {
-                CloudFormat::Ollama => Ok(()),
-                // `requestClaude` never batches an Ollama Cloud request.
-                CloudFormat::Anthropic if truth(&db["claudeBatching"]) => {
-                    let mut db = db.clone();
-                    db["claudeBatching"] = Value::Bool(false);
-                    Self::Anthropic.admit(snapshot, &db)
-                }
-                CloudFormat::Anthropic => Self::Anthropic.admit(snapshot, db),
-                CloudFormat::OpenAi => {
-                    if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
-                    // `requestOpenAI` clears a stored `cipherChat`, a write the native send does not make.
-                    if truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
-                    Self::OpenAiCompatible.admit(snapshot, db)
-                }
-            };
-        }
         if self == Self::Anthropic {
             if truth(&db["claudeRetrivalCaching"]) { return Err(unsupported("claudeRetrivalCaching")); }
             if truth(&db["claudeBatching"]) { return Err(unsupported("claudeBatching")); }
@@ -133,18 +105,7 @@ impl Profile {
     pub(super) fn capture_provider(self, snapshot: &PreparationSnapshot) -> Result<Option<CompatibleProvider>, PreparationError> {
         let provider_fields;
         let fields = match self {
-            Self::Ollama => return Ok(None),
-            Self::OllamaCloud => match cloud_format(&snapshot.root)? {
-                CloudFormat::Ollama => return Ok(None),
-                CloudFormat::Anthropic => {
-                    provider_fields = [anthropic::OLLAMA_CLOUD_FIELDS, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
-                    &provider_fields
-                }
-                CloudFormat::OpenAi => {
-                    provider_fields = [openai::FIELDS, openai::OLLAMA_CLOUD_FIELDS].concat();
-                    &provider_fields
-                }
-            },
+            Self::Ollama | Self::OllamaCloud => return Ok(None),
             Self::OpenAiCompatible => {
                 provider_fields = [openai::FIELDS, &["localNetworkMode", "localNetworkTimeoutSec"]].concat();
                 &provider_fields
@@ -166,13 +127,7 @@ impl Profile {
             .with_defaults(&budget).map_err(capture_error)?;
         let streaming = self.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
         let provider = match self {
-            Self::Ollama => unreachable!("Ollama has its own transport"),
-            Self::OllamaCloud if cloud_format(&snapshot.root)? == CloudFormat::Anthropic =>
-                CompatibleProvider::Anthropic(Box::new(anthropic_config(&source, &budget)?.with_streaming(streaming))),
-            Self::OllamaCloud => {
-                let config = ollama_cloud_openai_config(&source, &snapshot.root, &budget)?.with_stored_tool_ids(stored_tool_ids(snapshot));
-                CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, None)))
-            }
+            Self::Ollama | Self::OllamaCloud => unreachable!("Ollama has its own transport"),
             Self::OpenAiCompatible => {
                 let id = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
                 let mut config = openai_config(id, &source, &snapshot.root, &budget)?;
@@ -358,29 +313,6 @@ fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget
     Ok(OpenAiConfig::new(projected, retry_count))
 }
 
-fn ollama_cloud_openai_config(source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
-    let id = Text::from_str("ollama-cloud", budget).map_err(|_| unsupported("requestBudget"))?;
-    let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
-    let model = catalog::describe(&id, source, budget).map_err(build_error)?;
-    let projected = openai::project_ollama_cloud(source, model, &mode, budget).map_err(build_error)?;
-    let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-    Ok(OpenAiConfig::new(projected, retry_count))
-}
-
-/// The request format `requestOllama` selects for `ollama-cloud`; it compares `db.ollamaRequestFormat` with `===`, and
-/// any other value takes the Ollama format.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CloudFormat { Ollama, Anthropic, OpenAi }
-
-fn cloud_format(root: &Value) -> Result<CloudFormat, PreparationError> {
-    match root["ollamaRequestFormat"].as_f64() {
-        Some(2.0) => Ok(CloudFormat::Anthropic),
-        Some(0.0) => Ok(CloudFormat::OpenAi),
-        Some(18.0) => Err(unsupported("ollamaRequestFormat")),
-        _ => Ok(CloudFormat::Ollama),
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn ordinary_compatible_providers_respect_the_reserved_streaming_mode() {
@@ -409,8 +341,7 @@ fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<Anth
         && source.get("seperateParametersByModel").is_some_and(Ir::truthy) {
         return Err(unsupported("seperateParameters"));
     }
-    let cloud = matches!(source.get("aiModel"), Some(Ir::Text(model)) if model.equals_ascii(b"ollama-cloud"));
-    let projected = if cloud { anthropic::project_ollama_cloud(source, budget) } else { anthropic::project(source, budget) }.map_err(build_error)?;
+    let projected = anthropic::project(source, budget).map_err(build_error)?;
     if !projected.ai_model.equals_ascii(b"reverse_proxy") && !projected.settings.additional_params.is_empty() {
         return Err(unsupported("additionalParams"));
     }

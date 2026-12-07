@@ -785,7 +785,7 @@ function hasNativeSendProfile(
     if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {
         return !continuing
     }
-    if (aiModel === 'ollama-cloud') return !continuing && ollamaRequestFormat !== LLMFormat.OpenAIResponseAPI
+    if (aiModel === 'ollama-cloud') return !continuing && (ollamaRequestFormat ?? LLMFormat.Ollama) === LLMFormat.Ollama
     return aiModel === 'ollama-hosted'
         || (!continuing && OpenAIModels.some(model => (model.id === aiModel || `${model.id}-response-api` === aiModel)
             && model.provider === LLMProvider.OpenAI && model.format === LLMFormat.OpenAICompatible

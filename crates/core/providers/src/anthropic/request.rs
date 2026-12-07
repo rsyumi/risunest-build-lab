@@ -189,12 +189,11 @@ pub fn build_request(
     let ai_model = inputs.ai_model;
     let flags = &call.model.flags;
     let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
-    // `requestOllama` passes the Ollama Cloud descriptor, which keeps the Ollama format.
-    let ollama_cloud = ai_model.equals_ascii(b"ollama-cloud");
-    if !matches!(call.model.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy | LlmFormat::NanoGPTMessages | LlmFormat::AWSBedrockClaude)
-        && !(ollama_cloud && call.model.format == LlmFormat::Ollama) {
+    if !matches!(call.model.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy | LlmFormat::NanoGPTMessages | LlmFormat::AWSBedrockClaude) {
         return Err(BuildError::Unsupported("format"));
     }
+    // `aiModel === 'ollama-cloud'` carries the Ollama format, so `requestClaude` never sees it from `requestChatDataMain`.
+    if ai_model.equals_ascii(b"ollama-cloud") { return Err(BuildError::Unsupported("ollama-cloud-anthropic")); }
 
     let mut url = inputs.custom_url.map_or_else(|| js::text("https://api.anthropic.com/v1/messages", budget), |url| url.copy(budget))?;
     let api_key = match inputs.key.filter(|key| key.len_units() != 0) {
@@ -353,17 +352,11 @@ pub fn build_request(
         return super::bedrock::build(body, &api_key, call.model.internal_id.as_ref(), additional, inputs.now_ms, budget);
     }
 
-    let bearer = if ollama_cloud { Some(js::concat(&js::text("Bearer ", budget)?, &api_key, budget)?) } else { None };
     let mut headers = js::new_object();
     js::set_str(&mut headers, "Content-Type", s("application/json", budget)?, budget)?;
     js::set_str(&mut headers, "x-api-key", J::Str(api_key), budget)?;
     js::set_str(&mut headers, "anthropic-version", s(ANTHROPIC_VERSION, budget)?, budget)?;
     js::set_str(&mut headers, "accept", s("application/json", budget)?, budget)?;
-    // Ollama Cloud takes the key as a bearer token in place of `x-api-key`.
-    if let Some(bearer) = bearer {
-        js::set_str(&mut headers, "Authorization", J::Str(bearer), budget)?;
-        js::delete(&mut headers, "x-api-key");
-    }
     if settings.use_plain_fetch { js::set_str(&mut headers, "anthropic-dangerous-direct-browser-access", s("true", budget)?, budget)?; }
 
     if !call.tools.is_empty() {

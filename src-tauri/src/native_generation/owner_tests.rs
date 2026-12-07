@@ -42,8 +42,6 @@ mod deepseek_send;
 mod direct_reroll;
 #[path = "sync_bound_send_oracle_tests.rs"]
 mod sync_bound_send_oracle;
-#[path = "cloud_send_owner_tests.rs"]
-mod cloud_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
