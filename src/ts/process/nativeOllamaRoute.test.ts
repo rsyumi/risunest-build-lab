@@ -150,6 +150,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         triggerStop: false, cancelBeforeExecution: false, failure: undefined as NativeGenerationFailure | undefined,
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
         onEmbeddingPreparation: undefined as undefined | (() => Promise<void>),
+        // Runs while the native preparation is in progress, before its commit.
+        onPreparation: undefined as undefined | (() => Promise<void>),
         finishLocalEmbeddingOnStop: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
@@ -235,6 +237,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 try {
                     options.onExecute?.()
                     if (options.rejectExecute) throw new Error('Synthetic execute not delivered')
+                    if (options.onPreparation) {
+                        status = { ...status, phase: 'running' }
+                        await options.onPreparation()
+                    }
                     if (options.onEmbeddingPreparation) {
                         status = { ...status, phase: 'running' }
                         await options.onEmbeddingPreparation()
@@ -1711,6 +1717,134 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('runs editprocess handlers while the native preparation runs, and a handler can read through the save queue', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const handler = (text: string) => h.runtime.withPausedPersistentWrites('synthetic-plugin-read', async () => `${text} [edited]`)
+        api.addRisuScriptHandler('editprocess', handler)
+        const answers: NativeHostAnswerPart[] = []
+        const answered = deferred<void>()
+        let executionFinishedAtAnswer: boolean | undefined
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'script', mode: 'editprocess', text: 'Synthetic entry.' } }
+            answers.push(answer)
+            executionFinishedAtAnswer = h.executionFinished()
+            answered.resolve()
+            return { state: 'closed' }
+        }
+        h.options.onPreparation = () => answered.promise
+        try {
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            await h.pending()
+            expect(h.reserveRequests[0].host.plugins.editProcess).toBe(1)
+            expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true, value: 'Synthetic entry. [edited]' }])
+            expect(executionFinishedAtAnswer).toBe(false)
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(h.cancelReasons).toEqual([])
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            api.removeRisuScriptHandler('editprocess', handler)
+        }
+    })
+
+    it('stores an unrelated write flushed while the native preparation runs', async () => {
+        const h = await fixture({ messageCount: 2 })
+        // The write completes before the native commit, while the preparation still runs.
+        h.options.onPreparation = async () => {
+            h.current.database.getDatabase().username = 'Synthetic concurrent writer'
+            h.runtime.markPersistentDataDirty(1)
+            await h.runtime.flushPendingDataLocally('synthetic-concurrent-write')
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
+        await h.finish()
+        await expect(sending).resolves.toBe(true)
+        expect(h.cancelReasons).toEqual([])
+        await h.runtime.flushPendingDataLocally('synthetic-after-concurrent-write')
+        const root = (await h.current.raw.readRoot()).value
+        expect([root.username, root.statics.messages]).toEqual(['Synthetic concurrent writer', 73])
+        expect(h.current.database.getDatabase().statics.messages).toBe(73)
+        expect(await h.storedReply()).toBe('Synthetic native reply')
+    })
+
+    it('cancels the native send when a write to its effects lands during preparation', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const provider = h.stubProvider()
+        let flushed: Promise<unknown> | undefined
+        const preparing = deferred<void>()
+        h.options.onPreparation = async () => {
+            const database = h.current.database.getDatabase()
+            database.statics = { ...database.statics, messages: 5 }
+            h.runtime.markPersistentDataDirty(1)
+            flushed = h.runtime.flushPendingDataLocally('synthetic-effect-write').catch((error: unknown) => error)
+            await preparing.promise
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' }).catch((error: unknown) => error)
+        await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
+        preparing.resolve()
+        expect(await sending).not.toBe(true)
+        await flushed
+        expect(h.cancelReasons).toEqual(['edit'])
+        expect(provider).not.toHaveBeenCalled()
+        expect(await h.storedReply()).toBeUndefined()
+    })
+
+    it.each([
+        ['thrown', 'Synthetic handler failure.'], ['result', null], ['lost', 'Plugin sandbox terminated'], ['limit', null],
+    ] as const)('surfaces an editprocess %s failure from the native preparation without a TypeScript send', async (field, sdkMessage) => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const calls: string[] = []
+        const handler = (text: string) => { calls.push(text); return undefined }
+        api.addRisuScriptHandler('editprocess', handler)
+        const provider = h.stubProvider()
+        h.options.onHostExchange = ({ serve }) => serve ? { state: 'closed' } : new Promise(() => {})
+        h.options.preparationFailure = true
+        h.options.failure = { category: 'plugin', field, stage: 'preparation', httpStatus: null, sdkMessage }
+        try {
+            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationFailure)
+            await expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message })
+            expect(calls).toEqual([])
+            expect(provider).not.toHaveBeenCalled()
+            expect(await h.storedReply()).toBeUndefined()
+        } finally {
+            api.removeRisuScriptHandler('editprocess', handler)
+        }
+    })
+
+    it('fails a send that a later stage declines after an editprocess call without calling the handler again', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const calls: string[] = []
+        const handler = (text: string) => { calls.push(text); return `${text} {{screenwidth}}` }
+        api.addRisuScriptHandler('editprocess', handler)
+        const provider = h.stubProvider()
+        const answered = deferred<void>()
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'script', mode: 'editprocess', text: 'Synthetic entry.' } }
+            answered.resolve()
+            return { state: 'closed' }
+        }
+        h.options.onPreparation = () => answered.promise
+        h.options.preparationFailure = true
+        h.options.failure = { category: 'invalid', field: 'cbs.screenwidth-after-host', stage: 'preparation', httpStatus: null, sdkMessage: null }
+        try {
+            const outcome = await h.sendChat({ nativeIntent: 'ordinary' }).then(() => undefined, (error: unknown) => error)
+            // A fallback to the TypeScript send would run the handler a second time.
+            expect(calls).toEqual(['Synthetic entry.'])
+            expect(provider).not.toHaveBeenCalled()
+            expect(outcome).toBeInstanceOf(Error)
+            expect((outcome as Error).message).toContain('Native generation invalid: cbs.screenwidth-after-host')
+            expect(await h.storedReply()).toBeUndefined()
+        } finally {
+            api.removeRisuScriptHandler('editprocess', handler)
+        }
+    })
+
     it.each([false, true])('adopts effects before waiting and the committed reply without JS history loading (lost execute reply=%s)', async lost => {
         const h = await fixture()
         h.options.lostExecuteReply = lost
@@ -2426,22 +2560,14 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { model: null, historyLimit: false, outcome: 'completed', streaming: false },
-        { model: null, historyLimit: true, outcome: 'completed', streaming: false },
-        { model: null, historyLimit: false, outcome: 'aborted', streaming: false },
-        { model: null, historyLimit: true, outcome: 'failed', streaming: false },
-        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed', streaming: false },
-        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted', streaming: false },
-        { model: null, historyLimit: false, outcome: 'completed', streaming: true },
-    ] as const)('handles a native Reroll from the pager ($model, $outcome, windowed=$historyLimit, streamed=$streaming)', async ({ model, historyLimit, outcome, streaming }) => {
+        { model: null, historyLimit: false, outcome: 'completed' },
+        { model: null, historyLimit: true, outcome: 'completed' },
+        { model: null, historyLimit: false, outcome: 'aborted' },
+        { model: null, historyLimit: true, outcome: 'failed' },
+        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed' },
+        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted' },
+    ] as const)('handles a buffered native Reroll from the pager ($model, $outcome, windowed=$historyLimit)', async ({ model, historyLimit, outcome }) => {
         const h = await fixture({ messageCount: 2, realChat: true })
-        const reads: { have: string | undefined; resolve: (update: NativeGenerationStreamUpdate) => void }[] = []
-        if (streaming) {
-            h.database.useStreaming = true
-            h.database.streamingDisplayOptimizationMode = 'off'
-            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-            h.options.onStream = have => new Promise(resolve => { reads.push({ have, resolve }) })
-        }
         const selectedPreset = h.database.botPresets[h.database.botPresetsId]
         let presetId = selectedPreset.id
         if (model) {
@@ -2485,24 +2611,6 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests[0].historyWindow).toEqual(historyLimit ? { multiplier: 1.5 } : undefined)
             expect(h.reserveRequests[0].effectivePresetId).toBe(presetId)
             expect(isNativeGenerationNavigationAllowed()).toBe(false)
-            if (streaming) {
-                // The live reply takes the place of the reply being rerolled.
-                const streamed = 'Synthetic streamed reroll preview'
-                const read = (index: number) => vi.waitFor(() => {
-                    expect(reads).toHaveLength(index + 1)
-                    return reads[index]
-                })
-                const first = await read(0)
-                expect(first.have).toBeUndefined()
-                first.resolve({ sequence: '1', keep: 0, append: streamed, closed: false })
-                await vi.waitFor(() => {
-                    expect(target.querySelector('[data-native-live-reply="native-answer"]')?.textContent).toContain(streamed)
-                    expect(carrier()).toBeNull()
-                })
-                const closing = await read(1)
-                expect(closing.have).toBe('1')
-                closing.resolve({ sequence: '0', keep: 0, append: '', closed: true })
-            }
 
             if (outcome === 'aborted') {
                 const stopButton = target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')
