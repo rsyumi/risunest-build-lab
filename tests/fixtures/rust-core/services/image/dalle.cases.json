@@ -669,6 +669,340 @@
       ]
     },
     {
+      "id": "dalle-emotion-http-error-string-lead-surrogates",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 429,
+          "json": "x\ud800\ud800"
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-string-lone-surrogates",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 429,
+          "json": "\udc00a𐀀\ud800b\ud800"
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-array-invalid-utf8",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": [
+            240,
+            159,
+            152,
+            128,
+            226,
+            130,
+            65,
+            237,
+            160,
+            128,
+            192,
+            128,
+            226,
+            130
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-length-text",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "0": 72,
+            "length": "x"
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-length-null",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 500,
+          "json": {
+            "length": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-length-negative",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "0": 72,
+            "length": -1
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-array-like",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "0": 72,
+            "1": 105,
+            "2": 33,
+            "length": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-array-like-fraction",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "0": 300,
+            "1": "65",
+            "length": 2.9,
+            "01": 66,
+            "x": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-array-like-sparse",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "1": [
+              105
+            ],
+            "length": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-length-too-large",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "length": 3000000000
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-buffer-json",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "type": "Buffer",
+            "data": [
+              72,
+              105
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-buffer-json-not-array",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "type": "Buffer",
+            "data": "Hi"
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-value-of-number",
+      "engine": "",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "valueOf": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-value-of-false",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "valueOf": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-value-of-empty",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "valueOf": "",
+            "length": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": "dalle-emotion-http-error-value-of-null",
+      "db": {
+        "sdProvider": "dalle"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "0": 72,
+            "valueOf": null,
+            "length": 1
+          }
+        }
+      ]
+    },
+    {
       "id": "dalle-emotion-http-error-text",
       "engine": "",
       "db": {

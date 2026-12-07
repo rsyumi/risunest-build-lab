@@ -1,8 +1,0 @@
-{
-  "schema": 1,
-  "scope": "Every name crates/core/services returns as ServiceError::Unsupported, which sends the call back to its TypeScript path, with what TypeScript does there and the Rust core unit that removes the decline.",
-  "declines": {
-    "translation-llm": { "unit": "BR21", "typescript": "translateMain translates with the LLM translator through translateLLM and requestChatData." },
-    "translation-url-form": { "unit": "L19 (no unit assigned)", "typescript": "globalFetch sends a DeepL, DeepLX or Google request to a URL form the services URL model does not cover with the WebView's fetch, as given." }
-  }
-}

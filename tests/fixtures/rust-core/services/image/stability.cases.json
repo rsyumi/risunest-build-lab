@@ -359,6 +359,24 @@
       ]
     },
     {
+      "id": "stability-http-error-invalid-utf8",
+      "db": {
+        "sdProvider": "stability",
+        "stabilityKey": "synthetic-stability-key"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "status": 500,
+          "base64": "4oJB4oI="
+        }
+      ]
+    },
+    {
       "id": "stability-json-success-is-image",
       "db": {
         "sdProvider": "stability",

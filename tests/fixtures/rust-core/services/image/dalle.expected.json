@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
-  "fixtureSha256": "60e74bb81bbb67e102aa725b91659369c7e11e765827416ac88896b21bac2da9",
+  "fixtureSha256": "e96600d8c81c25366d2b896668eb2c6f38be1f8a61c8c70dec449fb7074cd19e",
   "tsSourceSha256": {
     "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
@@ -1884,6 +1884,1110 @@
           "rejected": "TypeError: The first argument must be one of type string, Buffer, ArrayBuffer, Array, or Array-like Object. Received type object"
         },
         "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-string-lead-surrogates",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "x�"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-string-lone-surrogates",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "�a𐀀�b�"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-array-invalid-utf8",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "😀��A�������"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-length-text",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": ""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-length-null",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": ""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-length-negative",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": ""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-array-like",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "Hi"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-array-like-fraction",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": ",A"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-array-like-sparse",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "\u0000i\u0000"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-length-too-large",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "rejected": "RangeError: Attempt to allocate Buffer larger than maximum size: 0x7fffffff bytes"
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-buffer-json",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "Hi"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-buffer-json-not-array",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "rejected": "TypeError: The first argument must be one of type string, Buffer, ArrayBuffer, Array, or Array-like Object. Received type object"
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-value-of-number",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "rejected": "TypeError: value.valueOf is not a function"
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-value-of-false",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "rejected": "TypeError: The first argument must be one of type string, Buffer, ArrayBuffer, Array, or Array-like Object. Received type boolean"
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-value-of-empty",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": ""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "dalle-emotion-http-error-value-of-null",
+      "result": {
+        "db": {
+          "sdProvider": "dalle",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.openai.com/v1/images/generations",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-openai-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"model\":\"dall-e-3\",\"response_format\":\"b64_json\",\"style\":\"natural\",\"quality\":\"standard\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "H"
+          }
+        ],
         "emotion": null
       }
     },

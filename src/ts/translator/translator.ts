@@ -22,7 +22,6 @@ import localforage from "localforage"
 import sendSound from '../../etc/send.mp3'
 import { ByteBudgetLru } from "../util/byteBudgetLru"
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from "../runtimePerformanceProfile"
-import { nativeRunTranslator, nativeSessionTranslation, nativeTranslationRoute } from "./nativeTranslation"
 
 // Translations made this session. A key carries the settings the request
 // depends on, so a changed language, translator or DeepLX server translates again.
@@ -101,9 +100,7 @@ export async function translate(text:string, reverse:boolean, captureContext?: T
         const key = errorMode + translationCacheKey(db, db.translator, target, reverse, text)
         let pending = pendingTranslations.get(key)
         if(!pending){
-            const run = () => runTranslator(text, reverse, db.translator, target, undefined, captureContext, errorMode)
-            // The app core keeps the session cache when it translates.
-            pending = (nativeTranslationRoute() ? nativeSessionTranslation(db, reverse, text).then(found => found ?? run()) : run())
+            pending = runTranslator(text, reverse, db.translator, target, undefined, captureContext, errorMode)
                 .finally(() => pendingTranslations.delete(key))
             pendingTranslations.set(key, pending)
         }
@@ -122,13 +119,6 @@ export async function translate(text:string, reverse:boolean, captureContext?: T
 }
 
 export async function runTranslator(text:string, reverse:boolean, from:string,target:string, exarg?:{translatorNote?:string}, captureContext?: TranslateHTMLContext, errorMode: 'alert' | 'throw' = 'alert') {
-    if(nativeTranslationRoute()){
-        const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
-        const translated = await nativeRunTranslator(text, reverse, from, target, db, sharesLiveTranslation(captureContext), errorMode)
-        if(translated !== undefined){
-            return translated
-        }
-    }
     const arg = {
 
         from: reverse ? from : target,
@@ -464,10 +454,7 @@ export async function translateHTML(
         if(!sessionTranslationsOnly){
             return translate(text, reverse, captureContext)
         }
-        let cached = sessionTranslation(db, reverse, text)
-        if(cached === undefined && nativeTranslationRoute()){
-            cached = await nativeSessionTranslation(db, reverse, text)
-        }
+        const cached = sessionTranslation(db, reverse, text)
         if(cached === undefined){
             missedSessionTranslation = true
             return text

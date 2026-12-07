@@ -6,7 +6,7 @@ use super::{Alert, Call, Generated, Generation, Outcome, Returned, Session, Sett
 use crate::exchange::{HttpNeed, HttpResponse, Machine, Need, Reply, ServiceError, Step, Transport};
 use crate::js::{lossy, units, utf16, Units};
 use risunest_ir::clock::Fixed;
-use risunest_ir::provider::HttpMethod;
+use risunest_ir::provider::{HttpMethod, ResponseKind};
 use risunest_ir::rng::Tape;
 use risunest_ir::{json, Budget, Limits, Text, Value};
 use sha2::{Digest, Sha256};
@@ -105,6 +105,8 @@ fn check_requests(id: &str, requests: &[HttpNeed], sent: &[Value], b: &Budget) {
         let method = match lossy(&string(need(wanted, "method", b))).as_str() { "POST" => HttpMethod::Post, "GET" => HttpMethod::Get, other => panic!("{other}") };
         assert_eq!(actual.request.method, method, "{id}: request {index} method");
         assert_eq!(actual.request.url, lossy(&string(need(wanted, "url", b))), "{id}: request {index} url");
+        assert_eq!(actual.max_response_bytes, 128 << 20, "{id}: request {index} response bound");
+        assert_eq!(actual.request.response, ResponseKind::Buffered, "{id}: request {index} response kind");
         let headers: Vec<(String, String)> = list(need(wanted, "headers", b)).iter()
             .map(|pair| (lossy(&string(&list(pair)[0])), lossy(&string(&list(pair)[1])))).collect();
         assert_eq!(actual.request.headers, headers, "{id}: request {index} headers");
@@ -169,6 +171,7 @@ fn replay((cases, expected): (&[u8], &[u8])) {
     assert_eq!(lossy(&string(need(&expected, "fixtureSha256", &b))), digest, "the expectations were generated from other fixtures");
     let entries = list(need(&fixture, "cases", &b));
     let results = list(need(&expected, "cases", &b));
+    assert!(!entries.is_empty(), "the set has no cases");
     assert_eq!(entries.len(), results.len());
     for (entry, result) in entries.iter().zip(results) {
         let id = lossy(&string(need(entry, "id", &b)));
@@ -307,4 +310,44 @@ fn replies_answer_the_outstanding_need() {
     assert!(matches!(machine.start(&mut session, &b), Ok(Step::Need(Need::Http(_)))));
     assert_eq!(machine.resume(&mut session, Reply::Cancelled, &b).unwrap_err(), ServiceError::Cancelled);
     assert_eq!(machine.start(&mut session, &b).unwrap_err(), ServiceError::Protocol("image-step-order"));
+}
+
+// A response close to the owned-byte limit ends on that limit before its copies are built: stability's data URL and
+// dalle's `b64_json` string are charged at two bytes a unit, so they fail where parsing the response and the final
+// text (a power-of-two buffer of 512 KiB in both) would fit.
+#[test]
+fn response_copies_are_charged_before_they_are_built() {
+    let b = budget();
+    let fixture = parse(WEBUI.0, &b);
+    let outcome = |provider: &str, body: Vec<u8>| {
+        let small = Budget::new(Limits { max_owned_bytes: 650_000, max_json_bytes: 1 << 28, max_text_units: 1 << 28, max_values: 1 << 26, max_depth: 100, max_work: 1 << 40 },
+            Arc::new(AtomicBool::new(false))).unwrap();
+        let call = Call { prompt: Text::from_str("a", &small).unwrap(), negative: Text::from_str("", &small).unwrap(), return_sd_data: Text::from_str("inlay", &small).unwrap() };
+        let mut machine = Generation::new(stored(&[("sdProvider", provider)], &b), call, &small).unwrap();
+        let mut session = session(&fixture, &b);
+        assert!(matches!(machine.start(&mut session, &small), Ok(Step::Need(Need::Http(_)))), "{provider}");
+        match machine.resume(&mut session, Reply::Http(HttpResponse { status: 200, headers: Vec::new(), body }), &small) {
+            Err(ServiceError::Limit(_)) => "limit".to_owned(),
+            Err(other) => format!("{other:?}"),
+            Ok(Step::Done(_)) => "done".to_owned(),
+            Ok(Step::Need(_)) => "need".to_owned(),
+        }
+    };
+    let dalle = format!("{{\"data\":[{{\"b64_json\":\"{}\"}}]}}", "A".repeat(1 << 18));
+    assert_eq!([outcome("\"stability\"", vec![0; 300_000]), outcome("\"dalle\"", dalle.into_bytes())], ["limit", "limit"]);
+}
+
+// `uri.pathname = path` as the URL parser applies it to the URL forms webui accepts.
+#[test]
+fn with_path_sets_the_path_as_the_setter_does() {
+    for (source, expected) in [
+        ("http://127.0.0.1:7860/old?q#f", "http://127.0.0.1:7860/sdapi/v1/txt2img?q#f"),
+        ("https:\\\\host\\ui\\", "https://host/sdapi/v1/txt2img"),
+        (" http://h:1/a\t/b?x ", "http://h:1/sdapi/v1/txt2img?x"),
+        ("foo://host/x?q", "foo://host/sdapi/v1/txt2img?q"),
+        ("FOO:/x?q#f", "foo:/sdapi/v1/txt2img?q#f"),
+        ("foo:x?q", "foo:x?q"),
+    ] {
+        assert_eq!(super::with_path(source, "/sdapi/v1/txt2img"), expected, "{source}");
+    }
 }

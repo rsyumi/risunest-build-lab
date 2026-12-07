@@ -191,7 +191,8 @@ fn optional<'a>(mut value: Js<'a>, path: &[&str], budget: &Budget) -> Result<Js<
 fn concat(parts: &[&[u16]]) -> Units { parts.concat() }
 
 /// `uri.pathname = path` on `new URL(source)`, as a URL string the URL parser reads to the same URL: a special scheme's
-/// slashes and backslashes before the host are one `//`, and the query and fragment stay as written. An opaque path,
+/// slashes and backslashes before the host are one `//`, and the query and fragment stay as written. A URL of another
+/// scheme without a host whose path starts with `/`, such as `foo:/x`, takes the path the same way; an opaque path,
 /// which the setter leaves alone, keeps the whole URL.
 fn with_path(source: &str, path: &str) -> String {
     let cleaned: String = source.trim_matches(|character: char| character <= ' ').chars().filter(|character| !matches!(character, '\t' | '\n' | '\r')).collect();
@@ -203,6 +204,9 @@ fn with_path(source: &str, path: &str) -> String {
         rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()))
     } else if let Some(rest) = rest.strip_prefix("//") {
         rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()))
+    } else if rest.starts_with('/') {
+        let kept = rest.find(['?', '#']).map_or("", |at| &rest[at..]);
+        return format!("{scheme}:{path}{kept}");
     } else {
         return cleaned;
     };
@@ -324,19 +328,19 @@ impl Generation {
     }
 
     /// `` `data:image/png;base64,${da.data.images[0]}` ``.
-    fn webui_image(data: &Value, budget: &Budget) -> Result<Units, Fault> {
+    fn webui_image(held: &mut Held, data: &Value, budget: &Budget) -> Result<Units, Fault> {
         let images = read(Js::Value(data), "images", budget)?;
-        let image = to_string(read(images, "0", budget)?, budget)?;
-        Ok(concat(&[&utf16("data:image/png;base64,"), &image]))
+        wire::kept(held, &utf16("data:image/png;base64,"), read(images, "0", budget)?, budget)
     }
 
     fn webui_fetched(&mut self, session: &mut Session, fetched: &Fetched, budget: &Budget) -> Result<Flow, Fault> {
         let done = if self.inlay {
-            if fetched.ok { Finish::returned(Self::webui_image(&fetched.data, budget)?) } else { Finish::returned(Vec::new()).message(json_text(&fetched.data, budget)?) }
+            if fetched.ok { Finish::returned(Self::webui_image(&mut self.held, &fetched.data, budget)?) } else { Finish::returned(Vec::new()).message(json_text(&mut self.held, &fetched.data, budget)?) }
         } else if fetched.ok {
-            self.emotion(session, Self::webui_image(&fetched.data, budget)?)
+            let image = Self::webui_image(&mut self.held, &fetched.data, budget)?;
+            self.emotion(session, image)
         } else {
-            Finish::falsy().message(json_text(&fetched.data, budget)?)
+            Finish::falsy().message(json_text(&mut self.held, &fetched.data, budget)?)
         };
         Ok(Flow::Done(done))
     }
@@ -377,16 +381,16 @@ impl Generation {
     /// The `data[0].b64_json` handling of dalle and openai-compat. With `inlay` neither looks at the status.
     fn b64_fetched(&mut self, session: &mut Session, fetched: &Fetched, dalle: bool, budget: &Budget) -> Result<Flow, Fault> {
         if !self.inlay && !fetched.ok {
-            // dalle reads the failure through `Buffer`, which throws for a JSON object.
-            let message = if dalle { buffer_text(&fetched.data, budget)? } else { json_text(&fetched.data, budget)? };
+            // dalle reads the failure through `Buffer.from`, which throws for most JSON values.
+            let message = if dalle { buffer_text(&mut self.held, &fetched.data, budget)? } else { json_text(&mut self.held, &fetched.data, budget)? };
             return Ok(Flow::Done(Finish::falsy().message(message)));
         }
         let image = optional(Js::Value(&fetched.data), &["data", "0", "b64_json"], budget)?;
         if !image.truthy() {
             let failed = if self.inlay { Finish::returned(Vec::new()) } else { Finish::falsy() };
-            return Ok(Flow::Done(failed.message(json_text(&fetched.data, budget)?)));
+            return Ok(Flow::Done(failed.message(json_text(&mut self.held, &fetched.data, budget)?)));
         }
-        let image = concat(&[&utf16("data:image/png;base64,"), &to_string(image, budget)?]);
+        let image = wire::kept(&mut self.held, &utf16("data:image/png;base64,"), image, budget)?;
         Ok(Flow::Done(if self.inlay { Finish::returned(image) } else { self.emotion(session, image) }))
     }
 
@@ -417,10 +421,14 @@ impl Generation {
             Reply::Failed { error } => return Err(Fault::Thrown(units(&error))),
             _ => return Err(ServiceError::Protocol("image-reply").into()),
         };
-        if !(200..=299).contains(&response.status) { return Ok(Flow::Done(Finish::falsy().message(bytes_text(&response.body, budget)?))); }
+        if !(200..=299).contains(&response.status) { return Ok(Flow::Done(Finish::falsy().message(bytes_text(&mut self.held, &response.body, budget)?))); }
         // The JSON check TS makes reads `headers['content-type']` of a `Headers` object, which is always undefined.
-        budget.work(response.body.len() / 3 * 4 + 4)?;
-        let image = utf16(&format!("data:image/png;base64,{}", base64(&response.body)));
+        let prefix = utf16("data:image/png;base64,");
+        let length = prefix.len() + response.body.len().div_ceil(3) * 4;
+        self.held.charge(length, budget)?;
+        let mut image = Vec::with_capacity(length);
+        image.extend_from_slice(&prefix);
+        base64(&response.body, &mut image);
         Ok(Flow::Done(if self.inlay { Finish::returned(image) } else { self.emotion(session, image) }))
     }
 
@@ -464,10 +472,10 @@ impl Generation {
     /// fal returns the image URL with `inlay`; otherwise it sets the emotion and, with no `return` after it, reaches the
     /// final `return ''`.
     fn fal_fetched(&mut self, session: &mut Session, fetched: &Fetched, budget: &Budget) -> Result<Flow, Fault> {
-        if !fetched.ok { return Ok(Flow::Done(Finish::falsy().message(json_text(&fetched.data, budget)?))); }
+        if !fetched.ok { return Ok(Flow::Done(Finish::falsy().message(json_text(&mut self.held, &fetched.data, budget)?))); }
         let image = optional(Js::Value(&fetched.data), &["images", "0", "url"], budget)?;
-        if !image.truthy() { return Ok(Flow::Done(Finish::falsy().message(json_text(&fetched.data, budget)?))); }
-        let image = to_string(image, budget)?;
+        if !image.truthy() { return Ok(Flow::Done(Finish::falsy().message(json_text(&mut self.held, &fetched.data, budget)?))); }
+        let image = wire::kept(&mut self.held, &[], image, budget)?;
         if self.inlay { return Ok(Flow::Done(Finish::returned(image))); }
         Ok(Flow::Done(Finish { returned: Some(Vec::new()), alert: None, emotion: Some((image, session.clock.now_ms())) }))
     }
@@ -494,14 +502,14 @@ impl Generation {
 
     /// Imagen returns the image whatever `returnSdData` is and sets no emotion.
     fn imagen_fetched(&mut self, fetched: &Fetched, budget: &Budget) -> Result<Flow, Fault> {
-        if !fetched.ok { return Ok(Flow::Done(Finish::falsy().message(json_text(&fetched.data, budget)?))); }
+        if !fetched.ok { return Ok(Flow::Done(Finish::falsy().message(json_text(&mut self.held, &fetched.data, budget)?))); }
         let data = Js::Value(&fetched.data);
         let image = optional(data, &["predictions", "0", "bytesBase64Encoded"], budget)?;
-        if !image.truthy() { return Ok(Flow::Done(Finish::falsy().message(json_text(&fetched.data, budget)?))); }
+        if !image.truthy() { return Ok(Flow::Done(Finish::falsy().message(json_text(&mut self.held, &fetched.data, budget)?))); }
         let mime = optional(data, &["predictions", "0", "mimeType"], budget)?;
-        let mime = if mime.truthy() { to_string(mime, budget)? } else { utf16("image/png") };
-        let image = to_string(image, budget)?;
-        Ok(Flow::Done(Finish::returned(concat(&[&utf16("data:"), &mime, &utf16(";base64,"), &image]))))
+        let mut prefix = if mime.truthy() { wire::kept(&mut self.held, &utf16("data:"), mime, budget)? } else { utf16("data:image/png") };
+        prefix.extend(utf16(";base64,"));
+        Ok(Flow::Done(Finish::returned(wire::kept(&mut self.held, &prefix, image, budget)?)))
     }
 
     fn settle(&mut self, flow: Result<Flow, Fault>, budget: &Budget) -> Result<Step<Generated>, ServiceError> {

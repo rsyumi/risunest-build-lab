@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
-  "fixtureSha256": "7ef13ab77fdb966c751b01f319f6a0eb6e87501c8ae02bbc72b3544ce55bdb58",
+  "fixtureSha256": "05dc0ed1327bfebb67a3ef98f7cd13f54ab1f792047eb101c351c0180c7709d2",
   "tsSourceSha256": {
     "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
@@ -1216,6 +1216,81 @@
         "alerts": [
           {
             "message": "﻿{\"errors\":[\"x\"]}"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "stability-http-error-invalid-utf8",
+      "result": {
+        "db": {
+          "sdProvider": "stability",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabilityKey": "synthetic-stability-key",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "POST",
+            "url": "https://api.stability.ai/v2beta/stable-image/generate/sd3",
+            "headers": [
+              [
+                "authorization",
+                "Bearer synthetic-stability-key"
+              ],
+              [
+                "accept",
+                "image/*"
+              ],
+              [
+                "content-type",
+                "multipart/form-data; boundary=----WebKitFormBoundaryAHQXgnw3BDTcsz58"
+              ]
+            ],
+            "body": "------WebKitFormBoundaryAHQXgnw3BDTcsz58\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\na castle on a hill\r\n------WebKitFormBoundaryAHQXgnw3BDTcsz58\r\nContent-Disposition: form-data; name=\"negative_prompt\"\r\n\r\nblurry\r\n------WebKitFormBoundaryAHQXgnw3BDTcsz58\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nsd3-large\r\n------WebKitFormBoundaryAHQXgnw3BDTcsz58--\r\n"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "��A��"
           }
         ],
         "emotion": null
