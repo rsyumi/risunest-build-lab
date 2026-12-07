@@ -31,7 +31,7 @@
 //! HTTP client is the host's (see [`Action::Send`]).
 
 mod client;
-mod oauth;
+pub(crate) mod oauth;
 mod runtime;
 #[cfg(test)]
 mod contract;
@@ -149,9 +149,7 @@ pub struct Client {
 }
 
 impl Client {
-    /// `new MCPClient(url)` for an `http:` or `https:` URL. A URL whose serialization the URL model does not cover is
-    /// declined here (`mcp-url-form`), before the client sends anything, so the owner can run that entry on the
-    /// TypeScript path; a URL `fetch` refuses is not, and fails each request as TS does.
+    /// `new MCPClient(url)` for an `http:` or `https:` URL. A URL `fetch` refuses fails each request as TS does.
     pub fn http(url: &Text, rng: Box<dyn Rng + Send>, budget: &Budget) -> Result<Self, ServiceError> {
         Ok(Self { runtime: runtime::Runtime::http(url, rng, budget)? })
     }
@@ -164,10 +162,7 @@ impl Client {
     /// Applies one event and returns what the owner does next. Pass the client's budget to every call; its owned
     /// bytes cover what the client keeps between calls. An error stops the client: a budget limit, cancellation, or an
     /// event that answers nothing the core asked for (a protocol error); every later event is refused with
-    /// `mcp-stopped`. A URL the URL model does not cover that a call needs after the client's first request (a legacy
-    /// `endpoint` with dot segments, an OAuth endpoint or stored `tokenUrl` in such a form) is no error: that call
-    /// alone ends with `Threw("Error: mcp-url-form")`, a server ping whose reply would go there gets none, and the
-    /// client serves the others. Nothing is ever run again on the TypeScript path once the client has sent a request.
+    /// `mcp-stopped`. Nothing is ever run again on the TypeScript path once the client has sent a request.
     pub fn handle(&mut self, event: Event, budget: &Budget) -> Result<Vec<Action>, Stopped> {
         self.runtime.handle(event, budget)
     }

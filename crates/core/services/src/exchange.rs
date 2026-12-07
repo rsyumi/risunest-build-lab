@@ -22,6 +22,7 @@ use risunest_ir::chat::AssetRef;
 use risunest_ir::provider::HttpRequestSpec;
 use risunest_ir::stage::{HostReply, HostRequest};
 use risunest_ir::{Budget, Error, Text};
+use risunest_ir::Value;
 
 /// The client that sends a request. TypeScript sends some requests with the WebView's `fetch` and others with the
 /// native HTTP client, and a server can answer the two differently, so the machine names the one TS uses.
@@ -43,6 +44,16 @@ pub struct HttpNeed {
     pub transport: Transport,
     /// The largest response body the machine accepts. The host answers a longer body with [`Reply::Failed`].
     pub max_response_bytes: u64,
+    pub read_body: ReadBody,
+}
+
+/// The responses whose body a machine reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadBody {
+    Always,
+    /// Only a response with a status from 200 to 299. The host answers any other response with an empty body and
+    /// leaves its body unread, as TypeScript cancels it.
+    WhenOk,
 }
 
 /// What a machine asks of its host.
@@ -83,6 +94,27 @@ pub enum Need {
     /// answer with [`Reply::Png`] holding the square as PNG, or with [`Reply::Failed`] when the image does not decode.
     /// Pixels and encoder bytes may differ from the WebView's canvas.
     Letterbox { image: Vec<u8>, side: u32 },
+    /// `alertInput(message)`: show the page's text prompt and answer with [`Reply::Answer`] holding the text it resolves
+    /// with.
+    Prompt { message: &'static str },
+    /// The root setting of the database (`getDatabase()[setting.key()]`) as it stands: answer with [`Reply::Setting`],
+    /// [`Value::Undefined`] where the root has none.
+    ReadSetting(Setting),
+    /// Assign `value` to the root setting, as TypeScript assigns it on `getDatabase()`, and answer with
+    /// [`Reply::Written`].
+    WriteSetting { setting: Setting, value: Text },
+    /// `getChatVar(key)` for the selected chat: the chat's script state value `$key` as its string, else the
+    /// character's default variable `key`, else the template's, else `null`; `null` too when no character is selected.
+    /// Answer with [`Reply::ChatVariable`].
+    ReadChatVariable { key: &'static str },
+    /// `setSelectedChatVariable(key, value)`: set the selected chat's variable `key`, through the active conversation
+    /// session when it owns the chat, and answer with [`Reply::Written`].
+    WriteChatVariable { key: &'static str, value: Text },
+    /// `new HypaProcesser().getEmbeds(input, purpose)`: embed `input` with the model and settings the database root
+    /// selects (`hypaModel`, `hypaCustomSettings`, the OpenAI key), a request body carrying [`EmbedInput::One`] as a
+    /// string and [`EmbedInput::Batch`] as an array of strings. Answer with [`Reply::Embedded`], or with
+    /// [`Reply::EmbedFailed`] for what `getEmbeds` threw.
+    Embed { purpose: EmbedPurpose, input: EmbedInput },
 }
 
 /// Where a [`Need::Letterbox`] image goes on its square, in pixels.
@@ -165,6 +197,19 @@ pub enum Reply {
     Png(Vec<u8>),
     /// The host abandoned the need.
     Cancelled,
+    /// The text a [`Need::Prompt`] resolved with.
+    Answer(Text),
+    /// The value of a [`Need::ReadSetting`].
+    Setting(Value),
+    /// A [`Need::WriteSetting`] or [`Need::WriteChatVariable`] is done.
+    Written,
+    /// What `getChatVar` gave for a [`Need::ReadChatVariable`].
+    ChatVariable(Text),
+    /// The vectors of a [`Need::Embed`], one per input string.
+    Embedded(Vec<Vec<f64>>),
+    /// `getEmbeds` threw: `Some` with the `message` of an `Error`, `None` for anything that is no `Error`, such as the
+    /// JSON text of a failed response.
+    EmbedFailed(Option<Text>),
 }
 
 /// What the owner does next.
@@ -203,6 +248,40 @@ pub trait Machine {
     fn start(&mut self, context: &mut Self::Context, budget: &Budget) -> Result<Step<Self::Output>, ServiceError>;
     /// The reply to the need the last step returned.
     fn resume(&mut self, context: &mut Self::Context, reply: Reply, budget: &Budget) -> Result<Step<Self::Output>, ServiceError>;
+}
+
+/// A root setting of the database that a machine reads or writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Setting {
+    GoogleSearchApiKey,
+    GoogleSearchEngineId,
+}
+
+impl Setting {
+    /// Its key on the database root.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::GoogleSearchApiKey => "risunestGoogleSearchApiKey",
+            Self::GoogleSearchEngineId => "risunestGoogleSearchEngineId",
+        }
+    }
+}
+
+/// The `inputType` of `getEmbeds`: `document` for the texts searched through, `query` for the text searched with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EmbedPurpose {
+    Document,
+    Query,
+}
+
+/// The input of a [`Need::Embed`].
+#[derive(Debug)]
+pub enum EmbedInput {
+    /// One string, which gives one vector.
+    One(Text),
+    /// An array of strings, which gives one vector per string in order.
+    Batch(Vec<Text>),
 }
 
 #[cfg(test)]

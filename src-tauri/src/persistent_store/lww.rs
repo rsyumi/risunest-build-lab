@@ -648,6 +648,7 @@ std::thread_local! {
     static AFTER_REPAIR_LIBRARY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static BEFORE_SWITCH_ADMISSION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static BEFORE_HELD_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static BEFORE_RESERVE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static BEFORE_INTENT_RESERVE_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_INTENT_RESERVED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static FAIL_INTENT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce() -> StoreError>>> = const { std::cell::RefCell::new(None) };
@@ -1632,6 +1633,8 @@ impl PersistentStore {
             record_intent_identity(&tx, &header.request_id)?;
             stamp
         };
+        #[cfg(test)]
+        BEFORE_RESERVE_WRITE.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         if let Some(on_reserve) = on_reserve { on_reserve(&tx)?; }
         #[cfg(test)]
         BEFORE_INTENT_RESERVE_COMMIT.with(|hook| hook.borrow_mut().take()).map(|hook| hook());

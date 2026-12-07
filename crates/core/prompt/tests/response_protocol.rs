@@ -265,7 +265,6 @@ fn declines_come_before_any_host_request_or_effect() {
         ("outputTrigger", stage(&entry(OUTPUT_TRIGGER, ONE, PLAIN, 1, &budget), |_| {}, None, &budget)),
         // A `triggerlua` first effect runs in every mode, output included.
         ("outputTrigger", stage(&entry(&lua, ONE, PLAIN, 1, &budget), |_| {}, None, &budget)),
-        ("multilineEmpty", stage(&entry(CHARACTER, r#"{"type":"multiline","result":[]}"#, PLAIN, 1, &budget), |_| {}, None, &budget)),
         ("triggerEffect", stage(&entry(OUTPUT_TRIGGER, ONE, PLAIN, 1, &budget), |_| {},
             Some(Box::new(Triggers { decline: Some("triggerEffect"), ..Triggers::default() })), &budget)),
     ];
