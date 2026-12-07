@@ -268,7 +268,9 @@ fn projected_stored_settings_build_the_typescript_requests() {
                 thrown += 1;
             }
             ("success", Ok((_, built))) if built.fetch_error.is_some() => {
+                // `fetch` throws before any request, so `globalFetch` fails.
                 assert!(result.need("requests").list().is_empty(), "{id}");
+                assert_eq!(s(&built.preview(&b).unwrap()), preview.need("result").string(), "{id}: preview");
                 refused += 1;
             }
             ("success", Ok((projected, built))) => {
@@ -284,7 +286,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, the projection with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, declined, skipped, refused), (45, 4, 3, 16, 2));
+    assert_eq!((sent, thrown, declined, skipped, refused), (47, 4, 1, 16, 2));
 }
 
 #[test]

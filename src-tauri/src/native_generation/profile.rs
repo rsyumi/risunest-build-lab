@@ -182,7 +182,8 @@ impl Profile {
         if multi_gen(db, snapshot.mode) && super::lua_admission::has_output_listener(&snapshot.history.character) {
             return Err(unsupported("lua-output"));
         }
-        // TS speaks every result message in order, and the route status carries one spoken text.
+        // TS speaks every result message of a buffered reply in order (of a streamed reply the first choice once), and the
+        // route status carries one spoken text.
         if multi_gen(db, snapshot.mode) && truth(&db["ttsAutoSpeech"]) { return Err(unsupported("multigen-speech")); }
         if !other_direct_chat && truth(&snapshot.preset["seperateParametersEnabled"]) && truth(&db["seperateParametersByModel"]) {
             return Err(unsupported("seperateParameters"));

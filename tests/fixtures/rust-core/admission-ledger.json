@@ -53,7 +53,7 @@
     "cipherChat": { "lane": "L16", "reason": "The TypeScript OpenAI send clears the legacy cipherChat setting before the request." },
     "modelOverride": { "lane": "L17", "reason": "A separate model selected for the main request." },
     "modules": { "lane": "L05", "reason": "Selected modules in default composition, or selected nonempty assets, an MCP URL that is not text or unsupported trigger shapes or phases in the module-aware app path. Buffered ordinary sends serve declarative start triggers and standalone first-effect Lua from selected modules. Embedded Lua or trigger code in a declarative body, and module input or display handlers, still decline." },
-    "multigen-speech": { "lane": "BR36", "reason": "Auto Speech on a send with multiple direct OpenAI choices. TypeScript speaks every result message in order, and the native route status carries one spoken text." },
+    "multigen-speech": { "lane": "BR36", "reason": "Auto Speech on a send with multiple direct OpenAI choices. TypeScript speaks every result message of a buffered reply in order and the first choice of a streamed reply once, and the native route status carries one spoken text." },
     "multimodal-asset-reference": { "lane": "L17/L28", "reason": "The prepared Anthropic prompt contains attached media." },
     "native-http-embedding-header": { "lane": "L13", "reason": "An embeddings host request with a header outside the native Content-Type and Authorization profile." },
     "native-http-embedding-request": { "lane": "L13", "reason": "An embeddings host request outside the native POST and buffered-response profile." },

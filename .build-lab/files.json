@@ -3969,8 +3969,8 @@
     {
       "path": "crates/core/providers/src/cohere/replay.rs",
       "mode": "100644",
-      "bytes": 20879,
-      "sha256": "2e182518ffe7bede91da5098100b358d3a62d7d781ec6372f119b16e7b7eab7e"
+      "bytes": 21067,
+      "sha256": "dbd9e33b240722f0ca4fe2a81446a3d7bf556edf948323a9c466990f069779ad"
     },
     {
       "path": "crates/core/providers/src/cohere/request.rs",
@@ -13941,8 +13941,8 @@
     {
       "path": "src-tauri/src/native_generation/profile.rs",
       "mode": "100644",
-      "bytes": 48632,
-      "sha256": "dddb5d3db92e3a93c610570d6c7bb38bf7d105043a4f6bdc760668c9ead80a64"
+      "bytes": 48707,
+      "sha256": "b6db999f0134c276c047ed0f551f84afe1f959e75d75f0f386ce9ca36f975f11"
     },
     {
       "path": "src-tauri/src/native_generation/provider_http.rs",
@@ -28161,8 +28161,8 @@
     {
       "path": "tests/fixtures/rust-core/admission-ledger.json",
       "mode": "100644",
-      "bytes": 18857,
-      "sha256": "57a3031272a8b4a299f7b851bffecc96f07763884d4d8e4484f39b20d307ca05"
+      "bytes": 18923,
+      "sha256": "6f134602f58c5de3b9ec7b883971abcb7bd84cc7ef4d388031b19069706ca90f"
     },
     {
       "path": "tests/fixtures/rust-core/cbs/calculator.cases.json",
