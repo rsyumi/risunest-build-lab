@@ -13,6 +13,8 @@ export function installCommandWitness(internals) {
     const duplicateDestinationReads = { complete: 0, windowed: 0, maxWindowRows: 0 }
     const pluginCalls = { count: 0, delivered: [] }
     const conversationReads = { complete: 0, windowed: 0, maxWindowRows: 0, earliestWindowStart: null }
+    // Each native input stage call: the composer text it was given and its reply.
+    const inputCalls = []
     let barrier = null
     let release = null
     let blocked = null
@@ -169,6 +171,18 @@ export function installCommandWitness(internals) {
             }
             return result
         }
+        if (command === 'native_script_input') {
+            const call = { text: args?.request?.text ?? null, historyWindow: clone(args?.request?.historyWindow), state: 'pending', reply: null }
+            inputCalls.push(call)
+            try {
+                const result = await original(command, args, options)
+                Object.assign(call, { state: 'resolved', reply: clone(result) })
+                return result
+            } catch (error) {
+                call.state = 'rejected'
+                throw error
+            }
+        }
         if (!observed.has(command)) return original(command, args, options)
         const event = { command, state: 'pending', result: null, invocationOrder: ++order, completionOrder: null }
         if (command === 'native_generation_reserve_ollama') {
@@ -257,6 +271,7 @@ export function installCommandWitness(internals) {
             conversationReads.windowed = 0
             conversationReads.maxWindowRows = 0
             conversationReads.earliestWindowStart = null
+            inputCalls.length = 0
             active = true
         },
         arm(value) {
@@ -274,13 +289,13 @@ export function installCommandWitness(internals) {
         },
         snapshot() { return clone({ events, generationEnds, notifications, openedModules, allChatsExports, allChatsImports,
             allChatsSourceReads, allChatsPluginReads, chatDuplicates, duplicateSourceBodyReads, duplicateDestinationReads,
-            blocked, active, conversationReads, pluginCalls }) },
+            blocked, active, conversationReads, pluginCalls, inputCalls }) },
         end() {
             if (blocked || barrier) throw new Error('ollama-ui:unresolved-barrier')
             active = false
             return clone({ events, generationEnds, notifications, openedModules, allChatsExports, allChatsImports,
                 allChatsSourceReads, allChatsPluginReads, chatDuplicates, duplicateSourceBodyReads, duplicateDestinationReads,
-                blocked, active, conversationReads, pluginCalls })
+                blocked, active, conversationReads, pluginCalls, inputCalls })
         },
     })
 }

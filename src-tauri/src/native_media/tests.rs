@@ -51,7 +51,7 @@ fn cas_request(method: Method, physical_key: &str, mime: &str, size: u64) -> Req
         .unwrap()
 }
 
-pub(super) fn write_cas_object(root: &Path, bytes: &[u8]) -> (String, String) {
+fn write_cas_object(root: &Path, bytes: &[u8]) -> (String, String) {
     let hash = sha256_hex(bytes);
     let physical_key = format!("assets/objects/{}/{}", &hash[..2], &hash[2..]);
     let payload = root.join(physical_key.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -213,7 +213,7 @@ fn rejects_missing_or_corrupt_cas_descriptors_and_preserves_zero_byte_behavior()
 
 
 
-pub(super) fn encoded_fixture(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
+fn encoded_fixture(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
     let image = DynamicImage::ImageRgba8(RgbaImage::from_fn(width, height, |x, y| {
         Rgba([(x * 17) as u8, (y * 29) as u8, 91, 255])
     }));
@@ -235,7 +235,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 /// Noise, so that neither the source nor the re-encoded animation compresses
 /// away to nothing and hides what the encoder actually did.
-pub(super) fn animation_frame(width: u32, height: u32, seed: u32) -> RgbaImage {
+fn animation_frame(width: u32, height: u32, seed: u32) -> RgbaImage {
     RgbaImage::from_fn(width, height, |x, y| {
         let mixed = x
             .wrapping_mul(2_654_435_761)
@@ -251,7 +251,7 @@ pub(super) fn animation_frame(width: u32, height: u32, seed: u32) -> RgbaImage {
     })
 }
 
-pub(super) fn animated_gif_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> {
+fn animated_gif_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> {
     let mut output = Vec::new();
     {
         let mut encoder = GifEncoder::new(Cursor::new(&mut output));
@@ -270,7 +270,7 @@ pub(super) fn animated_gif_fixture(delays_ms: &[u32], width: u32, height: u32) -
     output
 }
 
-pub(super) fn animated_webp_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> {
+fn animated_webp_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> {
     let frames: Vec<RgbaImage> = (0..delays_ms.len())
         .map(|index| animation_frame(width, height, index as u32))
         .collect();
@@ -293,7 +293,7 @@ pub(super) fn animated_webp_fixture(delays_ms: &[u32], width: u32, height: u32) 
     encoded
 }
 
-pub(super) fn png_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+fn png_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     let mut chunk = Vec::with_capacity(payload.len() + 12);
     chunk.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     chunk.extend_from_slice(kind);
@@ -303,7 +303,7 @@ pub(super) fn png_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     chunk
 }
 
-pub(super) fn png_chunks(png: &[u8]) -> Vec<(String, Vec<u8>)> {
+fn png_chunks(png: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut chunks = Vec::new();
     let mut offset = 8usize;
     while offset + 12 <= png.len() {
@@ -330,7 +330,7 @@ fn apng_frame_control(sequence: u32, width: u32, height: u32, delay_ms: u16) -> 
 }
 
 /// Every frame repeats the default image, which is enough to check frame timing.
-pub(super) fn animated_apng_fixture(delays_ms: &[u16], width: u32, height: u32) -> Vec<u8> {
+fn animated_apng_fixture(delays_ms: &[u16], width: u32, height: u32) -> Vec<u8> {
     let frame_png = |seed: u32| {
         let mut buffer = Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(animation_frame(width, height, seed))
@@ -690,46 +690,6 @@ fn configurable_inlay_encoding_resizes_before_webp_encoding() {
         (Some(5), Some(3))
     );
     assert_eq!(result.metadata.mime, "image/webp");
-
-    // Each side rounds on its own, as the canvas encoder rounds it: 33.3 and 100, not a fit inside 100x33.
-    let source = encoded_fixture(ImageFormat::Png, 1000, 333);
-    let result = encode_inlay_image("resize-sides", &source, "source", Some(InlayEncodeOptions {
-        format: InlayEncodeFormat::Webp,
-        quality: 70,
-        max_dimension: 100,
-        skip_reencode: false,
-        animation_max_fps: 0,
-        animation_decode_bytes: default_animation_decode_bytes(),
-    }))
-    .unwrap();
-    assert_eq!((result.metadata.width, result.metadata.height), (Some(100), Some(33)));
-    let decoded = image::load_from_memory_with_format(&result.data, ImageFormat::WebP).unwrap();
-    assert_eq!((decoded.width(), decoded.height()), (100, 33));
-}
-
-#[test]
-fn a_still_wider_than_webp_allows_is_stored_as_it_arrived() {
-    for (width, max_dimension) in [(16_384, 0), (20_000, 17_000)] {
-        let source = encoded_fixture(ImageFormat::Png, width, 1);
-        let options = InlayEncodeOptions {
-            format: InlayEncodeFormat::Webp,
-            quality: 85,
-            max_dimension,
-            skip_reencode: false,
-            animation_max_fps: 0,
-            animation_decode_bytes: default_animation_decode_bytes(),
-        };
-        let result = std::panic::catch_unwind(|| encode_inlay_image("wide", &source, "wide.png", Some(options)));
-        let Ok(Ok(result)) = result else { panic!("a {width} px wide still failed instead of being stored") };
-        assert_eq!(result.data.as_ref(), source.as_slice());
-        assert!(matches!(result.data, std::borrow::Cow::Borrowed(_)));
-        assert_eq!(
-            (result.metadata.mime.as_str(), result.metadata.ext.as_str()),
-            ("image/png", "png")
-        );
-        assert_eq!((result.metadata.width, result.metadata.height), (Some(width), Some(1)));
-        assert_eq!(result.metadata.preservation_reason, None);
-    }
 }
 
 #[test]
@@ -968,7 +928,7 @@ fn original_inlay_ignores_max_dimension_and_preserves_oriented_jpeg_bytes() {
 }
 
 
-pub(super) fn with_exif_orientation(jpeg: Vec<u8>, orientation: u8) -> Vec<u8> {
+fn with_exif_orientation(jpeg: Vec<u8>, orientation: u8) -> Vec<u8> {
     assert!(jpeg.starts_with(&[0xff, 0xd8]));
     let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
     exif.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
@@ -1014,41 +974,6 @@ fn huge_gif_canvas_is_preserved_without_decoding_pixels() {
     let result = encode_inlay_image("huge", &source, "huge.gif", None).unwrap();
     assert_eq!(result.data, source);
     assert_eq!(result.metadata.preservation_reason.as_deref(), Some("animation-cost"));
-}
-
-/// A still lossless 8 x 4 WebP in the extended format that ends in a `kind` chunk
-/// holding four bytes and declaring `declared`.
-pub(crate) fn extended_webp_ending_in(kind: &[u8; 4], declared: u32) -> Vec<u8> {
-    let simple = encoded_fixture(ImageFormat::WebP, 8, 4);
-    assert_eq!(&simple[12..16], b"VP8L");
-    let flag = if kind == b"ICCP" { 0x20 } else { 0x08 };
-    let mut body = b"WEBPVP8X".to_vec();
-    body.extend_from_slice(&10u32.to_le_bytes());
-    body.extend_from_slice(&[flag | 0x10, 0, 0, 0, 7, 0, 0, 3, 0, 0]);
-    body.extend_from_slice(&simple[12..]);
-    body.extend_from_slice(kind);
-    body.extend_from_slice(&declared.to_le_bytes());
-    body.extend_from_slice(&[0; 4]);
-    let mut output = b"RIFF".to_vec();
-    output.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    output.extend(body);
-    output
-}
-
-#[test]
-fn a_webp_declaring_more_than_it_holds_is_stored_as_it_arrived() {
-    for kind in [b"ICCP", b"EXIF"] {
-        let source = extended_webp_ending_in(kind, 4096);
-        let stored = encode_inlay_image("declared", &source, "declared.webp", None).unwrap();
-        let metadata = &stored.metadata;
-        assert_eq!(stored.data, source, "{}", String::from_utf8_lossy(kind));
-        assert_eq!(
-            (metadata.mime.as_str(), metadata.width, metadata.height, metadata.preservation_reason.as_deref()),
-            ("image/webp", None, None, None),
-            "{}",
-            String::from_utf8_lossy(kind)
-        );
-    }
 }
 
 #[test]

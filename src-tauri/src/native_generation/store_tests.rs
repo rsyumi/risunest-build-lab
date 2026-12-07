@@ -2360,7 +2360,7 @@ fn buffered_reroll_commits_the_exact_reply_and_protects_the_attempt_across_a_rev
         {"role":"user","data":"Question.","chatId":"anchor"}
     ]);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
+        max_context: 200.into(), stage3: 0, stage4_started: None };
     let output = checkpoint(1, "Final candidate.");
     for (model, windowed, replaced) in [
         ("ollama-hosted", false, false), ("ollama-hosted", true, false), ("ollama-hosted", true, true),
@@ -2447,7 +2447,7 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
     }));
     let (directory, mut store, mut intent) = super::preparation_tests::stored(&database);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
-        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None };
+        max_context: 200.into(), stage3: 1, stage4_started: None };
     let (mut owner, _) = issued(&mut store, &intent);
     let mut text = "Initial.";
     store.generation_checkpoint_with(&owner, &checkpoint(1, text), Some(&info)).unwrap();
@@ -3096,7 +3096,7 @@ fn windowed_continue_recovers_the_replacement_and_only_maps_retained_normalized_
     let prior = effects_conversation(&store);
     assert_eq!(prior["message"][3]["chatId"], continued);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
-        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None };
+        max_context: 200.into(), stage3: 1, stage4_started: None };
     let output = checkpoint(1, "Original. More.");
     let committed = checkpoint_with_lagging_journal_and_info(&mut store, &owner, &output, Some(&info));
     assert!(store.generation_status(&owner.ticket).unwrap().pending_commit);
@@ -3192,7 +3192,7 @@ fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
         let before = effects_conversation(&store);
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
+            max_context: 200.into(), stage3: 0, stage4_started: None };
         let closing = StreamClosing { output: Some(ClosingOutput { text: same_text.into(), info: info.clone() }) };
         let first_store = store.open_native_job_store().unwrap();
         let second_store = store.open_native_job_store().unwrap();
@@ -3266,7 +3266,7 @@ fn streamed_closing_partial_receipt_alone_closes_the_late_terminal_offer() {
         let revision = store.revision().unwrap();
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
+            max_context: 200.into(), stage3: 0, stage4_started: None };
         let closing = ClosingOutput { text: same_text.into(), info: info.clone() };
         let checkpoint = checkpoint(1, same_text);
         if lost_acknowledgement {
@@ -3307,7 +3307,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
+        max_context: 200.into(), stage3: 0, stage4_started: None };
     let preview = "Last published text.";
     let status = store.generation_cancel_with_output(&owner.ticket, CancelReason::Edit, Some(&(owner.clone(),
         StreamClosing { output: Some(ClosingOutput { text: preview.into(), info }) }))).unwrap();
@@ -3348,7 +3348,7 @@ fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
     }
     let (directory, mut store, intents) = owned_fixture(2);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
+        max_context: 200.into(), stage3: 0, stage4_started: None };
     for (index, intent) in intents.iter().enumerate() {
         let (owner, _) = issued(&mut store, intent);
         let revision = store.revision().unwrap();
@@ -3364,11 +3364,8 @@ fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
 
 fn partial_output(text: &str) -> ClosingOutput {
     ClosingOutput { text: text.into(), info: OutputInfo { model: "Synthetic stream model".into(),
-        input_tokens: 3.into(), output_tokens: 2.into(), max_context: 200.into(), stage3: 13, stage4_started: None,
-        prompt_info: Some(partial_prompt_info()) } }
+        input_tokens: 3.into(), output_tokens: 2.into(), max_context: 200.into(), stage3: 13, stage4_started: None } }
 }
-
-fn partial_prompt_info() -> Value { json!({"promptName":"Synthetic preset","promptToggles":[{"key":"Flag","value":"ON"}]}) }
 
 #[test]
 fn stream_partial_recovers_only_the_fenced_foreign_output() {
@@ -3418,7 +3415,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
                     assert_eq!(row["generationInfo"]["outputTokens"], 2);
                     assert_eq!(row["generationInfo"]["maxContext"], 200);
                     assert_eq!(row["generationInfo"]["stageTiming"]["stage3"], 13);
-                    assert_eq!(row["promptInfo"], partial_prompt_info());
+                    assert_eq!(row["promptInfo"], json!({}));
                 }
             }
             recovered.push((ticket, status));
@@ -4310,11 +4307,10 @@ fn output_metadata_measures_completion_until_the_store_ownership_check() {
     let start = std::time::Instant::now() - Duration::from_millis(1234);
     let info = OutputInfo { model: "Synthetic timing model".into(), input_tokens: 3.into(), output_tokens: serde_json::Number::from_f64(7.5).unwrap(),
         max_context: serde_json::Number::from_f64(100.25).unwrap(),
-        stage3: 17, stage4_started: Some(start), prompt_info: Some(json!({"promptName":7,"promptToggles":[{"key":"Mode","value":"High"},{"key":"Unset"}]})) };
+        stage3: 17, stage4_started: Some(start) };
     store.generation_checkpoint_with(&owner, &checkpoint(1, "Synthetic timing output."), Some(&info)).unwrap();
     let end = u64::try_from(start.elapsed().as_millis()).unwrap();
     let row = effects_conversation(&store)["message"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(row["promptInfo"], json!({"promptName":7,"promptToggles":[{"key":"Mode","value":"High"},{"key":"Unset"}]}));
     assert_eq!(row["generationInfo"]["inputTokens"], 3);
     assert_eq!(row["generationInfo"]["outputTokens"], 7.5);
     assert_eq!(row["generationInfo"]["maxContext"], 100.25);
@@ -6062,7 +6058,7 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
                 }]), ..Default::default() }).unwrap();
         })));
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
+            max_context: 200.into(), stage3: 0, stage4_started: None };
         let checkpoint = checkpoint(1, "Visible reply.");
         let revision = store.revision().unwrap();
         let status = store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap();
