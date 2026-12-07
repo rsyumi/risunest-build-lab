@@ -169,6 +169,56 @@
       "preset": { "aiModel": "gemini-3-pro-preview" }
     },
     {
+      "id": "kobold",
+      "family": "text-template",
+      "preset": { "aiModel": "kobold", "koboldURL": "http://synthetic-kobold.invalid", "instructChatTemplate": "llama3" }
+    },
+    {
+      "id": "ooba",
+      "family": "text-template",
+      "preset": {
+        "aiModel": "ooba",
+        "textgenWebUIBlockingURL": "http://synthetic-ooba.invalid/api",
+        "instructChatTemplate": "jinja",
+        "JinjaTemplate": "{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}"
+      }
+    },
+    {
+      "id": "mancer",
+      "family": "text-template",
+      "root": { "mancerHeader": "synthetic-preview-mancer-key-5d8a" },
+      "preset": {
+        "aiModel": "mancer",
+        "textgenWebUIBlockingURL": "http://synthetic-mancer.invalid/api",
+        "instructChatTemplate": "mistral",
+        "localStopStrings": ["{{user}}:\\n", "END"]
+      }
+    },
+    {
+      "id": "novelai",
+      "family": "novelai",
+      "root": { "novelai": { "token": "synthetic-preview-novelai-token-5d8c" } },
+      "preset": { "aiModel": "novelai_kayra" }
+    },
+    {
+      "id": "openai-legacy-instruct",
+      "family": "openai-legacy-instruct",
+      "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e" },
+      "preset": { "aiModel": "instructgpt35" }
+    },
+    {
+      "id": "echo",
+      "family": "echo",
+      "root": { "echoMessage": "{\"echo\":\"Synthetic preview echo\"}", "echoDelay": 0 },
+      "preset": { "aiModel": "echo_model" }
+    },
+    {
+      "id": "cohere-direct",
+      "family": "cohere",
+      "root": { "cohereAPIKey": "synthetic-preview-cohere-key-5e8a" },
+      "preset": { "aiModel": "cohere-command-r" }
+    },
+    {
       "id": "ollama-hosted-escape-stream",
       "family": "ollama",
       "root": { "ollamaURL": "http://synthetic-ollama.invalid", "ollamaModel": "synthetic-model", "ollamaThinkingMode": "auto", "useStreaming": true },

@@ -76,6 +76,9 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, ho
         PreviewKind::Body => match service::preview_config(&mut prepared, &snapshot, host) {
             Ok(ReadyConfig::Ollama(config)) => transport::preview(&prepared, &config.captured(), config.cloud(),
                 &ollama_source(&snapshot.root), ollama_stream(&snapshot).as_ref(), limits.transport, &budget),
+            // `requestEcho` ignores `previewBody`: it waits, then the preview shows its answer.
+            Ok(ReadyConfig::Compatible { provider: CompatibleProvider::Echo(config), .. }) => config.preview(&budget).await
+                .map(|text| String::from_utf16_lossy(&text.units().collect::<Vec<_>>())),
             Ok(ReadyConfig::Compatible { provider, messages, before_request }) => body(provider, messages, before_request, &budget),
             Err(error) => return Outcome::Preparation(error),
         }.map(|text| Outcome::Body(escaped(&snapshot, text))),
@@ -100,6 +103,11 @@ fn body(provider: CompatibleProvider, mut messages: Vec<PromptMessage>, before_r
         CompatibleProvider::Anthropic(config) => super::anthropic_transport::preview(messages, config, budget)?,
         CompatibleProvider::Gemini(config) => config.preview(messages, budget)?,
         CompatibleProvider::Mistral(config) => config.preview(messages, budget)?,
+        CompatibleProvider::TextTemplate(config) => config.preview(messages, budget)?,
+        CompatibleProvider::NovelAi(config) => config.preview(budget)?,
+        CompatibleProvider::LegacyInstruct(config) => config.preview(budget)?,
+        CompatibleProvider::Echo(_) => unreachable!("an Echo preview has no request body"),
+        CompatibleProvider::Cohere(config) => config.preview(messages, budget)?,
     };
     text.as_unicode().map(str::to_owned).ok_or(Failure::Type { stage: Stage::Request, operation: "serialize-request" })
 }

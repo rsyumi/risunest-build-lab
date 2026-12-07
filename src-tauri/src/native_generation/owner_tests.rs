@@ -58,6 +58,12 @@ mod body_intercepter_oracle;
 mod tool_send_chat;
 #[path = "cloud_send_owner_tests.rs"]
 mod cloud_send;
+#[path = "text_template_send_commands_tests.rs"]
+mod text_template_send;
+#[path = "text_plain_send_commands_tests.rs"]
+mod text_plain_send;
+#[path = "cohere_send_commands_tests.rs"]
+mod cohere_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};

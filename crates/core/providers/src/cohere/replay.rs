@@ -2,9 +2,11 @@
 //! builders. The fixtures are produced by `benchmarks/rust-core-oracles/providers-cohere.oracle.test.ts` from the real
 //! `requestChatDataMain`; nothing in this file knows what a request should look like.
 
+use super::project::{project, Projected, FIELDS};
 use super::request::{build_request, CohereInputs, CohereSettings};
 use super::response::{read_buffered, CohereOutcome};
 use super::BuildError;
+use crate::catalog::Source;
 use crate::common::built::BuiltRequest;
 use crate::common::js::tests::budget;
 use crate::common::owner::{self, resolve_target, settle, BufferedReply, CustomModelRef, Progress, Settled, TargetSource};
@@ -14,7 +16,7 @@ use crate::common::replay_kit::{lossy, message, model_descriptor, pair_list, par
 use crate::common::settings::SamplingSettings;
 use risunest_ir::chat::Role;
 use risunest_ir::provider::{FailureStage, HttpRequestSpec, ProviderCall, ResponseKind};
-use risunest_ir::{json, Budget, Text};
+use risunest_ir::{json, Budget, Text, Value};
 
 const CASES: [&[u8]; 2] = [
     include_bytes!("../../../../../tests/fixtures/rust-core/providers/cohere/requests.cases.json"),
@@ -218,4 +220,123 @@ fn buffered_replies_match_the_typescript_outcomes() {
         compared += 1;
     }
     assert_eq!(compared, RESPONSE_CASES - RESPONSE_DECLINED.len());
+}
+
+struct Stored(Vec<(&'static str, Value)>);
+
+impl Source for Stored {
+    fn get(&self, name: &str) -> Option<&Value> { self.0.iter().find(|(key, _)| *key == name).map(|(_, value)| value) }
+    fn default(&self, _: &str) -> Option<&Value> { None }
+}
+
+fn project_and_build(stored: &Stored, entry: &Jv, b: &Budget) -> Result<(Projected, BuiltRequest), BuildError> {
+    let mode = entry.get("mode").map(Jv::string).unwrap_or_else(|| "model".to_owned());
+    let projected = project(stored, &t(&mode, b), b)?;
+    let messages = entry.need("messages").list().iter().map(|item| message(item, b)).collect();
+    let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), b)?;
+    let call = ProviderCall { model: projected.model_copy(b)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: projected.mode.copy(b)? };
+    let built = build_request(&call, &projected.inputs(), b)?;
+    Ok((projected, built))
+}
+
+#[test]
+fn projected_stored_settings_build_the_typescript_requests() {
+    let b = budget();
+    let fixture = parse(CASES[0], &b);
+    let expected = parse(EXPECTED[0], &b);
+    let (mut sent, mut thrown, mut declined, mut skipped) = (0, 0, 0, 0);
+    for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
+        let id = entry.need("id").string();
+        // Custom models are not stored settings of the main model.
+        if entry.has("customModels") { skipped += 1; continue; }
+        let db = Db::new(&fixture, entry);
+        let mut fields: Vec<(&'static str, Value)> = FIELDS.iter().filter(|name| **name != "aiModel")
+            .filter_map(|&name| db.get(name).map(|value| (name, to_value(value, &b)))).collect();
+        let model = entry.need("model").string();
+        fields.push(("aiModel", to_value(entry.need("model"), &b)));
+        let result = record.need("result");
+        let preview = result.need("preview");
+        match (preview.need("type").string().as_str(), project_and_build(&Stored(fields), entry, &b)) {
+            (_, Err(BuildError::Unsupported(found))) if entry.has("declines") => {
+                // A model the Cohere projection does not serve declines before its format is read.
+                let name = if model == "reverse_proxy" || crate::catalog::is_direct_cohere(&model) { entry.need("declines").string() } else { "model".to_owned() };
+                assert_eq!(found, name, "{id}");
+                declined += 1;
+            }
+            ("thrown", Err(BuildError::Thrown(text))) => {
+                assert!(preview.need("error").string().ends_with(&format!(": {}", s(&text))), "{id}: threw `{}`", s(&text));
+                thrown += 1;
+            }
+            ("success", Ok((projected, built))) => {
+                assert_request(&id, &built.spec, &result.need("requests").list()[0]);
+                assert_eq!(s(&built.preview(&b).unwrap()), preview.need("result").string(), "{id}: preview");
+                let model = prepare(&fixture, entry, result.need("model"), &b).unwrap().call.model;
+                assert_eq!(projected.descriptor.format, model.format, "{id}");
+                assert_eq!(projected.descriptor.flags, model.flags, "{id}");
+                assert_eq!(projected.descriptor.parameters.iter().map(s).collect::<Vec<_>>(), model.parameters.iter().map(s).collect::<Vec<_>>(), "{id}");
+                assert_eq!(projected.descriptor.internal_id.as_ref().map(s), model.internal_id.as_ref().map(s), "{id}");
+                sent += 1;
+            }
+            (kind, other) => panic!("{id}: TypeScript ended with {kind}, the projection with {other:?}"),
+        }
+    }
+    assert_eq!((sent, thrown, declined, skipped), (47, 4, 3, 16));
+}
+
+#[test]
+fn stock_cohere_records_match_the_typescript_catalog() {
+    let b = budget();
+    let expected = parse(EXPECTED[0], &b);
+    let models: Vec<&Jv> = expected.need("cases").list().iter().map(|record| record.need("result").need("model")).collect();
+    for (id, name) in [("cohere-command-r", "Command R"), ("cohere-command-r-plus", "Command R Plus"),
+        ("cohere-command-r-08-2024", "Command R 08-2024"), ("cohere-command-r-03-2024", "Command R 03-2024"),
+        ("cohere-command-r-plus-08-2024", "Command R Plus 08-2024"), ("cohere-command-r-plus-04-2024", "Command R Plus 04-2024")] {
+        assert!(crate::catalog::is_direct_cohere(id));
+        assert_eq!(crate::catalog::model_tokenizer(&t(id, &b)), Some(11), "{id}");
+        let model = models.iter().find(|model| model.need("id").string() == id).unwrap();
+        let record = crate::catalog::model_record(&t(id, &b), &Stored(Vec::new()), &b).unwrap();
+        assert_eq!(s(&json::stringify(&record, &b).unwrap().unwrap()), format!(
+            r#"{{"id":"{id}","name":"{name}","shortName":"{name}","internalID":"{}","provider":{},"format":{},"flags":[7,9,10],"tokenizer":11}}"#,
+            model.need("internalID").string(), model.need("provider").num(), model.need("format").num()));
+    }
+    for id in ["reverse_proxy", "command-r", "cohere-command", "cohere-command-a"] {
+        assert!(!crate::catalog::is_direct_cohere(id), "{id}");
+    }
+}
+
+#[test]
+fn an_absent_cohere_key_is_spelled_in_the_header_and_never_a_credential() {
+    let b = budget();
+    let model = || ("aiModel", Value::Text(t("cohere-command-r", &b)));
+    let messages = || vec![risunest_ir::chat::PromptMessage::new(Role::System, t("S", &b)), risunest_ir::chat::PromptMessage::new(Role::User, t("Hi", &b))];
+    let mode = t("model", &b);
+    for (key, header, credential) in [
+        (None, "Bearer undefined", None),
+        (Some(Value::Null), "Bearer null", None),
+        (Some(Value::Text(t("synthetic-cohere-key", &b))), "Bearer synthetic-cohere-key", Some("synthetic-cohere-key")),
+    ] {
+        let stored = Stored(std::iter::once(model()).chain(key.map(|key| ("cohereAPIKey", key))).collect());
+        let projected = project(&stored, &mode, &b).unwrap();
+        assert_eq!(projected.credential().map(s).as_deref(), credential, "{header}");
+        assert_eq!(s(&projected.label), "cohere-command-r");
+        let call = ProviderCall { model: projected.model_copy(&b).unwrap(), messages: messages(), sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: t("model", &b) };
+        let built = build_request(&call, &projected.inputs(), &b).unwrap();
+        assert_eq!(built.spec.headers, [("Content-Type".to_owned(), "application/json".to_owned()), ("Authorization".to_owned(), header.to_owned())]);
+        assert!(!format!("{projected:?}").contains("synthetic-cohere-key"));
+    }
+    let proxy = |ooba: bool| Stored(vec![("aiModel", Value::Text(t("reverse_proxy", &b))), ("customAPIFormat", Value::Number(8.0)),
+        ("proxyKey", Value::Text(t("synthetic-proxy-key", &b))), ("forceReplaceUrl", Value::Text(t("https://proxy.invalid/v1/chat?k=synthetic-url", &b))),
+        ("customProxyRequestModel", Value::Text(t("synthetic-proxy-model", &b))), ("cohereAPIKey", Value::Text(t("synthetic-cohere-key", &b))),
+        ("reverseProxyOobaMode", Value::Bool(ooba))]);
+    let projected = project(&proxy(false), &mode, &b).unwrap();
+    assert_eq!(projected.credential().map(s).as_deref(), Some("synthetic-proxy-key"));
+    assert_eq!(s(&projected.label), "custom-synthetic-proxy-model");
+    let debug = format!("{projected:?}");
+    assert!(!debug.contains("synthetic-proxy-key") && !debug.contains("synthetic-url") && !debug.contains("synthetic-cohere-key"), "{debug}");
+    assert_eq!(s(&project(&proxy(true), &mode, &b).unwrap().label), "custom-ooba");
+    for (model, format, name) in [("reverse_proxy", 0.0, "format"), ("reverse_proxy", 4.0, "format"), ("gpt4o", 8.0, "model"),
+        ("mistral-small-latest", 8.0, "model"), ("command-r", 8.0, "model")] {
+        let stored = Stored(vec![("aiModel", Value::Text(t(model, &b))), ("customAPIFormat", Value::Number(format))]);
+        assert!(matches!(project(&stored, &mode, &b), Err(BuildError::Unsupported(found)) if found == name), "{model} {format}");
+    }
 }

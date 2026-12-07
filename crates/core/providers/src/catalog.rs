@@ -11,11 +11,15 @@ use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 
 mod anthropic;
+mod cohere;
 mod deepinfra;
 mod deepseek;
 mod google;
 mod mistral;
 mod openai;
+mod text_template;
+mod novelai;
+mod echo;
 
 /// The stored database fields a projector reads, by their TS names ([`crate::openai_compatible::project::FIELDS`]).
 pub trait Source {
@@ -30,7 +34,8 @@ pub trait Source {
 /// `LLMProvider` (`src/ts/model/types.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16 }
+pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Cohere = 7, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16,
+    NovelAI = 8, Echo = 14 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
 pub(crate) struct Entry {
@@ -135,7 +140,8 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
     ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::ENTRIES)
-        .chain(openai::CHAT).chain(mistral::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
+        .chain(openai::CHAT).chain(mistral::ENTRIES).chain(text_template::ENTRIES).chain(novelai::ENTRIES)
+        .chain(openai::LEGACY_INSTRUCT).chain(echo::ENTRIES).chain(cohere::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
 }
 
@@ -162,6 +168,21 @@ pub fn is_direct_gemini(id: &str) -> bool { google::ENTRIES.iter().any(|entry| e
 
 /// Stock models of the Mistral API.
 pub fn is_direct_mistral(id: &str) -> bool { mistral::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// The stock Kobold, Ooba and Mancer models, which send the rendered chat template.
+pub fn is_text_template(id: &str) -> bool { text_template::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// Stock models of the NovelAI text API.
+pub fn is_direct_novelai(id: &str) -> bool { novelai::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// The stock OpenAI model of the legacy Completions API.
+pub fn is_direct_legacy_instruct(id: &str) -> bool { openai::LEGACY_INSTRUCT.iter().any(|entry| entry.id == id) }
+
+/// The developer Echo model.
+pub fn is_echo(id: &str) -> bool { echo::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// Stock models of the Cohere `v1/chat` API.
+pub fn is_direct_cohere(id: &str) -> bool { cohere::ENTRIES.iter().any(|entry| entry.id == id) }
 
 /// The static model's `LLMTokenizer` number.
 pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }
@@ -281,7 +302,7 @@ mod tests {
         assert_eq!(model.format, LlmFormat::OpenAICompatible);
         assert_eq!(model.flags, [LlmFlag::HasFullSystemPrompt, LlmFlag::HasStreaming]);
         assert_eq!(model.parameters.len(), 9);
-        for id in ["gpt-unregistered-response-api", "instructgpt35", "", "Reverse_proxy", "xcustom:::one"] {
+        for id in ["gpt-unregistered-response-api", "instructgpt35-response-api", "", "Reverse_proxy", "xcustom:::one"] {
             assert!(matches!(describe(&Text::from_str(id, &b).unwrap(), &Fields(Vec::new()), &b), Err(BuildError::Unsupported("model"))), "{id}");
         }
     }

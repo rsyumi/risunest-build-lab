@@ -31,6 +31,7 @@
     "igpPrompt": { "lane": "L29", "reason": "An auxiliary prompt can make a second request and change the saved reply." },
     "inlay": { "lane": "L28", "reason": "An inlay asset in the history." },
     "inlayViewScreen": { "lane": "L16/L20", "reason": "Emotion and image views also change response processing." },
+    "JinjaTemplate": { "lane": "BR39", "reason": "A Jinja chat template for Kobold, Ooba or Mancer that calls strftime_now, which reads the WebView's clock and month names." },
     "jsonSchema": { "lane": "L16", "reason": "The effective preset enables OpenAI or Gemini structured output, or Anthropic extraction with a dotted path, inherited property name or CBS format." },
     "logitBias": { "lane": "L02", "reason": "The effective preset or character has a nonempty logit bias list." },
     "lua": { "lane": "L11", "reason": "A Lua host request the route does not answer, such as a Lua script mode." },
@@ -48,7 +49,7 @@
     "memory-model": { "lane": "L06/L13/L17", "reason": "A memory summary whose sub-model family has no native request, an Ollama Cloud or non-text sub-model, or a nonempty fallbackModels.memory list." },
     "message-edit": { "lane": "L10", "reason": "A message edit kind the stored conversation does not apply yet." },
     "messageIdNormalization": { "lane": "route", "reason": "A missing message ID, or a falsy or duplicate one inside the prompt, which TS replaces with a stored change." },
-    "model": { "lane": "L06/L17/L18", "reason": "This model or hosting variant has no supported native Send profile. Ordinary Send supports eligible Ollama models, Custom API Chat Completions, Anthropic Messages, Mistral and Google Gemini text requests, and stock direct OpenAI Chat Completions, OpenAI Responses, Anthropic Messages (current and legacy Claude models), Google AI Studio Gemini text models, Mistral models and Chat Completions for stock direct DeepSeek, stock DeepInfra, NanoGPT and explicitly selected OpenRouter models or openrouter/auto." },
+    "model": { "lane": "L06/L17/L18", "reason": "This model or hosting variant has no supported native Send profile. Ordinary Send supports eligible Ollama models, Custom API Chat Completions, Anthropic Messages, Mistral, Google Gemini and Cohere requests, and stock direct OpenAI Chat Completions, OpenAI Responses, Anthropic Messages (current and legacy Claude models), Google AI Studio Gemini text models, Mistral models, Cohere models and Chat Completions for stock direct DeepSeek, stock DeepInfra, NanoGPT and explicitly selected OpenRouter models or openrouter/auto, the chat template requests of the stock Kobold, Ooba and Mancer models, and the stock NovelAI, OpenAI legacy instruct and Echo models." },
     "cipherChat": { "lane": "L16", "reason": "The TypeScript OpenAI send clears the legacy cipherChat setting before the request." },
     "modelOverride": { "lane": "L17", "reason": "A separate model selected for the main request." },
     "modules": { "lane": "L05", "reason": "Selected modules in default composition, or selected nonempty assets, an MCP URL that is not text or unsupported trigger shapes or phases in the module-aware app path. Buffered ordinary sends serve declarative start triggers and standalone first-effect Lua from selected modules. Embedded Lua or trigger code in a declarative body, and module input or display handlers, still decline." },
@@ -108,7 +109,8 @@
     "tools.stdio": { "lane": "BR34 T6", "reason": "A selected module MCP entry stdio: with a command, which Android and iOS keep declining, or with JSON that fails the TypeScript send." },
     "triggers": { "lane": "L10/L11", "reason": "Request triggers, streamed output triggers, a trigger led by triggercode, Lua with other effects, a lorebook, character description, persona prompt or global note write the native route cannot save yet, an output trigger dialog or wait, a start trigger dialog the reserving page does not answer, or another start or buffered output trigger action the native route cannot run or save, including a buffered output trigger similarity search." },
     "unicode_sets": { "lane": "L04/L05", "reason": "A consumed lore regular expression uses the v flag, whose Unicode sets the native engine does not support." },
-    "useStreaming": { "lane": "L15/L17/L29", "reason": "Streaming outside ordinary Send, or a custom request override that disagrees with the reserved streaming mode." },
-    "viewScreen": { "lane": "L20/L28", "reason": "Non-inlay emotion and image views may request an emotion or generate an image after the reply." }
+    "useStreaming": { "lane": "L15/L17/L29", "reason": "Streaming outside ordinary Send, a custom request override that disagrees with the reserved streaming mode, or a streamed Mancer reply, which arrives over a WebSocket." },
+    "viewScreen": { "lane": "L20/L28", "reason": "Non-inlay emotion and image views may request an emotion or generate an image after the reply." },
+    "nai-settings-text": { "lane": "route", "reason": "A stored NovelAI separator or starter that is not text, which the TypeScript NovelAI request throws for." }
   }
 }

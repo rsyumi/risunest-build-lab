@@ -1317,6 +1317,23 @@ fn time_checks_the_host_capture_and_case_uses_rust_tables() {
     }
 }
 
+// `requestNovelAI`, `requestOpenAILegacyInstruct` and `requestEcho` name no body interceptor, so a registered one does not
+// refuse their sends.
+#[test]
+fn plain_text_routes_admit_registered_body_interceptors() {
+    use crate::native_generation::cbs::PluginCapture;
+    for (model, root) in [("novelai", json!({"novelai": {"token": "synthetic-novelai-token"}})),
+        ("instructgpt35", json!({"openAIKey": "sk-synthetic-legacy-key"})), ("echo_model", json!({}))] {
+        let card = database(&json!({"root": root, "preset": {"aiModel": model}}));
+        let (_directory, mut store, mut intent) = stored(&card);
+        let mut host = lore_host();
+        host.plugins = Some(PluginCapture { settled: true, body_intercepters: 1, ..Default::default() });
+        intent.host = Some(host);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()), "{model}");
+    }
+}
+
 // The model records the CBS stage reads are `getModelInfo` as the TS oracle recorded them.
 #[test]
 fn the_static_model_record_is_the_recorded_typescript_record() {
@@ -1470,7 +1487,9 @@ fn every_admission_refusal_is_in_the_ledger() {
     let mut sources = vec![manifest.join("src/persistent_store/generation.rs"), manifest.join("src/native_tokenizer.rs"),
         manifest.join("src/cbs_records.rs"),
         manifest.join("../crates/core/providers/src/common/params.rs"),
-        manifest.join("../crates/core/providers/src/google/project.rs")];
+        manifest.join("../crates/core/providers/src/google/project.rs"),
+        manifest.join("../crates/core/providers/src/novelai/project.rs"),
+        manifest.join("../crates/core/providers/src/legacy_instruct/project.rs")];
     for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {
         for entry in std::fs::read_dir(manifest.join(directory)).unwrap() {
             let path = entry.unwrap().path();

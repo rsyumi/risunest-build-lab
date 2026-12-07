@@ -69,6 +69,9 @@ pub(crate) struct PreparedOllamaTurn {
     /// The response row's `promptInfo` from the start of the send; `None` keeps `{}`.
     #[serde(skip)]
     pub(super) prompt_info: Option<Value>,
+    /// The evaluated `db.localStopStrings` an Ooba or Mancer request sends; `None` sends `getStopStrings`.
+    #[serde(skip)]
+    pub(super) stop_strings: Option<Vec<Text>>,
     /// The selection the send's tool owner lists from.
     #[serde(skip)]
     pub(super) tools: super::tool_entries::ToolSelection,
@@ -643,7 +646,7 @@ fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariabl
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
-struct Machine { outcome: Result<PromptOutcome, PreparationError>, effects: Vec<Effect> }
+struct Machine { outcome: Result<PromptOutcome, PreparationError>, effects: Vec<Effect>, text: Option<SharedText> }
 
 #[derive(Default)]
 struct MachineTrace {
@@ -654,6 +657,8 @@ struct MachineTrace {
     plugin_failure: Option<(&'static str, bool)>,
     /// Set while a counter waits on the Google count API.
     count_http: Arc<AtomicBool>,
+    /// The run's CBS processor, which the request's own CBS reads after the machine finishes.
+    text: Option<SharedText>,
 }
 
 impl MachineTrace {
@@ -773,15 +778,16 @@ impl RawMachineCompletion {
         }
     }
     fn report(self) -> Machine {
-        let Self { outcome, effects, trace } = self;
-        Machine { outcome: outcome.map_err(|error| trace.error(error)), effects }
+        let Self { outcome, effects, mut trace } = self;
+        let text = trace.text.take();
+        Machine { outcome: outcome.map_err(|error| trace.error(error)), effects, text }
     }
-    pub(super) fn finish(self, snapshot: &PreparationSnapshot, names: Names) -> PreparationAttempt {
+    pub(super) fn finish(self, snapshot: &PreparationSnapshot, names: Names, budget: &Budget) -> PreparationAttempt {
         let stoppable_embedding_failure = self.trace.memory_cut.pending(Dependency::StoppableEmbeddingFailure)
             || matches!(&self.outcome, Err(StageError::Invalid(name)) if name == LEGACY_QUERY_MEMO);
         let machine = self.report();
         let mut variables = PreparedVariablePlan::default();
-        let result = finish_preparation(snapshot, machine, names, &mut variables);
+        let result = finish_preparation(snapshot, machine, names, &mut variables, budget);
         PreparationAttempt { result, variables, stoppable_embedding_failure }
     }
 }
@@ -881,6 +887,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         trace.memory_cut = runtime.cut.clone();
         let text = SharedText::new(super::cbs::processor_with_runtime(&input, budget, runtime.rng.clone(), runtime.clock.clone(),
             snapshot.host.as_ref())?);
+        trace.text = Some(text.clone());
         // The trigger evaluates CBS against its own variables, drawing from the same `Math.random()`.
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
@@ -1008,14 +1015,15 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     -> Result<PreparedOllamaTurn, PreparationError>
 {
     let (messages, before_request, buffered_messages) = match profile {
-        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral => (Vec::new(), None, Some(output.messages)),
+        Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral | Profile::TextTemplate(_)
+            | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
         Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
     };
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
-        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, tools: names.tools })
+        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, stop_strings: None, tools: names.tools })
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.
@@ -1102,13 +1110,25 @@ pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> Preparatio
 #[cfg(test)]
 pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws) -> PreparationAttempt {
     match start_owned_with(snapshot, draws, None, || evaluation(snapshot)) {
-        Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names),
+        Ok(OwnedStart { names, budget, progress }) => serve_to_completion(progress, snapshot, &budget).finish(snapshot, names, &budget),
         Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), stoppable_embedding_failure: false },
     }
 }
 
-fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: Names, variables: &mut PreparedVariablePlan)
-    -> Result<PreparedSend, PreparationError>
+// `db.localStopStrings.map((v) => risuChatParser(v.replace(/\\n/g, "\n")))`, which `requestOoba` and `requestOobaLegacy`
+// send in place of `getStopStrings` when the stored list is truthy, evaluated with the run's CBS.
+fn local_stop_strings(snapshot: &PreparationSnapshot, profile: Profile, text: Option<SharedText>, budget: &Budget)
+    -> Result<Option<Vec<Text>>, PreparationError> {
+    if !matches!(profile, Profile::TextTemplate(profile::TextModel::Ooba | profile::TextModel::Mancer)) { return Ok(None); }
+    let Some(entries) = profile::local_stop_strings(snapshot, budget)? else { return Ok(None) };
+    let mut text = text.ok_or_else(|| PreparationError::Invalid("localStopStrings".into()))?;
+    let context = risunest_ir::stage::TextContext::default();
+    entries.iter().map(|entry| text.process(entry, &context, budget).map(|output| output.text)
+        .map_err(|error| preparation_error(error, &TokenizerFailure::default()))).collect::<Result<_, _>>().map(Some)
+}
+
+fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: Names, variables: &mut PreparedVariablePlan,
+    budget: &Budget) -> Result<PreparedSend, PreparationError>
 {
     let (plan, conversion) = preparation_variables(snapshot, &machine.effects);
     *variables = plan;
@@ -1119,7 +1139,10 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
             qualify_continue_edits(snapshot, variables)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
             let profile = Profile::select(&snapshot.preset)?.transport(&snapshot.root);
-            prepared_turn(output, variables, names, profile, before_request).map(PreparedSend::Turn)
+            let stop_strings = local_stop_strings(snapshot, profile, machine.text, budget)?;
+            let mut turn = prepared_turn(output, variables, names, profile, before_request)?;
+            turn.stop_strings = stop_strings;
+            Ok(PreparedSend::Turn(turn))
         }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }
         PromptOutcome::Failed { reason: PromptFailure::ContextLimit { .. }, .. } => Err(PreparationError::ContextLimit),
@@ -1140,7 +1163,7 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let mut variables = PreparedVariablePlan::default();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
-    let result = finish_preparation(snapshot, Machine { outcome, effects }, names, &mut variables);
+    let result = finish_preparation(snapshot, Machine { outcome, effects, text: None }, names, &mut variables, &budget);
     PreparationAttempt { result, variables, stoppable_embedding_failure: false }
 }
 

@@ -3,6 +3,7 @@
 //! speaker chunk as its reply. The preview mode returns a fixed error text and builds no request.
 
 pub mod data;
+pub mod project;
 
 #[cfg(test)]
 mod replay;

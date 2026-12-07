@@ -12,6 +12,7 @@ use risunest_ir::provider::{FailureCategory, LlmFormat, ProviderCall, ProviderFa
 use risunest_ir::{Budget, Text};
 use risunest_url::Url;
 
+pub mod project;
 #[cfg(test)]
 mod replay;
 

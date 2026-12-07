@@ -2608,7 +2608,7 @@ fn output_commit_stores_response_variants_that_survive_a_reopen() {
     let (directory, mut store, intent) = super::preparation_tests::stored(&database);
     let (owner, _) = issued(&mut store, &intent);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})), tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})) };
     let output = checkpoint(1, "First choice.");
     let plan = PreparedVariablePlan::default();
     let variants = ["First choice.".to_owned(), "Second choice.".to_owned()];

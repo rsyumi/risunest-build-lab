@@ -1,20 +1,31 @@
 use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     anthropic_transport::AnthropicConfig,
+    chat_template::{self, ChatTemplate},
+    cohere_transport::CohereConfig,
     gemini_transport::GeminiConfig,
     mistral_transport::MistralConfig,
     openai_transport::{OpenAiConfig, ToolLoopSettings},
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
     tool_records::ToolRecords,
+    text_template_transport::{Family, TextTemplateConfig},
+    echo_transport::{self, EchoConfig},
+    legacy_instruct_transport::LegacyInstructConfig,
+    novelai_transport::NovelAiConfig,
 };
 use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
     anthropic::{project as anthropic, response::supports_literal_json_extraction},
     catalog::{self, Source},
+    cohere::project as cohere,
     google::project as gemini,
+    kobold::project as kobold,
     mistral::project as mistral,
+    ooba::project as ooba,
     openai_compatible::{project as openai, BuildError},
+    legacy_instruct::project as legacy_instruct,
+    novelai::project as novelai,
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
 use risunest_tokenizer::counter::google::{GoogleCloud, GoogleCloudMemo};
@@ -23,7 +34,13 @@ use serde_json::Value;
 use std::{sync::{atomic::AtomicBool, Arc, OnceLock}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral }
+pub(super) enum Profile {
+    Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, TextTemplate(TextModel), NovelAi, LegacyInstruct, Echo, Cohere,
+}
+
+/// The stock model of a [`Profile::TextTemplate`] send.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum TextModel { Kobold, Ooba, Mancer }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
@@ -41,6 +58,7 @@ impl Profile {
                 Some(0.0) => Ok(Self::OpenAiCompatible),
                 Some(4.0) => Ok(Self::Mistral),
                 Some(5.0) => Ok(Self::Gemini),
+                Some(8.0) => Ok(Self::Cohere),
                 None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
                 _ => Err(unsupported("model")),
             },
@@ -55,6 +73,13 @@ impl Profile {
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
             Some(id) if catalog::is_direct_mistral(id) => Ok(Self::Mistral),
+            Some("kobold") => Ok(Self::TextTemplate(TextModel::Kobold)),
+            Some("ooba") => Ok(Self::TextTemplate(TextModel::Ooba)),
+            Some("mancer") => Ok(Self::TextTemplate(TextModel::Mancer)),
+            Some(id) if catalog::is_direct_novelai(id) => Ok(Self::NovelAi),
+            Some(id) if catalog::is_direct_legacy_instruct(id) => Ok(Self::LegacyInstruct),
+            Some(id) if catalog::is_echo(id) => Ok(Self::Echo),
+            Some(id) if catalog::is_direct_cohere(id) => Ok(Self::Cohere),
             _ => Err(unsupported("model")),
         }
     }
@@ -72,9 +97,13 @@ impl Profile {
     }
 
     // A family whose TS request passes through the plugin body interceptors without a native call to them. Hosted
-    // Ollama has no label; every other family calls them from its transport.
+    // Ollama, the text-template requests, NovelAI, legacy instruct, Echo and Cohere name no label; every other family calls
+    // them from its transport.
     pub(super) fn uses_body_interceptors(self) -> bool {
-        match self { Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral => false }
+        match self {
+            Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral
+            | Self::TextTemplate(_) | Self::NovelAi | Self::LegacyInstruct | Self::Echo | Self::Cohere => false,
+        }
     }
 
     /// `requested` is `PreparationSnapshot::requested_streaming`.
@@ -87,6 +116,18 @@ impl Profile {
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         // The Mistral branch sends the buffered request whatever `useStreaming` says.
         if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
+        // So do NovelAI, legacy instruct and Echo.
+        if matches!(self, Self::NovelAi | Self::LegacyInstruct | Self::Echo) {
+            return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) };
+        }
+        // So does `requestCohere`.
+        if self == Self::Cohere { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
+        // Kobold and Ooba send a buffered request whatever `useStreaming` says; a streamed Mancer reply arrives over a
+        // WebSocket.
+        if let Self::TextTemplate(model) = self {
+            if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
+            return if model == TextModel::Mancer && requested { Err(unsupported("useStreaming")) } else { Ok(false) };
+        }
         if mode.is_ordinary() || !requested { Ok(requested) } else { Err(unsupported("useStreaming")) }
     }
 
@@ -124,6 +165,10 @@ impl Profile {
         if self == Self::Mistral {
             if db["aiModel"] == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
             return Ok(());
+        }
+        // `requestNovelAI` sends the bias strings as tokenized `logit_bias_exp` sequences.
+        if self == Self::NovelAi && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
+            return Err(unsupported("logitBias"));
         }
         if self != Self::OpenAiCompatible { return Ok(()); }
         let model = db["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
@@ -172,6 +217,19 @@ impl Profile {
             }
             Self::Gemini => gemini::FIELDS,
             Self::Mistral => mistral::FIELDS,
+            Self::TextTemplate(TextModel::Kobold) => {
+                provider_fields = [kobold::FIELDS, &chat_template::FIELDS].concat();
+                &provider_fields
+            }
+            // `db.username` is the selected persona's name.
+            Self::TextTemplate(_) => {
+                provider_fields = [ooba::FIELDS, &chat_template::FIELDS, &["personas", "selectedPersona"]].concat();
+                &provider_fields
+            }
+            Self::NovelAi => novelai::FIELDS,
+            Self::LegacyInstruct => legacy_instruct::FIELDS,
+            Self::Echo => echo_transport::FIELDS,
+            Self::Cohere => cohere::FIELDS,
         };
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -221,6 +279,39 @@ impl Profile {
                 let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
                 let records = ToolRecords::capture(&snapshot.history.conversation);
                 CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_tool_records(records)))
+            }
+            Self::TextTemplate(model) => {
+                let family = match model {
+                    TextModel::Kobold => Family::Kobold(kobold::project(&source, &budget).map_err(build_error)?),
+                    TextModel::Ooba | TextModel::Mancer => Family::Ooba(ooba::project(&source, &budget).map_err(build_error)?),
+                };
+                let template = ChatTemplate::capture(&source, &budget)?;
+                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                let config = TextTemplateConfig::new(family, template, retry_count);
+                config.check(&budget).map_err(build_error)?;
+                CompatibleProvider::TextTemplate(Box::new(config))
+            }
+            Self::NovelAi => {
+                let projected = novelai::project(&source, &budget).map_err(build_error)?;
+                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                let names = super::prepare::names(snapshot, &super::inputs::effective_settings(snapshot)?, &budget)?;
+                let config = NovelAiConfig::new(projected, retry_count, names.character_name, names.user_name);
+                config.check(&budget).map_err(build_error)?;
+                CompatibleProvider::NovelAi(Box::new(config))
+            }
+            Self::LegacyInstruct => {
+                let projected = legacy_instruct::project(&source, &budget).map_err(build_error)?;
+                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                let config = LegacyInstructConfig::new(projected, retry_count);
+                config.check(&budget).map_err(build_error)?;
+                CompatibleProvider::LegacyInstruct(Box::new(config))
+            }
+            Self::Echo => CompatibleProvider::Echo(Box::new(EchoConfig::capture(&source, &budget)?)),
+            Self::Cohere => {
+                let mode = Text::from_str("model", &budget).map_err(|_| unsupported("requestBudget"))?;
+                let projected = cohere::project(&source, &mode, &budget).map_err(build_error)?;
+                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                CompatibleProvider::Cohere(Box::new(CohereConfig::new(projected, retry_count)))
             }
         };
         Ok(Some(provider))
@@ -418,6 +509,25 @@ fn mistral_routes_send_buffered_whatever_the_streaming_setting() {
 
 #[cfg(test)]
 #[test]
+fn novelai_legacy_instruct_and_echo_send_buffered_without_continue() {
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let streamed = serde_json::json!({"useStreaming": true});
+    for (id, profile, tokenizer) in [("novelai", Profile::NovelAi, TokenizerId::NovelAi), ("novelai_kayra", Profile::NovelAi, TokenizerId::NovelAi),
+        ("instructgpt35", Profile::LegacyInstruct, TokenizerId::Cl100kBase), ("echo_model", Profile::Echo, TokenizerId::Cl100kBase)] {
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(selected) if selected == profile), "{id}");
+        assert_eq!(route_tokenizer(&serde_json::json!(id), Some("tik"), &budget), Ok(tokenizer), "{id}");
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false), "{id}");
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, false), Ok(false), "{id}");
+        assert_eq!(profile.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, true),
+            Err(unsupported("sendMode.continue")), "{id}");
+    }
+    for id in ["novelai_clio", "instructgpt35-response-api", "echo"] {
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Err(_)), "{id}");
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn mistral_routes_count_with_the_mistral_model() {
     use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
 
@@ -443,6 +553,59 @@ fn mistral_routes_count_with_the_mistral_model() {
             for (input, tokens) in &counts {
                 let text = Text::from_str(input, &budget).unwrap();
                 assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, *tokens, "{model}: {input}");
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+const COHERE_MODELS: [&str; 6] = ["cohere-command-r", "cohere-command-r-plus", "cohere-command-r-08-2024", "cohere-command-r-03-2024",
+    "cohere-command-r-plus-08-2024", "cohere-command-r-plus-04-2024"];
+
+#[cfg(test)]
+#[test]
+fn cohere_routes_send_buffered_whatever_the_streaming_setting() {
+    for id in COHERE_MODELS {
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(Profile::Cohere)), "{id}");
+    }
+    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":8})), Ok(Profile::Cohere)));
+    for preset in [serde_json::json!({"aiModel":"command-r"}), serde_json::json!({"aiModel":"cohere-command-a"}),
+        serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":7})] {
+        assert!(Profile::select(&preset).is_err(), "{preset}");
+    }
+    let streamed = serde_json::json!({"useStreaming": true});
+    assert_eq!(Profile::Cohere.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false));
+    assert_eq!(Profile::Cohere.check_streaming(SendMode::Ordinary, &streamed, false), Ok(false));
+    assert_eq!(Profile::Cohere.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, true),
+        Err(unsupported("sendMode.continue")));
+}
+
+#[cfg(test)]
+#[test]
+fn cohere_routes_count_with_the_cohere_model() {
+    use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
+
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    // A direct model counts with its catalog tokenizer whatever `customTokenizer` says.
+    for model in COHERE_MODELS {
+        assert_eq!(route_tokenizer(&serde_json::json!(model), Some("tik"), &budget), Ok(TokenizerId::Cohere), "{model}");
+    }
+
+    // Token counts of the TypeScript `web-tokenizers` Cohere model.
+    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.cases.json")).unwrap();
+    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.expected.json")).unwrap();
+    let counts: Vec<(&str, usize)> = ["cohere:ascii-word", "cohere:source-code", "cohere:json", "cohere:markdown", "cohere:url"]
+        .into_iter().map(|id| {
+            let input = cases["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["input"].as_str().unwrap();
+            let ids = &expected["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["result"]["ids"];
+            (input, ids.as_array().unwrap().len())
+        }).collect();
+    with_generation_assets(public_asset, || {
+        for model in COHERE_MODELS {
+            let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
+            for (input, tokens) in &counts {
+                let text = Text::from_str(input, &budget).unwrap();
+                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, *tokens, "{model}: {input}");
             }
         }
     });
@@ -575,6 +738,21 @@ fn ordinary_compatible_providers_respect_the_reserved_streaming_mode() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn chat_template_models_send_one_buffered_ordinary_request() {
+    let streamed = serde_json::json!({"useStreaming": true});
+    let continuing = SendMode::Continue { used_continue_tokens: 0 };
+    for (id, model) in [("kobold", TextModel::Kobold), ("ooba", TextModel::Ooba), ("mancer", TextModel::Mancer)] {
+        let profile = Profile::select(&serde_json::json!({"aiModel": id})).unwrap();
+        assert!(profile == Profile::TextTemplate(model), "{id}");
+        assert_eq!(profile.check_streaming(continuing, &serde_json::json!({}), false), Err(unsupported("sendMode.continue")), "{id}");
+        let streaming = profile.check_streaming(SendMode::Ordinary, &streamed, true);
+        assert_eq!(streaming, if model == TextModel::Mancer { Err(unsupported("useStreaming")) } else { Ok(false) }, "{id}");
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, false), Ok(false), "{id}");
+    }
+}
+
 fn local_stream_timeout(source: &ProviderSource<'_>) -> Option<Duration> {
     if !source.get("localNetworkMode").is_some_and(Ir::truthy) { return None; }
     let timeout = match source.get("localNetworkTimeoutSec") {
@@ -616,6 +794,26 @@ fn anthropic_config_with(projected: anthropic::Projected, source: &dyn Source, m
         Some(format)
     } else { None };
     Ok(AnthropicConfig::new(projected, format).with_mode(mode))
+}
+
+/// `db.localStopStrings` as a send reads it, each entry with its `\n` unescaped; `None` when the list is falsy. A truthy
+/// value that is not a list of text throws in TS at `map` or `replace`, and fails the send here.
+pub(super) fn local_stop_strings(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Option<Vec<Text>>, PreparationError> {
+    let fields = ["localStopStrings"];
+    let root = provider_record(&snapshot.root, false, &fields, budget).map_err(|_| unsupported("requestBudget"))?;
+    let preset = provider_record(&snapshot.preset, true, &fields, budget).map_err(|_| unsupported("requestBudget"))?;
+    let root = Root::new(&root).map_err(|_| unsupported("requestBudget"))?;
+    let preset = Preset::new(&preset).map_err(|_| unsupported("requestBudget"))?;
+    let settings = Settings::derive(root, Some(preset), budget).map_err(|_| unsupported("requestBudget"))?;
+    let invalid = || PreparationError::Invalid("localStopStrings".into());
+    let list = match settings.get("localStopStrings", budget).map_err(|_| unsupported("requestBudget"))? {
+        Some(value) if value.truthy() => value.array().ok_or_else(invalid)?,
+        _ => return Ok(None),
+    };
+    list.iter().map(|entry| match entry {
+        Ir::Text(text) => risunest_providers::ooba::unescape_stop_string(text, budget).map_err(|_| unsupported("requestBudget")),
+        _ => Err(invalid()),
+    }).collect::<Result<_, _>>().map(Some)
 }
 
 pub(super) fn provider_record(record: &Value, preset: bool, fields: &[&str], budget: &Budget) -> Result<Ir, Error> {

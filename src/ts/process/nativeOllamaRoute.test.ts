@@ -2242,7 +2242,7 @@ describe('ordinary native Send', () => {
         { model: 'gpt41-mini-response-api', continuing: false, expected: 'native' },
         { model: 'gpt-unregistered-response-api', continuing: false, expected: 'unavailable' },
         { model: 'gpt-5.5-response-api', continuing: true, expected: 'unavailable' },
-        { model: 'instructgpt35', continuing: false, expected: 'unavailable' },
+        { model: 'instructgpt35', continuing: false, expected: 'native' },
         { model: 'gpt-5.5', continuing: true, expected: 'unavailable' },
         { model: 'gemini-flash-latest', continuing: false, expected: 'native' },
         { model: 'gemini-flash-lite-latest', continuing: false, expected: 'native' },
@@ -2254,6 +2254,12 @@ describe('ordinary native Send', () => {
         { model: 'gemini-flash-latest-vertex', continuing: false, expected: 'unavailable' },
         { model: 'gemini-unregistered-flash', continuing: false, expected: 'unavailable' },
         { model: 'gemini-2.5-flash-image', continuing: false, expected: 'unavailable' },
+        { model: 'instructgpt35', continuing: true, expected: 'unavailable' },
+        { model: 'novelai', continuing: false, expected: 'native' },
+        { model: 'novelai_kayra', continuing: false, expected: 'native' },
+        { model: 'novelai_kayra', continuing: true, expected: 'unavailable' },
+        { model: 'echo_model', continuing: false, expected: 'native' },
+        { model: 'echo_model', continuing: true, expected: 'unavailable' },
     ])('routes bound direct model $model for Continue=$continuing and API count=$remoteCount', async ({ model, continuing, remoteCount, expected }) => {
         const h = await fixture({ messageCount: 2 })
         const { getNativeOllamaSendRoute } = await import('./index.svelte')
@@ -2417,6 +2423,49 @@ describe('ordinary native Send', () => {
         expect(h.reserveRequests).toEqual([])
     })
 
+    it.each(['kobold', 'ooba', 'mancer'])('routes ordinary chat-template model %s for the bound preset', async model => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
+            preset.aiModel = model
+        })
+        await h.current.database.updatePresetById(selectedPreset.id, preset => {
+            preset.aiModel = 'mistral-tiny'
+        })
+        const chat = h.current.selected().chats[0]
+        const intent = { nativeIntent: 'ordinary' as const }
+        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
+        chat.promptPresetId = bound
+        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
+        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('unavailable')
+        expect(h.reserveRequests).toEqual([])
+    })
+
+    it.each([
+        { model: 'cohere-command-r' }, { model: 'cohere-command-r-plus' }, { model: 'cohere-command-r-08-2024' },
+        { model: 'cohere-command-r-03-2024' }, { model: 'cohere-command-r-plus-08-2024' }, { model: 'cohere-command-r-plus-04-2024' },
+        { model: 'reverse_proxy', format: LLMFormat.Cohere },
+    ])('routes ordinary Cohere $model for the bound preset', async ({ model, format }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
+            preset.aiModel = model
+            if (format !== undefined) preset.customAPIFormat = format
+        })
+        await h.current.database.updatePresetById(selectedPreset.id, preset => {
+            preset.aiModel = 'command-r'
+        })
+        const chat = h.current.selected().chats[0]
+        const intent = { nativeIntent: 'ordinary' as const }
+        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
+        chat.promptPresetId = bound
+        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
+        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('unavailable')
+        expect(h.reserveRequests).toEqual([])
+    })
+
     it.each([
         { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const },
         { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null },
@@ -2555,10 +2604,7 @@ describe('ordinary native Send', () => {
             expect(seen).toEqual([])
             await h.finish()
             await expect(sending).resolves.toBe(true)
-            // Error dialogs queue: the second is shown once the first is closed.
-            expect(seen).toEqual(['Synthetic first tool alert'])
-            alerts.set({ type: 'none', msg: '' })
-            await vi.waitFor(() => expect(seen).toEqual(['Synthetic first tool alert', 'Synthetic second tool alert']))
+            expect(seen).toEqual(['Synthetic first tool alert', 'Synthetic second tool alert'])
             expect(await h.storedReply()).toBe('Synthetic native reply')
         } finally {
             unsubscribe()

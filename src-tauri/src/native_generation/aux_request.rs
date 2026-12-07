@@ -102,6 +102,11 @@ impl AuxPlan {
             Attempt::Compatible(CompatibleProvider::Anthropic(config)) => size_of_val(config.as_ref()),
             Attempt::Compatible(CompatibleProvider::Gemini(config)) => size_of_val(config.as_ref()),
             Attempt::Compatible(CompatibleProvider::Mistral(config)) => size_of_val(config.as_ref()),
+            Attempt::Compatible(CompatibleProvider::TextTemplate(config)) => size_of_val(config.as_ref()),
+            Attempt::Compatible(CompatibleProvider::NovelAi(config)) => size_of_val(config.as_ref()),
+            Attempt::Compatible(CompatibleProvider::LegacyInstruct(config)) => size_of_val(config.as_ref()),
+            Attempt::Compatible(CompatibleProvider::Echo(config)) => size_of_val(config.as_ref()),
+            Attempt::Compatible(CompatibleProvider::Cohere(config)) => size_of_val(config.as_ref()),
             Attempt::Thrown(message) => message.len() * size_of::<u16>(),
         }
     }
@@ -173,6 +178,11 @@ pub(super) fn resolve(mode: &'static str, overrides: Overrides, snapshot: &Prepa
         }
         // The sub-request transport has no Ollama Cloud request.
         Profile::OllamaCloud => return Err(model_refusal(mode)),
+        // A chat template request renders with the send's names and CBS stop strings, which a sub-request does not
+        // capture.
+        Profile::TextTemplate(_) => return Err(model_refusal(mode)),
+        // The plain text and Cohere requests have no sub-request plan yet.
+        Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => return Err(model_refusal(mode)),
         profile => {
             screen(profile, id, snapshot, db, host)?;
             compatible(profile, id, mode, &overrides, snapshot)?
@@ -201,7 +211,8 @@ fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value
             }
             if truth(&snapshot.preset["jsonSchemaEnabled"]) { return Err(unsupported("jsonSchema")); }
         }
-        Profile::Gemini | Profile::Mistral | Profile::Ollama | Profile::OllamaCloud => {}
+        Profile::Gemini | Profile::Mistral | Profile::Ollama | Profile::OllamaCloud | Profile::TextTemplate(_) | Profile::NovelAi
+            | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => {}
     }
     Ok(())
 }

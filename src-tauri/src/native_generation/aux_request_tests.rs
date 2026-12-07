@@ -78,6 +78,8 @@ fn point(provider: &mut CompatibleProvider, origin: &str) {
         CompatibleProvider::Anthropic(config) => config.set_direct_test_url(format!("{origin}/v1/messages")),
         CompatibleProvider::Gemini(config) => config.set_test_origin(origin),
         CompatibleProvider::Mistral(config) => config.set_test_origin(origin),
+        CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::LegacyInstruct(_)
+            | CompatibleProvider::Echo(_) | CompatibleProvider::Cohere(_) => unreachable!("`resolve` refuses these families"),
     }
 }
 
@@ -196,6 +198,8 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         ("unwired separate model", &openai, json!({"seperateModelsForAxModels":true,
             "seperateModels":{"memory":"novelai","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
         ("Ollama Cloud", &openai, json!({"subModel":"ollama-cloud"}), None, "memory-model"),
+        ("chat template model", &openai, json!({"subModel":"ooba"}), None, "memory-model"),
+        ("Cohere model", &openai, json!({"subModel":"cohere-command-r"}), None, "memory-model"),
         ("request replacer", &openai, json!({}), Some(host(PluginCapture { replacer_before_request: 1, ..Default::default() })), "memory-request-hooks"),
         ("reply replacer", &openai, json!({}), Some(host(PluginCapture { replacer_after_request: 1, ..Default::default() })), "memory-request-hooks"),
         ("body interceptor", &openai, json!({}), Some(host(PluginCapture { body_intercepters: 1, ..Default::default() })), "plugins"),

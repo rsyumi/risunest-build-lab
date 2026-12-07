@@ -838,6 +838,7 @@ function hasNativeSendProfile(
             || customAPIFormat === LLMFormat.Anthropic
             || (!continuing && customAPIFormat === LLMFormat.Mistral)
             || (!continuing && customAPIFormat === LLMFormat.GoogleCloud)
+            || (!continuing && customAPIFormat === LLMFormat.Cohere)
     }
     if (aiModel === 'openrouter') return !continuing && !useInstructPrompt && openrouterRequestModel !== 'risu/free'
     if (aiModel === 'nanogpt') return !continuing
@@ -850,6 +851,14 @@ function hasNativeSendProfile(
     }
     if (aiModel?.startsWith('deepinfra_')) {
         return !continuing && LLMModels.some(model => model.id === aiModel && model.provider === LLMProvider.DeepInfra)
+    }
+    if (aiModel === 'kobold' || aiModel === 'ooba' || aiModel === 'mancer') return !continuing
+    if (aiModel === 'novelai' || aiModel === 'novelai_kayra' || aiModel === 'instructgpt35' || aiModel === 'echo_model') {
+        return !continuing
+    }
+    if (aiModel === 'cohere-command-r' || aiModel === 'cohere-command-r-plus' || aiModel === 'cohere-command-r-08-2024'
+        || aiModel === 'cohere-command-r-03-2024' || aiModel === 'cohere-command-r-plus-08-2024' || aiModel === 'cohere-command-r-plus-04-2024') {
+        return !continuing
     }
     if (aiModel === 'ollama-cloud') return !continuing && ollamaRequestFormat !== LLMFormat.OpenAIResponseAPI
     return aiModel === 'ollama-hosted'
