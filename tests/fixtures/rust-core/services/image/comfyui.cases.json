@@ -1,0 +1,1093 @@
+{
+  "schema": 1,
+  "now": 1767225600000,
+  "boundaryTape": [
+    0.01,
+    0.12,
+    0.25,
+    0.37,
+    0.5,
+    0.62,
+    0.75,
+    0.87,
+    0.99,
+    0.05,
+    0.3,
+    0.45,
+    0.7,
+    0.8,
+    0.9,
+    0.95
+  ],
+  "baseDb": {
+    "sdProvider": "webui",
+    "usePlainFetch": false,
+    "webUiUrl": "http://127.0.0.1:7860/",
+    "sdSteps": 30,
+    "sdCFG": 7,
+    "sdConfig": {
+      "width": 512,
+      "height": 512,
+      "sampler_name": "Euler a",
+      "script_name": "",
+      "denoising_strength": 0.7,
+      "enable_hr": false,
+      "hr_scale": 1.25,
+      "hr_upscaler": "Latent"
+    },
+    "openAIKey": "synthetic-openai-key",
+    "dallEQuality": "standard",
+    "stabilityModel": "sd3-large",
+    "stabllityStyle": "",
+    "falModel": "fal-ai/flux/dev",
+    "falLoraScale": 1,
+    "ImagenModel": "imagen-4.0-generate-001",
+    "ImagenImageSize": "1K",
+    "ImagenAspectRatio": "1:1",
+    "ImagenPersonGeneration": "allow_all",
+    "google": {
+      "accessToken": "synthetic-google-key",
+      "projectId": ""
+    },
+    "openaiCompatImage": {
+      "url": "https://images.example.test/v1/images/generations",
+      "key": "synthetic-compat-key",
+      "model": "synthetic-image-model",
+      "size": "1024x1024",
+      "quality": "auto"
+    }
+  },
+  "cases": [
+    {
+      "id": "comfyui-inlay",
+      "random": [
+        0.123456789
+      ],
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":156680208700286,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"{{risu_prompt}}, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, {{risu_neg}}\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-emotion",
+      "random": [
+        0.5
+      ],
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":156680208700286,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"{{risu_prompt}}, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, {{risu_neg}}\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-emotion-returns-mode",
+      "random": [
+        0
+      ],
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":156680208700286,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"{{risu_prompt}}, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, {{risu_neg}}\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "p",
+        "neg": "n",
+        "returnSdData": "kept-value"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-seeds",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"inputs\":{\"seed\":1,\"noise_seed\":2,\"text\":\"{{risu_prompt}}\"}},\"10\":{\"inputs\":{\"seed\":3.5,\"steps\":4}},\"11\":{\"inputs\":{\"seed\":\"5\",\"text\":\"{{risu_neg}}\"}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "random": [
+        0.1,
+        0.9999999999
+      ],
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-replacement-patterns",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"6\":{\"inputs\":{\"text\":\"<{{risu_prompt}}|{{risu_prompt}}>\",\"other\":\"{{risu_neg}}{{risu_neg}}{{risu_prompt\"}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "cat $& $$ $` $' $1 $<n> dog",
+        "neg": "neg $&",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-prompt-holds-neg-marker",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"6\":{\"inputs\":{\"text\":\"<{{risu_prompt}}|{{risu_prompt}}>\",\"other\":\"{{risu_neg}}{{risu_neg}}{{risu_prompt\"}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a {{risu_neg}} b",
+        "neg": "NEG",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-array-inputs",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"inputs\":[\"{{risu_prompt}}\",5,{\"x\":\"{{risu_neg}}\"},null]}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-string-inputs",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"inputs\":\"abc\"}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "comfyui-empty-string-inputs",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"inputs\":\"\"},\"4\":{\"inputs\":5},\"5\":{\"inputs\":true}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-null-node",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"inputs\":{}},\"4\":null}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "comfyui-node-without-inputs",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"class_type\":\"x\"}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "comfyui-text-node",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":\"abc\"}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "comfyui-workflow-array",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "[{\"inputs\":{\"text\":\"{{risu_prompt}}\",\"seed\":1}}]",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "random": [
+        0.75
+      ],
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-workflow-null",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "null",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "comfyui-workflow-number",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "5",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-workflow-string",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "\"ab\"",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "comfyui-workflow-empty-string",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "\"\"",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-duplicate-keys",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"inputs\":{\"seed\":1,\"text\":\"{{risu_prompt}}\",\"seed\":2}},\"2\":{\"inputs\":{}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "random": [
+        0.5
+      ],
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-workflow-not-json",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "engine": "",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "comfyui-legacy-fields-ignored",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":156680208700286,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"{{risu_prompt}}, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, {{risu_neg}}\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}",
+          "posNodeID": "99",
+          "posInputName": "__proto__",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "random": [
+        0.3
+      ],
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-polls-then-finishes",
+      "random": [
+        0.2
+      ],
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":156680208700286,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"{{risu_prompt}}, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, {{risu_neg}}\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {},
+          "elapse": 400
+        },
+        {
+          "json": {}
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    },
+    {
+      "id": "comfyui-timeout",
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":156680208700286,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"{{risu_prompt}}, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, {{risu_neg}}\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 1
+        }
+      },
+      "random": [
+        0.2
+      ],
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {}
+        },
+        {
+          "json": {}
+        }
+      ]
+    },
+    {
+      "id": "comfyui-lone-surrogate-prompt",
+      "random": [
+        0.4
+      ],
+      "db": {
+        "sdProvider": "comfyui",
+        "comfyUiUrl": "http://127.0.0.1:8188",
+        "comfyConfig": {
+          "workflow": "{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":156680208700286,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"{{risu_prompt}}, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, {{risu_neg}}\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}",
+          "posNodeID": "6",
+          "posInputName": "text",
+          "negNodeID": "7",
+          "negInputName": "text",
+          "timeout": 30
+        }
+      },
+      "call": {
+        "prompt": "a \ud800 b",
+        "neg": "\udc00",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "prompt_id": "synthetic-prompt-0001",
+            "number": 1,
+            "node_errors": {}
+          }
+        },
+        {
+          "json": {
+            "synthetic-prompt-0001": {
+              "prompt": [],
+              "outputs": {
+                "9": {
+                  "images": [
+                    {
+                      "filename": "risu_00001_.png",
+                      "subfolder": "",
+                      "type": "output"
+                    }
+                  ]
+                }
+              },
+              "status": {
+                "status_str": "success",
+                "completed": true
+              }
+            }
+          }
+        },
+        {
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
+    }
+  ]
+}
