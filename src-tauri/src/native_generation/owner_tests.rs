@@ -50,8 +50,6 @@ mod plugin_editprocess;
 mod anthropic_keepalive_send;
 #[path = "plugin_editoutput_owner_tests.rs"]
 mod plugin_editoutput;
-#[path = "body_intercepter_oracle_tests.rs"]
-mod body_intercepter_oracle;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};

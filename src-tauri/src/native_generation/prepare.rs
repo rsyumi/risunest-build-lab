@@ -632,7 +632,11 @@ impl MachineCore {
         self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
             || self.waiting_on_hypa_v3_embedding() || self.waiting_on_trigger_search()
     }
-    pub(super) fn waiting_on_trigger_search(&self) -> bool { self.trace.memory_cut.pending(Dependency::TriggerSearch) }
+    pub(super) fn waiting_on_trigger_search(&self) -> bool {
+        self.trace.memory_cut.pending(Dependency::TriggerSearch) || self.trigger_search_stops()
+    }
+    /// A trigger's MiniLM search under a page that stops its embedding calls on a user Stop.
+    pub(super) fn trigger_search_stops(&self) -> bool { self.trace.memory_cut.pending(Dependency::StoppableTriggerSearch) }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {

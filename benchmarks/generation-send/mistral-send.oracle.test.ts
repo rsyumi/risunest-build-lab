@@ -28,7 +28,6 @@ import {
     databaseFor, installCase, observeAlerts, outputObservation, readBase, storedConversation, storedRecords,
     writeFreshCapture,
 } from './openaiOracleSupport'
-import { recordBodyIntercepters } from './bodyIntercepterOracleSupport'
 
 const base = readBase(readOracleCases('native-generation/openai-compatible', 'send'))
 const stockEndpoint = 'https://api.mistral.ai/v1/chat/completions'
@@ -178,36 +177,4 @@ it('captures Mistral and Custom API Mistral Send, buffered whatever the streamin
     }
     expect(assetLoads).toBeGreaterThan(0)
     writeFreshCapture('RISUNEST_STOCK_MISTRAL_SEND_ORACLE', { schema: 1, cases })
-}, 120_000)
-
-it('records the body interceptor rounds of the Mistral request from real Send', async () => {
-    const asset = new Uint8Array(readFileSync('public' + tokenizerAsset))
-    const { Tokenizer } = await import('@mlc-ai/web-tokenizers')
-    // Happy DOM does not supply a Node path for loading the tokenizer library's WASM.
-    const node = Object.getOwnPropertyDescriptor(process.versions, 'node')!
-    Object.defineProperty(process.versions, 'node', { ...node, value: undefined })
-    try {
-        const warm = await Tokenizer.fromSentencePiece(asset.slice().buffer)
-        warm.dispose()
-    } finally {
-        Object.defineProperty(process.versions, 'node', node)
-    }
-    expect(await recordBodyIntercepters({
-        set: 'mistral', key, requestLabels: ['mistral', 'mistral'], url: () => stockEndpoint,
-        overrides: streaming => ({
-            root: { mistralKey: key, usePlainFetch: true, useStreaming: streaming, requestRetrys: 0, removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off' },
-            preset: {
-                aiModel: 'mistral-small-latest', forceReplaceUrl: 'https://synthetic-unused.invalid/v1/chat/completions',
-                mainPrompt: 'Synthetic intercepted main 한글 🦊.', temperature: 37, top_p: 0.72,
-            },
-        }),
-        replies: { chat: generationReply({ id: 'buffered', model: 'mistral-small-latest' }) },
-        assets: { [tokenizerAsset]: 'public' + tokenizerAsset },
-        activateRoots: () => {
-            startup.ready = true
-            for (const activate of startup.roots.splice(0)) activate()
-        },
-        generator: 'benchmarks/generation-send/mistral-send.oracle.test.ts',
-        tsSources: ['src/ts/process/request/openAI/requests.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
-    })).toMatch(/^(written|matched)$/)
 }, 120_000)

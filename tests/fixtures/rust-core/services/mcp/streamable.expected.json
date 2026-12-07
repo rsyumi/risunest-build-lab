@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-mcp.oracle.test.ts",
-  "fixtureSha256": "7d61da752245bf162d315ecd85f5f04e632d145986175963cb7b4cf8cb2154b0",
+  "fixtureSha256": "068db56dae9277104474ddb038604ebfef3d7fc44d40c2736e4a5a3cb09abf1f",
   "tsSourceSha256": {
     "src/ts/process/mcp/mcplib.ts": "4ed11c84026f457ecf216eed9c3a2a489b24cf0100f9dbccffe8c6b0ddee8863",
     "src/ts/process/mcp/mcp.ts": "a5d0acd79e3ecf5d9b6303f5d5eb8eabe2bea8bf15bd7a000ea369259908bc06",
@@ -5846,6 +5846,148 @@
         ],
         "pending": [],
         "uuids": 2
+      }
+    },
+    {
+      "id": "url-ipv6",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://[::1]:8443/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://[::1]:8443/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "url-dot-segments-and-numeric-host",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://127.0.0.1:8808/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "http://127.0.0.1:8808/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
       }
     }
   ]

@@ -720,50 +720,6 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it('finishes the MiniLM calls native marks finishOnStop after a Stop that stops the other calls', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const prepared = deferred<void>()
-        const watcher = deferred<NativeHostExchange>()
-        const tensor = { data: new Float32Array([1, 0]) }
-        const inference = deferred<typeof tensor>()
-        const extract = vi.fn(async (_texts: string[]) => tensor).mockImplementationOnce(() => inference.promise)
-        transformer.pipeline.mockResolvedValue(extract)
-        stubEmbeddingCache()
-        h.options.onEmbeddingPreparation = () => prepared.promise
-        // A start trigger's similarity search: its documents, then its query.
-        const texts = ['synthetic trigger document', 'synthetic trigger query']
-        const request = (index: number): NativeHostExchange => ({ state: 'call', id: String(index + 1),
-            call: { kind: 'embed', model: 'MiniLM', texts: [texts[index]], finishOnStop: true } })
-        const answers: NativeHostAnswerPart[] = []
-        h.options.onHostExchange = ({ preparation, serve, answer }) => {
-            expect(preparation).toBe(true)
-            if (!serve) return watcher.promise
-            if (!answer) return request(0)
-            answers.push(answer)
-            if (answers.length < texts.length) return request(answers.length)
-            prepared.resolve()
-            return { state: 'closed' }
-        }
-        const controller = new AbortController()
-        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
-        try {
-            await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce())
-            controller.abort()
-            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
-            inference.resolve(tensor)
-            await vi.waitFor(() => expect(answers.map(answer => [answer.id, JSON.parse(answer.text).ok])).toEqual([['1', true], ['2', true]]))
-            await expect(sending).resolves.toBe(false)
-            expect(extract.mock.calls.map(([batch]) => batch)).toEqual(texts.map(text => [text]))
-            expect(await h.storedReply()).toBeUndefined()
-        } finally {
-            controller.abort()
-            inference.resolve(tensor)
-            prepared.resolve()
-            watcher.resolve({ state: 'closed' })
-            await sending.catch(() => {})
-        }
-    })
-
     it('preserves an Issued reply when the MiniLM preparation port closed before renderer loss', async () => {
         const h = await fixture({ messageCount: 2 })
         const returnIssued = deferred<void>()
@@ -1678,21 +1634,19 @@ describe('ordinary native Send', () => {
 
     it.each([
         { kind: 'beforeRequest', streaming: false }, { kind: 'afterRequest', streaming: false },
-        { kind: 'beforeRequest', streaming: true }, { kind: 'bodyIntercepter', streaming: true },
+        { kind: 'beforeRequest', streaming: true },
     ] as const)('serves a sampled $kind hook after the write pause (streaming=$streaming)', async ({ kind, streaming }) => {
         const h = await fixture({ messageCount: 2 })
         h.database.useStreaming = streaming
         if (streaming) h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
         const events = await observeChatOutput('current')
         const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
-        const { bodyIntercepterStore } = await import('../stores.svelte')
         const replacer = ((messages: OpenAIChat[] | string) =>
             h.runtime.withPausedPersistentWrites('synthetic-plugin-write', async () => typeof messages === 'string'
                 ? `${messages} [replacement]` : [
                 { ...messages[0], content: 'synthetic replacement' },
             ])) as Parameters<typeof api.addRisuReplacer>[1]
-        if (kind === 'bodyIntercepter') bodyIntercepterStore.push({ id: 'synthetic-body-intercepter', callback: async body => replacer(body, 'model') })
-        else api.addRisuReplacer(kind, replacer)
+        api.addRisuReplacer(kind, replacer)
         const answers: NativeHostAnswerPart[] = []
         h.options.onHostExchange = ({ serve, answer }) => {
             if (!serve) return new Promise(() => {})
@@ -1700,8 +1654,7 @@ describe('ordinary native Send', () => {
                 state: 'call', id: '1',
                 call: kind === 'beforeRequest'
                     ? { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: 'synthetic input' }] }
-                    : kind === 'afterRequest' ? { kind: 'replacerAfterRequest', mode: 'model', text: 'synthetic reply' }
-                        : { kind: 'bodyIntercepter', label: 'openai_streaming', body: 'synthetic body' },
+                    : { kind: 'replacerAfterRequest', mode: 'model', text: 'synthetic reply' },
             }
             answers.push(answer)
             return { state: 'closed' }
@@ -1710,18 +1663,16 @@ describe('ordinary native Send', () => {
             const sending = h.sendChat({ nativeIntent: 'ordinary' })
             await h.pending()
             await vi.waitFor(() => expect(answers).toHaveLength(1))
-            const sampled = ({ beforeRequest: 'replacerBeforeRequest', afterRequest: 'replacerAfterRequest', bodyIntercepter: 'bodyIntercepters' } as const)[kind]
+            const sampled = kind === 'beforeRequest' ? 'replacerBeforeRequest' : 'replacerAfterRequest'
             expect(h.reserveRequests[0].host.plugins[sampled]).toBe(1)
-            const value = kind === 'beforeRequest' ? [{ role: 'user', content: 'synthetic replacement' }]
-                : kind === 'afterRequest' ? 'synthetic reply [replacement]' : 'synthetic body [replacement]'
+            const value = kind === 'beforeRequest' ? [{ role: 'user', content: 'synthetic replacement' }] : 'synthetic reply [replacement]'
             expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value })
             await h.finish()
             await expect(sending).resolves.toBe(true)
             expect(events).toHaveLength(1)
             expect(events[0].chat.message[events[0].messageIndex]).toMatchObject({ chatId: 'native-answer', data: await h.storedReply() })
         } finally {
-            if (kind === 'bodyIntercepter') bodyIntercepterStore.splice(bodyIntercepterStore.findIndex(entry => entry.id === 'synthetic-body-intercepter'), 1)
-            else api.removeRisuReplacer(kind, replacer)
+            api.removeRisuReplacer(kind, replacer)
         }
     })
 

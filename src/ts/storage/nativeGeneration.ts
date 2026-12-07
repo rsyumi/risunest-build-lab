@@ -61,9 +61,8 @@ export interface NativePluginParticipation {
 export type NativeHostCall =
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
-    | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
+    | { kind: 'embed'; model: 'MiniLM'; texts: string[] }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput'; text: string }
-    | { kind: 'bodyIntercepter'; label: string; body: unknown }
 
 export interface NativeHostAnswerPart {
     id: NativeGenerationDecimal

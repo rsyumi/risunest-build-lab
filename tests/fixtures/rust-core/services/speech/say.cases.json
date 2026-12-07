@@ -3485,6 +3485,332 @@
           "bytes": "UklGRmZpc2hXQVZF"
         }
       ]
+    },
+    {
+      "id": "openai-url-ipv6",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "http://[::1]:8000/v1",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "IPv6",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-url-dot-segments",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "https://tts.example.test/a/../v1/./",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Dots",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-url-numeric-host",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "http://0x7f.1:8000/v1",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Numeric",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-url-missing-slashes",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "https:tts.example.test/v1",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Slashes",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-url-empty-user-info",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "https://@tts.example.test/v1",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "User info",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-url-punycode-invalid",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "https://xn--a.example.test/v1",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Label",
+      "replies": [],
+      "engine": "Error: error in request:"
+    },
+    {
+      "id": "openai-url-host-space",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "https://tts example.test/v1",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Space",
+      "replies": [],
+      "engine": "Error: error in request:"
+    },
+    {
+      "id": "openai-url-relative",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "/v1",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Relative",
+      "replies": [],
+      "engine": "Error: error in request:"
+    },
+    {
+      "id": "openai-url-refused-scheme",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "localhost:8000/v1",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Scheme",
+      "replies": [],
+      "engine": "Error: error in request:"
+    },
+    {
+      "id": "openai-url-data",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "data:audio/mpeg;base64,UklGRmRhdGFXQVZF#",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Data",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmRhdGFXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "gpt-url-ipv6",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://[::1]:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "IPv6",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-url-ipv6-auto-path",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://[::1]:9880",
+          "use_auto_path": "yes",
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "IPv6 auto",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "message": "/srv"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
     }
   ]
 }
