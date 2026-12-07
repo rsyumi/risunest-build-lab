@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/openai-oracle.test.ts",
-  "fixtureSha256": "e18616db7743e2cb99fbb449e3473cfb2996dff764d87f52b58900c63f497556",
+  "fixtureSha256": "fc2c8f82628c5afb6fcd267630c6e8a3cac43998754627cceba2b33cab18d772",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "30fef03e01762efd3c3d5978bf0bdc42ae37dcf5821707b7426070f05d260922",
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
@@ -14,14 +14,15 @@
     "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
     "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
-    "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0"
+    "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
+    "src/ts/process/nativePluginHost.ts": "82ec10451d55c20d8e0920a59b4508d6db43f7574f0dbbc5a0dc8b556ff2eb63"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
     {
-      "id": "buffered-two-choices",
+      "id": "basic",
       "result": {
         "database": {
           "root": {
@@ -37,7 +38,7 @@
                 "icon": ""
               }
             ],
-            "aiModel": "gpt-5.5",
+            "aiModel": "gpt41-mini",
             "plugins": [],
             "modules": [],
             "enabledModules": [],
@@ -45,18 +46,17 @@
             "openAIKey": "sk-synthetic-openai-direct-oracle-43a2",
             "usePlainFetch": true,
             "useStreaming": false,
-            "genTime": 2,
-            "requestRetrys": 0,
             "removeIncompleteResponse": false,
+            "streamingDisplayOptimizationMode": "off",
             "apiType": "gemini-3-flash-preview",
-            "mainPrompt": "Synthetic main.",
+            "mainPrompt": "Synthetic intercepted main 한글 🦊.",
             "jailbreak": "",
             "globalNote": "",
-            "temperature": 80,
+            "temperature": 37,
             "maxContext": 4000,
             "maxResponse": 64,
-            "frequencyPenalty": 70,
-            "PresensePenalty": 70,
+            "frequencyPenalty": 13,
+            "PresensePenalty": -20,
             "jailbreakToggle": false,
             "formatingOrder": [
               "main",
@@ -106,6 +106,7 @@
             "NAIREF": false,
             "textTheme": "standard",
             "emotionPrompt2": "",
+            "requestRetrys": 2,
             "useSayNothing": true,
             "bias": [],
             "showUnrecommended": false,
@@ -327,11 +328,12 @@
             "reverseProxyOobaArgs": {
               "mode": "instruct"
             },
-            "top_p": 1,
+            "top_p": 0.72,
             "google": {
               "accessToken": "",
               "projectId": ""
             },
+            "genTime": 1,
             "promptSettings": {
               "assistantPrefill": "",
               "postEndInnerFormat": "",
@@ -673,7 +675,6 @@
             "risunestInlaySkipReencode": true,
             "risunestInlayAnimationMaxFps": 0,
             "risunestInlayAnimationStillFrame": true,
-            "streamingDisplayOptimizationMode": "off",
             "streamingThoughtMode": "recent",
             "streamingDeferDisplayProcessing": false,
             "risunestChatEditPopup": true,
@@ -719,10 +720,10 @@
           "preset": {
             "id": "preset-a",
             "name": "Synthetic preset",
-            "aiModel": "gpt-5.5",
+            "aiModel": "gpt41-mini",
             "forceReplaceUrl": "https://synthetic-proxy.invalid/v1/chat/completions",
             "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
-            "mainPrompt": "Synthetic main.",
+            "mainPrompt": "Synthetic intercepted main 한글 🦊.",
             "jailbreak": "",
             "globalNote": "",
             "maxContext": 4000,
@@ -740,6 +741,10 @@
               "globalNote",
               "authorNote"
             ],
+            "temperature": 37,
+            "top_p": 0.72,
+            "frequencyPenalty": 13,
+            "PresensePenalty": -20,
             "localNetworkMode": false,
             "localNetworkTimeoutSec": 600
           },
@@ -858,103 +863,44 @@
             ]
           }
         },
-        "request": {
-          "model": "gpt-5.5",
-          "stream": false,
-          "n": 2
-        },
-        "row": {
-          "chatId": "{chatId}",
-          "data": "First choice.",
-          "generationInfo": {
-            "generationId": "{chatId}",
-            "inputTokens": 57,
-            "maxContext": 4000,
-            "model": "gpt-5.5",
-            "outputTokens": 64,
-            "stageTiming": {
-              "stage1": "{measured}",
-              "stage2": "{measured}",
-              "stage3": "{measured}",
-              "stage4": "{measured}"
-            }
-          },
-          "promptInfo": {},
-          "responseVariants": {
-            "candidates": [
-              {
-                "id": "{chatId}:0",
-                "messages": [
-                  {
-                    "chatId": "{chatId}",
-                    "data": "First choice.",
-                    "generationInfo": {
-                      "generationId": "{chatId}",
-                      "inputTokens": 57,
-                      "maxContext": 4000,
-                      "model": "gpt-5.5",
-                      "outputTokens": 64,
-                      "stageTiming": {
-                        "stage1": "{measured}",
-                        "stage2": "{measured}",
-                        "stage3": 0,
-                        "stage4": 0
-                      }
-                    },
-                    "promptInfo": {},
-                    "role": "char",
-                    "saying": "character",
-                    "time": "{time}"
-                  }
-                ]
-              },
-              {
-                "id": "{chatId}:1",
-                "messages": [
-                  {
-                    "chatId": "{chatId}",
-                    "data": "Second choice.",
-                    "generationInfo": {
-                      "generationId": "{chatId}",
-                      "inputTokens": 57,
-                      "maxContext": 4000,
-                      "model": "gpt-5.5",
-                      "outputTokens": 64,
-                      "stageTiming": {
-                        "stage1": "{measured}",
-                        "stage2": "{measured}",
-                        "stage3": 0,
-                        "stage4": 0
-                      }
-                    },
-                    "promptInfo": {},
-                    "role": "char",
-                    "saying": "character",
-                    "time": "{time}"
-                  }
-                ]
-              }
-            ],
-            "groupId": "{chatId}",
-            "selectedId": "{chatId}:0"
-          },
-          "role": "char",
-          "saying": "character",
-          "time": "{time}"
-        }
+        "rounds": [
+          {
+            "label": "openai_basic",
+            "form": "object",
+            "body": "{\"model\":\"gpt-4.1-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic intercepted main 한글 🦊.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.37,\"top_p\":0.72,\"frequency_penalty\":0.13,\"presence_penalty\":-0.2}",
+            "answer": "{\"ok\":true,\"value\":{\"model\":\"gpt-4.1-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic intercepted main 한글 🦊.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.37,\"top_p\":0.72,\"frequency_penalty\":0.13,\"presence_penalty\":-0.2,\"synthetic_first\":true,\"synthetic_second\":true}}"
+          }
+        ],
+        "requests": [
+          {
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "body": "{\"model\":\"gpt-4.1-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic intercepted main 한글 🦊.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.37,\"top_p\":0.72,\"frequency_penalty\":0.13,\"presence_penalty\":-0.2,\"synthetic_first\":true,\"synthetic_second\":true}"
+          }
+        ],
+        "replies": [
+          {
+            "status": 200,
+            "contentType": "application/json",
+            "body": "{\"model\":\"synthetic-upstream-returned-model\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Synthetic intercepted reply 한글 🦊.\"},\"finish_reason\":\"stop\"}]}"
+          }
+        ],
+        "output": "Synthetic intercepted reply 한글 🦊.",
+        "returned": true,
+        "alerts": []
       }
     },
     {
-      "id": "buffered-three-choices-edited",
+      "id": "basic-unchanged",
       "result": {
         "database": {
           "preset": {
             "id": "preset-a",
             "name": "Synthetic preset",
-            "aiModel": "gpt-5.5",
+            "aiModel": "gpt41-mini",
             "forceReplaceUrl": "https://synthetic-proxy.invalid/v1/chat/completions",
             "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
-            "mainPrompt": "Synthetic main.",
+            "mainPrompt": "Synthetic intercepted main 한글 🦊.",
             "jailbreak": "",
             "globalNote": "",
             "maxContext": 4000,
@@ -972,6 +918,10 @@
               "globalNote",
               "authorNote"
             ],
+            "temperature": 37,
+            "top_p": 0.72,
+            "frequencyPenalty": 13,
+            "PresensePenalty": -20,
             "localNetworkMode": false,
             "localNetworkTimeoutSec": 600
           },
@@ -984,16 +934,188 @@
             "firstMessage": "Synthetic greeting.",
             "bias": [],
             "globalLore": [],
-            "customscript": [
-              {
-                "comment": "",
-                "in": "choice",
-                "out": "pick",
-                "type": "editoutput",
-                "flag": "g",
-                "ableFlag": true
-              }
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
             ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "rounds": [
+          {
+            "label": "openai_basic",
+            "form": "object",
+            "body": "{\"model\":\"gpt-4.1-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic intercepted main 한글 🦊.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.37,\"top_p\":0.72,\"frequency_penalty\":0.13,\"presence_penalty\":-0.2}",
+            "answer": "{\"ok\":true,\"value\":{\"model\":\"gpt-4.1-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic intercepted main 한글 🦊.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.37,\"top_p\":0.72,\"frequency_penalty\":0.13,\"presence_penalty\":-0.2}}"
+          }
+        ],
+        "requests": [
+          {
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "body": "{\"model\":\"gpt-4.1-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic intercepted main 한글 🦊.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.37,\"top_p\":0.72,\"frequency_penalty\":0.13,\"presence_penalty\":-0.2}"
+          }
+        ],
+        "replies": [
+          {
+            "status": 200,
+            "contentType": "application/json",
+            "body": "{\"model\":\"synthetic-upstream-returned-model\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Synthetic intercepted reply 한글 🦊.\"},\"finish_reason\":\"stop\"}]}"
+          }
+        ],
+        "output": "Synthetic intercepted reply 한글 🦊.",
+        "returned": true,
+        "alerts": []
+      }
+    },
+    {
+      "id": "streaming",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt41-mini",
+            "forceReplaceUrl": "https://synthetic-proxy.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
+            "mainPrompt": "Synthetic intercepted main 한글 🦊.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "temperature": 37,
+            "top_p": 0.72,
+            "frequencyPenalty": 13,
+            "PresensePenalty": -20,
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
             "triggerscript": [],
             "sdData": [
               [
@@ -1100,121 +1222,36 @@
           },
           "rootChanges": {
             "set": {
-              "genTime": 3
+              "useStreaming": true
             },
             "removed": []
           }
         },
-        "request": {
-          "model": "gpt-5.5",
-          "stream": false,
-          "n": 3
-        },
-        "row": {
-          "chatId": "{chatId}",
-          "data": "First pick.",
-          "generationInfo": {
-            "generationId": "{chatId}",
-            "inputTokens": 57,
-            "maxContext": 4000,
-            "model": "gpt-5.5",
-            "outputTokens": 64,
-            "stageTiming": {
-              "stage1": "{measured}",
-              "stage2": "{measured}",
-              "stage3": "{measured}",
-              "stage4": "{measured}"
-            }
-          },
-          "promptInfo": {},
-          "responseVariants": {
-            "candidates": [
-              {
-                "id": "{chatId}:0",
-                "messages": [
-                  {
-                    "chatId": "{chatId}",
-                    "data": "First pick.",
-                    "generationInfo": {
-                      "generationId": "{chatId}",
-                      "inputTokens": 57,
-                      "maxContext": 4000,
-                      "model": "gpt-5.5",
-                      "outputTokens": 64,
-                      "stageTiming": {
-                        "stage1": "{measured}",
-                        "stage2": "{measured}",
-                        "stage3": 0,
-                        "stage4": 0
-                      }
-                    },
-                    "promptInfo": {},
-                    "role": "char",
-                    "saying": "character",
-                    "time": "{time}"
-                  }
-                ]
-              },
-              {
-                "id": "{chatId}:1",
-                "messages": [
-                  {
-                    "chatId": "{chatId}",
-                    "data": "Second pick.",
-                    "generationInfo": {
-                      "generationId": "{chatId}",
-                      "inputTokens": 57,
-                      "maxContext": 4000,
-                      "model": "gpt-5.5",
-                      "outputTokens": 64,
-                      "stageTiming": {
-                        "stage1": "{measured}",
-                        "stage2": "{measured}",
-                        "stage3": 0,
-                        "stage4": 0
-                      }
-                    },
-                    "promptInfo": {},
-                    "role": "char",
-                    "saying": "character",
-                    "time": "{time}"
-                  }
-                ]
-              },
-              {
-                "id": "{chatId}:2",
-                "messages": [
-                  {
-                    "chatId": "{chatId}",
-                    "data": "Third pick.",
-                    "generationInfo": {
-                      "generationId": "{chatId}",
-                      "inputTokens": 57,
-                      "maxContext": 4000,
-                      "model": "gpt-5.5",
-                      "outputTokens": 64,
-                      "stageTiming": {
-                        "stage1": "{measured}",
-                        "stage2": "{measured}",
-                        "stage3": 0,
-                        "stage4": 0
-                      }
-                    },
-                    "promptInfo": {},
-                    "role": "char",
-                    "saying": "character",
-                    "time": "{time}"
-                  }
-                ]
-              }
-            ],
-            "groupId": "{chatId}",
-            "selectedId": "{chatId}:0"
-          },
-          "role": "char",
-          "saying": "character",
-          "time": "{time}"
-        }
+        "rounds": [
+          {
+            "label": "openai_streaming",
+            "form": "text",
+            "body": "{\"model\":\"gpt-4.1-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic intercepted main 한글 🦊.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":true,\"temperature\":0.37,\"top_p\":0.72,\"frequency_penalty\":0.13,\"presence_penalty\":-0.2}",
+            "answer": "{\"ok\":true,\"value\":\"{\\\"model\\\":\\\"gpt-4.1-mini\\\",\\\"messages\\\":[{\\\"role\\\":\\\"system\\\",\\\"content\\\":\\\"Synthetic intercepted main 한글 🦊.\\\\n\\\\nSynthetic description.\\\\n\\\\nSynthetic persona.\\\"},{\\\"role\\\":\\\"assistant\\\",\\\"content\\\":\\\"Synthetic greeting.\\\"},{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"First question.\\\"},{\\\"role\\\":\\\"assistant\\\",\\\"content\\\":\\\"First answer.\\\"},{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"Second question.\\\"}],\\\"max_tokens\\\":64,\\\"stream\\\":true,\\\"temperature\\\":0.37,\\\"top_p\\\":0.72,\\\"frequency_penalty\\\":0.13,\\\"presence_penalty\\\":-0.2,\\\"synthetic_first\\\":true,\\\"synthetic_second\\\":true}\"}"
+          }
+        ],
+        "requests": [
+          {
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "body": "{\"model\":\"gpt-4.1-mini\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic intercepted main 한글 🦊.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":true,\"temperature\":0.37,\"top_p\":0.72,\"frequency_penalty\":0.13,\"presence_penalty\":-0.2,\"synthetic_first\":true,\"synthetic_second\":true}"
+          }
+        ],
+        "replies": [
+          {
+            "status": 200,
+            "contentType": "text/event-stream",
+            "body": "data: {\"model\":\"synthetic-upstream-returned-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Synthetic intercepted reply 한글 🦊.\"}}]}\n\ndata: [DONE]\n\n"
+          }
+        ],
+        "output": "Synthetic intercepted reply 한글 🦊.",
+        "returned": true,
+        "alerts": []
       }
     }
   ]

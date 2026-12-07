@@ -558,6 +558,7 @@ pub(crate) struct ReadyOllama {
     preparation_retention: Option<super::preparation_owner::PreparationRetention>,
     host_port: Option<Arc<HostPort>>,
     edit_output: bool,
+    body_intercepters: bool,
 }
 
 impl std::fmt::Debug for ReadyOllama {
@@ -576,9 +577,10 @@ impl ReadyOllama {
         let streaming = config.is_streaming();
         let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(streaming));
         let edit_output = snapshot.host.as_ref().is_some_and(|host| host.has_edit_output(streaming));
+        let body_intercepters = snapshot.host.as_ref().is_some_and(|host| host.has_body_intercepters());
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
         Self { variables, owner, lifecycle, prepared, config, status, response, after_request, preparation_retention: None, host_port: None,
-            edit_output }
+            edit_output, body_intercepters }
     }
     #[cfg(test)]
     pub(super) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }
@@ -586,7 +588,7 @@ impl ReadyOllama {
     pub(super) fn set_prepared_variables(&mut self, variables: super::preparation_effects::PreparedVariablePlan) { self.variables = variables; }
     pub(super) fn attach_host_port(&mut self, port: impl FnOnce() -> Option<Arc<HostPort>>) {
         if self.after_request || self.prepared.before_request.is_some()
-            || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) || self.edit_output {
+            || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) || self.edit_output || self.body_intercepters {
             self.host_port = port();
         }
     }
@@ -789,14 +791,14 @@ enum OfferState {
 
 // One segment admits the checkpoint and resolves its exact receipt; the store gate is its linearization point.
 fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str,
-    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, variants: &[String]) -> StoreResult<Offered> {
+    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool) -> StoreResult<Offered> {
     let (resolution, closed) = if streaming {
         let Some(resolution) = store.generation_offer_stream_output(owner, checkpoint, output_hash, effects, info)? else {
             return Ok(Offered::Uncommitted { closed: true });
         };
         (resolution, false)
     } else {
-        let written = store.generation_output_commit_with_variants(owner, checkpoint, effects, info, variants);
+        let written = store.generation_output_commit(owner, checkpoint, effects, info);
         let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
         (store.generation_resolve_output(owner, checkpoint.sequence, output_hash)?, closed)
     };
@@ -1000,14 +1002,13 @@ impl OutputSink for CheckpointSink {
             };
         }
         let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };
-        let multiline = snapshot.multiline;
-        let escaped = if snapshot.buffered && !multiline {
+        let escaped = if snapshot.buffered {
             match response.escape_reply(&snapshot.value, &self.budget) {
                 Ok(escaped) => escaped,
                 Err(error) => return self.refuse(error),
             }
         } else { None };
-        let replacement = if snapshot.buffered && !multiline && self.after_request {
+        let replacement = if snapshot.buffered && self.after_request {
             match replace_after_request(escaped.as_ref().unwrap_or(&snapshot.value), self.host_port.as_deref(), &self.cancel, &self.budget).await {
                 Ok(replacement) => replacement,
                 Err(ReplacerFailure::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
@@ -1030,7 +1031,6 @@ impl OutputSink for CheckpointSink {
             if let Some(previous) = stream_previous {
                 return response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum);
             }
-            if multiline { return response.apply_multiline(current, time, &snapshot.value, &budget, &cancel, maximum, port.as_deref()); }
             match replacement {
                 AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel, maximum, port.as_deref()),
                 AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum, port.as_deref()),
@@ -1052,7 +1052,6 @@ impl OutputSink for CheckpointSink {
         let output_hash = risunest_sync_wire::hash(storage.text.as_bytes());
         let checkpoint = Checkpoint { sequence, text: storage.text };
         let effects = storage.effects;
-        let variants = storage.variants;
         let (owner, hash) = (self.owner.clone(), output_hash.clone());
         // A fallback-error row never reaches TS completion timing updates.
         let info = OutputInfo { stage3: if storage.failure.is_none() { u64::try_from(self.dispatched.elapsed().as_millis()).unwrap_or(u64::MAX) } else { 0 },
@@ -1060,14 +1059,14 @@ impl OutputSink for CheckpointSink {
         let sequence = checkpoint.sequence;
         let streaming = self.stream.is_some();
         #[cfg(not(all(test, target_os = "windows")))]
-        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, &variants));
+        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming));
         #[cfg(all(test, target_os = "windows"))]
         let handle = {
             use crate::ollama_ui_verification::{adapters, controller::{Kind, ResultKind}};
             let observation = adapters::current();
             let access = adapters::output_store(Arc::clone(&self.access), observation.as_ref());
             segment(&access, move |store| {
-                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, &variants);
+                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming);
                 if let Some(session) = observation {
                     session.record(Kind::OutputResolved, Some(match &result {
                         Ok(Offered::Committed(_)) => ResultKind::Committed,
@@ -1337,7 +1336,8 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
 }
 
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
-    let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, edit_output, .. } = ready;
+    let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, edit_output,
+        body_intercepters, .. } = ready;
     let data = PreparedData { variables, prepared, config, response, retention: preparation_retention };
     let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None, emotions: Vec::new() };
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
@@ -1377,7 +1377,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             store.generation_claim_dispatch(&owner, &id)
         })).await
     };
-    let (context, budget) = match checked {
+    let (mut context, budget) = match checked {
         Ok(value) => value,
         Err(failure) => {
             execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
@@ -1385,6 +1385,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             return execution;
         }
     };
+    if body_intercepters { context.interceptors = host_port.clone(); }
     let dispatched = Instant::now();
     match claim {
         Ok(DispatchClaim::Issued { dispatch_id, .. }) => execution.dispatch_id = Some(dispatch_id),

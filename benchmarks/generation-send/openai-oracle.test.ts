@@ -28,6 +28,7 @@ import {
     secretPaths, startFixture, storedConversation, storedRecords, tsSources, wireRequest, withOrigins, withoutOrigins,
     writeFreshCapture, type Overrides, type RecordValue, type Reply,
 } from './openaiOracleSupport'
+import { recordBodyIntercepters } from './bodyIntercepterOracleSupport'
 
 type SendCase = Overrides & { id: string; note?: string; replies?: Reply[]; differs?: ('url' | 'path' | 'body' | 'headers' | 'generationModel')[]; expectPath?: string }
 const set = readOracleCases<SendCase>('native-generation/openai-compatible', 'send')
@@ -295,77 +296,6 @@ it('captures direct stock Chat Completions from real sendChat without live netwo
     writeFreshCapture('RISUNEST_DIRECT_OPENAI_SEND_ORACLE', { schema: 1, cases: results })
 }, 120000)
 
-type MultigenCase = Overrides & { id: string; choices: string[] }
-const multigenSet = readOracleCases<MultigenCase>('native-generation/openai-compatible', 'multigen')
-
-// The stored output row with what each run draws replaced: its message ID, its times and the measured stage times. The
-// candidates keep their stage 3 and 4 times, which the send copies before it records them.
-function multigenRow(row: RecordValue) {
-    const id = String(row.chatId)
-    const value = JSON.parse(JSON.stringify(row).replaceAll(id, '{chatId}'),
-        (key, entry) => key === 'time' && typeof entry === 'number' ? '{time}' : entry)
-    const measured = (info: RecordValue | undefined, keys: string[]) => {
-        const timing = info?.stageTiming as Record<string, unknown> | undefined
-        for (const key of keys) if (timing && typeof timing[key] === 'number') timing[key] = '{measured}'
-    }
-    measured(value.generationInfo, ['stage1', 'stage2', 'stage3', 'stage4'])
-    for (const candidate of value.responseVariants?.candidates ?? []) {
-        for (const message of candidate.messages) measured(message.generationInfo, ['stage1', 'stage2'])
-    }
-    return value
-}
-
-it('captures direct Chat Completions with several choices and the response variants it stores', async () => {
-    for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
-    const results: { database: { root?: RecordValue; rootChanges?: unknown }; request: unknown; row: unknown }[] = []
-    for (const entry of multigenSet.cases) {
-        const runtime = await installCase(databaseFor(base, {
-            root: { openAIKey: directKey, usePlainFetch: true, useStreaming: false, genTime: 2, requestRetrys: 0,
-                removeIncompleteResponse: false, ...entry.root },
-            preset: { aiModel: 'gpt-5.5', forceReplaceUrl: 'https://synthetic-proxy.invalid/v1/chat/completions', ...entry.preset },
-            character: entry.character,
-        }), `openai-multigen-${entry.id}`, activateRoots)
-        const database = await storedRecords()
-        const before = (await storedConversation()).message
-        const bodies: string[] = []
-        const unexpected: string[] = []
-        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-            const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).href
-            const body = init?.body
-            if (url !== directEndpoint || (typeof body !== 'string' && !ArrayBuffer.isView(body))) {
-                unexpected.push(url)
-                throw new Error('Unexpected direct OpenAI fixture request')
-            }
-            bodies.push(typeof body === 'string' ? body : new TextDecoder().decode(body))
-            return Response.json({ choices: entry.choices.map((content, index) => ({
-                index, message: { role: 'assistant', content }, finish_reason: 'stop',
-            })) })
-        })
-        const alerts = observeAlerts()
-        resetScriptCache()
-        let returned: boolean
-        try {
-            returned = await sendChat({ historyLimit: false })
-            await runtime.flushPendingDataLocally(`openai-multigen-${entry.id}-result`)
-            await alerts.drain()
-        } finally {
-            fetch.mockRestore()
-            alerts.unsubscribe()
-        }
-        expect({ returned, unexpected, alerts: alerts.shown, requests: bodies.length }, entry.id)
-            .toEqual({ returned: true, unexpected: [], alerts: [], requests: 1 })
-        const saved = (await storedConversation()).message
-        expect(saved.slice(0, before.length), entry.id).toEqual(before)
-        expect(saved, entry.id).toHaveLength(before.length + 1)
-        const row = saved.at(-1) as unknown as RecordValue
-        const variants = (row.responseVariants as { candidates: { messages: { data: string }[] }[] }).candidates
-        expect(variants.map(candidate => candidate.messages.map(message => message.data)), entry.id).toHaveLength(entry.choices.length)
-        const body = JSON.parse(bodies[0])
-        results.push({ database, request: { model: body.model, stream: body.stream, n: body.n }, row: multigenRow(row) })
-    }
-    expect(settleOracle(multigenSet, compactRoots(results), { generator: import.meta.url, tsSources })).toMatch(/written|matched/)
-}, 120000)
-
 it('captures manual buffered Custom API Continue through real sendChat and reopened storage', async () => {
     for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
     const prefix = 'Synthetic partial answer.'
@@ -488,4 +418,25 @@ it('captures manual buffered Custom API Continue through real sendChat and reope
         await dispose()
     }
     writeFreshCapture('RISUNEST_COMPATIBLE_CONTINUE_ORACLE', { schema: 1, cases: results })
+}, 120000)
+
+it('records the body interceptor rounds of direct Chat Completions from real Send', async () => {
+    const text = 'Synthetic intercepted reply 한글 🦊.'
+    expect(await recordBodyIntercepters({
+        set: 'openai-chat', key: directKey, requestLabels: ['openai_basic', 'openai_streaming'], url: () => directEndpoint,
+        overrides: streaming => ({
+            root: { openAIKey: directKey, usePlainFetch: true, useStreaming: streaming, removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off' },
+            preset: {
+                aiModel: 'gpt41-mini', forceReplaceUrl: 'https://synthetic-proxy.invalid/v1/chat/completions',
+                mainPrompt: 'Synthetic intercepted main 한글 🦊.', temperature: 37, top_p: 0.72, frequencyPenalty: 13, PresensePenalty: -20,
+            },
+        }),
+        replies: {
+            completion: { status: 200, contentType: 'application/json', body: JSON.stringify({ model: providerAlias, choices: [{
+                index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }] }) },
+            stream: { status: 200, contentType: 'text/event-stream',
+                body: `data: ${JSON.stringify({ model: providerAlias, choices: [{ index: 0, delta: { content: text } }] })}\n\ndata: [DONE]\n\n` },
+        },
+        activateRoots, generator: 'benchmarks/generation-send/openai-oracle.test.ts', tsSources: [...tsSources, 'src/ts/process/nativePluginHost.ts'],
+    })).toMatch(/^(written|matched)$/)
 }, 120000)

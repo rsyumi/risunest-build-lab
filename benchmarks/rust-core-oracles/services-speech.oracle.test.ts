@@ -79,28 +79,39 @@ const documentBase = 'http://tauri.localhost/'
 
 // Node's own `Request` and `fetch`, which the happy-dom environment replaces, decide whether a request can be made, so
 // a refused request throws what the platform throws. A request that can be made is answered from the case's replies
-// and never fetched.
+// and never fetched, except a `data:` URL: the platform reads it itself, so Node's data URL processor reads it too, and
+// the case's reply must be what it gives.
 const platformSource = `
 const { parentPort } = require('node:worker_threads')
-const readable = new Set(['ws:', 'wss:', 'data:', 'blob:', 'file:', 'about:'])
+const readable = new Set(['ws:', 'wss:', 'blob:', 'file:', 'about:'])
 parentPort.on('message', async ({ id, url, base, method, names, values }) => {
     try {
         const target = base === null ? url : new URL(url, base).href
         const request = new Request(target, { method, headers: names.map((name, index) => [name, values[index]]) })
         const protocol = new URL(target).protocol
+        const sent = names.map(name => request.headers.get(name))
+        if (protocol === 'data:') {
+            let response
+            try { response = await fetch(request) } catch { parentPort.postMessage({ id, harness: 'the data URL processor refuses ' + target }); return }
+            const body = Buffer.from(await response.arrayBuffer()).toString('base64')
+            parentPort.postMessage({ id, values: sent, data: { status: response.status, contentType: response.headers.get('content-type'), body } })
+            return
+        }
         if (protocol !== 'http:' && protocol !== 'https:') {
             if (readable.has(protocol)) { parentPort.postMessage({ id, harness: 'a case asks for a ' + protocol + ' URL' }); return }
             await fetch(request)
             parentPort.postMessage({ id, harness: 'fetch accepted ' + protocol })
             return
         }
-        parentPort.postMessage({ id, values: names.map(name => request.headers.get(name)) })
+        parentPort.postMessage({ id, values: sent })
     } catch (error) {
         parentPort.postMessage({ id, error: { name: error.name, message: error.message } })
     }
 })
 `
-type PlatformAnswer = { id: number; values?: string[]; error?: { name: string; message: string }; harness?: string }
+// What the data URL processor gives for a `data:` URL: the status, the content type and the body (base64).
+type DataAnswer = { status: number; contentType: string; body: string }
+type PlatformAnswer = { id: number; values?: string[]; data?: DataAnswer; error?: { name: string; message: string }; harness?: string }
 let platform: Worker
 const answers = new Map<number, (answer: PlatformAnswer) => void>()
 let nextAnswer = 0
@@ -155,8 +166,16 @@ function network(replies: Reply[], requests: Sent[], harness: string[]) {
             harness.push('a request found no scripted reply')
             throw new Error('No scripted reply')
         }
-        if (next.throws !== undefined) throw new TypeError(next.throws)
         const bytes = next.bytes !== undefined ? fromBase64(next.bytes) : new TextEncoder().encode(next.text !== undefined ? next.text : JSON.stringify(next.json ?? null))
+        if (verdict.data !== undefined) {
+            const headers = (next.headers ?? []).map(([name, value]) => [name.toLowerCase(), value])
+            const typed = next.headers === undefined || JSON.stringify(headers) === JSON.stringify([['content-type', verdict.data.contentType]])
+            if (next.throws !== undefined || (next.status ?? 200) !== verdict.data.status || base64(bytes) !== verdict.data.body || !typed) {
+                harness.push(`the reply to ${url} is not what the data URL processor gives`)
+                throw new Error('Harness failure')
+            }
+        }
+        if (next.throws !== undefined) throw new TypeError(next.throws)
         const response = new Response(bytes, { status: next.status ?? 200, headers: next.headers ?? [] })
         if ([...response.headers.keys()].length !== (next.headers ?? []).length) harness.push('a response carries a header the case did not give')
         return response

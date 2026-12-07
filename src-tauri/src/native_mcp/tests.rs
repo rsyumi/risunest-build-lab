@@ -593,11 +593,13 @@ fn native_mcp_order_after_adds_and_removes() {
     });
 }
 
+// An entry whose client the core cannot build within its budget is left to the TypeScript client before anything is
+// built.
 #[test]
 fn native_mcp_declines_before_the_first_request() {
     run(async {
-        let (owner, built) = owner(LIMITS, http::IDLE, None);
-        let entry = "https://[::1]/mcp";
+        let (owner, built) = owner(Limits { max_work: 4, ..LIMITS }, http::IDLE, None);
+        let entry = "https://mcp.synthetic.test/mcp";
         assert_eq!(owner.open(entry, entry).await, None);
         assert_eq!(owner.ensure(&[RemoteEntry { entry: entry.to_owned(), url: entry.to_owned() }]).await, [entry]);
         assert_eq!(built.load(Ordering::SeqCst), 0);
@@ -663,6 +665,7 @@ fn need(url: String) -> HttpNeed {
         transport: Transport::Native,
         max_response_bytes: u64::MAX,
         read_body: ReadBody::Always,
+        idle_timeout_ms: Some(risunest_services::exchange::FETCH_NATIVE_IDLE_TIMEOUT_MS),
     }
 }
 
@@ -740,6 +743,39 @@ fn native_mcp_reads_the_body_of_a_failed_status_only_when_asked() {
         assert_eq!(transfers(&mut inbox, 3).await, ["head 404", "chunk body", "end"]);
         tokio::spawn(http::run(http, 3, reading("/ok", ReadBody::WhenOk), out));
         assert_eq!(transfers(&mut inbox, 3).await, ["head 200", "chunk body", "end"]);
+    });
+}
+
+// The plugin reads a `data:` URL itself, so the client sends nothing (the route fails every request it would send). It
+// reports the head and body the MCP oracle recorded, an error of the data URL processor without a head, and a body over
+// the bound as it reports an HTTP body over it.
+#[test]
+fn native_mcp_answers_a_data_url_as_the_plugin_does() {
+    run(async {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let http = Arc::new(Ok(Http::for_tests(client, http::IDLE, |url| Err(format!("sent {url}")))));
+        let (out, mut inbox) = mpsc::channel(8);
+        let recorded = crate::native_services::http::recorded_data_answers();
+        assert!(!recorded.is_empty());
+        for (request, row) in (1..).zip(&recorded) {
+            tokio::spawn(http::run(http.clone(), request, need(row.url.clone()), out.clone()));
+            let Some(Msg::Http { transfer: Transfer::Head { status, status_text, headers }, .. }) = inbox.recv().await else { panic!("{}: a head", row.case) };
+            assert_eq!((status, status_text, headers), (row.status, row.status_text.clone(), row.headers.clone()), "{}", row.case);
+            let mut body = Vec::new();
+            loop {
+                match inbox.recv().await {
+                    Some(Msg::Http { transfer: Transfer::Chunk(bytes), .. }) => body.extend(bytes),
+                    Some(Msg::Http { transfer: Transfer::End, .. }) => break,
+                    _ => panic!("{}: a chunk or the end", row.case),
+                }
+            }
+            assert_eq!(body, row.body, "{}", row.case);
+        }
+        tokio::spawn(http::run(http.clone(), 90, need("data:text/plain".to_owned()), out.clone()));
+        assert_eq!(transfers(&mut inbox, 1).await, ["failed failed to process data url"]);
+        let bounded = HttpNeed { max_response_bytes: 8, ..need("data:,123456789".to_owned()) };
+        tokio::spawn(http::run(http, 91, bounded, out));
+        assert_eq!(transfers(&mut inbox, 2).await, ["head 200", "failed Response body too large"]);
     });
 }
 

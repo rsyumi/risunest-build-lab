@@ -18,8 +18,6 @@ pub(super) struct StorageText {
     /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
     pub message: Option<Vec<u16>>,
     pub emotions: Vec<String>,
-    /// The texts of the output row's response variants, in order; empty when the stage committed none.
-    pub variants: Vec<String>,
 }
 
 const MAX_EMOTIONS: usize = 5;
@@ -138,36 +136,7 @@ impl Response {
             Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
             Err(error) => return Err(stage_error(error)),
         };
-        let reply = Reply::Success(reply.copy(budget).map_err(|error| compat(error, "output"))?);
         match self.run(&snapshot, evaluation, message_time, reply, None, budget, max_bytes, Some((port, cancel))) {
-            Err(Refusal::Failed(failure)) if failure.category == "limit" => fallback(failure),
-            result => result,
-        }
-    }
-
-    /// A `multiline` result, whose texts each run as an output: the first is stored, and with two or more each becomes a
-    /// response variant. TS neither escapes it nor runs the after-request replacers on it.
-    pub(super) fn apply_multiline(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
-        budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>) -> Result<StorageText, Refusal> {
-        self.refresh_host(&mut snapshot)?;
-        let mut outputs = Vec::new();
-        for line in value.array().ok_or_else(|| Refusal::Failed(descriptor("invalid", Some("multiline"), Some("output"))))? {
-            let Value::Text(text) = line else { return Err(Refusal::Failed(descriptor("invalid", Some("multiline"), Some("output")))) };
-            outputs.push((MessageRole::Char, text.copy(budget).map_err(|error| compat(error, "output"))?));
-        }
-        // A failure before the first output's scripts commits that output's trimmed text, as TS does when it throws.
-        let first = outputs.first().map(|(_, text)| text.copy(budget).map(Value::Text)).transpose()
-            .map_err(|error| compat(error, "output"))?;
-        let fallback = |failure| match &first {
-            Some(first) => raw_fallback(&snapshot, first, failure, budget, cancel, max_bytes),
-            None => Err(Refusal::Failed(failure)),
-        };
-        let evaluation = match prepare::admit_response(&snapshot, &self.snapshot.preset) {
-            Ok(evaluation) => evaluation,
-            Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
-            Err(error) => return Err(stage_error(error)),
-        };
-        match self.run(&snapshot, evaluation, message_time, Reply::Multiline(outputs), None, budget, max_bytes, Some((port, cancel))) {
             Err(Refusal::Failed(failure)) if failure.category == "limit" => fallback(failure),
             result => result,
         }
@@ -213,18 +182,13 @@ impl Response {
         self.refresh_host(&mut snapshot)?;
         let Value::Text(reply) = value else { return Err(missing_output()); };
         let evaluation = prepare::admit_response(&snapshot, &self.snapshot.preset).map_err(stage_error)?;
-        let reply = Reply::Streamed { cumulative: reply.copy(budget).map_err(|error| compat(error, "output"))?,
-            previous: output_text(previous, budget)? };
         self.run(&snapshot, evaluation, message_time, reply, Some(previous), budget, max_bytes, None)
     }
 
-    /// `plugins` is how a buffered run reaches the WebView for the sampled `editoutput` handlers. `previous` is set for
-    /// a stream, whose `reply` is `Reply::Streamed`.
-    fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: Reply, previous: Option<&str>,
+    /// `plugins` is how a buffered run reaches the WebView for the sampled `editoutput` handlers.
+    fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: &Text, previous: Option<&str>,
         budget: &Budget, max_bytes: usize, plugins: Option<(Option<&HostPort>, &Cancellation)>) -> Result<StorageText, Refusal> {
         let draws = self.draws();
-        // Only a multiline reply adds variants; a continued row keeps the ones it already has.
-        let multiline = matches!(reply, Reply::Multiline(_));
         let has_module_lua = previous.is_none() && !evaluation.module_lua.as_slice().is_empty();
         let has_output_trigger = previous.is_none() && (has_module_lua || super::triggers::has_card_output(&snapshot.history.character));
         let module_triggers = if has_module_lua {
@@ -260,6 +224,11 @@ impl Response {
         // The store tracks a reroll with the final saved row, including the output metadata added at commit.
         conversation.define(output_text("rerollRecovery", budget)?, Value::Undefined, budget)
             .map_err(|error| compat(error, "output"))?;
+        let cumulative = reply.copy(budget).map_err(|error| compat(error, "output"))?;
+        let reply = match previous {
+            Some(previous) => Reply::Streamed { cumulative, previous: output_text(previous, budget)? },
+            None => Reply::Success(cumulative),
+        };
         let mut stage = ResponseStage::new(ResponseInput {
             character,
             conversation,
@@ -298,7 +267,7 @@ impl Response {
                 }
                 request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } if previous.is_none() => {
                     let (reply, _) = super::lua_admission::answer(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                        self.output_listener_notice.clone())
+                        self.output_listener_notice.clone(), &mut super::lua_admission::serve_timers)
                         .map_err(stage_error)?;
                     stage.resume_buffered_edit(reply, budget)
                 }
@@ -306,7 +275,8 @@ impl Response {
                     drop(std::mem::take(&mut records));
                     let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
                     let response = output_records.prepare_output(snapshot, stage.conversation(), view, budget).and_then(|_| {
-                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone())
+                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(),
+                            &mut super::lua_admission::serve_timers)
                     });
                     match response {
                         Ok((reply, _)) => stage.resume(reply, budget),
@@ -362,29 +332,11 @@ impl Response {
         }
         let Some(Value::Text(data)) = get(b"data")? else { return Err(missing_output()); };
         let text = bounded_text(data, budget, max_bytes, "output")?;
-        let variants = if multiline { variant_texts(get(b"responseVariants")?, budget, max_bytes)? } else { Vec::new() };
         let emotions = emotion_names(&effects);
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text, effects, failure, follow_up, message, emotions, variants })
+        Ok(StorageText { text, effects, failure, follow_up, message, emotions })
     }
-}
-
-/// The candidate texts of the response variants the stage committed on the output row. The store builds the stored
-/// candidates from its own row, as `precomputedResponseVariants` builds them from the row TS appended.
-fn variant_texts(variants: Option<&Value>, budget: &Budget, max_bytes: usize) -> Result<Vec<String>, Refusal> {
-    let Some(variants) = variants else { return Ok(Vec::new()) };
-    fn get<'a>(value: &'a Value, field: &[u8], budget: &Budget) -> Result<Option<&'a Value>, Refusal> {
-        value.get(field, budget).map_err(|error| compat(error, "output"))
-    }
-    let invalid = || Refusal::Failed(descriptor("invalid", Some("response-variants"), Some("output")));
-    let candidates = get(variants, b"candidates", budget)?.and_then(Value::array).ok_or_else(invalid)?;
-    candidates.iter().map(|candidate| {
-        let messages = get(candidate, b"messages", budget)?.and_then(Value::array).ok_or_else(invalid)?;
-        let [message] = messages else { return Err(invalid()) };
-        let Some(Value::Text(data)) = get(message, b"data", budget)? else { return Err(invalid()) };
-        bounded_text(data, budget, max_bytes, "output")
-    }).collect()
 }
 
 const PLUGIN_LOST: &str = "Plugin sandbox terminated";
@@ -475,7 +427,7 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
     Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None,
-        emotions: Vec::new(), variants: Vec::new() })
+        emotions: Vec::new() })
 }
 
 fn missing_output() -> Refusal {

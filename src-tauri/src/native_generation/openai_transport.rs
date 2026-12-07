@@ -25,7 +25,6 @@ pub(super) struct OpenAiConfig {
     tool_records: ToolRecords,
     #[cfg(test)]
     direct_test_url: Option<String>,
-    continuing: bool,
 }
 
 impl std::fmt::Debug for OpenAiConfig {
@@ -36,18 +35,8 @@ impl std::fmt::Debug for OpenAiConfig {
 
 impl OpenAiConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(), #[cfg(test)] direct_test_url: None,
-            continuing: false }
+        Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(), #[cfg(test)] direct_test_url: None }
     }
-
-    /// A Continue send, which TS sends without `multiGen`.
-    pub(super) fn with_continue(mut self, continuing: bool) -> Self {
-        self.continuing = continuing;
-        self
-    }
-
-    /// `arg.multiGen` of a Chat Completions request; the Responses API leaves it out.
-    fn multi_gen(&self) -> bool { !self.is_responses() && self.projected.multi_gen(self.continuing, false) }
 
     pub(super) fn with_streaming(mut self, streaming: bool, idle_timeout: Option<Duration>) -> Self {
         self.streaming = streaming;
@@ -144,6 +133,9 @@ impl OpenAiConfig {
 
 fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
+    if !config.is_responses() && projected.provider_is_openai && projected.multi_gen(false, false) {
+        return Err(BuildError::Unsupported("multiGen"));
+    }
     let messages = reformat(messages, &projected.model.flags, &projected.settings, budget)?;
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
@@ -153,7 +145,7 @@ fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -
     let built = if config.is_responses() {
         projected.build_stock_responses_request(&call, &mut |marker| records.decode(marker, budget), budget)?
     } else {
-        let built = build_request(&call, &projected.inputs(&[], config.multi_gen()), &mut |marker| records.chat(marker, budget), budget)?;
+        let built = build_request(&call, &projected.inputs(&[], false), &mut |marker| records.chat(marker, budget), budget)?;
         if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() || config.is_deepinfra() {
             check_ordinary_direct_reply(&built)?;
         }
@@ -187,15 +179,15 @@ pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budge
     build(messages, config, budget).and_then(|built| built.preview(budget)).map_err(build_failure)
 }
 
-/// A buffered reply: one text, or the texts of a `multiline` result in choice order.
-enum Received { Text(Text), Lines(Vec<Text>) }
-
-async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits, context: &TransportContext) -> Result<Received, Failure> {
+async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(build_failure)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
-    let opened = http::exchange(wire_request(built, config), limits, context, "native-generation-openai").await?;
+    let mut wire = wire_request(built, config);
+    let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
+    http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
+    let opened = http::exchange(wire, limits, context, "native-generation-openai").await?;
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),
         BufferedResponse::NotJson { status, body } => return Err(secrets.invalid_json(status, &body, budget)?),
@@ -209,25 +201,23 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: Tr
         let outcome = responses_response::read_buffered(&BufferedReply::Json { status, data: &data }, &parse, budget)
             .map_err(|error| match error { BuildError::Budget(error) => at(error), _ => unsupported() })?;
         return match outcome.result {
-            ResponsesOutcome::Success(text) => output_secrets.output(text, budget).map(Received::Text),
+            ResponsesOutcome::Success(text) => output_secrets.output(text, budget),
             ResponsesOutcome::Fail(shown) => {
                 let category = if (200..300).contains(&status) { "decode" } else { "http" };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&shown, budget)?)))
             }
         };
     }
-    let parse = ParseContext { flags: &config.projected.model.flags, multi_gen: config.multi_gen(), extract_json: None, http_error_prefix: &empty };
+    let parse = ParseContext { flags: &config.projected.model.flags, multi_gen: false, extract_json: None, http_error_prefix: &empty };
     let outcome = read_buffered(&BufferedReply::Json { status, data: &data }, &parse, budget);
     match outcome {
         Ok(outcome) => match outcome.result {
-            Buffered::Success(text) => output_secrets.output(text, budget).map(Received::Text),
-            Buffered::Multiline(texts) => texts.into_iter().map(|text| output_secrets.output(text, budget)).collect::<Result<_, _>>()
-                .map(Received::Lines),
+            Buffered::Success(text) => output_secrets.output(text, budget),
             Buffered::Fail(shown) => {
                 let category = if outcome.failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&shown, budget)?)))
             }
-            Buffered::ToolCalls(_) => Err(unsupported()),
+            Buffered::Multiline(_) | Buffered::ToolCalls(_) => Err(unsupported()),
         },
         Err(BuildError::Unsupported(_)) => Err(unsupported()),
         Err(BuildError::Budget(error)) => Err(at(error)),
@@ -248,15 +238,6 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &OpenAiConfig
             *prefix = Some(http::HTTP_ERROR_PREFIX);
         }
     }
-    let result = match result {
-        Ok(Received::Text(text)) => Ok(text),
-        Ok(Received::Lines(texts)) => {
-            let mut delivery = Delivery::new(context, sink);
-            let result = delivery.publish_multiline(texts, limits).await;
-            return delivery.settle(result);
-        }
-        Err(failure) => Err(failure),
-    };
     http::deliver(result, limits, context, sink).await
 }
 
@@ -275,8 +256,7 @@ enum OpenAiStream {
 impl OpenAiStream {
     fn new(config: &OpenAiConfig, budget: &Budget) -> Result<Self, Failure> {
         if config.is_responses() { return Ok(Self::Responses(responses_stream::StreamSession::new(None))); }
-        // With `multiGen` the choices accumulate by index and the reply is choice 0, as TS stores it.
-        StreamSession::new(StreamContext { flags: config.projected.model.flags.clone(), multi_gen: config.multi_gen(), extract_json: None },
+        StreamSession::new(StreamContext { flags: config.projected.model.flags.clone(), multi_gen: false, extract_json: None },
             SessionOptions { simplified_tool_use: false, deepseek_thinking_enabled: false }, budget).map(Self::Chat)
             .map_err(|error| transport::at(Stage::StreamJson, error))
     }
@@ -320,7 +300,10 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, l
     let built = build(messages, config, budget).map_err(build_failure)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
-    let opened = http::exchange_streamed(wire_request(built, config), limits, context, "native-generation-openai", config.local_idle).await?;
+    let mut wire = wire_request(built, config);
+    let label = if config.is_responses() { "openai_response_api_streaming" } else { "openai_streaming" };
+    http::intercept(&mut wire, label, http::BodyForm::Text, context).await?;
+    let opened = http::exchange_streamed(wire, limits, context, "native-generation-openai", config.local_idle).await?;
     let status = opened.status;
     let content_type = opened.content_type(budget)?;
     let decision = if config.is_responses() && content_type.is_none() { StreamStart::Reject } else {

@@ -133,12 +133,6 @@
       "id": "mistral-reverse-proxy",
       "family": "mistral",
       "preset": { "customAPIFormat": 4, "customProxyRequestModel": "synthetic-proxy-mistral" }
-    },
-    {
-      "id": "openai-direct-multigen",
-      "family": "openai",
-      "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e", "genTime": 2 },
-      "preset": { "aiModel": "gpt-5.5" }
     }
   ]
 }

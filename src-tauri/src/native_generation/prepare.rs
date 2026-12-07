@@ -404,10 +404,6 @@ fn evaluation_with_budget(snapshot: &PreparationSnapshot, budget: &Budget) -> Re
 fn admit_module_lua(snapshot: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
     let buffered = !streaming && snapshot.mode.is_ordinary();
-    // A selected Lua module runs the `editOutput` batch, whose edits the stage commits only for a single reply.
-    if buffered && !evaluation.module_lua.as_slice().is_empty() && profile::multi_gen(&effective_settings(snapshot)?, snapshot.mode) {
-        return Err(unsupported("lua-output"));
-    }
     super::lua_admission::screen_selected_modules(&snapshot.history.character, evaluation.module_lua.as_slice(),
         &snapshot.history.messages, buffered)
 }

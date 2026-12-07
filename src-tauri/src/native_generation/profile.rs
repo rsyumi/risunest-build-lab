@@ -54,7 +54,11 @@ impl Profile {
 
     pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
 
-    pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
+    // A family whose TS request passes through the plugin body interceptors without a native call to them. Hosted
+    // Ollama has no label; every other family calls them from its transport.
+    pub(super) fn uses_body_interceptors(self) -> bool {
+        match self { Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral => false }
+    }
 
     pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
@@ -93,9 +97,10 @@ impl Profile {
         let direct_chat = catalog::is_direct_openai_chat(model);
         let direct_responses = catalog::is_direct_openai_responses(model);
         if (direct_chat || other_direct_chat) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
-        // The stage commits a card's `editOutput` listener edits only for a single reply.
-        if multi_gen(db, snapshot.mode) && super::lua_admission::has_output_listener(&snapshot.history.character) {
-            return Err(unsupported("lua-output"));
+        if direct_chat {
+            let count = &db["genTime"];
+            let count = count.as_f64().or_else(|| count.as_str().and_then(|value| value.trim().parse().ok()));
+            if model.starts_with("gpt") && count.is_some_and(|count| count > 1.0) { return Err(unsupported("multiGen")); }
         }
         if !other_direct_chat && truth(&snapshot.preset["seperateParametersEnabled"]) && truth(&db["seperateParametersByModel"]) {
             return Err(unsupported("seperateParameters"));
@@ -137,7 +142,7 @@ impl Profile {
             Self::OpenAiCompatible => {
                 let id = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
                 let config = openai_config(id, &source, &snapshot.root, &budget)?
-                    .with_tool_records(ToolRecords::capture(&snapshot.history.conversation)).with_continue(snapshot.mode.is_continue());
+                    .with_tool_records(ToolRecords::capture(&snapshot.history.conversation));
                 let other_direct_chat = matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id)
                     || catalog::is_direct_deepinfra(id);
                 let idle_timeout = if other_direct_chat { None } else { local_stream_timeout(&source) };
@@ -392,20 +397,6 @@ fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget
     let projected = openai::project(source, model, &mode, budget).map_err(build_error)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
     Ok(OpenAiConfig::new(projected, retry_count))
-}
-
-/// `arg.multiGen` of a direct Chat Completions send (`db.genTime > 1 && aiModel.startsWith('gpt') && !continue`), with
-/// `genTime` read as the request build reads it.
-pub(super) fn multi_gen(db: &Value, mode: SendMode) -> bool {
-    if !db["aiModel"].as_str().is_some_and(|model| catalog::is_direct_openai_chat(model) && model.starts_with("gpt")) { return false; }
-    let count = match &db["genTime"] {
-        Value::Number(count) => count.as_f64(),
-        Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
-        Value::String(count) => Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).ok()
-            .and_then(|budget| Some(risunest_ir::num::to_number(&Text::from_str(count, &budget).ok()?, &budget).ok()?)),
-        _ => None,
-    };
-    mode.is_ordinary() && count.is_some_and(|count| count > 1.0)
 }
 
 #[cfg(test)]

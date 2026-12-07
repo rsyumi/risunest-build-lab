@@ -274,15 +274,6 @@ fn declines_come_before_any_host_request_or_effect() {
         assert!(stage.take_effects().is_empty(), "{name}: effects before the decline");
         assert!(matches!(stage.resume(HostReply::Value(Value::Null), &budget), Err(StageError::Invalid(name)) if name == "response-resume"));
     }
-    // A multiline reply with no results runs neither the listeners nor the inlay, so neither declines.
-    const NONE: &str = r#"{"type":"multiline","result":[]}"#;
-    for mut stage in [
-        stage(&entry(CHARACTER, NONE, PLAIN, 1, &budget), with(ResponseSettings { output_listeners: 1, ..Default::default() }), None, &budget),
-        stage(&entry(&imggen, NONE, PLAIN, 1, &budget), |_| {}, None, &budget),
-    ] {
-        let result = stage.start(&budget);
-        assert!(matches!(result, Ok(Step::Done(ResponseOutcome::Applied(_)))), "{result:?}");
-    }
 
     // A decline of the script runner's own admission is forwarded before its hooks run.
     let entry = entry(CHARACTER, ONE, PLAIN, 1, &budget);

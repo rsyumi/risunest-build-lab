@@ -52,6 +52,8 @@ mod anthropic_keepalive_send;
 mod plugin_editoutput;
 #[path = "tool_replay_send_tests.rs"]
 mod tool_replay_send;
+#[path = "body_intercepter_oracle_tests.rs"]
+mod body_intercepter_oracle;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -831,67 +833,6 @@ async fn direct_openai_reservation_uses_the_stock_preset_and_persists_its_reply(
         let persisted = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
         assert_eq!(persisted.value["message"], json!(rows), "{model}");
         assert_eq!(server.requests().len(), 1, "{model}: reopening never sends again");
-    }
-}
-
-// The stored output row with what each run draws replaced, as the TS oracle records it: the message ID, the times and
-// the measured stage times. The candidates keep their stage 3 and 4 times.
-fn multigen_row(row: &Value) -> Value {
-    fn times(value: &mut Value) {
-        match value {
-            Value::Object(fields) => for (key, entry) in fields.iter_mut() {
-                if key == "time" && entry.is_number() { *entry = json!("{time}"); } else { times(entry); }
-            },
-            Value::Array(items) => items.iter_mut().for_each(times),
-            _ => {}
-        }
-    }
-    fn measured(info: &mut Value, keys: &[&str]) {
-        for key in keys {
-            if info["stageTiming"][*key].is_number() { info["stageTiming"][*key] = json!("{measured}"); }
-        }
-    }
-    let id = row["chatId"].as_str().unwrap();
-    let mut value: Value = serde_json::from_str(&row.to_string().replace(id, "{chatId}")).unwrap();
-    times(&mut value);
-    measured(&mut value["generationInfo"], &["stage1", "stage2", "stage3", "stage4"]);
-    if let Some(candidates) = value["responseVariants"]["candidates"].as_array_mut() {
-        for candidate in candidates {
-            for message in candidate["messages"].as_array_mut().unwrap() { measured(&mut message["generationInfo"], &["stage1", "stage2"]); }
-        }
-    }
-    value
-}
-
-// Direct OpenAI chat with several choices sends `n` and stores the first choice with every choice as a response variant.
-#[tokio::test]
-async fn direct_openai_multiple_choices_store_the_typescript_response_variants() {
-    let (definitions, oracle) = buffered_oracle(
-        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/multigen.cases.json"),
-        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/multigen.expected.json"),
-    );
-    let first = &oracle["cases"][0]["result"];
-    for (definition, record) in definitions["cases"].as_array().unwrap().iter().zip(oracle["cases"].as_array().unwrap()) {
-        let id = record["id"].as_str().unwrap();
-        let result = &record["result"];
-        let choices: Vec<Value> = definition["choices"].as_array().unwrap().iter().enumerate()
-            .map(|(index, content)| json!({"index":index,"message":{"role":"assistant","content":content},"finish_reason":"stop"})).collect();
-        let server = serve(vec![Reply::Respond { status: "200 OK", body: json!({"choices":choices}).to_string().into_bytes() }]).await;
-        let mut harness = setup_database(buffered_oracle_database(first, result, &server.origin));
-        let mut ready = harness.ready().await;
-        ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
-        let execution = finish(harness.execute(ready)).await;
-        assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
-        let requests = server.requests();
-        assert_eq!(requests.len(), 1, "{id}");
-        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-        assert_eq!(json!({"model":body["model"],"stream":body["stream"],"n":body["n"]}), result["request"], "{id}");
-        let rows = harness.messages();
-        assert_eq!(rows.len(), harness.message_count + 1, "{id}");
-        assert_eq!(multigen_row(rows.last().unwrap()), result["row"], "{id}");
-        let reopened = PersistentStore::open(harness.directory.path()).unwrap();
-        let persisted = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
-        assert_eq!(persisted.value["message"], json!(rows), "{id}");
     }
 }
 

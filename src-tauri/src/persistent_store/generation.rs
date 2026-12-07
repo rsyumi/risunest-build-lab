@@ -830,7 +830,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         }
         if let Some(preparation) = &record.preparation {
             if preparation.reroll_attempt.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512
-                || preparation.streaming || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
+                || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
                 return Err(invalid("protection-preparation"));
             }
             if preparation.continued_message_id.as_ref().is_some_and(|id| !preparation.mode.is_continue() || preparation.streaming
@@ -1106,7 +1106,10 @@ fn same_generation_target(left: &Target, right: &Target) -> bool {
 fn reroll_matches(record: &Record, conversation: &Value) -> bool {
     record.preparation.as_ref().is_none_or(|preparation| match preparation.reroll_attempt.as_deref() {
         Some(attempt) => send_mode::generating_reroll(conversation) == Some(attempt),
-        None => conversation["rerollRecovery"].is_null(),
+        None => {
+            let recovery = &conversation["rerollRecovery"];
+            recovery.is_null() || recovery["phase"] == "prepared"
+        }
     })
 }
 
@@ -2936,20 +2939,9 @@ impl PersistentStore {
             .map(|partial| (partial.sequence, partial.text.into_owned())))
     }
 
-    #[cfg(test)]
     pub(crate) fn generation_output_commit(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan, info: &OutputInfo) -> StoreResult<Status> {
-        self.generation_output_commit_with_variants(owner, checkpoint, effects, info, &[])
-    }
-
-    /// The buffered output, with the texts of its response variants when a `multiline` result gave two or more.
-    pub(crate) fn generation_output_commit_with_variants(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan,
-        info: &OutputInfo, variants: &[String]) -> StoreResult<Status> {
         if checkpoint.sequence != 1 { return Err(invalid("checkpoint-sequence")); }
-        if variants.len() == 1 || variants.iter().any(|text| text.len() > MAX_OUTPUT_BYTES) { return Err(invalid("checkpoint-limit")); }
-        let gate = segment_gate(&owner.ticket)?;
-        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
-        let previous = self.generation_record(&owner.ticket)?;
-        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), false, variants)
+        self.generation_write_checkpoint(owner, checkpoint, Some(effects), Some(info))
     }
 
     fn generation_write_checkpoint(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>) -> StoreResult<Status> {
@@ -2961,12 +2953,6 @@ impl PersistentStore {
 
     fn generation_write_checkpoint_held(&mut self, owner: &Owner, previous: Record, checkpoint: &Checkpoint,
         effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>, closing: bool) -> StoreResult<Status> {
-        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, effects, info, closing, &[])
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn generation_write_checkpoint_with_variants(&mut self, owner: &Owner, previous: Record, checkpoint: &Checkpoint,
-        effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>, closing: bool, variants: &[String]) -> StoreResult<Status> {
         if checkpoint.text.len() > MAX_OUTPUT_BYTES || checkpoint.sequence == 0 { return Err(invalid("checkpoint-limit")); }
         require_owner(&previous, owner)?;
         let mut previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
@@ -3026,19 +3012,6 @@ impl PersistentStore {
                         "inputTokens": info.input_tokens, "outputTokens": info.output_tokens, "maxContext": info.max_context,
                         "stageTiming": { "stage1": stage1, "stage2": 0, "stage3": info.stage3, "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) } });
                     message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
-                }
-                if !variants.is_empty() {
-                    // Each candidate copies the row as the send appended it, before its stage timings were recorded.
-                    let mut snapshot = message.clone();
-                    if let Some(fields) = snapshot.as_object_mut() { fields.remove("responseVariants"); }
-                    if let Some(timing) = snapshot.pointer_mut("/generationInfo/stageTiming") { timing["stage3"] = json!(0); timing["stage4"] = json!(0); }
-                    let group = &previous.message_id;
-                    let candidates: Vec<Value> = variants.iter().enumerate().map(|(index, text)| {
-                        let mut row = snapshot.clone();
-                        row["data"] = Value::String(text.clone());
-                        json!({ "id": format!("{group}:{index}"), "messages": [row] })
-                    }).collect();
-                    message["responseVariants"] = json!({ "groupId": group, "selectedId": format!("{group}:0"), "candidates": candidates });
                 }
             } else {
                 message["data"] = Value::String(checkpoint.text.clone());

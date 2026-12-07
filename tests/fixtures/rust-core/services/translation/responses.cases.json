@@ -1610,6 +1610,44 @@
       "replies": []
     },
     {
+      "id": "deeplx-url-punycode-invalid",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://xn--a.example.test",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Label",
+          "reverse": false,
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": []
+    },
+    {
+      "id": "deeplx-url-host-space",
+      "db": {
+        "translatorType": "deeplX",
+        "deeplXOptions": {
+          "url": "http://deeplx example.test:1188",
+          "token": ""
+        }
+      },
+      "runs": [
+        {
+          "call": "translate",
+          "text": "Space",
+          "reverse": false,
+          "engine": "ERR::DeepLX API Error"
+        }
+      ],
+      "replies": []
+    },
+    {
       "id": "deeplx-data-missing",
       "db": {
         "translatorType": "deeplX"
