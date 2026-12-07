@@ -1,7 +1,7 @@
 //! The event-stream reader of `requestGoogle` (`getTranStream` and the display part of `wrapToolStream`,
 //! `google.ts:1000-1330`), including its replay of the whole buffer on every chunk: a line that cannot be read, or the
-//! `[DONE]` line, drops the chunk's snapshot and every later one. A response that asks for tools is declined unless the
-//! session was opened for the tool loop; one that carries a thought signature to save is declined.
+//! `[DONE]` line, drops the chunk's snapshot and every later one. A response that asks for tools or carries a thought
+//! signature to save is declined.
 
 use super::BuildError;
 use crate::common::js::{self, J};
@@ -23,23 +23,6 @@ struct State {
     last_thought: Option<usize>,
     saw_text: bool,
     meta: StreamMeta,
-    /// `JSON.parse(readed.__tool_calls)`.
-    calls: Vec<J>,
-    /// `readed.__sign_text` and `readed.__sign_function`.
-    sign_text: Option<J>,
-    sign_function: Option<J>,
-}
-
-/// What `wrapToolStream` reads from the last value when the body ends (`google.ts:1098-1110`).
-#[derive(Debug)]
-pub(crate) struct StreamRound {
-    /// `value["0"]`.
-    pub content: Text,
-    /// `thoughts + lastThought`.
-    pub thoughts: Text,
-    pub calls: Vec<J>,
-    pub sign_text: Option<J>,
-    pub sign_function: Option<J>,
 }
 
 /// What reading one line does to the chunk.
@@ -60,11 +43,6 @@ pub struct StreamSession {
     stream_thoughts: bool,
     save_signatures: bool,
     last_meta: Option<StreamMeta>,
-    /// Function calls are collected for the tool loop instead of declined.
-    rounds: bool,
-    visible_calls: usize,
-    visible_sign_text: Option<J>,
-    visible_sign_function: Option<J>,
 }
 
 impl StreamSession {
@@ -73,27 +51,7 @@ impl StreamSession {
     pub fn new(stream_thoughts: bool, save_signatures: bool) -> Self {
         Self { decoder: Utf8Decoder::new(), line: Vec::new(), line_bytes: 0, state: State::default(),
             preview: State::default(), visible_content: 0, visible_thoughts: 0, visible_last_thought: None,
-            poisoned: false, stream_thoughts, save_signatures, last_meta: None,
-            rounds: false, visible_calls: 0, visible_sign_text: None, visible_sign_function: None }
-    }
-
-    /// A session for the tool loop: a function call is collected for [`Self::round`] instead of declined.
-    pub(crate) fn with_tool_calls(stream_thoughts: bool, save_signatures: bool) -> Self {
-        Self { rounds: true, ..Self::new(stream_thoughts, save_signatures) }
-    }
-
-    /// The last value the TypeScript transform enqueued, as the tool loop reads it.
-    pub(crate) fn round(&self, budget: &Budget) -> Result<StreamRound, Error> {
-        let join = |base: &[u16], tail: &[u16]| { let mut all = base.to_vec(); all.extend_from_slice(tail); Text::from_units(&all, budget) };
-        let calls = self.state.calls[..self.visible_calls].iter().chain(&self.preview.calls).map(|call| js::clone_j(call, budget)).collect::<Result<_, _>>()?;
-        let sign = |preview: &Option<J>, visible: &Option<J>| preview.as_ref().or(visible.as_ref()).map(|value| js::clone_j(value, budget)).transpose();
-        Ok(StreamRound {
-            content: join(&self.state.content[..self.visible_content], &self.preview.content)?,
-            thoughts: join(&self.state.thoughts[..self.visible_thoughts], &self.preview.thoughts)?,
-            calls,
-            sign_text: sign(&self.preview.sign_text, &self.visible_sign_text)?,
-            sign_function: sign(&self.preview.sign_function, &self.visible_sign_function)?,
-        })
+            poisoned: false, stream_thoughts, save_signatures, last_meta: None }
     }
 
     /// The `meta_gemini_stream` payload for the interceptors, once the body has ended.
@@ -123,7 +81,7 @@ impl StreamSession {
         Text::from_units(&out, budget)
     }
 
-    fn apply(state: &mut State, line: &[u16], save_signatures: bool, rounds: bool, max_units: usize, budget: &Budget) -> Result<Flow, BuildError> {
+    fn apply(state: &mut State, line: &[u16], save_signatures: bool, max_units: usize, budget: &Budget) -> Result<Flow, BuildError> {
         if !line.starts_with(&js::utf16("data: ")) { return Ok(Flow::Continue); }
         let trimmed = Text::from_units(&line[6..], budget)?.trim(budget)?;
         if trimmed.equals_ascii(b"[DONE]") { return Ok(Flow::Drop); }
@@ -161,22 +119,11 @@ impl StreamSession {
                     state.saw_text = true;
                     state.last_thought = thought.then_some(state.thoughts.len());
                     if thought { state.thoughts.extend(shown.units()); } else { state.content.extend(shown.units()); }
-                    let signature = read(Some(part), "thoughtSignature").unwrap_or(None);
-                    if truthy(signature) && save_signatures {
+                    if truthy(read(Some(part), "thoughtSignature").unwrap_or(None)) && save_signatures {
                         return Err(BuildError::Unsupported("signature-response"));
                     }
-                    if truthy(signature) { state.sign_text = signature.map(|value| js::clone_j(value, budget)).transpose()?; }
                 }
-                let call = read(Some(part), "functionCall").unwrap_or(None);
-                if truthy(call) {
-                    if !rounds { return Err(BuildError::Unsupported("tool-round")); }
-                    state.calls.push(js::json_round_trip(js::clone_j(call.expect("truthy"), budget)?));
-                    let signature = read(Some(part), "thoughtSignature").unwrap_or(None);
-                    if truthy(signature) {
-                        if save_signatures { return Err(BuildError::Unsupported("signature-response")); }
-                        state.sign_function = signature.map(|value| js::clone_j(value, budget)).transpose()?;
-                    }
-                }
+                if truthy(read(Some(part), "functionCall").unwrap_or(None)) { return Err(BuildError::Unsupported("tool-round")); }
             }
         }
         let usage = read(Some(&data), "usageMetadata").unwrap_or(None);
@@ -200,7 +147,7 @@ impl StreamSession {
         let decoded = self.decoder.decode(chunk, false, budget)?;
         for ch in decoded.as_unicode().expect("the network decoder emits Unicode").chars() {
             if ch == '\n' {
-                if let Flow::Drop = Self::apply(&mut self.state, &self.line, self.save_signatures, self.rounds, max_output_units, budget)? {
+                if let Flow::Drop = Self::apply(&mut self.state, &self.line, self.save_signatures, max_output_units, budget)? {
                     self.poisoned = true;
                     self.line.clear();
                     return Ok(false);
@@ -216,10 +163,7 @@ impl StreamSession {
         let mut preview = State::default();
         let remaining = max_output_units.checked_sub(self.state.content.len() + self.state.thoughts.len())
             .ok_or(Error::Limit("stream-output-units"))?;
-        if let Flow::Drop = Self::apply(&mut preview, &self.line, self.save_signatures, self.rounds, remaining, budget)? { return Ok(false); }
-        self.visible_calls = self.state.calls.len();
-        self.visible_sign_text = self.state.sign_text.as_ref().map(|value| js::clone_j(value, budget)).transpose()?;
-        self.visible_sign_function = self.state.sign_function.as_ref().map(|value| js::clone_j(value, budget)).transpose()?;
+        if let Flow::Drop = Self::apply(&mut preview, &self.line, self.save_signatures, remaining, budget)? { return Ok(false); }
         self.visible_content = self.state.content.len();
         self.visible_thoughts = self.state.thoughts.len();
         self.visible_last_thought = self.state.last_thought;

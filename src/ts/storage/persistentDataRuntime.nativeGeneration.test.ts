@@ -996,6 +996,27 @@ describe('native generation guard in the save path', () => {
             expect(saveFailures).toEqual([])
         })
 
+        it('takes edits after a restart whose native side no longer lists the ticket that fenced the page', async () => {
+            const first = await nativeRuntime()
+            // A ticket native can never resolve: its status cannot be read, so the page stays fenced.
+            const stuck = await nativeRuntime({
+                store: first.store, active: [routeStatus('running', 'none')], settle: false,
+                prepare: (value) => { value.failing.status = true },
+            })
+            await vi.waitFor(() => expect(stuck.runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }]))
+            expect(() => stuck.runtime.markPersistentDataDirty(1)).toThrow(PersistentMutationFencedError)
+            // The next process dropped the ticket's attempt at its first store open, so native lists nothing.
+            const { store, runtime, saveFailures, backgroundErrors } = await nativeRuntime({ store: first.store })
+            expect(runtime.getNativeGenerationGuards()).toEqual([])
+            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+            editFirstRow()
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('after-restart')
+            expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
+            expect(saveFailures).toEqual([])
+            expect(backgroundErrors).toEqual([])
+        })
+
         it.each([
             { windowed: false, withOutput: false }, { windowed: false, withOutput: true },
             { windowed: true, withOutput: false }, { windowed: true, withOutput: true },

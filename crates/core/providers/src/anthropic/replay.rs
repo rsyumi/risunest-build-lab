@@ -123,18 +123,14 @@ fn decoded(entry: &Jv, b: &Budget) -> DecodedToolCall {
 }
 
 fn build(prepared: &Prepared, b: &Budget) -> Result<BuiltRequest, BuildError> {
+    let inputs = RequestInputs {
+        ai_model: &prepared.ai_model, key: prepared.key.as_ref(), custom_url: prepared.custom_url.as_ref(), max_tokens: prepared.max_tokens, now_ms: prepared.now_ms, settings: &prepared.settings,
+    };
     let mut decode = |marker: &Text| -> Result<Option<DecodedToolCall>, Error> {
         let key = lossy(&marker.trim(b)?.units().collect::<Vec<_>>());
         Ok(prepared.decodings.iter().find(|(name, _)| *name == key).map(|(_, entry)| decoded(entry, b)))
     };
-    build_with(prepared, &mut decode, b)
-}
-
-fn build_with(prepared: &Prepared, decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, b: &Budget) -> Result<BuiltRequest, BuildError> {
-    let inputs = RequestInputs {
-        ai_model: &prepared.ai_model, key: prepared.key.as_ref(), custom_url: prepared.custom_url.as_ref(), max_tokens: prepared.max_tokens, now_ms: prepared.now_ms, settings: &prepared.settings,
-    };
-    build_request(&prepared.call, &inputs, decode, b)
+    build_request(&prepared.call, &inputs, &mut decode, b)
 }
 
 fn text_of(bytes: &[u8]) -> String { String::from_utf8(bytes.to_vec()).expect("utf-8") }
@@ -781,5 +777,3 @@ fn claude_batching_matches_the_typescript_run() {
     }
     assert_eq!((declined, compared), (BATCH_DECLINED.len(), BATCH_CASES - BATCH_DECLINED.len()));
 }
-
-mod tool_loop_replay;

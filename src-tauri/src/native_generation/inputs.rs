@@ -62,6 +62,8 @@ pub(crate) struct PreparationSnapshot {
     pub entropy: Option<super::cbs::Entropy>,
     /// The WebView's host capture the reservation carried, which every run reads.
     pub host: Option<super::cbs::HostCapture>,
+    /// Whether the reservation's admission stopped at the start trigger's `stopSending`, where the owned run must stop.
+    pub admitted_stop: bool,
 }
 
 impl PreparationSnapshot {
@@ -81,22 +83,6 @@ pub(crate) enum PreparationError {
     #[serde(rename = "memory")]
     MemoryFailed,
     ContextLimit,
-    /// A plugin call that ended the preparation: why, and the message shown while the app runs.
-    #[serde(skip)]
-    Plugin { cause: String, message: Option<String> },
-    /// What the record keeps of [`PreparationError::Plugin`]: the cause only.
-    #[serde(rename = "plugin")]
-    PluginFailed(String),
-}
-
-impl PreparationError {
-    /// The form the generation record stores; a plugin's message never reaches it.
-    pub(crate) fn recorded(&self) -> Self {
-        match self {
-            Self::Plugin { cause, .. } => Self::PluginFailed(cause.clone()),
-            error => error.clone(),
-        }
-    }
 }
 
 pub(super) fn unsupported(field: &str) -> PreparationError {
