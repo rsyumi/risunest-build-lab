@@ -3,16 +3,17 @@
 use risunest_cbs_experimental::cbs::processor::{text_units, Character as Card, Chat, Database, LocalTime, Processor, Snapshot, Source,
     TimeZone};
 use risunest_cbs_experimental::cbs::{units, Units};
-use risunest_ir::clock::Clock;
+use risunest_ir::clock::{Clock, Fixed, System};
+use risunest_ir::rng::{OsEntropy, Rng, Tape};
 use risunest_ir::stage::{Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
-use risunest_ir::{json::parse_json, Budget, Text, Value};
+use risunest_ir::{json::parse_json, Budget, Error, Text, Value};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::root::{copy, is_text, Root};
 use risunest_records::{character::Character, conversation::Conversation, persona, preset::Preset, settings::Settings};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 
 /// The registrations whose host state the route does not capture: the trigger ID store and the window size.
 const DECLINED: [&str; 3] = ["trigger_id", "screenwidth", "screenheight"];
@@ -27,6 +28,9 @@ const SCOPED_DECLINED: [&str; 2] = ["screenwidth", "screenheight"];
 const UNPROVEN: [&str; 17] = ["lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray",
     "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset",
     "history", "moduleenabled", "moduleassetlist", "declare"];
+
+/// The most `Math.random()` draws one send's admission records; a send whose CBS takes more refuses.
+pub(super) const MAX_DRAWS: usize = 4096;
 
 #[path = "output_admission.rs"]
 mod output_admission;
@@ -132,9 +136,6 @@ pub(crate) struct PluginCapture {
     pub(crate) replacer_after_request: u32,
     pub(crate) chat_output: u32,
     pub(crate) body_intercepters: u32,
-    /// The `plugin:` MCP ids registered in the page, in the form the store keeps text.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) mcp_ids: Vec<String>,
 }
 
 /// The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next one, in
@@ -275,7 +276,8 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
                 || risunest_providers::catalog::is_direct_openai_chat(id)
                 || risunest_providers::catalog::is_direct_openai_responses(id)
                 || risunest_providers::catalog::is_direct_deepseek(id)
-                || risunest_providers::catalog::is_direct_gemini(id)) => {
+                || risunest_providers::catalog::is_direct_gemini(id)
+                || risunest_providers::catalog::is_direct_mistral(id)) => {
             let source = super::profile::ProviderSource::new(&settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
             use risunest_providers::openai_compatible::BuildError;
             Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {
@@ -312,9 +314,10 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
     Ok(Snapshot { user, source: Source::Database(Box::new(database)), declined, ..Snapshot::default() })
 }
 
-// A host-dependent form keeps its route refusal name.
+// A host-dependent form or a draw limit keeps its route refusal name.
 fn refusal(error: StageError) -> StageError {
     let reason = match &error {
+        StageError::Limit(name) if &**name == "cbs-draws" => return StageError::Unsupported(Cow::Borrowed("cbs.random-draws")),
         StageError::Unsupported(reason) => &**reason,
         _ => return error,
     };
@@ -338,31 +341,105 @@ impl TextProcessor for RouteText {
     }
 }
 
-/// A fixed `Date.now()` and `Math.random()` tape, as the TS oracles stub them: without a reading the run reads the
-/// system clock, without a tape it draws from the operating system, and a run past its tape fails.
-#[cfg(test)]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Entropy { pub(crate) now: Option<f64>, pub(crate) draws: Option<Vec<f64>> }
+/// The `Date.now()` reading and the `Math.random()` draws, as IEEE 754 bit patterns, that a send's admission took, so
+/// every later run of the send reads the same time and takes the same branches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Entropy { pub(super) now: u64, pub(super) draws: Vec<u64> }
 
-#[cfg(test)]
 impl Entropy {
-    pub(crate) fn pinned(now: f64, draws: &[f64]) -> Self { Self { now: Some(now), draws: Some(draws.to_vec()) } }
+    /// Whether the run drew `Math.random()` at all.
+    #[allow(dead_code)]
+    pub(crate) fn drew(&self) -> bool { !self.draws.is_empty() }
+    /// A fixed `Date.now()` and a `Math.random()` tape, as the TS oracles stub them.
+    #[cfg(test)]
+    pub(crate) fn pinned(now: f64, draws: &[f64]) -> Self {
+        Self { now: now.to_bits(), draws: draws.iter().map(|draw| draw.to_bits()).collect() }
+    }
 }
 
 /// Where a CBS run reads `Date.now()` and draws `Math.random()`.
-pub(crate) enum Draws {
-    /// The system clock at each reading and operating-system draws.
+pub(crate) enum Draws<'a> {
+    /// One clock reading and operating-system draws, which the recorder keeps.
+    #[allow(dead_code)]
+    Record(&'a Recorder),
+    /// The reading and the draws an admission recorded; a run that needs more draws fails.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Replay(&'a Entropy),
+    /// The same, until `served` is set: the admission answered each Lua call as if it did nothing, so once the owned run
+    /// has run Lua, a path that needs more draws than recorded continues with operating-system draws.
+    ReplayThenFresh { entropy: &'a Entropy, served: Arc<AtomicBool> },
+    /// The system clock and operating-system draws.
     Fresh,
-    #[cfg(test)]
-    Pinned(Entropy),
+}
+
+impl Draws<'_> {
+    /// The flag the run sets once it has run Lua, shared with its draws when they continue.
+    pub(super) fn lua_served(&self) -> Arc<AtomicBool> {
+        match self { Self::ReplayThenFresh { served, .. } => served.clone(), _ => Arc::default() }
+    }
+}
+
+/// The recorded draws, then operating-system draws once the run has run Lua.
+pub(super) struct Continued { tape: Tape, served: Arc<AtomicBool> }
+
+impl Continued {
+    pub(super) fn new(entropy: &Entropy, served: &Arc<AtomicBool>) -> Self {
+        Self { tape: Tape::new(entropy.draws.iter().map(|draw| f64::from_bits(*draw)).collect()), served: served.clone() }
+    }
+}
+
+impl Rng for Continued {
+    fn random(&mut self) -> Result<f64, Error> {
+        match self.tape.random() {
+            Err(Error::Limit("rng-tape")) if self.served.load(Ordering::Acquire) => OsEntropy.random(),
+            draw => draw,
+        }
+    }
+}
+
+/// The clock reading and the draws of one recording run.
+pub(crate) struct Recorder { pub(super) now: f64, pub(super) draws: Arc<Mutex<Vec<f64>>> }
+
+#[allow(dead_code)]
+impl Recorder {
+    pub(crate) fn new() -> Self { Self { now: System.now_ms(), draws: Arc::default() } }
+    pub(crate) fn entropy(&self) -> Entropy {
+        let draws = self.draws.lock().unwrap_or_else(PoisonError::into_inner);
+        Entropy { now: self.now.to_bits(), draws: draws.iter().map(|draw| draw.to_bits()).collect() }
+    }
+}
+
+// Operating-system draws, each kept for the recorder.
+pub(super) struct Recording(pub(super) Arc<Mutex<Vec<f64>>>);
+impl Rng for Recording {
+    fn random(&mut self) -> Result<f64, Error> {
+        let mut draws = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if draws.len() == MAX_DRAWS { return Err(Error::Limit("cbs-draws")); }
+        let draw = OsEntropy.random()?;
+        draws.push(draw);
+        Ok(draw)
+    }
 }
 
 /// The CBS stage over [`snapshot`] with the reservation's host capture, reading `Date.now()` and drawing `Math.random()`
 /// as `draws` says.
 pub(super) fn processor(input: &PromptInput, budget: &Budget, draws: &Draws, host: Option<&HostCapture>)
     -> Result<Box<dyn TextProcessor + Send>, StageError> {
-    let runtime = super::rng::RunEntropy::new(draws);
-    processor_with_runtime(input, budget, runtime.rng, runtime.clock, host)
+    let snapshot = snapshot(input, budget, host)?;
+    let text: Box<dyn TextProcessor + Send> = match draws {
+        Draws::Record(recorder) => {
+            Box::new(Processor::with_clock(snapshot, Recording(recorder.draws.clone()), Arc::new(Fixed(recorder.now))))
+        }
+        Draws::Replay(entropy) => {
+            let tape = Tape::new(entropy.draws.iter().map(|draw| f64::from_bits(*draw)).collect());
+            Box::new(Processor::with_clock(snapshot, tape, Arc::new(Fixed(f64::from_bits(entropy.now)))))
+        }
+        Draws::ReplayThenFresh { entropy, served } => {
+            Box::new(Processor::with_clock(snapshot, Continued::new(entropy, served), Arc::new(Fixed(f64::from_bits(entropy.now)))))
+        }
+        Draws::Fresh => Box::new(Processor::new(snapshot, OsEntropy)),
+    };
+    Ok(Box::new(RouteText { text }))
 }
 
 pub(super) fn processor_with_runtime(input: &PromptInput, budget: &Budget, rng: super::rng::SharedRng,
@@ -406,7 +483,6 @@ pub(super) fn scoped_processor(input: &PromptInput, budget: &Budget, rng: super:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn global_variables_keep_nullish_defaults_and_stored_empty_text() {

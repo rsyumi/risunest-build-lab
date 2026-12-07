@@ -514,7 +514,7 @@ impl GenerationCounter {
         match id {
             TokenizerId::Cl100kBase => Ok(Self::Tiktoken(Encoding::Cl100kBase)),
             TokenizerId::O200kBase => Ok(Self::Tiktoken(Encoding::O200kBase)),
-            TokenizerId::Claude | TokenizerId::Gemma | TokenizerId::DeepSeek | TokenizerId::DeepSeekV4 =>
+            TokenizerId::Claude | TokenizerId::Gemma | TokenizerId::DeepSeek | TokenizerId::DeepSeekV4 | TokenizerId::Mistral =>
                 models.ensure(id).map(Self::Model).map_err(|_| "tokenizerModel"),
             _ => Err("tokenizer"),
         }

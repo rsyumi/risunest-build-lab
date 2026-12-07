@@ -38,6 +38,8 @@ mod openai_send_oracle_support;
 mod nanogpt_send;
 #[path = "deepseek_send_commands_tests.rs"]
 mod deepseek_send;
+#[path = "mistral_send_commands_tests.rs"]
+mod mistral_send;
 #[path = "direct_reroll_commands_tests.rs"]
 mod direct_reroll;
 
