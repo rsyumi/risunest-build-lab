@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
-  "fixtureSha256": "d70b7e2875a11e009e4a02734e20fcad5ccf7bc33a50137d58123deeddf67002",
+  "fixtureSha256": "dafce3370ff3326292b2affa908b60017e78fba80e83392f1884d95f514513a1",
   "tsSourceSha256": {
     "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
@@ -1416,73 +1416,6 @@
             "message": "\"TypeError: fetch failed\""
           }
         ],
-        "emotion": null
-      }
-    },
-    {
-      "id": "fal-model-dot-segments",
-      "result": {
-        "db": {
-          "sdProvider": "fal",
-          "usePlainFetch": false,
-          "webUiUrl": "http://127.0.0.1:7860/",
-          "sdSteps": 30,
-          "sdCFG": 7,
-          "sdConfig": {
-            "width": 512,
-            "height": 512,
-            "sampler_name": "Euler a",
-            "script_name": "",
-            "denoising_strength": 0.7,
-            "enable_hr": false,
-            "hr_scale": 1.25,
-            "hr_upscaler": "Latent"
-          },
-          "openAIKey": "synthetic-openai-key",
-          "dallEQuality": "standard",
-          "stabilityModel": "sd3-large",
-          "stabllityStyle": "",
-          "falModel": "fal-ai/../flux/dev",
-          "falToken": "synthetic-fal-token",
-          "falLoraScale": 1,
-          "ImagenModel": "imagen-4.0-generate-001",
-          "ImagenImageSize": "1K",
-          "ImagenAspectRatio": "1:1",
-          "ImagenPersonGeneration": "allow_all",
-          "google": {
-            "accessToken": "synthetic-google-key",
-            "projectId": ""
-          },
-          "openaiCompatImage": {
-            "url": "https://images.example.test/v1/images/generations",
-            "key": "synthetic-compat-key",
-            "model": "synthetic-image-model",
-            "size": "1024x1024",
-            "quality": "auto"
-          }
-        },
-        "requests": [
-          {
-            "transport": "native",
-            "method": "POST",
-            "url": "https://fal.run/flux/dev",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Key synthetic-fal-token"
-              ]
-            ],
-            "body": "{\"prompt\":\"a castle on a hill\",\"enable_safety_checker\":false,\"sync_mode\":true,\"image_size\":{\"width\":512,\"height\":512}}"
-          }
-        ],
-        "outcome": {
-          "resolved": "https://fal.media/files/synthetic/image.png"
-        },
-        "alerts": [],
         "emotion": null
       }
     }

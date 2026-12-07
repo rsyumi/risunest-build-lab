@@ -4853,7 +4853,6 @@ name = "risunest-services"
 version = "0.1.0"
 dependencies = [
  "risunest-ir",
- "risunest-url",
 ]
 
 [[package]]
@@ -4909,14 +4908,6 @@ dependencies = [
  "risunest-cbs-experimental",
  "risunest-ir",
  "risunest-records",
-]
-
-[[package]]
-name = "risunest-url"
-version = "0.1.0"
-dependencies = [
- "risunest-ir",
- "url",
 ]
 
 [[package]]

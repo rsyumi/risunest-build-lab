@@ -420,7 +420,7 @@ impl Header {
             return Err("format");
         }
         // The decoder would reserve what such a chunk declares before finding it missing.
-        if format == ImageFormat::WebP && webp_declares_past_end(bytes) {
+        if format == ImageFormat::WebP && webp_declares_past_end(&mut Cursor::new(bytes)).unwrap_or(true) {
             return Err("decode");
         }
         // The JPEG decoder reads from its own copy of the file.
@@ -637,10 +637,11 @@ fn jpeg_decoder_bytes(bytes: &[u8], decoded: (u32, u32)) -> Option<u64> {
 /// through RGBA rows; a lossless still without alpha decodes through RGBA rows.
 fn webp_decoder_bytes(bytes: &[u8], (width, height): (u32, u32), frames: FrameSource, alpha: bool) -> Option<u64> {
     let (mut lossy, mut alpha_plane) = (false, false);
-    walk_webp_chunks(bytes, |kind, _| {
-        lossy |= kind == b"VP8 ";
-        alpha_plane |= kind == b"ALPH";
-    });
+    walk_webp_chunks(&mut Cursor::new(bytes), |kind, _| {
+        lossy |= &kind == b"VP8 ";
+        alpha_plane |= &kind == b"ALPH";
+    })
+    .ok()?;
     let pixels = u64::from(width).checked_mul(u64::from(height))?;
     if lossy {
         let blocks = u64::from(width.div_ceil(16)).checked_mul(u64::from(height.div_ceil(16)))?;

@@ -50,11 +50,13 @@ pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
 mod native_generation;
+mod cbs_records;
 mod native_script;
 mod native_services;
 mod network_log;
 mod native_media;
 mod native_tokenizer;
+mod native_mcp;
 #[cfg(desktop)]
 mod opened_files;
 #[cfg(any(windows, target_os = "linux", target_os = "ios", target_os = "macos", target_os = "android"))]
@@ -76,6 +78,9 @@ mod publication_upload;
 ))]
 mod regex_shadow;
 mod render_display;
+// The display CBS pass has no caller until the display render routes to it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod render_display_cbs;
 #[cfg(not(target_os = "android"))]
 mod renderer_recovery;
 mod server_sync;
@@ -364,6 +369,9 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
                 error.code
             );
         }
+    }
+    if let Some(owner) = app.try_state::<native_mcp::McpOwner>() {
+        owner.reset();
     }
     let reset = match persistent_reset {
         // The earlier start's reset clears these sessions once its document's operations end.
@@ -745,6 +753,7 @@ fn builder_with_main_window(
         .manage(native_services::translation::TranslationState::default())
         .manage(external_storage::connection_commands::ConnectionCommandState::default())
         .manage(external_storage::job_store::JobCommandState::default())
+        .manage(native_mcp::McpOwner::default())
         .plugin(tauri_plugin_http::init_with_client_builder(platform_tls::apply))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_process::init())
@@ -914,6 +923,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_generation::commands::native_generation_active,
         native_generation::commands::native_generation_capture_witness,
         native_generation::commands::native_generation_proof,
+        native_generation::commands::native_generation_preview,
         native_log::native_log_file_path,
         native_log::file_page::native_log_file_read,
         native_log::file_export::native_log_file_export,
@@ -1181,6 +1191,15 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_working_set_change_window,
         persistent_store::commands::pds_working_set_change_page,
         persistent_store::commands::pds_commit_working_set_change_cursor,
+        native_script::input::native_script_input,
+        native_mcp::native_mcp_open,
+        native_mcp::native_mcp_connect,
+        native_mcp::native_mcp_list_tools,
+        native_mcp::native_mcp_call_tool,
+        native_mcp::native_mcp_close,
+        native_mcp::native_mcp_order,
+        native_mcp::native_mcp_page_next,
+        native_mcp::native_mcp_page_answer,
     ]);
     #[cfg(all(test, target_os = "windows"))]
     let verification_handler = ollama_ui_verification::controller::handler();

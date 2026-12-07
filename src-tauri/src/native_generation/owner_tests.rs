@@ -38,12 +38,16 @@ mod openai_send_oracle_support;
 mod nanogpt_send;
 #[path = "deepseek_send_commands_tests.rs"]
 mod deepseek_send;
+#[path = "mistral_send_commands_tests.rs"]
+mod mistral_send;
 #[path = "direct_reroll_commands_tests.rs"]
 mod direct_reroll;
 #[path = "sync_bound_send_oracle_tests.rs"]
 mod sync_bound_send_oracle;
 #[path = "plugin_editprocess_owner_tests.rs"]
 mod plugin_editprocess;
+#[path = "anthropic_keepalive_send_tests.rs"]
+mod anthropic_keepalive_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -649,7 +653,7 @@ async fn buffered_openai_reserved_send_matches_the_typescript_request_oracle() {
         database["customAPIFormat"] = json!(2);
         let mut harness = setup_database(database);
         let ready = harness.ready().await;
-        assert!(server.requests().is_empty(), "{id}: probing or preparing sent a request");
+        assert!(server.requests().is_empty(), "{id}: preparing sent a request");
         let execution = finish(harness.execute(ready)).await;
         let requests = server.requests();
         assert_eq!(requests.len(), 1, "{id}: {execution:?}");
@@ -2069,31 +2073,6 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
             database["botPresets"][0]["promptTemplate"] = template;
         }
         let mut harness = setup_database(database);
-        // A setting the route does not serve refuses the reservation; a request the builder cannot form fails the send
-        // when the owner dispatches it. Neither sends a request.
-        let (refusal, unbuilt) = match id {
-            "cache-card-one-hour" | "automatic-cache-one-hour" => (Some("promptCache"), None),
-            "adaptive-opus" | "budget-thinking" => (None, Some("thinking")),
-            "cache-card" | "automatic-cache" => (None, Some("promptCache")),
-            _ => (None, None),
-        };
-        if let Some(name) = refusal {
-            let actual = service::reserve_ollama(&mut harness.store, &harness.intent);
-            assert!(matches!(actual, Err(GenerationError::Preparation(PreparationError::Unsupported(actual))) if actual == name), "{id}");
-            assert!(service::active_generations(&harness.store).unwrap().is_empty(), "{id}");
-            assert!(server.requests().is_empty(), "{id}");
-            continue;
-        }
-        if let Some(name) = unbuilt {
-            let mut ready = harness.ready().await;
-            let ticket = ready.ticket().clone();
-            if !proxy { ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin)); }
-            let execution = finish(harness.execute(ready)).await;
-            assert_eq!(phase(&execution), Phase::Failed, "{id}");
-            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported", Some(name), Some("request")), "{id}");
-            assert!(server.requests().is_empty(), "{id}");
-            continue;
-        }
 
         let key = match definition["credential"].as_str() {
             Some("missing") => "undefined",
@@ -2104,7 +2083,7 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
         };
         for (index, captured) in result["requests"]["tape"].as_array().unwrap().iter().enumerate() {
             let mut ready = harness.ready().await;
-            assert_eq!(server.requests().len(), index, "{id}: probing or preparing sent a request");
+            assert_eq!(server.requests().len(), index, "{id}: preparing sent a request");
             if !proxy { ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin)); }
             let execution = finish(harness.execute(ready)).await;
             let requests = server.requests();
@@ -2155,11 +2134,18 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
     let custom = |extra: Value, url: &str| proxy(extra, url, None);
     let tool_history = proxy(json!([]), &fixture, Some(json!([{"role":"char","chatId":"m","data":"<tool_call>synthetic</tool_call>"},
         {"role":"user","chatId":"u","data":"What happened?"}])));
+    // Admission reads stored tool calls only in replies, so this marker reaches the request builder.
+    let deepinfra_tool_history = database(&json!({
+        "preset":{"aiModel":"deepinfra_deepseek-ai/DeepSeek-V3"},
+        "conversation":{"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages":[{"role":"user","chatId":"u","data":"Recall <tool_call>known\u{f100}synthetic</tool_call>."}],
+    }));
     let unsupported = |name: &str| failure("unsupported", Some(name), Some("request"));
     let cases = [
         ("openai prototype key", openai(json!([["constructor.x","true"]])), unsupported("additional-parameter-prototype-key")),
         ("openai receiver", openai(json!([["model.x","true"]])), unsupported("additional-parameter-receiver")),
         ("custom tool history", tool_history, unsupported("toolCallHistory")),
+        ("deepinfra tool history", deepinfra_tool_history, unsupported("toolCallHistory")),
         ("custom prototype key", custom(json!([["constructor.flag","true"]]), &fixture), unsupported("additional-parameter-prototype-key")),
         ("custom receiver", custom(json!([["model.label","true"]]), &fixture), unsupported("additional-parameter-receiver")),
         ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), unsupported("header-name-non-ascii")),
@@ -2167,7 +2153,6 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom header value", custom(json!([["header::x-trace","first\nsecond"]]), &fixture), failure("type", Some("header-value"), Some("request"))),
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
-        ("custom thinking", custom(json!([["thinking.type","adaptive"]]), &fixture), unsupported("thinking")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
         ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), unsupported("url-form")),
@@ -2175,7 +2160,8 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
     let mut observed = Vec::new();
     for (label, data, expected) in cases {
         let mut harness = setup_database(data);
-        let ready = harness.ready().await;
+        let mut ready = harness.ready().await;
+        if label == "deepinfra tool history" { ready.set_deepinfra_test_origin(&server.origin); }
         let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
         observed.push((label, phase(&execution), harness.evidence(&ticket).failure, expected));
@@ -4193,7 +4179,7 @@ fn buffered_response_updates_the_shared_cbs_history_once() {
 
 #[tokio::test]
 async fn editoutput_draws_are_fresh_and_unicode_named_captures_keep_their_values() {
-    // The preparation records no draws. Replaying that empty tape for the response must fail this real owner send.
+    // Each `{{random}}` of the reply and of the output script draws a fresh number in this real owner send.
     let server = serve(vec![reply(r#""{{random}} {{random}}""#, None)]).await;
     let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("$", " {{random}} ")]}}));
     let ready = harness.ready().await;

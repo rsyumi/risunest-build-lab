@@ -14,6 +14,7 @@ mod anthropic;
 mod deepinfra;
 mod deepseek;
 mod google;
+mod mistral;
 mod openai;
 
 /// The stored database fields a projector reads, by their TS names ([`crate::openai_compatible::project::FIELDS`]).
@@ -29,7 +30,7 @@ pub trait Source {
 /// `LLMProvider` (`src/ts/model/types.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16 }
+pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
 pub(crate) struct Entry {
@@ -134,7 +135,7 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
     ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::FLASH)
-        .chain(openai::CHAT).find(|entry| id.equals_ascii(entry.id.as_bytes()))
+        .chain(openai::CHAT).chain(mistral::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
 }
 
@@ -150,13 +151,17 @@ pub fn is_direct_deepinfra(id: &str) -> bool { deepinfra::ENTRIES.iter().any(|en
 /// Stock Responses twins generated from the static OpenAI Chat Completions catalog.
 pub fn is_direct_openai_responses(id: &str) -> bool { direct_responses_entry(id).is_some() }
 
-/// Whether the static catalog entry uses the direct Anthropic Messages API.
+/// Whether the static catalog entry uses the direct Anthropic Messages API, which TS also sends the legacy models through.
 pub fn is_direct_anthropic(id: &str) -> bool {
-    anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Anthropic && entry.format == LlmFormat::Anthropic)
+    anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Anthropic
+        && matches!(entry.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy))
 }
 
 /// Stock ordinary Flash and Flash Lite models of Google AI Studio.
 pub fn is_direct_gemini(id: &str) -> bool { google::FLASH.iter().any(|entry| entry.id == id) }
+
+/// Stock models of the Mistral API.
+pub fn is_direct_mistral(id: &str) -> bool { mistral::ENTRIES.iter().any(|entry| entry.id == id) }
 
 /// The static model's `LLMTokenizer` number.
 pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }

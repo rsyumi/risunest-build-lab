@@ -13,6 +13,8 @@ export function installCommandWitness(internals) {
     const duplicateDestinationReads = { complete: 0, windowed: 0, maxWindowRows: 0 }
     const pluginCalls = { count: 0, delivered: [] }
     const conversationReads = { complete: 0, windowed: 0, maxWindowRows: 0, earliestWindowStart: null }
+    // Each native input stage call: the composer text it was given and its reply.
+    const inputCalls = []
     let barrier = null
     let release = null
     let blocked = null
@@ -34,6 +36,7 @@ export function installCommandWitness(internals) {
         'native_generation_host_init', 'native_generation_reserve_ollama', 'native_generation_execute',
         'native_generation_cancel', 'native_generation_status', 'native_generation_proof',
         'native_generation_capture_witness', 'native_generation_active', 'native_generation_stream',
+        'native_generation_preview',
     ])
     const openedModuleDetail = (command, args, result) => {
         switch (command) {
@@ -169,6 +172,18 @@ export function installCommandWitness(internals) {
             }
             return result
         }
+        if (command === 'native_script_input') {
+            const call = { text: args?.request?.text ?? null, historyWindow: clone(args?.request?.historyWindow), state: 'pending', reply: null }
+            inputCalls.push(call)
+            try {
+                const result = await original(command, args, options)
+                Object.assign(call, { state: 'resolved', reply: clone(result) })
+                return result
+            } catch (error) {
+                call.state = 'rejected'
+                throw error
+            }
+        }
         if (!observed.has(command)) return original(command, args, options)
         const event = { command, state: 'pending', result: null, invocationOrder: ++order, completionOrder: null }
         if (command === 'native_generation_reserve_ollama') {
@@ -190,7 +205,10 @@ export function installCommandWitness(internals) {
             event.completionOrder = ++order
             event.state = 'resolved'
             // Host input, request settings and witness hashes are deliberately omitted.
-            if (command !== 'native_generation_host_init' && command !== 'native_generation_capture_witness') {
+            if (command === 'native_generation_preview') {
+                // A body preview holds the provider key, so only the reply's shape is kept.
+                event.previewReply = Object.keys(result ?? {})[0] ?? null
+            } else if (command !== 'native_generation_host_init' && command !== 'native_generation_capture_witness') {
                 event.result = clone(result)
             }
             const matches = barrier === 'before-execute' && command === 'native_generation_capture_witness'
@@ -257,6 +275,7 @@ export function installCommandWitness(internals) {
             conversationReads.windowed = 0
             conversationReads.maxWindowRows = 0
             conversationReads.earliestWindowStart = null
+            inputCalls.length = 0
             active = true
         },
         arm(value) {
@@ -274,13 +293,13 @@ export function installCommandWitness(internals) {
         },
         snapshot() { return clone({ events, generationEnds, notifications, openedModules, allChatsExports, allChatsImports,
             allChatsSourceReads, allChatsPluginReads, chatDuplicates, duplicateSourceBodyReads, duplicateDestinationReads,
-            blocked, active, conversationReads, pluginCalls }) },
+            blocked, active, conversationReads, pluginCalls, inputCalls }) },
         end() {
             if (blocked || barrier) throw new Error('ollama-ui:unresolved-barrier')
             active = false
             return clone({ events, generationEnds, notifications, openedModules, allChatsExports, allChatsImports,
                 allChatsSourceReads, allChatsPluginReads, chatDuplicates, duplicateSourceBodyReads, duplicateDestinationReads,
-                blocked, active, conversationReads, pluginCalls })
+                blocked, active, conversationReads, pluginCalls, inputCalls })
         },
     })
 }

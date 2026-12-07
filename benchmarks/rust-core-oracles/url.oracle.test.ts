@@ -1,7 +1,9 @@
 import { afterAll, it } from 'vitest'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { isDeepStrictEqual } from 'node:util'
 import { Worker } from 'node:worker_threads'
-import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
+import { readOracleCases, settleOracle, writeVariable, type ExpectedFile, type OracleCase, type OracleSet } from './oracleFile'
 
 // Records what Node's own `URL`, `URLSearchParams` and `Request` and the reference implementation of the URL Standard
 // (whatwg-url, through jsdom) do with each case of url.cases.mjs. A contract set: the engines, not TS, decide the
@@ -71,10 +73,31 @@ async function record(cases: UrlCase[]) {
     })
 }
 
+type Answer = { throws?: string; href?: string }
+type Recorded = { node: Answer; spec: Answer; request: Answer }
+
+// Node's `URL` and `Request` follow the ICU of the Node release that runs the test, and that release moves. Where the
+// committed Node answer differs from whatwg-url's, compare mode also takes a Node that now gives whatwg-url's answer,
+// with the `Request` result that answer implies. whatwg-url, pinned by the lockfile, stays strict, and so does Node on
+// every other case.
+function acceptConvergedNode(set: OracleSet<UrlCase>, results: unknown[]) {
+    if (process.env[writeVariable] === '1' || !existsSync(set.expectedPath)) return results
+    const committed = new Map((JSON.parse(readFileSync(set.expectedPath, 'utf8')) as ExpectedFile).cases
+        .map(entry => [entry.id, entry.result as Recorded | null]))
+    return results.map((result, index) => {
+        const live = result as Recorded | null
+        const recorded = committed.get(set.cases[index].id)
+        if (live === null || recorded == null || isDeepStrictEqual(recorded.node, recorded.spec)) return result
+        const request = recorded.spec.throws === undefined ? { url: recorded.spec.href } : { throws: recorded.spec.throws }
+        const converged = isDeepStrictEqual(live.node, recorded.spec) && isDeepStrictEqual(live.request, request)
+        return converged ? { ...live, node: recorded.node, request: recorded.request } : result
+    })
+}
+
 for (const name of ['url', 'url-recent']) {
     it(`records ${name}`, async () => {
         const set = readOracleCases<UrlCase>('url', name)
-        const results = await record(set.cases)
+        const results = acceptConvergedNode(set, await record(set.cases))
         settleOracle(set, results, { generator: import.meta.url, tsSources: [] })
     })
 }

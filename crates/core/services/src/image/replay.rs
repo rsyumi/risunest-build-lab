@@ -79,6 +79,8 @@ fn decode_base64(source: &[u16]) -> Vec<u8> {
 }
 
 fn reply(entry: &Value, b: &Budget) -> Reply {
+    // The native plugin rejects with its error's text, a string.
+    if let Some(message) = get(entry, "rejects", b) { return Reply::Failed { error: text(message, b) }; }
     if let Some(message) = get(entry, "throws", b) {
         let mut error = utf16("TypeError: ");
         error.extend(string(message));
@@ -180,7 +182,7 @@ fn check_result(id: &str, entry: &Value, expected: &Value, generated: Generated,
 }
 
 fn replay((cases, expected): (&[u8], &[u8])) {
-    let b = budget();
+    let mut b = budget();
     let fixture = parse(cases, &b);
     let expected = parse(expected, &b);
     let digest: String = Sha256::digest(cases).iter().map(|byte| format!("{byte:02x}")).collect();
@@ -209,6 +211,8 @@ fn replay((cases, expected): (&[u8], &[u8])) {
                 Step::Need(other) => panic!("{id}: unexpected need {other:?}"),
                 Step::Done(generated) => break generated,
             };
+            // The replay stands for the host, which starts a new interval before every resume.
+            b.restart_interval().unwrap();
             step = machine.resume(&mut session, answer, &b).unwrap_or_else(|error| panic!("{id}: {error:?}"));
         };
         assert!(replies.next().is_none(), "{id}: replies left over");
@@ -284,6 +288,19 @@ fn stored_arrays_and_objects_read_as_empty_text() {
     }
 }
 
+// A request URL in a form the URL model does not cover, which may be one `new URL` rejects, is declined before any
+// request; for webui also before the settings TS reads after `new URL`.
+#[test]
+fn unmodeled_url_forms_decline_before_the_first_need() {
+    let b = budget();
+    let declined = |changes: &[(&str, &str)]| first_step(stored(changes, &b), &b).unwrap_err();
+    let url_form = ServiceError::Unsupported("image-url-form");
+    assert_eq!(declined(&[("webUiUrl", "\"http://[::1]:7860/old?q#f\"")]), url_form);
+    assert_eq!(declined(&[("webUiUrl", "\"http://1.2.3.4.5:7860\""), ("sdConfig", "null")]), url_form);
+    assert_eq!(declined(&[("sdProvider", "\"openai-compat\""), ("openaiCompatImage", "{\"url\":\"http://256.1.1.1:8080/v1/images\"}")]), url_form);
+    assert_eq!(declined(&[("sdProvider", "\"fal\""), ("falModel", "\"fal-ai/../flux/dev\"")]), url_form);
+}
+
 // One need at a time: a reply out of order or of another kind is a protocol error, and the host's cancellation ends
 // the call.
 #[test]
@@ -301,6 +318,24 @@ fn replies_answer_the_outstanding_need() {
     assert!(matches!(machine.start(&mut session, &b), Ok(Step::Need(Need::Http(_)))));
     assert_eq!(machine.resume(&mut session, Reply::Cancelled, &b).unwrap_err(), ServiceError::Cancelled);
     assert_eq!(machine.start(&mut session, &b).unwrap_err(), ServiceError::Protocol("image-step-order"));
+}
+
+// A call that ends where its result does not fit the budget is over: a second start does not run it again.
+#[test]
+fn a_call_ending_on_a_limit_does_not_run_again() {
+    let b = budget();
+    let fixture = parse(WEBUI.0, &b);
+    let limit = 1 << 16;
+    let small = Budget::new(Limits { max_owned_bytes: limit, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16, max_depth: 100, max_work: 1 << 30 },
+        Arc::new(AtomicBool::new(false))).unwrap();
+    let call = Call { prompt: Text::from_str("a", &small).unwrap(), negative: Text::from_str("", &small).unwrap(), return_sd_data: Text::from_str("inlay", &small).unwrap(), orientation: None, character_image: None };
+    // openai-compat without a URL ends at once with an alert, whose text then finds eight bytes left.
+    let settings = stored(&[("sdProvider", "\"openai-compat\""), ("openaiCompatImage", "{}")], &b);
+    let mut machine = Generation::new(settings, call, &small).unwrap();
+    let _rest = small.reserve_owned(limit - small.owned_bytes() - 8).unwrap();
+    let mut session = session(&fixture, &b);
+    assert!(matches!(machine.start(&mut session, &small), Err(ServiceError::Limit(_))));
+    assert_eq!(machine.start(&mut session, &small).unwrap_err(), ServiceError::Protocol("image-step-order"));
 }
 
 // A response close to the owned-byte limit ends on that limit before its copies are built: stability's data URL and
@@ -326,4 +361,19 @@ fn response_copies_are_charged_before_they_are_built() {
     };
     let dalle = format!("{{\"data\":[{{\"b64_json\":\"{}\"}}]}}", "A".repeat(1 << 18));
     assert_eq!([outcome("\"stability\"", vec![0; 300_000]), outcome("\"dalle\"", dalle.into_bytes())], ["limit", "limit"]);
+}
+
+// `uri.pathname = path` as the URL parser applies it to the URL forms webui accepts.
+#[test]
+fn with_path_sets_the_path_as_the_setter_does() {
+    for (source, expected) in [
+        ("http://127.0.0.1:7860/old?q#f", "http://127.0.0.1:7860/sdapi/v1/txt2img?q#f"),
+        ("https:\\\\host\\ui\\", "https://host/sdapi/v1/txt2img"),
+        (" http://h:1/a\t/b?x ", "http://h:1/sdapi/v1/txt2img?x"),
+        ("foo://host/x?q", "foo://host/sdapi/v1/txt2img?q"),
+        ("FOO:/x?q#f", "foo:/sdapi/v1/txt2img?q#f"),
+        ("foo:x?q", "foo:x?q"),
+    ] {
+        assert_eq!(super::with_path(source, "/sdapi/v1/txt2img"), expected, "{source}");
+    }
 }

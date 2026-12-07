@@ -744,7 +744,11 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (json!({"root":{"presetChain":"other"},"character":{"triggerscript":start(json!({"type":"command","value":"/setvar key=ran yes"}))}}),
             "triggers"),
         (json!({"character":{"lowLevelAccess":true,"triggerscript":start(json!({"type":"v2CheckSimilarity","sourceType":"value","source":"a",
-            "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "triggers"),
+            "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "memory-local-embedding"),
+        // A lorebook, character, persona or global-note write needs an owner that stores it.
+        (json!({"character":{"triggerscript":start(json!({"type":"v2SetCharacterDesc","valueType":"value","value":"d","indent":0}))}}), "triggers"),
+        (json!({"character":{"globalLore":[],"triggerscript":start(json!({"type":"v2CreateLorebook","nameType":"value","name":"n","keyType":"value",
+            "key":"k","contentType":"value","content":"c","insertOrderType":"value","insertOrder":"100","indent":0}))}}), "triggers"),
         (json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}), "prebuiltAssetCommand"),
         // An editprocess rule declines whether or not it matches.
         (json!({"character":{"customscript":[script("Synthetic", "@@repeat_back end", "")]}}), "regex.repeatBack"),
@@ -777,6 +781,10 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":false}}),
         // A stored custom tokenizer counts with its bundled model.
         json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
+        // The reads of those records run.
+        json!({"character":{"globalLore":lore,"replaceGlobalNote":"n","triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
+            {"type":"v2GetCharacterDesc","outputVar":"d","indent":0}, {"type":"v2GetLorebook","targetType":"value","target":"absent","outputVar":"l","indent":0},
+            {"type":"v2GetPersonaDesc","outputVar":"p","indent":0}, {"type":"v2GetReplaceGlobalNote","outputVar":"g","indent":0}]}]}}),
     ];
     for patch in unmet {
         let (_directory, _store, _intent, snapshot) = snapshot_of(&patch);
@@ -890,6 +898,7 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
         ("gpt-5-mini", json!({"genTime":2,"useStreaming":true}), "multiGen"),
         ("gpt41-mini", json!({"genTime":"2","useStreaming":true}), "multiGen"),
         ("gpt-5.5", json!({"cipherChat":true}), "cipherChat"),
+        ("deepinfra_deepseek-ai/DeepSeek-V3", json!({"cipherChat":true}), "cipherChat"),
         ("gpt-unregistered-response-api", json!({}), "model"),
         ("instructgpt35", json!({}), "model"),
     ] {
@@ -963,10 +972,14 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
 #[test]
 fn send_triggers_read_the_captured_model_metadata() {
     use crate::native_generation::prepare::prepare_ollama_owned;
-    for (key, expected) in [("modelinternalid", Some("gemini-flash-lite-latest")), ("version", None)] {
+    for (model, key, expected) in [
+        ("gemini-flash-lite-latest", "modelinternalid", Some("gemini-flash-lite-latest")),
+        ("gemini-flash-lite-latest", "version", None),
+        ("deepinfra_deepseek-ai/DeepSeek-V3", "modelinternalid", Some("deepseek-ai/DeepSeek-V3")),
+    ] {
         let card = database(&json!({
             "root": {"aiModel":"ollama-hosted","google":{"accessToken":"synthetic"}},
-            "preset": {"aiModel":"gemini-flash-lite-latest"},
+            "preset": {"aiModel":model},
             "character": {"triggerscript":[{"type":"start","conditions":[],"effect":[
                 {"type":"v2SetVar","operator":"=","var":"key","valueType":"value","value":key,"indent":0},
                 {"type":"v2SetVar","operator":"=","var":"observed","valueType":"value","value":"{{metadata::{{getvar::key}}}}","indent":0}
@@ -1031,20 +1044,43 @@ fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_d
 }
 
 #[test]
+fn mistral_routes_decline_stored_tool_history_before_dispatch() {
+    use crate::native_generation::service::{self, GenerationError};
+    let card = |preset: &Value, id: &str| database(&json!({
+        "preset": preset,
+        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages": [
+            {"role":"char","chatId":"assistant","data":format!("Looked it up.<tool_call>{id}\u{f100}synthetic</tool_call>")},
+            {"role":"user","chatId":"user","data":"Continue the story."}
+        ]
+    }));
+    for preset in [json!({"aiModel":"mistral-small-latest"}),
+        json!({"aiModel":"reverse_proxy","customAPIFormat":4,"forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"})] {
+        let (_directory, mut store, intent) = stored(&card(&preset, "known"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported("toolCallHistory".into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{preset}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        // A marker no stored call answers is dropped from the request, as `decodeToolCall` finds nothing for it.
+        let (_directory, mut store, intent) = stored(&card(&preset, "missing"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()), "{preset}");
+    }
+}
+
+#[test]
 fn anthropic_refuses_unserved_features_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
 
     let cases = [
-        ("model", json!({"preset":{"aiModel":"claude-2.1"}})),
         ("model", json!({"preset":{"aiModel":"anthropic.claude-3-opus-20240229-v1:0"}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
         ("plugins", json!({"root":{"useStreaming":true}})),
-        ("promptCache", json!({"root":{"claude1HourCaching":true}})),
-        ("claudeRetrivalCaching", json!({"root":{"claudeRetrivalCaching":true}})),
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
-        ("additionalParams", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["max_tokens","100"]]}})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
         ("escapeOutput", json!({"character":{"escapeOutput":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
@@ -1327,6 +1363,7 @@ fn every_admission_refusal_is_in_the_ledger() {
         .map(|pattern| regex::Regex::new(pattern).unwrap());
     // The buffered reverse proxy also forwards the shared request parameter and URL refusals.
     let mut sources = vec![manifest.join("src/persistent_store/generation.rs"), manifest.join("src/native_tokenizer.rs"),
+        manifest.join("src/cbs_records.rs"),
         manifest.join("../crates/core/providers/src/common/params.rs"),
         manifest.join("../crates/core/providers/src/common/url.rs"),
         manifest.join("../crates/core/providers/src/google/project.rs")];

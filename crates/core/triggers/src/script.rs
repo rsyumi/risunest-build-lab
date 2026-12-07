@@ -171,6 +171,48 @@ pub(crate) enum Op {
     DictHas { var: Src, key: Src, output: Text },
     DictSize { var: Src, output: Text },
     DictKeys { var: Src, values: bool, output: Text },
+    // The lorebook, character, persona and global-note effects (`src/ts/process/triggers.ts:2208-2382`, `:2698-2837`).
+    // A write is `Dependencies::records`'s to decline.
+    ModifyLore { target: Src, value: Src },
+    GetLore { target: Src, output: Text },
+    /// `v2GetLorebookCount` and `v2GetLorebookCountNew`.
+    LoreCount { output: Text },
+    LoreEntry { index: Src, output: Text },
+    /// `value` is `effect.value` as stored, `undefined` when absent.
+    SetLoreActivation { index: Src, value: Value },
+    LoreIndexOf { name: Src, output: Text },
+    AllLore { output: Text },
+    LoreByName { name: Src, output: Text },
+    LoreByIndex { index: Src, output: Text },
+    CreateLore { name: Src, key: Src, content: Src, order: Src },
+    ModifyLoreAt { index: Src, name: Src, key: Src, content: Src, order: Src },
+    DeleteLoreAt { index: Src },
+    /// `value` is `effect.value` as stored, `undefined` when absent.
+    SetLoreAlwaysActive { index: Src, value: Value },
+    GetDesc { output: Text },
+    SetDesc { value: Src },
+    GetPersona { output: Text },
+    SetPersona { value: Src },
+    GetGlobalNote { output: Text },
+    SetGlobalNote { value: Src },
+}
+
+impl Op {
+    /// The decline of a record write for an owner that does not store it.
+    pub fn record_write(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::ModifyLore { .. } => "trigger-effect-v2ModifyLorebook",
+            Self::SetLoreActivation { .. } => "trigger-effect-v2SetLorebookActivation",
+            Self::CreateLore { .. } => "trigger-effect-v2CreateLorebook",
+            Self::ModifyLoreAt { .. } => "trigger-effect-v2ModifyLorebookByIndex",
+            Self::DeleteLoreAt { .. } => "trigger-effect-v2DeleteLorebookByIndex",
+            Self::SetLoreAlwaysActive { .. } => "trigger-effect-v2SetLorebookAlwaysActive",
+            Self::SetDesc { .. } => "trigger-effect-v2SetCharacterDesc",
+            Self::SetPersona { .. } => "trigger-effect-v2SetPersonaDesc",
+            Self::SetGlobalNote { .. } => "trigger-effect-v2SetReplaceGlobalNote",
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -184,12 +226,6 @@ const DECLINED: &[&str] = &[
     // Host callbacks, waits and display refreshes.
     "command",
     "v2Command", "v2ShowAlert", "v2GetAlertInput", "v2GetAlertSelect", "v2Wait", "v2UpdateGUI", "v2UpdateChatAt",
-    // Character, persona and lorebook records.
-    "v2ModifyLorebook", "v2GetLorebook", "v2GetLorebookCount", "v2GetLorebookEntry", "v2SetLorebookActivation",
-    "v2GetLorebookIndexViaName", "v2GetAllLorebooks", "v2GetLorebookByName", "v2GetLorebookByIndex", "v2CreateLorebook",
-    "v2ModifyLorebookByIndex", "v2DeleteLorebookByIndex", "v2GetLorebookCountNew", "v2SetLorebookAlwaysActive",
-    "v2GetCharacterDesc", "v2SetCharacterDesc", "v2GetPersonaDesc", "v2SetPersonaDesc", "v2GetReplaceGlobalNote",
-    "v2SetReplaceGlobalNote",
 ];
 
 // Effects that return from `runTrigger` outside display mode.
@@ -496,10 +532,36 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, budget: &Budge
         "v2HasDictKey" => Op::DictHas { var: src("var", "varType")?, key: src("key", "keyType")?, output: output()? },
         "v2GetDictSize" => Op::DictSize { var: src("var", "varType")?, output: output()? },
         "v2GetDictKeys" | "v2GetDictValues" => Op::DictKeys { var: src("var", "varType")?, values: name == "v2GetDictValues", output: output()? },
+        "v2ModifyLorebook" => Op::ModifyLore { target: src("target", "targetType")?, value: fields.value("value")? },
+        "v2GetLorebook" => Op::GetLore { target: src("target", "targetType")?, output: output()? },
+        "v2GetLorebookCount" | "v2GetLorebookCountNew" => Op::LoreCount { output: output()? },
+        "v2GetLorebookEntry" => Op::LoreEntry { index: src("index", "indexType")?, output: output()? },
+        "v2SetLorebookActivation" => Op::SetLoreActivation { index: src("index", "indexType")?, value: stored(&fields, "value")? },
+        "v2GetLorebookIndexViaName" => Op::LoreIndexOf { name: src("name", "nameType")?, output: output()? },
+        "v2GetAllLorebooks" => Op::AllLore { output: output()? },
+        "v2GetLorebookByName" => Op::LoreByName { name: src("name", "nameType")?, output: output()? },
+        "v2GetLorebookByIndex" => Op::LoreByIndex { index: src("index", "indexType")?, output: output()? },
+        "v2CreateLorebook" => Op::CreateLore { name: src("name", "nameType")?, key: src("key", "keyType")?,
+            content: src("content", "contentType")?, order: src("insertOrder", "insertOrderType")? },
+        "v2ModifyLorebookByIndex" => Op::ModifyLoreAt { index: src("index", "indexType")?, name: src("name", "nameType")?,
+            key: src("key", "keyType")?, content: src("content", "contentType")?, order: src("insertOrder", "insertOrderType")? },
+        "v2DeleteLorebookByIndex" => Op::DeleteLoreAt { index: src("index", "indexType")? },
+        "v2SetLorebookAlwaysActive" => Op::SetLoreAlwaysActive { index: src("index", "indexType")?, value: stored(&fields, "value")? },
+        "v2GetCharacterDesc" => Op::GetDesc { output: output()? },
+        "v2SetCharacterDesc" => Op::SetDesc { value: fields.value("value")? },
+        "v2GetPersonaDesc" => Op::GetPersona { output: output()? },
+        "v2SetPersonaDesc" => Op::SetPersona { value: fields.value("value")? },
+        "v2GetReplaceGlobalNote" => Op::GetGlobalNote { output: output()? },
+        "v2SetReplaceGlobalNote" => Op::SetGlobalNote { value: fields.value("value")? },
         // `triggercode` and any type TS has no case for.
         _ => Op::Noop,
     };
     Ok(Effect { indent, op, skip: false })
+}
+
+/// A field TS stores as it is, `undefined` when absent.
+fn stored(fields: &Fields<'_>, key: &str) -> Result<Value, StageError> {
+    Ok(match fields.get(key)? { Some(value) => crate::js::copy_value(value, fields.budget)?, None => Value::Undefined })
 }
 
 /// The `manualName` a nested `runTrigger` gets from `field`, and the `mode` its Lua effects pass to `runScripted`

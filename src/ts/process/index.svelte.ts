@@ -117,7 +117,7 @@ import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
 import type { NativeGenerationTicket } from '../storage/nativeGeneration'
-import { runNativeOllamaRoute } from './nativeOllamaRoute'
+import { runNativeOllamaPreview, runNativeOllamaRoute } from './nativeOllamaRoute'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import {
     attachHistoryWindow,
@@ -779,10 +779,15 @@ function hasNativeSendProfile(
     if (aiModel === 'reverse_proxy') {
         return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
             || customAPIFormat === LLMFormat.Anthropic
+            || (!continuing && customAPIFormat === LLMFormat.Mistral)
     }
     if (aiModel === 'openrouter') return !continuing && !useInstructPrompt && openrouterRequestModel !== 'risu/free'
     if (aiModel === 'nanogpt') return !continuing
     if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {
+        return !continuing
+    }
+    if (aiModel === 'mistral-small-latest' || aiModel === 'mistral-medium-latest' || aiModel === 'mistral-large-2411'
+        || aiModel === 'open-mistral-nemo' || aiModel === 'mistral-large-latest') {
         return !continuing
     }
     if (aiModel?.startsWith('deepinfra_')) {
@@ -801,13 +806,14 @@ function hasNativeSendProfile(
             && model.flags.includes(LLMFlags.hasStreaming) && model.flags.includes(LLMFlags.hasFirstSystemPrompt)
             && !model.flags.includes(LLMFlags.hasImageOutput) && !model.flags.includes(LLMFlags.hasAudioOutput)))
         || AnthropicModels.some(model => model.id === aiModel
-            && model.provider === LLMProvider.Anthropic && model.format === LLMFormat.Anthropic)
+            && model.provider === LLMProvider.Anthropic
+            && (model.format === LLMFormat.Anthropic || model.format === LLMFormat.AnthropicLegacy))
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
     if (!isTauri || !getNativeOllamaGeneration()) return 'unavailable'
     if (arg.continue && getHistoryWindowMemoryMode(arg.historyLimit) === 'hypaV3') return 'unavailable'
-    if (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt) return 'native-send-mode'
+    if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
     return 'native'
 }
 
@@ -939,6 +945,19 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             if (arg.autoContinueTarget && (!isTargetCurrent() || arg.signal?.aborted)) return false
             if (typeof presetId !== 'string') {
                 diagnostics.admission({ ...lifecycle.admission, fallback: 'native-preset-unavailable' })
+            } else if ((arg.preview || arg.previewPrompt) && hasNativeSendProfile(DBState.db, DBState.db, arg.continue)) {
+                const preview = await runNativeOllamaPreview({
+                    runtime: getPersistentDataRuntime(), target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
+                    intent: arg.continue ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens } : { kind: 'ordinary' },
+                    kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent: isTargetCurrent,
+                })
+                // A refusal came before any native preparation, so the preview takes the TS route.
+                if (!('refused' in preview)) {
+                    if ('prompt' in preview) previewFormated = preview.prompt
+                    if ('body' in preview) previewBody = preview.body
+                    lifecycle.diagnosticOutcome = 'stopped' in preview ? 'failed' : 'ok'
+                    return lifecycle.isTargetCurrent() && !('stopped' in preview)
+                }
             } else if (hasNativeSendProfile(DBState.db, DBState.db, arg.continue)) {
                 nativeRouteSelected = true
                 const runtime = getPersistentDataRuntime()

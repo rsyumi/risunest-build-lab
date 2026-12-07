@@ -5,8 +5,8 @@
 //
 // A case assigns `db` over `baseDb`, deletes the keys listed in `unset`, and calls `generateAIImage` once with `call`.
 // `replies` answers its requests in order, whichever transport sends one; a request the platform refuses throws
-// instead and takes no reply, and the reply to a `data:` URL is what the data URL processor gives for it. A reply is JSON (`json`), text (`text`), bytes (`base64`) or a thrown `TypeError`
-// (`throws`). `engine` names the part of the alert or the rejection that the TypeScript code writes; what follows it is
+// instead and takes no reply. A reply is JSON (`json`), text (`text`), bytes (`base64`), a thrown `TypeError`
+// (`throws`) or, on a native request only, the string the HTTP plugin rejects with (`rejects`). `engine` names the part of the alert or the rejection that the TypeScript code writes; what follows it is
 // text of the JavaScript engine (a `SyntaxError` or `TypeError` message), which the Rust replay compares by error name
 // only. `engine: ''` marks a message that is engine text as a whole.
 //
@@ -115,20 +115,6 @@ function writeWebui() {
         ['webui-inlay-image-object', inlay(), [json({ images: [{ data: 'x' }] })]],
         ['webui-emotion-image-number', emotion(), [json({ images: [42] })]],
         ['webui-inlay-image-to-string-key', inlay(), [json({ images: [{ toString: 'not callable' }] })]],
-        // URL forms `new URL` accepts and serializes, and ones it refuses.
-        ['webui-url-ipv6', inlay(), [images], { db: { webUiUrl: 'http://[::1]:7860/old?q#f' } }],
-        ['webui-url-numeric-host', inlay(), [images], { db: { webUiUrl: 'http://0x7f.1:7860' } }],
-        ['webui-url-empty-user-info', inlay(), [images], { db: { webUiUrl: 'http://@127.0.0.1:7860/' } }],
-        ['webui-url-tab-and-spaces', inlay(), [images], { db: { webUiUrl: ' http://sd.example.test:1/a\t/b?x ' } }],
-        ['webui-url-numeric-invalid', inlay(), [], { db: { webUiUrl: 'http://1.2.3.4.5:7860', sdConfig: null }, engine: '' }],
-        ['webui-url-punycode-invalid', inlay(), [], { db: { webUiUrl: 'http://xn--a.example.test:7860' }, engine: '' }],
-        ['webui-url-host-space', inlay(), [], { db: { webUiUrl: 'http://sd example.test:7860' }, engine: '' }],
-        ['webui-url-relative', inlay(), [], { db: { webUiUrl: '/sdapi' }, engine: '' }],
-        ['webui-url-non-special-host', inlay(), [], { db: { webUiUrl: 'foo://sd.example.test/x?q' }, engine: '"' }],
-        ['webui-url-non-special-path', inlay(), [], { db: { webUiUrl: 'FOO:/x?q#f' }, engine: '"' }],
-        ['webui-url-non-special-opaque', inlay(), [], { db: { webUiUrl: 'foo:x?q' }, engine: '"' }],
-        // The plugin reads a `data:` URL itself; the path setter leaves its opaque path alone.
-        ['webui-url-data', inlay(), [images], { db: { webUiUrl: `data:application/json,${JSON.stringify(images.json)}` } }],
     ])
 }
 
@@ -239,7 +225,6 @@ function writeFal() {
         ['fal-missing-url', inlay(), [json({ images: [] })]],
         ['fal-empty-url', emotion(), [json({ images: [{ url: '' }] })]],
         ['fal-transport-error', inlay(), [fetchFailed]],
-        ['fal-model-dot-segments', inlay(), [image], { db: { falModel: 'fal-ai/../flux/dev' } }],
     ])
 }
 
@@ -295,7 +280,6 @@ function writeOpenaiCompat() {
         ['compat-inlay-not-json', inlay(), [text('Internal Server Error', 500)], { engine: '"' }],
         ['compat-inlay-transport-error', inlay(), [fetchFailed]],
         ['compat-emotion-transport-error', emotion(), [fetchFailed]],
-        ['compat-url-numeric-invalid', inlay(), [], { db: config({ url: 'http://256.1.1.1:8080/v1/images' }), engine: '"' }],
     ])
 }
 
@@ -429,6 +413,7 @@ function writeNovelai() {
         ['novelai-variety-plus-v4', inlay(), [image], { db: { ...model('nai-diffusion-4-full'), ...nai({ variety_plus: true }) } }],
         ['novelai-variety-plus-v3', inlay(), [image], { db: { ...model('nai-diffusion-3'), ...nai({ variety_plus: true, width: 640 }) } }],
         ['novelai-variety-plus-other-model', inlay(), [image], { db: { ...model('synthetic-model'), ...nai({ variety_plus: true }) } }],
+        ['novelai-variety-plus-other-model-throwing-size', inlay(), [image], { db: { ...model('nai-diffusion-2'), ...nai({ variety_plus: true, width: { toString: 1 } }) } }],
         ['novelai-variety-plus-bad-size', inlay(), [image], { db: nai({ variety_plus: true, width: 'wide' }) }],
         ['novelai-config-sparse', inlay(), [image], { db: { NAIImgConfig: { width: 512, height: 768 } } }],
         ['novelai-config-values-as-stored', inlay(), [image], {
@@ -507,7 +492,6 @@ function writeNovelai() {
         ['novelai-http-error-json-emotion', emotion(), [bytes(b64('{"statusCode":402,"message":"An active subscription is required"}'), 402)]],
         ['novelai-transport-error', inlay(), [fetchFailed]],
         ['novelai-transport-error-emotion', emotion(), [fetchFailed]],
-        ['novelai-url-ipv6', inlay(), [image], { db: { NAIImgUrl: 'http://[::1]:7860/old?q#f' } }],
     ]
     const defaults = {
         sdProvider: 'novelai', NAIImgUrl: 'https://image.novelai.example.test/ai/generate-image', NAIApiKey: 'synthetic-nai-key',
@@ -554,8 +538,7 @@ const finished = (outputs = { 9: { images: [imageInfo] } }, id = promptId) => js
 const view = bytes(pixel)
 const generated = [submitted, finished(), view]
 const slow = (reply, elapse) => ({ ...reply, elapse })
-// One ComfyUI answer that serves as the submission, the history and the view.
-const dataComfy = JSON.stringify({ prompt_id: 'data-prompt', 'data-prompt': { outputs: { 9: { images: [{ filename: 'a.png', subfolder: '', type: 'output' }] } } } })
+const pluginFailed = (url) => ({ rejects: `error sending request for url (${url})` })
 
 function writeComfy() {
     writeSet('comfy', { sdProvider: 'comfy', comfyUiUrl: 'http://127.0.0.1:8188', ...comfy({}) }, [
@@ -589,33 +572,21 @@ function writeComfy() {
         ['comfy-submit-null', inlay(), [json(null)]],
         ['comfy-submit-without-id', inlay(), [json({ number: 1 }), finished(undefined, 'undefined'), view]],
         ['comfy-submit-numeric-id', inlay(), [json({ prompt_id: 42 }), finished(undefined, '42'), view]],
-        ['comfy-history-transport-error', inlay(), [submitted, fetchFailed]],
+        ['comfy-prompt-id-to-string-throws', inlay(), [json({ prompt_id: { toString: 1 } })]],
+        ['comfy-history-transport-error', inlay(), [submitted, pluginFailed('http://127.0.0.1:8188/history')]],
         ['comfy-history-not-json', inlay(), [submitted, text('busy')], { engine: '' }],
         ['comfy-history-null', inlay(), [submitted, json(null)]],
         ['comfy-history-without-outputs', inlay(), [submitted, json({ [promptId]: { status: {} } })]],
         ['comfy-history-without-images', inlay(), [submitted, finished({ 9: {} })]],
         ['comfy-history-first-image-of-later-output', inlay(), [submitted, finished({ 8: { images: [] }, 9: { images: [{ ...imageInfo, filename: 'b.png' }] }, 10: { text: ['x'] } }), view]],
+        ['comfy-history-null-output', inlay(), [submitted, finished({ 9: null })]],
+        ['comfy-history-null-output-after-image', inlay(), [submitted, finished({ 9: { images: [imageInfo] }, 10: null })]],
         ['comfy-view-params-encoded', inlay(), [submitted, finished({ 9: { images: [{ filename: 'risu image+1&x=ü.png', subfolder: 'a b/c', type: 'temp' }] } }), view]],
         ['comfy-view-params-missing', inlay(), [submitted, finished({ 9: { images: [{ filename: 'a.png' }] } }), view]],
         ['comfy-view-http-error', inlay(), [submitted, finished(), bytes('Tm90IEZvdW5k', 404)]],
-        ['comfy-view-transport-error', emotion(), [submitted, finished(), fetchFailed]],
+        ['comfy-view-transport-error', emotion(), [submitted, finished(), pluginFailed('http://127.0.0.1:8188/view?filename=risu_00001_.png&subfolder=&type=output')]],
         ['comfy-plain-fetch', inlay(), generated, { db: { usePlainFetch: true } }],
         ['comfy-prompt-special', inlay('a "q" $& \\ 한글', 'n \ud800'), generated],
-        // URL forms `new URL` accepts and serializes, and ones it refuses.
-        ['comfy-url-ipv6', inlay(), generated, { db: { comfyUiUrl: 'http://[::1]:8188' } }],
-        ['comfy-url-api-dot-segments', inlay(), generated, { db: { comfyUiUrl: 'http://127.0.0.1:8188/a/../api' } }],
-        ['comfy-url-numeric-host', inlay(), generated, { db: { comfyUiUrl: 'http://0x7f.1:8188' } }],
-        ['comfy-url-missing-slashes', inlay(), generated, { db: { comfyUiUrl: 'http:127.0.0.1:8188' } }],
-        ['comfy-url-empty-user-info', inlay(), generated, { db: { comfyUiUrl: 'http://:@127.0.0.1:8188' } }],
-        ['comfy-url-punycode-invalid', inlay(), [], { db: { comfyUiUrl: 'http://xn--a.example.test:8188' }, engine: '' }],
-        ['comfy-url-host-space', inlay(), [], { db: { comfyUiUrl: 'http://comfy example.test:8188' }, engine: '' }],
-        ['comfy-url-refused-scheme', inlay(), [], { db: { comfyUiUrl: 'foo://comfy.example.test/api' }, engine: 'Error: "' }],
-        ['comfy-url-data-relative', inlay(), [], { db: { comfyUiUrl: 'data:application/json,{}' }, engine: '' }],
-        // The plugin reads a `data:` URL itself, and the fragment holds the path `createUrl` appends, so every request
-        // reads the same JSON; the query of `/view` becomes part of the body.
-        ['comfy-url-data-api', inlay(), [text(dataComfy), text(dataComfy), text(`${dataComfy}?filename=a.png&subfolder=&type=output`)], {
-            db: { comfyUiUrl: `data:application/json,${dataComfy}#/api` },
-        }],
     ])
 }
 
@@ -650,7 +621,6 @@ function writeComfyui() {
         ['comfyui-polls-then-finishes', inlay(), [submitted, slow(pending, 400), pending, finished(), view], { random: [0.2] }],
         ['comfyui-timeout', emotion(), [submitted, pending, pending], { db: comfy({ timeout: 1 }), random: [0.2] }],
         ['comfyui-lone-surrogate-prompt', inlay('a \ud800 b', '\udc00'), generated, { random: [0.4] }],
-        ['comfyui-url-ipv6', inlay(), generated, { db: { comfyUiUrl: 'http://[::1]:8188' }, random: [0.5] }],
     ])
 }
 
@@ -706,7 +676,6 @@ function writeWavespeed() {
         ['wavespeed-result-http-error', inlay(), [accepted, completed, bytes('YWJj', 404)]],
         ['wavespeed-result-http-error-empty', inlay(), [accepted, completed, bytes('', 500)]],
         ['wavespeed-result-transport-error', inlay(), [accepted, completed, fetchFailed]],
-        ['wavespeed-model-dot-segments', inlay(), done, { db: wave({ key: 'k', model: 'a/../b', reference_mode: 'character' }), ...character, asset: { base64: 'iVBORw0KGgo=' } }],
     ])
 }
 

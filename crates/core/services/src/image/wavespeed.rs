@@ -1,35 +1,41 @@
 //! The `wavespeed` branch of `generateAIImage`: the task is submitted with `globalFetch`, its prediction is read with a
 //! `GET` every three seconds until it completes, fails or ten minutes have passed, and the image is read from the result
-//! URL as raw bytes.
+//! URL as raw bytes. A poll or result URL in a form the URL model does not cover comes from the server after the first
+//! request, when the call can no longer decline: it ends as a failed request whose text is [`UNMODELED`].
 
 use super::comfy::caught;
 use super::wire::{base64, global_fetch, json_text, kept, raw_fetched, RawData, Request};
-use super::{concat, copy, is, stored_string, Finish, Flow, Generation, Session, Waiting};
+use super::{concat, copy, is, stored_string, Finish, Flow, Generation, Session, Waiting, URL_FORM};
 use crate::exchange::{Need, Reply, ServiceError};
 use crate::js::{lossy, read, response_json, text, thrown, trim, units, utf16, Fault, Js, Units};
-use risunest_ir::budget::OwnedVec;
+use crate::url::href;
+use risunest_ir::budget::{Charge, OwnedVec};
 use risunest_ir::chat::AssetRef;
 use risunest_ir::provider::HttpMethod;
-use risunest_ir::{json, Budget, Error, Text, Value};
+use risunest_ir::{json, Budget, Text, Value};
+
+/// The failure text of a request whose URL the URL model does not serialize.
+pub(super) const UNMODELED: &str = "TypeError: URL form not modeled";
 
 /// `MAX_WAIT_TIME`: the poll stops once more than this has passed since the task was submitted.
 const MAX_WAIT_MS: f64 = 600_000.0;
 const POLL_INTERVAL_MS: f64 = 3000.0;
 
 enum Stage {
-    /// `readImage(currentChar.image)`, before the task is submitted.
-    Asset { submit: String },
+    /// `readImage(currentChar.image)`, before the task is submitted to `submit`, whose bytes `_kept` holds.
+    Asset { submit: String, _kept: Charge },
     Submit,
     Poll,
     Wait,
     Result,
 }
 
+/// The polling state. Its copies are charged as the call keeps them: `bearer` and `id` through the call's `held`.
 pub(super) struct Wavespeed {
     /// `"Bearer " + config.key`.
     bearer: Units,
-    /// The prediction URL, once the task is submitted.
-    endpoint: String,
+    /// The task id, once the task is submitted.
+    id: Units,
     start: f64,
     stage: Stage,
 }
@@ -55,15 +61,16 @@ fn status_fetched(reply: Reply, budget: &Budget) -> Result<Status, Fault> {
 }
 
 /// `globalFetch(url, { method: 'GET', headers })`: the request `globalFetch` would `POST`, without a body.
-fn global_get(url: &str, headers: &[(&str, Units)], plain_fetch: bool, budget: &Budget) -> Result<Request, Error> {
-    Ok(match global_fetch(url, headers, &[], plain_fetch, budget)? {
+fn global_get(url: &str, headers: &[(&str, Units)], plain_fetch: bool) -> Request {
+    match global_fetch(url, headers, &[], plain_fetch) {
         Request::Need(Need::Http(mut need)) => {
             need.request.method = HttpMethod::Get;
             need.request.body.clear();
             Request::Need(Need::Http(need))
         }
+        Request::Unmodeled => Request::Failed(utf16(UNMODELED)),
         other => other,
-    })
+    }
 }
 
 fn no_result() -> Finish { Finish::falsy().message(utf16("Task finished but no result URL")) }
@@ -75,13 +82,16 @@ impl Generation {
         if !key.truthy() { return Ok(Flow::Done(Finish::falsy().message(utf16("Please enter wavespeed API key")))); }
         let bearer = concat(&[&utf16("Bearer "), &stored_string(key, budget)?]);
         let submit = format!("https://api.wavespeed.ai/api/v3/{}", lossy(&stored_string(read(config, "model", budget)?, budget)?));
+        // The character image is read before the task is submitted, so the submit URL is checked first.
+        if href(&submit).is_err() { return Err(ServiceError::Unsupported(URL_FORM).into()); }
+        self.held.charge(bearer.len(), budget)?;
         let mode = read(config, "reference_mode", budget)?;
-        let mut state = Wavespeed { bearer, endpoint: String::new(), start: 0.0, stage: Stage::Submit };
+        let mut state = Wavespeed { bearer, id: Vec::new(), start: 0.0, stage: Stage::Submit };
         if is(mode, "character") {
             // `readImage(currentChar.image)` throws for `undefined` before it reads anything.
             let Some(image) = &self.character_image else { return Err(thrown("TypeError: Cannot read properties of undefined (reading 'startsWith')")) };
             let image = text(image, budget)?;
-            state.stage = Stage::Asset { submit };
+            state.stage = Stage::Asset { _kept: budget.reserve_owned(submit.len())?, submit };
             self.waiting = Waiting::Wavespeed(Box::new(state));
             return Ok(Flow::Need(Need::ReadAsset(AssetRef(image))));
         }
@@ -125,7 +135,7 @@ impl Generation {
         budget.work(submit.len() + body.len() + 1)?;
         let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
         let headers = [("Content-Type", utf16("application/json")), ("Authorization", state.bearer.clone())];
-        match global_fetch(submit, &headers, &body, plain_fetch, budget)? {
+        match global_fetch(submit, &headers, &body, plain_fetch) {
             Request::Need(need) => {
                 state.stage = Stage::Submit;
                 self.waiting = Waiting::Wavespeed(Box::new(state));
@@ -135,6 +145,7 @@ impl Generation {
                 let data = Value::Text(text(&data, budget)?);
                 caught(self.wavespeed_submitted(session, state, Status { ok: false, code: 400, data }, budget))
             }
+            Request::Unmodeled => Err(ServiceError::Unsupported(URL_FORM).into()),
         }
     }
 
@@ -144,8 +155,7 @@ impl Generation {
             return Ok(Flow::Done(Finish::falsy().message(kept(&mut self.held, &prefix, Js::Value(&status.data), budget)?)));
         }
         let id = read(read(Js::Value(&status.data), "data", budget)?, "id", budget)?;
-        let id = kept(&mut self.held, &[], id, budget)?;
-        state.endpoint = format!("https://api.wavespeed.ai/api/v3/predictions/{}/result", lossy(&id));
+        state.id = kept(&mut self.held, &[], id, budget)?;
         state.start = session.clock.now_ms();
         self.wavespeed_poll(session, state, budget)
     }
@@ -156,7 +166,8 @@ impl Generation {
             return Ok(Flow::Done(no_result()));
         }
         let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
-        match global_get(&state.endpoint, &[("Authorization", state.bearer.clone())], plain_fetch, budget)? {
+        let endpoint = format!("https://api.wavespeed.ai/api/v3/predictions/{}/result", lossy(&state.id));
+        match global_get(&endpoint, &[("Authorization", state.bearer.clone())], plain_fetch) {
             Request::Need(need) => {
                 state.stage = Stage::Poll;
                 self.waiting = Waiting::Wavespeed(Box::new(state));
@@ -166,6 +177,7 @@ impl Generation {
                 let data = Value::Text(text(&data, budget)?);
                 self.wavespeed_polled(session, state, Status { ok: false, code: 400, data }, budget)
             }
+            Request::Unmodeled => unreachable!("global_get serializes every form"),
         }
     }
 
@@ -201,7 +213,7 @@ impl Generation {
     fn wavespeed_result(&mut self, session: &mut Session, mut state: Wavespeed, url: Result<String, Units>, budget: &Budget) -> Result<Flow, Fault> {
         let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
         let request = match url {
-            Ok(url) => global_get(&url, &[("Authorization", state.bearer.clone())], plain_fetch, budget)?,
+            Ok(url) => global_get(&url, &[("Authorization", state.bearer.clone())], plain_fetch),
             Err(error) => Request::Failed(error),
         };
         match request {
@@ -211,6 +223,7 @@ impl Generation {
                 Ok(Flow::Need(need))
             }
             Request::Failed(data) => self.wavespeed_image(session, Reply::Failed { error: text(&data, budget)? }, budget),
+            Request::Unmodeled => unreachable!("global_get serializes every form"),
         }
     }
 
@@ -253,7 +266,7 @@ impl Generation {
     pub(super) fn wavespeed_replied(&mut self, session: &mut Session, mut state: Wavespeed, reply: Reply, budget: &Budget) -> Result<Flow, Fault> {
         match std::mem::replace(&mut state.stage, Stage::Submit) {
             // `readImage` comes before the `try`, so what it throws rejects the call.
-            Stage::Asset { submit } => {
+            Stage::Asset { submit, .. } => {
                 let bytes = match reply {
                     Reply::Asset(bytes) => bytes,
                     Reply::Failed { error } => return Err(Fault::Thrown(units(&error))),

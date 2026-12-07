@@ -5,15 +5,15 @@
 //! polls until the host cancels it, as TypeScript polls until the page closes.
 
 use super::wire::{base64, global_fetch, json_text, kept, Fetched, Request, MAX_RESPONSE_BYTES};
-use super::{concat, stored_string, Finish, Flow, Generation, Session, Waiting};
+use super::{concat, stored_string, Finish, Flow, Generation, Session, Waiting, URL_FORM};
 use crate::exchange::{HttpNeed, Need, Reply, ServiceError, Transport};
 use crate::js::{lossy, read, response_json, thrown, to_string, units, utf16, Fault, Held, Js, Units};
-use crate::translation::{fetch_url, FetchUrl};
+use crate::url::{href, Href};
+use risunest_ir::budget::Charge;
 use risunest_ir::num::to_number;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::rng::Rng;
 use risunest_ir::{json, Budget, Error, Text, Value};
-use risunest_url::Url;
 
 /// The decline for a legacy workflow whose `inputs` is an array, where an assignment can resize it, or whose node ID
 /// names a property the prompt inherits.
@@ -35,38 +35,57 @@ const INHERITED: &[&str] = &[
     "toLowerCase", "toUpperCase", "toExponential", "toFixed", "toPrecision",
 ];
 
-/// How `createUrl` builds a request URL from the stored `comfyUiUrl`, which `new URL` parsed.
+/// How `createUrl` builds a request URL from the stored `comfyUiUrl`.
 enum Base {
-    /// `new URL(pathname, baseUrl)`.
-    Relative(String),
+    /// `new URL(pathname, baseUrl)`: the base's scheme and authority as written, then the path.
+    Origin(String),
     /// `new URL(comfyUiUrl + pathname)`, for a stored URL that ends in `/api`.
     Api(String),
+    /// A URL with an opaque path, against which `new URL(pathname, baseUrl)` throws.
+    Opaque,
 }
 
 impl Base {
-    fn new(source: &str) -> Self {
-        if source.ends_with("/api") { Base::Api(source.to_owned()) } else { Base::Relative(source.to_owned()) }
+    /// `source` is a URL `new URL` reads as `parsed`.
+    fn new(source: &str, parsed: &Href) -> Self {
+        if source.ends_with("/api") { return Base::Api(source.to_owned()); }
+        if matches!(parsed, Href::Scheme) { return Base::Opaque; }
+        // The URL model reads any other URL as `http` or `https` followed by exactly two slashes.
+        let cleaned: String = source.trim_matches(|character: char| character <= ' ').chars().filter(|character| !matches!(character, '\t' | '\n' | '\r')).collect();
+        let colon = cleaned.find(':').unwrap_or(0);
+        let rest = &cleaned[colon + 1..];
+        let rest = rest.strip_prefix("//").unwrap_or(rest);
+        let authority = &rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())];
+        Base::Origin(format!("{}://{authority}", cleaned[..colon].to_ascii_lowercase()))
     }
 
-    /// `createUrl(pathname, params)`, where `search` is the serialized parameters; `None` where `new URL` throws.
-    fn create(&self, pathname: &str, search: &str, budget: &Budget) -> Result<Option<String>, Error> {
-        let parsed = match self {
-            Base::Relative(source) => match Url::parse_in(source, None, budget)? {
-                Ok(base) => Url::parse_in(pathname, Some(&base), budget)?,
-                Err(invalid) => Err(invalid),
-            },
-            Base::Api(source) => Url::parse_in(&format!("{source}{pathname}"), None, budget)?,
-        };
-        let Ok(mut url) = parsed else { return Ok(None) };
-        url.set_search(search)?;
-        Ok(Some(url.href().to_owned()))
+    /// `createUrl(pathname, params)` before `toString`, as a URL string the URL parser reads to the same URL, where
+    /// `search` is the serialized parameters; `None` where `new URL` throws.
+    fn create(&self, pathname: &str, search: &str) -> Option<String> {
+        let query = if search.is_empty() { String::new() } else { format!("?{search}") };
+        match self {
+            Base::Origin(origin) => Some(format!("{origin}{pathname}{query}")),
+            Base::Api(source) => {
+                let joined = format!("{source}{pathname}");
+                // `url.search = ...` replaces the query and keeps the fragment.
+                let (head, fragment) = joined.split_at(joined.find('#').unwrap_or(joined.len()));
+                let head = &head[..head.find('?').unwrap_or(head.len())];
+                Some(format!("{head}{query}{fragment}"))
+            }
+            Base::Opaque => None,
+        }
+    }
+
+    /// The bytes the base URL holds.
+    fn bytes(&self) -> usize {
+        match self { Base::Origin(text) | Base::Api(text) => text.len(), Base::Opaque => 0 }
     }
 }
 
 /// The `/history` polling state.
 struct Poll {
-    /// The prompt id as a property key, or what converting it throws at the first lookup.
-    key: Result<Units, Units>,
+    /// The prompt id as a property key.
+    key: Units,
     start: f64,
 }
 
@@ -79,6 +98,8 @@ enum Stage {
 
 pub(super) struct Comfy {
     base: Base,
+    /// The owned bytes of `base`, which the call keeps until it ends.
+    _kept: Charge,
     /// `db.comfyConfig.timeout * 1000`.
     timeout: f64,
     stage: Stage,
@@ -317,32 +338,53 @@ fn substituted(text: &Text, positive: &[u16], negative: &[u16], budget: &Budget)
     if changed { Text::from_units(&current, budget) } else { text.copy(budget) }
 }
 
-/// `new URLSearchParams(params).toString()` of string values, each converted to a USV string first.
+/// `new URLSearchParams(params).toString()`: each name and value as the UTF-8 of its scalar values, with ASCII letters,
+/// digits and `*-._` kept, a space as `+` and every other byte percent-encoded.
 fn form_urlencoded(pairs: &[(&str, Units)]) -> String {
-    let values: Vec<String> = pairs.iter().map(|(_, value)| lossy(value)).collect();
-    risunest_url::form_serialize(pairs.iter().zip(&values).map(|((name, _), value)| (*name, value.as_str())))
+    let mut output = String::new();
+    for (index, (name, value)) in pairs.iter().enumerate() {
+        if index != 0 { output.push('&'); }
+        for (part, text) in [(0, (*name).to_owned()), (1, lossy(value))] {
+            if part == 1 { output.push('='); }
+            for byte in text.bytes() {
+                match byte {
+                    b' ' => output.push('+'),
+                    b'*' | b'-' | b'.' | b'_' => output.push(char::from(byte)),
+                    _ if byte.is_ascii_alphanumeric() => output.push(char::from(byte)),
+                    _ => output.push_str(&format!("%{byte:02X}")),
+                }
+            }
+        }
+    }
+    output
 }
 
-/// `Object.values(value)`.
-fn values(value: Js<'_>) -> Result<Vec<Js<'_>>, Fault> {
-    Ok(match value {
-        Js::Undefined | Js::Value(Value::Undefined | Value::Null) => return Err(thrown("TypeError: Cannot convert undefined or null to object")),
-        Js::Value(Value::Object(members)) => members.as_slice().iter().map(|(_, member)| Js::Value(member)).collect(),
-        Js::Value(Value::Array(items)) => items.as_slice().iter().map(Js::Value).collect(),
-        Js::Value(Value::Text(text)) => text.units().map(Js::Unit).collect(),
-        Js::Unit(unit) => vec![Js::Unit(unit)],
-        Js::Value(Value::Bool(_) | Value::Number(_)) | Js::Number(_) => Vec::new(),
-    })
+/// `Object.values(value)`, each value passed to `visit` in order with a work charge, which also checks cancellation.
+fn each_value<'a>(value: Js<'a>, budget: &Budget, mut visit: impl FnMut(Js<'a>) -> Result<(), Fault>) -> Result<(), Fault> {
+    let mut each = |item: Js<'a>| -> Result<(), Fault> {
+        budget.work(1)?;
+        visit(item)
+    };
+    match value {
+        Js::Undefined | Js::Value(Value::Undefined | Value::Null) => Err(thrown("TypeError: Cannot convert undefined or null to object")),
+        Js::Value(Value::Object(members)) => members.as_slice().iter().try_for_each(|(_, member)| each(Js::Value(member))),
+        Js::Value(Value::Array(items)) => items.as_slice().iter().try_for_each(|item| each(Js::Value(item))),
+        Js::Value(Value::Text(text)) => text.units().try_for_each(|unit| each(Js::Unit(unit))),
+        Js::Unit(unit) => each(Js::Unit(unit)),
+        Js::Value(Value::Bool(_) | Value::Number(_)) | Js::Number(_) => Ok(()),
+    }
 }
 
 /// `fetchNative(url, { headers: { 'Content-Type': 'application/json' }, method: 'GET' })`, which on Tauri always goes
 /// through the HTTP plugin.
-fn native_get(url: Option<String>, budget: &Budget) -> Result<Need, Fault> {
-    let Some(url) = url else { return Err(thrown("TypeError: Invalid URL")) };
-    let url = match fetch_url(&url, budget)? {
-        FetchUrl::Send(url) => url,
-        FetchUrl::Failed(error) => return Err(thrown(error)),
-        FetchUrl::Refused => return Err(thrown("TypeError: Unsupported URL scheme")),
+fn native_get(url: Option<String>) -> Result<Need, Fault> {
+    let url = match url.as_deref().map(href) {
+        Some(Ok(Href::Valid(url))) => url,
+        Some(Ok(Href::Credentials)) => return Err(thrown("TypeError: URL includes credentials")),
+        Some(Ok(Href::Scheme)) => return Err(thrown("TypeError: Unsupported URL scheme")),
+        None | Some(Ok(Href::Invalid)) => return Err(thrown("TypeError: Invalid URL")),
+        // Every form was checked before the first request.
+        Some(Err(_)) => return Err(thrown(super::wavespeed::UNMODELED)),
     };
     let request = HttpRequestSpec {
         method: HttpMethod::Get,
@@ -377,8 +419,17 @@ impl Generation {
             return Err(thrown(&format!("TypeError: Cannot destructure property 'workflow' of 'db.comfyConfig' as it is {what}.")));
         }
         let source = lossy(&stored_string(self.settings.get("comfyUiUrl", budget)?, budget)?);
-        if Url::parse_in(&source, None, budget)?.is_err() { return Err(thrown("TypeError: Invalid URL")); }
-        let base = Base::new(&source);
+        let parsed = match href(&source) {
+            Ok(Href::Invalid) => return Err(thrown("TypeError: Invalid URL")),
+            Ok(parsed) => parsed,
+            Err(_) => return Err(ServiceError::Unsupported(URL_FORM).into()),
+        };
+        let base = Base::new(&source, &parsed);
+        // Nothing declines after the first request, so the later request URLs are checked here.
+        for (pathname, search) in [("/history", ""), ("/view", "filename=x")] {
+            if base.create(pathname, search).is_some_and(|url| href(&url).is_err()) { return Err(ServiceError::Unsupported(URL_FORM).into()); }
+        }
+        let base_bytes = budget.reserve_owned(base.bytes())?;
         let workflow = stored_string(read(config, "workflow", budget)?, budget)?;
         let mut names: [Units; 4] = Default::default();
         if legacy {
@@ -387,7 +438,7 @@ impl Generation {
             }
         }
         let timeout = timeout_ms(read(config, "timeout", budget)?, budget)?;
-        let state = Comfy { base, timeout, stage: Stage::Submit };
+        let state = Comfy { base, _kept: base_bytes, timeout, stage: Stage::Submit };
         caught(self.comfy_prompt(session, state, &workflow, legacy.then_some(names), budget))
     }
 
@@ -400,7 +451,7 @@ impl Generation {
             }
             None => fill(&mut prompt, &self.prompt, &self.negative, session.rng.as_mut(), budget)?,
         }
-        let Some(url) = state.base.create("/prompt", "", budget)? else { return Err(thrown("TypeError: Invalid URL")) };
+        let Some(url) = state.base.create("/prompt", "") else { return Err(thrown("TypeError: Invalid URL")) };
         let mut body = utf16("{");
         if let Some(text) = json::stringify(&prompt, budget)? {
             body.extend(utf16("\"prompt\":"));
@@ -409,7 +460,7 @@ impl Generation {
         body.push(u16::from(b'}'));
         budget.work(url.len() + body.len() + 1)?;
         let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
-        match global_fetch(&url, &[("Content-Type", utf16("application/json"))], &body, plain_fetch, budget)? {
+        match global_fetch(&url, &[("Content-Type", utf16("application/json"))], &body, plain_fetch) {
             Request::Need(need) => {
                 self.waiting = Waiting::Comfy(Box::new(state));
                 Ok(Flow::Need(need))
@@ -418,6 +469,7 @@ impl Generation {
                 let data = Value::Text(Text::from_units(&data, budget)?);
                 self.comfy_submitted(session, state, Fetched { ok: false, data }, budget)
             }
+            Request::Unmodeled => Err(ServiceError::Unsupported(URL_FORM).into()),
         }
     }
 
@@ -429,17 +481,14 @@ impl Generation {
         if matches!(fetched.data, Value::Null) {
             return Err(thrown("TypeError: Cannot destructure property 'prompt_id' of '(intermediate value)' as it is null."));
         }
-        let key = match kept(&mut self.held, &[], read(Js::Value(&fetched.data), "prompt_id", budget)?, budget) {
-            Ok(key) => Ok(key),
-            Err(Fault::Thrown(error)) => Err(error),
-            Err(stop) => return Err(stop),
-        };
+        // `` console.log(`prompt id: ${id}`) `` converts the id before the first `/history` request.
+        let key = kept(&mut self.held, &[], read(Js::Value(&fetched.data), "prompt_id", budget)?, budget)?;
         state.stage = Stage::History(Poll { key, start: session.clock.now_ms() });
-        self.comfy_history(state, budget)
+        self.comfy_history(state)
     }
 
-    fn comfy_history(&mut self, state: Comfy, budget: &Budget) -> Result<Flow, Fault> {
-        let need = native_get(state.base.create("/history", "", budget)?, budget)?;
+    fn comfy_history(&mut self, state: Comfy) -> Result<Flow, Fault> {
+        let need = native_get(state.base.create("/history", ""))?;
         self.waiting = Waiting::Comfy(Box::new(state));
         Ok(Flow::Need(need))
     }
@@ -457,14 +506,13 @@ impl Generation {
             Stage::History(poll) => {
                 let history = match reply {
                     Reply::Http(response) => response_json(&response.body, budget)?,
-                    Reply::Failed { error } => return Err(Fault::Thrown(units(&error))),
+                    Reply::Failed { error } => return Ok(Flow::Done(native_failed(&error))),
                     _ => return Err(ServiceError::Protocol("image-reply").into()),
                 };
-                let key = poll.key.clone().map_err(Fault::Thrown)?;
-                let item = property(Js::Value(&history), &key, budget)?;
+                let item = property(Js::Value(&history), &poll.key, budget)?;
                 if item.truthy() {
                     let search = view_search(&mut self.held, item, budget)?;
-                    let need = native_get(state.base.create("/view", &search, budget)?, budget)?;
+                    let need = native_get(state.base.create("/view", &search))?;
                     state.stage = Stage::View;
                     self.waiting = Waiting::Comfy(Box::new(state));
                     return Ok(Flow::Need(need));
@@ -479,13 +527,13 @@ impl Generation {
             Stage::Wait(poll) => {
                 if !matches!(reply, Reply::Waited) { return Err(ServiceError::Protocol("image-reply").into()); }
                 state.stage = Stage::History(poll);
-                self.comfy_history(state, budget)
+                self.comfy_history(state)
             }
             Stage::View => {
                 // The bytes are the image whatever the status is.
                 let body = match reply {
                     Reply::Http(response) => response.body,
-                    Reply::Failed { error } => return Err(Fault::Thrown(units(&error))),
+                    Reply::Failed { error } => return Ok(Flow::Done(native_failed(&error))),
                     _ => return Err(ServiceError::Protocol("image-reply").into()),
                 };
                 let prefix = utf16("data:image/png;base64,");
@@ -500,18 +548,23 @@ impl Generation {
     }
 }
 
+/// A failed `fetchNative` request: the plugin rejects with a string, which the `catch` alerts whole.
+fn native_failed(error: &Text) -> Finish { Finish::falsy().message(units(error)) }
+
 /// The parameters of the `/view` request: `Object.values(item.outputs).flatMap(output => output.images)[0]` and its
-/// `filename`, `subfolder` and `type`.
-fn view_search(held: &mut Held, item: Js<'_>, budget: &Budget) -> Result<String, Fault> {
+/// `filename`, `subfolder` and `type`. `flatMap` reads `images` of every output, so one after the first image still
+/// throws for `null`.
+fn view_search<'a>(held: &mut Held, item: Js<'a>, budget: &Budget) -> Result<String, Fault> {
     let mut first = None;
-    for output in values(read(item, "outputs", budget)?)? {
+    each_value(read(item, "outputs", budget)?, budget, |output| {
         match read(output, "images", budget)? {
             Js::Value(Value::Array(images)) => {
                 if let Some(image) = images.as_slice().first() { first.get_or_insert(Js::Value(image)); }
             }
             other => { first.get_or_insert(other); }
         }
-    }
+        Ok(())
+    })?;
     let info = first.unwrap_or(Js::Undefined);
     let fields = [read(info, "filename", budget)?, read(info, "subfolder", budget)?, read(info, "type", budget)?];
     let mut pairs = Vec::with_capacity(3);

@@ -4,8 +4,7 @@
 //
 // A case runs `translate` or `runTranslator` one or more times on one freshly loaded translator module, so the session
 // cache and the remembered Google client carry from one run to the next. `replies` answers every request of the case in
-// order, whichever transport sends it; a request `new Request` or `fetch` refuses throws instead and takes no reply, and
-// the reply to a `data:` URL is what the data URL processor gives for it. An
+// order, whichever transport sends it; a request `new Request` or `fetch` refuses throws instead and takes no reply. An
 // experimental page is parsed by happy-dom's DOM, and the Rust replay answers its page need with the value recorded
 // there. A run's `engine` names the part of its alert or thrown message that the
 // TypeScript code writes; what follows it is text of the JavaScript engine (a `SyntaxError` or `TypeError` message),
@@ -127,15 +126,6 @@ function writeRequests() {
     add('deeplx-token-untrimmed', [run('Padded')], [deeplx('채움')], { ...dlx, deeplXOptions: { url: 'http://localhost:1188', token: ' tok ' } })
     add('deeplx-reverse-source', [run('안녕', { reverse: true })], [deeplx('Hello')], dlx)
     add('deeplx-no-throttle', [run('First'), run('Second')], [deeplx('첫째'), deeplx('둘째')], { ...dlx, noWaitForTranslate: false })
-    // URL forms `new URL` accepts and serializes.
-    const at = url => ({ ...dlx, deeplXOptions: { url, token: '' } })
-    add('deeplx-url-ipv6', [run('IPv6')], [deeplx('주소')], at('http://[::1]:1188'))
-    add('deeplx-url-dot-segments', [run('Dots')], [deeplx('점')], at('http://deeplx.example.test/a/../api/./v2'))
-    add('deeplx-url-numeric-host', [run('Numeric')], [deeplx('숫자')], at('http://0x7F.1:1188'))
-    add('deeplx-url-missing-slashes', [run('Slashes')], [deeplx('빗금')], at('http:deeplx.example.test:1188'))
-    add('deeplx-url-empty-user-info', [run('User info')], [deeplx('빈칸')], at('http://:@deeplx.example.test:1188'))
-    // The WebView reads a `data:` URL itself; the fragment keeps `/translate` out of the body.
-    add('deeplx-url-data', [run('Data')], [deeplx('데이터')], at(`data:application/json,${JSON.stringify(deeplx('데이터').json)}#/translate`))
     write('requests', cases)
     return cases.length
 }
@@ -227,8 +217,6 @@ function writeResponses() {
     add('deeplx-url-scheme', [run('Scheme', { engine: 'ERR::DeepLX API Error' })], [], { ...dlx, deeplXOptions: { url: 'localhost:1188', token: '' } })
     add('deeplx-url-credentials', [run('Credentials', { engine: 'ERR::DeepLX API Error' })], [], { ...dlx, deeplXOptions: { url: 'http://user:pass@localhost:1188', token: '' } })
     add('deeplx-url-port-out-of-range', [run('Port', { engine: 'ERR::DeepLX API Error' })], [], { ...dlx, deeplXOptions: { url: 'http://localhost:99999', token: '' } })
-    add('deeplx-url-punycode-invalid', [run('Label', { engine: 'ERR::DeepLX API Error' })], [], { ...dlx, deeplXOptions: { url: 'http://xn--a.example.test', token: '' } })
-    add('deeplx-url-host-space', [run('Space', { engine: 'ERR::DeepLX API Error' })], [], { ...dlx, deeplXOptions: { url: 'http://deeplx example.test:1188', token: '' } })
     add('deeplx-data-missing', [run('Missing', { engine: '' })], [{ json: { code: 200 } }], dlx)
     add('deeplx-null-body', [run('Null', { engine: '' })], [{ json: null }], dlx)
     add('deeplx-string-body', [run('String', { engine: '' })], [{ json: 'text' }], dlx)

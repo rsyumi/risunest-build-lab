@@ -10,8 +10,10 @@ import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
+    nativeGenerationPreview,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease,
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
+    type NativeGenerationPreview,
 } from '../storage/nativeGeneration'
 import { captureNativeHost } from './nativeHostCapture'
 import type { startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
@@ -34,7 +36,18 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
-function failureMessage(status: NativeGenerationStatus): string {
+// What the user reads when the app cannot generate this send, at reservation or while the send runs.
+function unsupportedMessage(category: string, field: string | null, stage: string | null): string | null {
+    if (category === 'context-limit') return language.errors.toomuchtoken
+    if (category === 'type' && stage === 'request' && (field === 'header-name' || field === 'header-value')) {
+        return language.risuNest.nativeGeneration.requestHeader
+    }
+    if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
+        return language.risuNest.nativeGeneration.unsupported
+    }
+    return null
+}
+function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure' | 'preparationError'>): string {
     if (status.phase === 'stale') return language.generationConversationChanged
     if (status.failure) {
         if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
@@ -49,9 +62,17 @@ function failureMessage(status: NativeGenerationStatus): string {
             }
             return language.risuNest.plugins.generationFailure
         }
+        const unsupported = unsupportedMessage(status.failure.category, status.failure.field, status.failure.stage)
+        if (unsupported !== null) return unsupported
         return `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
     }
     return `Native generation ${status.preparationError?.kind ?? status.phase}`
+}
+// A reservation that cannot prepare this send answers with a validation code instead of a ticket.
+function reservationFailureMessage(code: string): string | null {
+    const [category, field] = code.split(/:(.*)/s)
+    if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
+    return unsupportedMessage(category, field ?? null, 'preparation')
 }
 
 export interface NativeOllamaRouteOptions {
@@ -318,6 +339,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!ticket && options.intent.kind === 'continue' && options.intent.parentTicket
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
             if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
+            if (!ticket && typeof error.message === 'string' && error.message.startsWith('native-generation:')) {
+                const message = reservationFailureMessage(error.message.slice('native-generation:'.length))
+                if (message !== null) throw new Error(message)
+            }
         }
         throw error
     } finally {
@@ -328,4 +353,55 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         signal?.removeEventListener('abort', abort)
         if (original) await releasePersistentRevisionLease(original)
     }
+}
+
+export interface NativeOllamaPreviewOptions {
+    runtime: PersistentDataRuntime
+    target: { characterId: string; conversationId: string }
+    effectivePresetId: string
+    intent: NativeSendIntent
+    kind: 'prompt' | 'body'
+    authorityEpoch: number
+    isPreparationTargetCurrent(): boolean
+}
+
+/**
+ * Prepares the send the native route would make and returns its formatted prompt or request body; nothing is stored.
+ * A refusal returns `refused`, so the preview takes the JS route. `stopped` marks a preview its start trigger stopped.
+ */
+export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions): Promise<
+    Exclude<NativeGenerationPreview, { failure: unknown } | { unsupported: string }> | { refused: string }
+> {
+    const { runtime, target } = options
+    const store = runtime.store
+    let reply: NativeGenerationPreview
+    try {
+        reply = await runtime.withPausedPersistentWrites('native-ollama-preview', async token => {
+            runtime.assertPersistentMutationAllowed(options.authorityEpoch)
+            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
+            const libraryIdentity = await store.readLibraryIdentity()
+            const binding = await store.lwwBindingState()
+            await initializeHost()
+            runtime.assertNativeGenerationPreparationCurrent(token)
+            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            return nativeGenerationPreview({
+                ...target, expectedRevision: token.revision, libraryIdentity,
+                bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
+                intent: options.intent, kind: options.kind,
+                host: {
+                    ...captureNativeHost(),
+                    displayRecovery: isDisplayRecoveryMarked(target) || undefined,
+                    hanuraiContextLimitError: language.errors.toomuchtoken,
+                },
+            })
+        })
+    } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'validation' && 'message' in error
+            && error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
+        throw error
+    }
+    if ('unsupported' in reply) return { refused: reply.unsupported }
+    if ('failure' in reply) throw new Error(failureMessage({ phase: 'failed', failure: reply.failure, preparationError: null }))
+    return reply
 }

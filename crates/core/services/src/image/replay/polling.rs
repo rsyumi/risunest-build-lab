@@ -3,7 +3,7 @@
 //! set compares, it compares the waits with the number of requests sent before each, the `Math.random()` draws, the
 //! stored image read and, for kei, the `account` the database holds after the call.
 
-use super::super::{Device, Generated, Generation, Session, Settings};
+use super::super::{Call, Device, Generated, Generation, Outcome, Returned, Session, Settings};
 use super::{budget, call_of, check_requests, check_result, decode_base64, get, list, need, number, parse, reply, stored, string, text};
 use crate::exchange::{HttpResponse, Machine, Need, Reply, ServiceError, Step};
 use crate::js::{lossy, units};
@@ -73,7 +73,7 @@ fn check_account(id: &str, database: &Value, generated: &Generated, wanted: &Val
 }
 
 fn replay((cases, expected): (&[u8], &[u8])) {
-    let b = budget();
+    let mut b = budget();
     let fixture = parse(cases, &b);
     let expected = parse(expected, &b);
     let digest: String = Sha256::digest(cases).iter().map(|byte| format!("{byte:02x}")).collect();
@@ -120,6 +120,8 @@ fn replay((cases, expected): (&[u8], &[u8])) {
                 Step::Need(other) => panic!("{id}: unexpected need {other:?}"),
                 Step::Done(generated) => break generated,
             };
+            // The replay stands for the host, which starts a new interval before every resume.
+            b.restart_interval().unwrap();
             step = machine.resume(&mut session, answer, &b).unwrap_or_else(|error| panic!("{id}: {error:?}"));
         };
         assert!(replies.next().is_none(), "{id}: replies left over");
@@ -152,25 +154,40 @@ fn oracle_wavespeed() { replay(WAVESPEED); }
 #[test]
 fn oracle_kei() { replay(KEI); }
 
+/// `generateAIImage('a', character, '', 'inlay')` on a character whose stored image is empty.
+fn inlay_call(b: &Budget) -> Call {
+    let text = |value: &str| Text::from_str(value, b).unwrap();
+    Call { prompt: text("a"), negative: text(""), return_sd_data: text("inlay"), orientation: None, character_image: Some(text("")) }
+}
+
 fn start(changes: &[(&str, &str)], device: Option<Device>, b: &Budget) -> (Generation, Session, Result<Step<Generated>, ServiceError>) {
     let settings = stored(changes, b);
     let settings = match device { Some(device) => settings.with_device(device), None => settings };
-    let empty = || Text::from_str("", b).unwrap();
-    let call = super::super::Call { prompt: Text::from_str("a", b).unwrap(), negative: empty(), return_sd_data: Text::from_str("inlay", b).unwrap(), orientation: None, character_image: Some(empty()) };
-    let mut machine = Generation::new(settings, call, b).unwrap();
+    let mut machine = Generation::new(settings, inlay_call(b), b).unwrap();
     let mut session = Session::new(Box::new(Moved::new(0.0)), Box::new(Tape::new(vec![0.5; 4])));
     let step = machine.start(&mut session, b);
     (machine, session, step)
 }
 
-// A form the machine does not run declines before the first need: a legacy ComfyUI node whose `inputs` is an array.
+// Forms the machine does not run decline before the first need: a URL form the URL model does not cover, read from
+// the stored settings, a legacy ComfyUI node whose `inputs` is an array, and a legacy node ID the prompt does not hold
+// that names a property it may inherit, which the engine decides.
 #[test]
 fn polling_forms_decline_before_the_first_need() {
     let b = budget();
     let declined = |changes: &[(&str, &str)]| start(changes, None, &b).2.unwrap_err();
+    let url_form = ServiceError::Unsupported("image-url-form");
+    let config = ("comfyConfig", "{\"workflow\":\"{}\",\"timeout\":30}");
+    assert_eq!(declined(&[("sdProvider", "\"comfyui\""), ("comfyUiUrl", "\"http://[::1]:8188\""), config]), url_form);
+    assert_eq!(declined(&[("sdProvider", "\"comfy\""), ("comfyUiUrl", "\"http://127.0.0.1:8188/a/../api\""), config]), url_form);
+    let wavespeed = "{\"key\":\"k\",\"model\":\"a/../b\",\"reference_mode\":\"character\"}";
+    assert_eq!(declined(&[("sdProvider", "\"wavespeed\""), ("wavespeedImage", wavespeed)]), url_form);
     let legacy = "{\"workflow\":\"{\\\"3\\\":{\\\"inputs\\\":[\\\"x\\\"]}}\",\"posNodeID\":\"3\",\"posInputName\":\"0\",\"negNodeID\":\"3\",\"negInputName\":\"1\",\"timeout\":30}";
     let legacy = [("sdProvider", "\"comfy\""), ("comfyUiUrl", "\"http://127.0.0.1:8188\""), ("comfyConfig", legacy)];
     assert_eq!(declined(&legacy), ServiceError::Unsupported("image-comfy-workflow-form"));
+    let inherited = "{\"workflow\":\"{\\\"6\\\":{\\\"inputs\\\":{}}}\",\"posNodeID\":\"constructor\",\"posInputName\":\"text\",\"negNodeID\":\"6\",\"negInputName\":\"text\",\"timeout\":30}";
+    let inherited = [("sdProvider", "\"comfy\""), ("comfyUiUrl", "\"http://127.0.0.1:8188\""), ("comfyConfig", inherited)];
+    assert_eq!(declined(&inherited), ServiceError::Unsupported("image-comfy-workflow-form"));
 }
 
 // kei reads the device's hub URL and fallback token, which the host must give; a poll ends when the host cancels its
@@ -230,4 +247,109 @@ fn polling_response_copies_are_charged_before_they_are_built() {
         outcome(&wavespeed, None, vec![http(b"{\"data\":{\"id\":\"t\"}}"), http(completed), http(&image)]),
         outcome(&[("sdProvider", "\"kei\""), ("account", "{\"token\":\"t\"}")], Some(device), vec![http(kei.as_bytes())]),
     ], ["limit", "limit", "limit"]);
+}
+
+const COMFYUI_SETTINGS: [(&str, &str); 3] = [("sdProvider", "\"comfyui\""), ("comfyUiUrl", "\"http://127.0.0.1:8188\""), ("comfyConfig", "{\"workflow\":\"{}\",\"timeout\":120}")];
+const SUBMITTED: &[u8] = b"{\"prompt_id\":\"p\"}";
+
+fn http(body: &[u8]) -> Reply { Reply::Http(HttpResponse { status: 200, headers: Vec::new(), body: body.to_vec() }) }
+
+fn idle_session() -> Session { Session::new(Box::new(Moved::new(0.0)), Box::new(Tape::new(Vec::new()))) }
+
+/// How a ComfyUI call whose first `/history` reply is `history` ends under a work limit of `max_work`.
+fn history_outcome(history: &[u8], max_work: usize) -> &'static str {
+    let b = budget();
+    let small = Budget::new(Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 28, max_text_units: 1 << 28, max_values: 1 << 26, max_depth: 100, max_work },
+        Arc::new(AtomicBool::new(false))).unwrap();
+    let settings = stored(&COMFYUI_SETTINGS, &b);
+    let mut session = idle_session();
+    let run = || -> Result<Step<Generated>, ServiceError> {
+        let mut machine = Generation::new(settings, inlay_call(&b), &small)?;
+        machine.start(&mut session, &small)?;
+        machine.resume(&mut session, http(SUBMITTED), &small)?;
+        machine.resume(&mut session, http(history), &small)
+    };
+    match run() {
+        Err(ServiceError::Limit(_)) => "limit",
+        Ok(Step::Done(_)) => "done",
+        other => panic!("{other:?}"),
+    }
+}
+
+// `Object.values` of the outputs charges work for every value it visits, and so checks cancellation: under the least
+// work limit a reply holding a long string as its one output needs, the same string as the outputs themselves ends on
+// the limit, and with a unit of work per character to spare it ends as TypeScript does.
+#[test]
+fn output_values_are_charged_as_they_are_visited() {
+    let long = "x".repeat(1 << 16);
+    let one_output = format!("{{\"p\":{{\"outputs\":{{\"9\":\"{long}\"}}}}}}");
+    let characters = format!("{{\"p\":{{\"outputs\":\"{long}\"}}}}");
+    let (mut fails, mut fits) = (0, 1 << 30);
+    assert_eq!(history_outcome(one_output.as_bytes(), fits), "done");
+    while fits - fails > 1 {
+        let middle = (fails + fits) / 2;
+        if history_outcome(one_output.as_bytes(), middle) == "limit" { fails = middle } else { fits = middle }
+    }
+    assert_eq!([history_outcome(characters.as_bytes(), fits), history_outcome(characters.as_bytes(), fits + 2 * long.len())], ["limit", "done"]);
+}
+
+// One budget spans a call and the host starts a new interval before every resume, so a poll counts the values of its
+// own reply only: under the limits the text generation owner uses, a `/history` reply of n values repeated past
+// `max_values / n` polls leaves the call polling until the image arrives.
+#[test]
+fn polls_count_each_reply_once_under_host_intervals() {
+    let b = budget();
+    let limits = Limits { max_owned_bytes: 96 << 20, max_json_bytes: 16 << 20, max_text_units: 16 << 20, max_values: 4 << 20, max_depth: 128, max_work: 1 << 30 };
+    let mut owner = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
+    let mut machine = Generation::new(stored(&COMFYUI_SETTINGS, &b), inlay_call(&b), &owner).unwrap();
+    let mut session = idle_session();
+    // An object holding an array of numbers.
+    let values = (1 << 18) + 2;
+    let pending = format!("{{\"other\":[{}0]}}", "0,".repeat(values - 3));
+    let mut replies = vec![http(SUBMITTED)];
+    for _ in 0..limits.max_values / values + 2 {
+        replies.push(http(pending.as_bytes()));
+        replies.push(Reply::Waited);
+    }
+    replies.push(http(b"{\"p\":{\"outputs\":{\"9\":{\"images\":[{\"filename\":\"a.png\",\"subfolder\":\"\",\"type\":\"output\"}]}}}}"));
+    replies.push(http(&[0; 3]));
+    let mut step = machine.start(&mut session, &owner);
+    for reply in replies {
+        assert!(matches!(step, Ok(Step::Need(_))), "{step:?}");
+        owner.restart_interval().unwrap();
+        step = machine.resume(&mut session, reply, &owner);
+    }
+    assert!(matches!(step, Ok(Step::Done(Generated { outcome: Outcome::Resolved(Returned::Text(_)), .. }))), "{step:?}");
+}
+
+// What a call keeps from one event to the next is charged as owned bytes, since a host starts a new interval before
+// every resume: ComfyUI's base URL, kept for every request after the first, and the prompt id it polls with;
+// wavespeed's `Bearer` header and the submit URL, kept across the character image read, and the task id it polls
+// with (text at two bytes a unit, a URL at its UTF-8 bytes).
+#[test]
+fn polling_state_kept_between_events_is_charged() {
+    let b = budget();
+    let long = "a".repeat(100_000);
+    // The owned bytes a call holds once it has taken `replies` and waits on its next need.
+    let kept = |changes: &[(&str, &str)], replies: Vec<Reply>| {
+        let mut machine = Generation::new(stored(changes, &b), inlay_call(&b), &b).unwrap();
+        let mut session = idle_session();
+        let before = b.owned_bytes();
+        let mut step = machine.start(&mut session, &b);
+        for reply in replies {
+            assert!(matches!(step, Ok(Step::Need(_))), "{step:?}");
+            step = machine.resume(&mut session, reply, &b);
+        }
+        assert!(matches!(step, Ok(Step::Need(_))), "{step:?}");
+        drop(step);
+        b.owned_bytes() - before
+    };
+    let comfy_url = format!("\"http://127.0.0.1:8188/{long}/api\"");
+    let comfy = kept(&[("sdProvider", "\"comfyui\""), ("comfyUiUrl", comfy_url.as_str()), ("comfyConfig", "{\"workflow\":\"{}\",\"timeout\":30}")], Vec::new());
+    let prompt_id = kept(&COMFYUI_SETTINGS, vec![http(format!("{{\"prompt_id\":\"{long}\"}}").as_bytes())]);
+    let wavespeed_config = format!("{{\"key\":\"{long}\",\"model\":\"{long}\",\"reference_mode\":\"character\"}}");
+    let wavespeed = kept(&[("sdProvider", "\"wavespeed\""), ("wavespeedImage", wavespeed_config.as_str())], Vec::new());
+    let task_id = kept(&[("sdProvider", "\"wavespeed\""), ("wavespeedImage", "{\"key\":\"k\",\"model\":\"m\"}")], vec![http(format!("{{\"data\":{{\"id\":\"{long}\"}}}}").as_bytes())]);
+    assert_eq!([comfy >= long.len(), prompt_id >= 2 * long.len(), wavespeed >= 3 * long.len(), task_id >= 2 * long.len()], [true; 4],
+        "comfy kept {comfy} bytes and {prompt_id} with the prompt id, wavespeed {wavespeed} and {task_id} with the task id");
 }

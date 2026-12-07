@@ -3,6 +3,7 @@ use super::{
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
+    mistral_transport::{self, MistralConfig},
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
@@ -131,6 +132,7 @@ impl ReadyOllamaConfig {
     pub(crate) fn captured(&self) -> CapturedOllamaConfig<'_> {
         CapturedOllamaConfig { host: &self.host, model: &self.model, streaming: self.streaming, think: self.think, browser_user_agent: &self.user_agent }
     }
+    pub(super) fn cloud(&self) -> Option<&CloudRequest> { self.cloud.as_ref() }
 }
 
 // The admitted store access. Each call runs on a blocking thread and holds nothing across HTTP.
@@ -453,12 +455,14 @@ pub(super) enum CompatibleProvider {
     OpenAiCompatible(Box<OpenAiConfig>),
     Anthropic(Box<AnthropicConfig>),
     Gemini(Box<GeminiConfig>),
+    Mistral(Box<MistralConfig>),
 }
 
 impl CompatibleProvider {
     fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
+            Self::Mistral(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
         }
@@ -479,6 +483,7 @@ impl CompatibleProvider {
                 let (outcome, overloaded) = Box::pin(anthropic_transport::generate(prompt, config, limits, context, sink)).await;
                 (outcome, overloaded, true)
             }
+            Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
         }
     }
 }
@@ -521,6 +526,7 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
+            Self::Compatible { provider: CompatibleProvider::Mistral(_), .. } => false,
         }
     }
 
@@ -534,6 +540,7 @@ impl ReadyConfig {
                 CompatibleProvider::OpenAiCompatible(config) => config.model_label(),
                 CompatibleProvider::Anthropic(config) => config.model_label(),
                 CompatibleProvider::Gemini(config) => config.model_label(),
+                CompatibleProvider::Mistral(config) => config.model_label(),
             },
         }
     }
@@ -642,6 +649,14 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
+    pub(super) fn set_mistral_test_origin(&mut self, origin: &str) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::Mistral(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select Mistral");
+        };
+        config.set_test_origin(origin);
+    }
+
+    #[cfg(test)]
     pub(super) fn set_streaming(&mut self) {
         let ReadyConfig::Ollama(config) = &mut self.config else { panic!("expected Ollama configuration"); };
         config.streaming = true;
@@ -716,7 +731,7 @@ fn decode_detail(error: &DecodeError) -> &'static str {
 fn units(text: &Text) -> Vec<u16> { text.units().take(MAX_DIAGNOSTIC_UNITS).collect() }
 
 // The journal keeps the typed class; the live message stays in this result only.
-fn transport_failure(failure: &Failure) -> Diagnostic {
+pub(super) fn transport_failure(failure: &Failure) -> Diagnostic {
     let classified = |category: &str, detail: Option<&str>, stage: Option<Stage>| FailureDescriptor {
         category: category.into(), detail: detail.and_then(token), stage: stage.map(|stage| stage_token(stage).into()), http_status: None };
     if let Failure::Provider { category, stage, detail, status, message, prefix } = failure {
