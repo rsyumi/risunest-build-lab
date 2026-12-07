@@ -1394,6 +1394,7 @@ function memorySetup({ caseId, historyWindow }, origin) {
 
 export async function startScenario(driver, name, origin) {
     assert.ok(scenarios.includes(name))
+    if (name === unsupportedRunScenario) return startUnsupportedRun(driver, origin)
     if (name === miniLmUnavailableScenario) {
         driver.memory = memorySetup({ caseId: 'hypav3-remote-similarity-picks-middle' }, origin)
         const { seed } = driver.memory
@@ -1867,12 +1868,12 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
         await driver.barrier('before-execute')
         const reserved = await driver.status(ticket)
         assert.deepEqual([reserved.phase, reserved.dispatch, reserved.output], ['reserved', 'none', 'none'])
-        assert.equal(fixture.requestCount, 0, 'Lua request admission never dispatches')
+        assert.equal(fixture.requestCount, 0, 'A reserved Lua Send never dispatches before execute')
         const stored = await driver.conversation()
-        assert.deepEqual(stored.message.slice(0, -1), beforeReservation.message, 'Admission preserves the earlier rows')
+        assert.deepEqual(stored.message.slice(0, -1), beforeReservation.message, 'Reservation preserves the earlier rows')
         assert.deepEqual([stored.message.at(-1).role, stored.message.at(-1).data], ['user', trigger.input])
-        assert.deepEqual(stored.scriptstate, beforeReservation.scriptstate, 'Admission does not apply any Lua variable writes')
-        assert.equal(stored.note, beforeReservation.note, 'Admission does not replace the author note')
+        assert.deepEqual(stored.scriptstate, beforeReservation.scriptstate, 'Reservation does not apply any Lua variable writes')
+        assert.equal(stored.note, beforeReservation.note, 'Reservation does not replace the author note')
         await driver.resume()
     }
     await fixture.waitForRequests(1)
@@ -4153,6 +4154,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     assert.ok(scenarios.includes(name))
     if (nativeControl) assert.ok(nativeEntryScenarios.includes(name))
     else assert.ok(!Object.hasOwn(nativeGateCases, name), 'Native gates require the explicit test executable')
+    if (name === unsupportedRunScenario) return runUnsupportedRun({ name, driver, fixture, manifest, restart })
     if (Object.hasOwn(streamScenarios, name)) return runStreamScenario({ name, driver, fixture, manifest, restart, crash, crashProcess, checkpoint })
     if (name === miniLmUnavailableScenario) return runUnavailableMiniLm({ name, driver, fixture, manifest, restart })
     if (isEmbeddingMemoryScenario(name)) return runEmbeddingMemoryScenario({ name, driver, fixture, manifest, restart, memoryOracle })
@@ -4500,5 +4502,53 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         committedSnapshot: beforeCommittedRows ? { beforeRows: beforeCommittedRows, recoveredRows: recoveredCommittedRows } : null,
         restartEvidence, restartVerified: true, nativeGateObservation, preAdmissionCancellation, nativeTrace, staleNativeToken,
         nativeGateRows: nativeControl ? { beforeRestart: rows, afterRestart: restartedRows } : null }
+}
+
+// A decline only the run reaches: the reservation admits the send, and the owned run ends it failed before dispatch with
+// the app's message for it on screen and only the composer row stored.
+export const unsupportedRunScenario = 'UNSUPPORTED-RUN'
+scenarios.push(unsupportedRunScenario)
+const unsupportedRunPrompt = 'Synthetic main {{screenheight}}.'
+
+async function startUnsupportedRun(driver, origin) {
+    const seed = structuredClone(fixtureData)
+    seed.preset.mainPrompt = unsupportedRunPrompt
+    await driver.seed(origin, true, false, false, null, null, 2, null, 0, null, seed)
+    await driver.startApp()
+}
+
+async function runUnsupportedRun({ name, driver, fixture, manifest, restart }) {
+    fixture.setReply({ content: reply })
+    const before = await driver.conversation()
+    await driver.begin()
+    await driver.send()
+    const ticket = await driver.ticket()
+    const status = await driver.settled(ticket)
+    assert.deepEqual([status.phase, status.dispatch, status.output], ['failed', 'none', 'none'], 'The run fails the send before dispatch')
+    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['unsupported', 'cbs.screenheight', 'preparation'])
+    const message = languageEnglish.risuNest.nativeGeneration.unsupported
+    await driver.error(message, { exact: true })
+    const dialogs = await driver.errorDialogs()
+    assert.equal(dialogs.length, 1, 'One error dialog')
+    assert.ok(dialogs[0].includes(message.slice(0, 64)), 'The dialog shows the app message')
+    await driver.idle()
+    const after = await settledRead(() => driver.conversation(), value => value.message.length === before.message.length + 1,
+        'Only the composer row is stored after a run decline')
+    assert.deepEqual(after.message.slice(0, -1), before.message, 'The earlier rows are unchanged')
+    assert.deepEqual([after.message.at(-1).role, after.message.at(-1).data], ['user', input], 'The composer row is stored')
+    await driver.shown(after.message.at(-1).chatId, input)
+    assert.equal(fixture.requestCount, 0, 'A run decline sends no provider request')
+    const witness = await driver.witness()
+    verifyNativeEvents(witness)
+    verifyTerminalWitness(witness, ticket, 'failed', { requireStatus: false })
+    const snapshot = await driver.profile(true)
+    assertNoJsProcessing(snapshot, manifest)
+    const restartEvidence = await verifyRestart(await restart(driver), manifest, snapshot, async current => {
+        assert.deepEqual(await current.conversation(), after, 'The stored rows survive restart')
+        assert.deepEqual(await current.errorDialogs(), [], 'Restart does not repeat the message')
+    })
+    assert.equal(fixture.requestCount, 0, 'Restart never dispatches the failed send')
+    return { name, passed: true, ticket, status, message, dialog: dialogs[0], requests: fixture.requestCount,
+        rows: after.message, witness, snapshot, restartEvidence, restartVerified: true }
 }
 

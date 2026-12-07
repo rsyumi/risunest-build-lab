@@ -1994,6 +1994,43 @@ describe('ordinary native Send', () => {
         expect(await h.storedReply()).toBeUndefined()
     })
 
+    it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
+        ran?: boolean; message?: 'toomuchtoken' | 'requestHeader' }>([
+        { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
+        { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
+        { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
+        { name: 'a context limit in preparation', failure: { category: 'context-limit', stage: 'preparation', field: null }, message: 'toomuchtoken' },
+        { name: 'an unsupported request', failure: { category: 'unsupported', stage: 'request', field: 'max-tokens-form' }, ran: true },
+        { name: 'a request header limit', failure: { category: 'limit', stage: null, field: 'request-header-bytes' }, ran: true },
+        { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
+        { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, ran: true },
+        { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
+        { name: 'an invalid reservation', reservation: 'invalid:effect' },
+        { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
+        { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
+    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, message }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('../../lang')
+        const expected = message === 'toomuchtoken' ? language.errors.toomuchtoken
+            : message === 'requestHeader' ? language.risuNest.nativeGeneration.requestHeader
+            : language.risuNest.nativeGeneration.unsupported
+        if (reservation) h.options.onReserve = () => { throw { code: 'validation', message: `native-generation:${reservation}` } }
+        if (failure) h.options.failure = { ...failure, httpStatus: null, sdkMessage: null }
+        h.options.preparationFailure = !!failure && !ran
+        const provider = h.stubProvider()
+
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        const failed = expect(sending).rejects.toMatchObject({ message: expected })
+        if (ran) {
+            await h.pending()
+            await h.finish(true, false)
+        }
+        await failed
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(reservation ? 0 : 1)
+        expect(provider).not.toHaveBeenCalled()
+        expect(await h.storedReply()).toBeUndefined()
+    })
+
     it.each([false, true])('reports native failure and retains a committed fallback row (with output=%s)', async withOutput => {
         const h = await fixture()
         const events = await observeChatOutput()
@@ -2595,7 +2632,7 @@ describe('ordinary native Send', () => {
     })
 
     it('sends on the TypeScript route when native history exceeds the reservation limit', async () => {
-        const h = await fixture()
+        const h = await fixture({ messageCount: 2 })
         h.options.unsupported = 'historyReadLimit'
         const provider = h.stubProvider()
         const end = await import('./generationEnd')
@@ -2622,7 +2659,7 @@ describe('ordinary native Send', () => {
             expect(records.map(record => record.status)).toEqual(['completed'])
             expect(provider).toHaveBeenCalledTimes(1)
         } finally { stop() }
-    }, 30_000)
+    })
 
     it.each([false, true])('sends with the saved root settings when no preset is selected (native toggle=%s)', async enabled => {
         const h = await fixture({ messageCount: 2 })

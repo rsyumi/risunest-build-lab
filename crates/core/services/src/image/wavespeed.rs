@@ -9,7 +9,7 @@ use super::{concat, copy, is, stored_string, Finish, Flow, Generation, Session, 
 use crate::exchange::{Need, Reply, ServiceError};
 use crate::js::{lossy, read, response_json, text, thrown, trim, units, utf16, Fault, Js, Units};
 use crate::url::href;
-use risunest_ir::budget::{Charge, OwnedVec};
+use risunest_ir::budget::OwnedVec;
 use risunest_ir::chat::AssetRef;
 use risunest_ir::provider::HttpMethod;
 use risunest_ir::{json, Budget, Text, Value};
@@ -22,20 +22,19 @@ const MAX_WAIT_MS: f64 = 600_000.0;
 const POLL_INTERVAL_MS: f64 = 3000.0;
 
 enum Stage {
-    /// `readImage(currentChar.image)`, before the task is submitted to `submit`, whose bytes `_kept` holds.
-    Asset { submit: String, _kept: Charge },
+    /// `readImage(currentChar.image)`, before the task is submitted.
+    Asset { submit: String },
     Submit,
     Poll,
     Wait,
     Result,
 }
 
-/// The polling state. Its copies are charged as the call keeps them: `bearer` and `id` through the call's `held`.
 pub(super) struct Wavespeed {
     /// `"Bearer " + config.key`.
     bearer: Units,
-    /// The task id, once the task is submitted.
-    id: Units,
+    /// The prediction URL, once the task is submitted.
+    endpoint: String,
     start: f64,
     stage: Stage,
 }
@@ -84,14 +83,13 @@ impl Generation {
         let submit = format!("https://api.wavespeed.ai/api/v3/{}", lossy(&stored_string(read(config, "model", budget)?, budget)?));
         // The character image is read before the task is submitted, so the submit URL is checked first.
         if href(&submit).is_err() { return Err(ServiceError::Unsupported(URL_FORM).into()); }
-        self.held.charge(bearer.len(), budget)?;
         let mode = read(config, "reference_mode", budget)?;
-        let mut state = Wavespeed { bearer, id: Vec::new(), start: 0.0, stage: Stage::Submit };
+        let mut state = Wavespeed { bearer, endpoint: String::new(), start: 0.0, stage: Stage::Submit };
         if is(mode, "character") {
             // `readImage(currentChar.image)` throws for `undefined` before it reads anything.
             let Some(image) = &self.character_image else { return Err(thrown("TypeError: Cannot read properties of undefined (reading 'startsWith')")) };
             let image = text(image, budget)?;
-            state.stage = Stage::Asset { _kept: budget.reserve_owned(submit.len())?, submit };
+            state.stage = Stage::Asset { submit };
             self.waiting = Waiting::Wavespeed(Box::new(state));
             return Ok(Flow::Need(Need::ReadAsset(AssetRef(image))));
         }
@@ -155,7 +153,8 @@ impl Generation {
             return Ok(Flow::Done(Finish::falsy().message(kept(&mut self.held, &prefix, Js::Value(&status.data), budget)?)));
         }
         let id = read(read(Js::Value(&status.data), "data", budget)?, "id", budget)?;
-        state.id = kept(&mut self.held, &[], id, budget)?;
+        let id = kept(&mut self.held, &[], id, budget)?;
+        state.endpoint = format!("https://api.wavespeed.ai/api/v3/predictions/{}/result", lossy(&id));
         state.start = session.clock.now_ms();
         self.wavespeed_poll(session, state, budget)
     }
@@ -166,8 +165,7 @@ impl Generation {
             return Ok(Flow::Done(no_result()));
         }
         let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
-        let endpoint = format!("https://api.wavespeed.ai/api/v3/predictions/{}/result", lossy(&state.id));
-        match global_get(&endpoint, &[("Authorization", state.bearer.clone())], plain_fetch) {
+        match global_get(&state.endpoint, &[("Authorization", state.bearer.clone())], plain_fetch) {
             Request::Need(need) => {
                 state.stage = Stage::Poll;
                 self.waiting = Waiting::Wavespeed(Box::new(state));
@@ -266,7 +264,7 @@ impl Generation {
     pub(super) fn wavespeed_replied(&mut self, session: &mut Session, mut state: Wavespeed, reply: Reply, budget: &Budget) -> Result<Flow, Fault> {
         match std::mem::replace(&mut state.stage, Stage::Submit) {
             // `readImage` comes before the `try`, so what it throws rejects the call.
-            Stage::Asset { submit, .. } => {
+            Stage::Asset { submit } => {
                 let bytes = match reply {
                     Reply::Asset(bytes) => bytes,
                     Reply::Failed { error } => return Err(Fault::Thrown(units(&error))),

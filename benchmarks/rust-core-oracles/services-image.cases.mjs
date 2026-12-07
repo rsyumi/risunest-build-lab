@@ -5,8 +5,8 @@
 //
 // A case assigns `db` over `baseDb`, deletes the keys listed in `unset`, and calls `generateAIImage` once with `call`.
 // `replies` answers its requests in order, whichever transport sends one; a request the platform refuses throws
-// instead and takes no reply. A reply is JSON (`json`), text (`text`), bytes (`base64`), a thrown `TypeError`
-// (`throws`) or, on a native request only, the string the HTTP plugin rejects with (`rejects`). `engine` names the part of the alert or the rejection that the TypeScript code writes; what follows it is
+// instead and takes no reply. A reply is JSON (`json`), text (`text`), bytes (`base64`) or a thrown `TypeError`
+// (`throws`). `engine` names the part of the alert or the rejection that the TypeScript code writes; what follows it is
 // text of the JavaScript engine (a `SyntaxError` or `TypeError` message), which the Rust replay compares by error name
 // only. `engine: ''` marks a message that is engine text as a whole.
 //
@@ -413,7 +413,6 @@ function writeNovelai() {
         ['novelai-variety-plus-v4', inlay(), [image], { db: { ...model('nai-diffusion-4-full'), ...nai({ variety_plus: true }) } }],
         ['novelai-variety-plus-v3', inlay(), [image], { db: { ...model('nai-diffusion-3'), ...nai({ variety_plus: true, width: 640 }) } }],
         ['novelai-variety-plus-other-model', inlay(), [image], { db: { ...model('synthetic-model'), ...nai({ variety_plus: true }) } }],
-        ['novelai-variety-plus-other-model-throwing-size', inlay(), [image], { db: { ...model('nai-diffusion-2'), ...nai({ variety_plus: true, width: { toString: 1 } }) } }],
         ['novelai-variety-plus-bad-size', inlay(), [image], { db: nai({ variety_plus: true, width: 'wide' }) }],
         ['novelai-config-sparse', inlay(), [image], { db: { NAIImgConfig: { width: 512, height: 768 } } }],
         ['novelai-config-values-as-stored', inlay(), [image], {
@@ -538,7 +537,6 @@ const finished = (outputs = { 9: { images: [imageInfo] } }, id = promptId) => js
 const view = bytes(pixel)
 const generated = [submitted, finished(), view]
 const slow = (reply, elapse) => ({ ...reply, elapse })
-const pluginFailed = (url) => ({ rejects: `error sending request for url (${url})` })
 
 function writeComfy() {
     writeSet('comfy', { sdProvider: 'comfy', comfyUiUrl: 'http://127.0.0.1:8188', ...comfy({}) }, [
@@ -572,19 +570,16 @@ function writeComfy() {
         ['comfy-submit-null', inlay(), [json(null)]],
         ['comfy-submit-without-id', inlay(), [json({ number: 1 }), finished(undefined, 'undefined'), view]],
         ['comfy-submit-numeric-id', inlay(), [json({ prompt_id: 42 }), finished(undefined, '42'), view]],
-        ['comfy-prompt-id-to-string-throws', inlay(), [json({ prompt_id: { toString: 1 } })]],
-        ['comfy-history-transport-error', inlay(), [submitted, pluginFailed('http://127.0.0.1:8188/history')]],
+        ['comfy-history-transport-error', inlay(), [submitted, fetchFailed]],
         ['comfy-history-not-json', inlay(), [submitted, text('busy')], { engine: '' }],
         ['comfy-history-null', inlay(), [submitted, json(null)]],
         ['comfy-history-without-outputs', inlay(), [submitted, json({ [promptId]: { status: {} } })]],
         ['comfy-history-without-images', inlay(), [submitted, finished({ 9: {} })]],
         ['comfy-history-first-image-of-later-output', inlay(), [submitted, finished({ 8: { images: [] }, 9: { images: [{ ...imageInfo, filename: 'b.png' }] }, 10: { text: ['x'] } }), view]],
-        ['comfy-history-null-output', inlay(), [submitted, finished({ 9: null })]],
-        ['comfy-history-null-output-after-image', inlay(), [submitted, finished({ 9: { images: [imageInfo] }, 10: null })]],
         ['comfy-view-params-encoded', inlay(), [submitted, finished({ 9: { images: [{ filename: 'risu image+1&x=ü.png', subfolder: 'a b/c', type: 'temp' }] } }), view]],
         ['comfy-view-params-missing', inlay(), [submitted, finished({ 9: { images: [{ filename: 'a.png' }] } }), view]],
         ['comfy-view-http-error', inlay(), [submitted, finished(), bytes('Tm90IEZvdW5k', 404)]],
-        ['comfy-view-transport-error', emotion(), [submitted, finished(), pluginFailed('http://127.0.0.1:8188/view?filename=risu_00001_.png&subfolder=&type=output')]],
+        ['comfy-view-transport-error', emotion(), [submitted, finished(), fetchFailed]],
         ['comfy-plain-fetch', inlay(), generated, { db: { usePlainFetch: true } }],
         ['comfy-prompt-special', inlay('a "q" $& \\ 한글', 'n \ud800'), generated],
     ])

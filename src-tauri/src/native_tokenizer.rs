@@ -544,7 +544,7 @@ impl GenerationCounter {
                 if text.utf8_accounting_len(budget).map_err(|error| Stage(error.into()))? > MAX_AGGREGATE_INPUT_BYTES {
                     return Err(too_long());
                 }
-                // The model's pre-tokenizer screens its input as it encodes. A probe still checks those rules.
+                // The model's pre-tokenizer screens its input as it encodes.
                 let ids = model.encode(text, budget).map_err(|error| match error {
                     StageError::Invalid(_) => Tokenizer("tokenizer_failed".into()),
                     error => Stage(error),

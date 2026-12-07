@@ -34,6 +34,17 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
+// What the user reads when the app cannot generate this send, at reservation or while the send runs.
+function unsupportedMessage(category: string, field: string | null, stage: string | null): string | null {
+    if (category === 'context-limit') return language.errors.toomuchtoken
+    if (category === 'type' && stage === 'request' && (field === 'header-name' || field === 'header-value')) {
+        return language.risuNest.nativeGeneration.requestHeader
+    }
+    if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
+        return language.risuNest.nativeGeneration.unsupported
+    }
+    return null
+}
 function failureMessage(status: NativeGenerationStatus): string {
     if (status.failure) {
         if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
@@ -48,9 +59,17 @@ function failureMessage(status: NativeGenerationStatus): string {
             }
             return language.risuNest.plugins.generationFailure
         }
+        const unsupported = unsupportedMessage(status.failure.category, status.failure.field, status.failure.stage)
+        if (unsupported !== null) return unsupported
         return `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
     }
     return `Native generation ${status.preparationError?.kind ?? status.phase}`
+}
+// A reservation that cannot prepare this send answers with a validation code instead of a ticket.
+function reservationFailureMessage(code: string): string | null {
+    const [category, field] = code.split(/:(.*)/s)
+    if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
+    return unsupportedMessage(category, field ?? null, 'preparation')
 }
 
 export interface NativeOllamaRouteOptions {
@@ -296,6 +315,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!ticket && options.intent.kind === 'continue' && options.intent.parentTicket
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
             if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
+            if (!ticket && typeof error.message === 'string' && error.message.startsWith('native-generation:')) {
+                const message = reservationFailureMessage(error.message.slice('native-generation:'.length))
+                if (message !== null) throw new Error(message)
+            }
         }
         throw error
     } finally {

@@ -738,17 +738,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         }
     }
 
-    /// Continue a dry prompt after the first summary request with the memory marker and
-    /// remaining messages, without resuming the summary service or producing storage effects.
-    pub fn probe_at_summary(&mut self, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
-        let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("supa-memory-not-suspended"))?;
-        if !matches!(dependency, Dependency::Summary) {
-            return Err(invalid("supa-memory-probe-dependency"));
-        }
-        state.supa = text("Memory summary.", budget)?;
-        self.finish(state, Finish::Fit, budget)
-    }
-
     fn suspend(&mut self, state: Box<State>, dependency: Dependency, request: HostRequest) -> Step<MemoryOutput> {
         self.suspended = Some((state, dependency));
         Step::NeedsHost(request)

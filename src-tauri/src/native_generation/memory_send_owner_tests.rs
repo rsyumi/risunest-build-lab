@@ -58,7 +58,7 @@ fn response(step: &Value) -> Reply {
     Reply::Respond { status, body: serde_json::to_vec(&body).unwrap() }
 }
 
-// The production owner uses fresh entropy in admission. This fixture's equally sized
+// The production owner draws fresh random numbers. This fixture's equally sized
 // summaries permit three of the four candidates; TS can pick them in any order, then
 // sends the chosen summaries in conversation order.
 fn qualify_random_fill(observation: &mut Value, conversation: &Value) {
