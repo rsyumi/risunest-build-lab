@@ -146,9 +146,10 @@ pub fn is_direct_deepseek(id: &str) -> bool { deepseek::ENTRIES.iter().any(|entr
 /// Stock Responses twins generated from the static OpenAI Chat Completions catalog.
 pub fn is_direct_openai_responses(id: &str) -> bool { direct_responses_entry(id).is_some() }
 
-/// Whether the static catalog entry uses the direct Anthropic Messages API.
+/// Whether the static catalog entry uses the direct Anthropic Messages API, which TS also sends the legacy models through.
 pub fn is_direct_anthropic(id: &str) -> bool {
-    anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Anthropic && entry.format == LlmFormat::Anthropic)
+    anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Anthropic
+        && matches!(entry.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy))
 }
 
 /// Stock ordinary Flash and Flash Lite models of Google AI Studio.

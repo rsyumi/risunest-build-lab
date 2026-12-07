@@ -65,9 +65,6 @@ pub(crate) struct PreparedOllamaTurn {
     pub last_memory: Option<Option<Value>>,
     pub character_name: String,
     pub user_name: String,
-    /// The response row's `promptInfo` from the start of the send; `None` keeps `{}`.
-    #[serde(skip)]
-    pub(super) prompt_info: Option<Value>,
 }
 
 #[cfg(test)]
@@ -115,13 +112,11 @@ fn active_triggers(value: &Value, streaming: bool) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool,
-    streaming: bool) -> Result<(), PreparationError> {
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
-        // A buffered reply calls the handlers once at its end. A stream would call them for partial text, which needs
-        // to know whether the WebView is reading it.
-        Some(report) if streaming && report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
+        Some(report) if report.edit_process != 0 => Err(unsupported("plugins.editProcess")),
+        Some(report) if report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
@@ -182,7 +177,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display, streaming)?;
+    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
@@ -215,7 +210,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     Ok((scripts, streaming))
 }
 
-pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String, pub(super) prompt_info: Option<Value> }
+pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String }
 
 // The greeting index after `characterFormatUpdate`, which sets `chat.fmIndex ??= cha.firstMsgIndex ?? -1`.
 fn greeting_index(snapshot: &PreparationSnapshot) -> Value {
@@ -248,14 +243,7 @@ pub(super) fn names(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget)
         Some(bound) => marker(&bound["name"], "")?,
         None => marker(&db["username"], "User")?,
     };
-    Ok(Names { character_name, user_name, prompt_info: None })
-}
-
-// `promptInfo`, which `sendChat` builds before it prepares the request, from the records the send started with.
-fn prompt_info(evaluation: &Evaluation, budget: &Budget) -> Result<Option<Value>, PreparationError> {
-    let info = risunest_prompt::machine::prompt_info(&evaluation.input, &evaluation.modules, budget)
-        .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
-    Ok(info.as_ref().and_then(super::preparation_effects::stored))
+    Ok(Names { character_name, user_name })
 }
 
 // `JSON.parse` of a stored record: JS property order (array-index keys ascending, then the others in stored order) and
@@ -365,8 +353,8 @@ impl TokenCounter for Tokens {
     fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> { Err(invalid("resume")) }
 }
 
-// The owner runs no plugin callback but the `editprocess` hooks, nor Lua outside the start trigger and the `editRequest`
-// listeners; the machine ends a send that reaches one.
+// The owner does not run plugin callbacks (L25) yet, nor Lua outside the start trigger and the `editRequest` listeners;
+// the machine ends a send that reaches one.
 pub(super) fn host_refusal(request: &HostRequest) -> &'static str {
     match request {
         HostRequest::Lua { .. } => "lua",
@@ -427,10 +415,10 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
             super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
-        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
+        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse", "promptInfoInsideChat"] {
             if truth(&db[field]) { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
@@ -570,25 +558,11 @@ struct MachineTrace {
     failure: TokenizerFailure,
     lua_init_failed: bool,
     memory_cut: super::rng::DependencyCut,
-    /// Why the plugin call this core yielded last failed, and whether its message is shown.
-    plugin_failure: Option<(&'static str, bool)>,
 }
 
 impl MachineTrace {
-    // A plugin hook that failed, Stop ended, or whose chain ended with something other than text.
-    fn plugin_error(&self, error: &StageError) -> Option<PreparationError> {
-        let (cause, message) = match (error, self.plugin_failure) {
-            (StageError::Host(message), Some((cause, shown))) => (cause, shown.then(|| String::from_utf16_lossy(message))),
-            (StageError::Cancelled, Some((cause, _))) => (cause, None),
-            (StageError::Invalid(name), _) if name == "plugin-hook-result" => ("result", None),
-            _ => return None,
-        };
-        Some(PreparationError::Plugin { cause: cause.into(), message })
-    }
-
     // An init error of trigger Lua: TS throws out of `runTrigger`, and the send fails with what it stored.
     fn error(&self, error: StageError) -> PreparationError {
-        if let Some(error) = self.plugin_error(&error) { return error; }
         match error {
             StageError::Host(_) if self.lua_init_failed => PreparationError::Invalid("trigger-error".into()),
             StageError::Host(message) if self.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(&message)),
@@ -634,10 +608,6 @@ impl MachineCore {
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
         if matches!(reply, HostReply::Failed { .. }) { self.trace.lua_init_failed = true; }
     }
-    /// Records why the plugin call this core yielded last failed; `shown` keeps the reply's message for the route.
-    pub(super) fn plugin_failed(&mut self, cause: &'static str, shown: bool) {
-        self.trace.plugin_failure = Some((cause, shown));
-    }
     pub(super) fn start(mut self, budget: &Budget) -> CoreYield {
         let step = self.machine.start(budget);
         self.accept(step)
@@ -663,7 +633,6 @@ impl MachineCore {
 
 impl RawMachineCompletion {
     pub(super) fn diagnostic(&self) -> Option<PreparationError> {
-        if let Some(error) = self.outcome.as_ref().err().and_then(|error| self.trace.plugin_error(error)) { return Some(error); }
         if self.outcome.is_err() {
             if let Some(error) = self.trace.failure.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
                 return Some(PreparationError::Tokenizer(error.clone()));
@@ -725,7 +694,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         // The trigger evaluates CBS against its own variables, drawing from the same `Math.random()`.
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
-        let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
+        let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?;
         let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
         let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone());
@@ -853,7 +822,7 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
-        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info })
+        character_name: names.character_name, user_name: names.user_name })
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.
@@ -889,7 +858,6 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     let (budget, evaluation) = evaluation()?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
-    let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, ..names };
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, draws, cache);
     Ok(OwnedStart { names, budget, progress })

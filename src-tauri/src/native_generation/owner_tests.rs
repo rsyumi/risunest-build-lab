@@ -42,10 +42,6 @@ mod deepseek_send;
 mod direct_reroll;
 #[path = "sync_bound_send_oracle_tests.rs"]
 mod sync_bound_send_oracle;
-#[path = "plugin_editprocess_owner_tests.rs"]
-mod plugin_editprocess;
-#[path = "plugin_editoutput_owner_tests.rs"]
-mod plugin_editoutput;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -436,7 +432,7 @@ impl Harness {
     // The command's owned preparation, through the same access as the owner.
     async fn prepare(&self, ticket: &Ticket) -> service::PreparationServiceResult<ReadyPreparation> { self.prepare_limited(ticket, RegistryLimits::PRODUCTION).await }
     async fn prepare_limited(&self, ticket: &Ticket, limits: RegistryLimits) -> service::PreparationServiceResult<ReadyPreparation> {
-        service::prepare_ready_ollama_async_limited(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), limits, None, None).await
+        service::prepare_ready_ollama_async_limited(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), limits, None).await
     }
     // The unowned compatibility entry, for the Ready records whose send effects the owner still writes.
     fn ready_unowned(&mut self) -> ReadyOllama {
@@ -447,7 +443,7 @@ impl Harness {
         }
     }
     fn preparing(&self, ticket: &Ticket) -> tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>> {
-        tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), None, None))
+        tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), None))
     }
     fn cache_opens(&self) -> usize { self.access.cache_opens.load(std::sync::atomic::Ordering::SeqCst) }
     fn faults(&self, faults: Vec<Option<Fault>>) { *self.access.faults.lock().unwrap() = faults.into(); }
@@ -2071,31 +2067,6 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
             database["botPresets"][0]["promptTemplate"] = template;
         }
         let mut harness = setup_database(database);
-        // A setting the route does not serve refuses the reservation; a request the builder cannot form fails the send
-        // when the owner dispatches it. Neither sends a request.
-        let (refusal, unbuilt) = match id {
-            "cache-card-one-hour" | "automatic-cache-one-hour" => (Some("promptCache"), None),
-            "adaptive-opus" | "budget-thinking" => (None, Some("thinking")),
-            "cache-card" | "automatic-cache" => (None, Some("promptCache")),
-            _ => (None, None),
-        };
-        if let Some(name) = refusal {
-            let actual = service::reserve_ollama(&mut harness.store, &harness.intent);
-            assert!(matches!(actual, Err(GenerationError::Preparation(PreparationError::Unsupported(actual))) if actual == name), "{id}");
-            assert!(service::active_generations(&harness.store).unwrap().is_empty(), "{id}");
-            assert!(server.requests().is_empty(), "{id}");
-            continue;
-        }
-        if let Some(name) = unbuilt {
-            let mut ready = harness.ready().await;
-            let ticket = ready.ticket().clone();
-            if !proxy { ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin)); }
-            let execution = finish(harness.execute(ready)).await;
-            assert_eq!(phase(&execution), Phase::Failed, "{id}");
-            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported", Some(name), Some("request")), "{id}");
-            assert!(server.requests().is_empty(), "{id}");
-            continue;
-        }
 
         let key = match definition["credential"].as_str() {
             Some("missing") => "undefined",
@@ -2169,7 +2140,6 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom header value", custom(json!([["header::x-trace","first\nsecond"]]), &fixture), failure("type", Some("header-value"), Some("request"))),
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
-        ("custom thinking", custom(json!([["thinking.type","adaptive"]]), &fixture), unsupported("thinking")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
         ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), unsupported("url-form")),
@@ -3419,49 +3389,16 @@ async fn the_dispatch_claim_waits_within_its_bound_for_device_admission_a_render
     } }
 }
 
-// `sendChat` builds `promptInfo` before it prepares the request, so the row keeps what the send started with whatever the
-// setting and the toggles become while the reply is pending.
 #[tokio::test]
-async fn prompt_info_inside_chat_stores_the_prompt_info_the_send_started_with() {
-    let toggles = |value: &str| ["toggle_flag", "toggle_mode"].into_iter().map(|name| lww::UnitMutation::Set {
-        key: UnitKey::new(&["toggle", name]).unwrap(), value: json!(value) }).collect::<Vec<_>>();
-    for enabled in [true, false] {
-        let release = Arc::new(Notify::new());
-        let server = serve(vec![gated(&release, reply(r#""Reply with prompt info.""#, None))]).await;
-        let mut harness = setup(&server.origin, json!({
-            "promptInfoInsideChat": enabled,
-            "explicitGlobalChatVariables": {"toggle_flag": "1", "toggle_mode": "1"},
-            "modules": [{"id": "toggles", "name": "Synthetic toggles", "customModuleToggle": "flag=Flag\nmode=Mode=select=Low,High"}],
-            "enabledModules": ["toggles"],
-        }), None);
-        let ready = harness.ready().await;
-        let task = harness.execute(ready);
-        server.seen().await;
-        harness.commit(WorkingSetCommit { unit_mutations: Some(toggles("0")),
-            root_mutations: Some(vec![RootMutation::Set { key: "promptInfoInsideChat".into(), value: json!(!enabled) }]), ..Default::default() });
-        let root = harness.store.read_root(None).unwrap().value;
-        assert_eq!((&root["promptInfoInsideChat"], &root["explicitGlobalChatVariables"]["toggle_flag"]), (&json!(!enabled), &json!("0")));
-        release.notify_one();
-        let execution = finish(task).await;
-        assert_eq!(phase(&execution), Phase::Completed);
-        let row = harness.messages().last().unwrap().clone();
-        assert_eq!(row["data"], "Reply with prompt info.");
-        let started = json!({"promptName": "Synthetic preset", "promptToggles": [{"key": "Flag", "value": "ON"}, {"key": "Mode", "value": "High"}]});
-        assert_eq!(row["promptInfo"], if enabled { started } else { json!({}) }, "enabled at start: {enabled}");
-        assert_eq!(server.requests().len(), 1);
-    }
-}
-
-#[tokio::test]
-async fn prompt_text_info_inside_chat_refuses_the_reservation_and_fails_a_run_it_was_enabled_for_later() {
+async fn prompt_info_inside_chat_refuses_the_reservation_and_fails_a_run_it_was_enabled_for_later() {
     let server = serve(Vec::new()).await;
-    let mut harness = setup(&server.origin, json!({"promptInfoInsideChat": true, "promptTextInfoInsideChat": true}), None);
+    let mut harness = setup(&server.origin, json!({"promptInfoInsideChat": true}), None);
     let (revision, root) = (harness.store.revision().unwrap(), harness.store.read_root(None).unwrap().value);
     assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
         Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "promptInfoInsideChat"));
     assert_eq!((harness.store.revision().unwrap(), harness.store.read_root(None).unwrap().value), (revision, root));
     // Enabled after reservation, it fails the run, which keeps the interaction count it committed first.
-    let setting = |value: bool| WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "promptTextInfoInsideChat".into(), value: json!(value) }]), ..Default::default() };
+    let setting = |value: bool| WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "promptInfoInsideChat".into(), value: json!(value) }]), ..Default::default() };
     harness.commit(setting(false));
     let ticket = harness.reserve();
     harness.commit(setting(true));
