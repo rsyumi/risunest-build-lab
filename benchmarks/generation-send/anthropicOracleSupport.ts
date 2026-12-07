@@ -54,7 +54,6 @@ type Case = Overrides & {
     overload?: boolean
     repeatReply?: boolean
     action?: 'stop-held'
-    keepAliveTicks?: number
 }
 
 const activateRoots = () => {
@@ -169,81 +168,6 @@ function observeRetrySleeps(enabled: boolean) {
     return { elapsed: () => sleeps * 1000, restore() { globalThis.setTimeout = original } }
 }
 
-const KEEP_ALIVE_INTERVAL_MS = 20_000
-
-// Retrieval caching starts one 20-second interval on its first registration. The callback is captured instead of
-// scheduled, so the test runs its ticks on a mocked clock.
-function captureObserverInterval() {
-    const original = globalThis.setInterval
-    const interval: { tick?: () => void } = {}
-    globalThis.setInterval = ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
-        if (ms !== KEEP_ALIVE_INTERVAL_MS) return original(callback, ms, ...args)
-        if (interval.tick) throw new Error('Retrieval caching started a second interval')
-        interval.tick = () => callback(...args)
-        return 0
-    }) as typeof globalThis.setInterval
-    return { interval, restore() { globalThis.setInterval = original } }
-}
-
-// Runs the observer's ticks on a clock that starts when the Send ended, and records the keep-alive requests. Each
-// request is answered and read before the next tick, so a repeat after a failed reply is counted with its tick.
-async function driveKeepAlive(fixture: Fixture, interval: { tick?: () => void }, entry: Case, from: number) {
-    const tick = interval.tick
-    if (!tick) throw new Error(entry.id + ': retrieval caching did not start its interval')
-    const received = fixture.requestCount
-    const exchange = captureNetwork(fixture, () => 0)
-    const forward = globalThis.fetch
-    const settled: Promise<void>[] = []
-    globalThis.fetch = (input, init) => {
-        let done!: () => void
-        settled.push(new Promise<void>(resolve => { done = resolve }))
-        return forward(input, init).then(response => {
-            for (const method of ['text', 'json', 'arrayBuffer'] as const) {
-                const read = response[method].bind(response)
-                Object.defineProperty(response, method, { configurable: true, value: () => read().finally(done) })
-            }
-            return response
-        }, (error: unknown) => { done(); throw error })
-    }
-    const now = vi.spyOn(Date, 'now')
-    const fires: { tick: number; requests: number }[] = []
-    try {
-        for (let index = 1; index <= entry.keepAliveTicks!; index++) {
-            now.mockReturnValue(from + index * KEEP_ALIVE_INTERVAL_MS)
-            const before = exchange.calls.length
-            tick()
-            await immediate()
-            let awaited = 0
-            while (awaited < settled.length) {
-                while (awaited < settled.length) await settled[awaited++]
-                await immediate()
-            }
-            if (exchange.calls.length > before) fires.push({ tick: index, requests: exchange.calls.length - before })
-        }
-    } finally {
-        now.mockRestore()
-        globalThis.fetch = forward
-        exchange.restore()
-    }
-    expect(exchange.blocked(), entry.id).toBe(0)
-    expect(fixture.requestCount, entry.id).toBe(received + exchange.calls.length)
-    const configured = entry.preset?.aiModel === 'reverse_proxy' ? PROXY_KEY : CLAUDE_KEY
-    const requests = exchange.calls.map((call, index) => {
-        const wire = fixture.requests[received + index]
-        expect(wire.path, entry.id).toBe(entry.expectPath ?? MESSAGES_PATH)
-        expect(wire.text, entry.id).toBe(call.body)
-        expect(wire.headers['x-api-key'] === configured, entry.id + ' exact synthetic key').toBe(true)
-        const named = call.headers.map(([header]) => header.toLowerCase())
-        return {
-            url: call.url, adapter: exchange.adapters[index], method: call.method, headers: safeHeaders(call.headers), body: call.body,
-            wire: { origin: wire.origin, path: wire.path, headers: safeHeaders(named.filter(header => wire.headers[header] !== undefined)
-                .map(header => [header, wire.headers[header]])) },
-        }
-    })
-    const first = requests[0]
-    return { fires, tape: requests.every(request => JSON.stringify(request) === JSON.stringify(first)) ? [first] : requests }
-}
-
 function scripted(fixture: Fixture, entry: Case) {
     if (entry.repeatReply) fixture.setReply(entry.replies![0])
     else fixture.script(entry.replies ?? [])
@@ -259,12 +183,11 @@ function caseMessages(entry: Case) {
     ]
 }
 
-export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'keepalive') {
+export async function recordAnthropicSend(name: 'send' | 'owner-response') {
     for (const level of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {})
     const storeSet = readOracleCases<Case>('native-generation/anthropic', name)
     const base = readBase(storeSet)
     const { fixture, dispose } = await startFixture(startAnthropicFixture)
-    const observer = name === 'keepalive' ? captureObserverInterval() : undefined
     let restoreAsset: (() => void) | undefined
     const results: { database: { root?: RecordValue } }[] = []
     try {
@@ -365,7 +288,7 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             expect(fixture.requestCount, entry.id + ' ' + outcome).toBe(count)
             expect(exchange.calls, entry.id).toHaveLength(count)
             expect(exchange.blocked(), entry.id).toBe(0)
-            if (name !== 'owner-response') {
+            if (name === 'send') {
                 expect(returned, entry.id).toBe(true)
                 expect(alerts.shown, entry.id).toEqual([])
             }
@@ -413,12 +336,6 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             }
             const first = requests[0]
             const requestTape = requests.every(request => JSON.stringify(request) === JSON.stringify(first)) ? [first] : requests
-            let keepAlive: Awaited<ReturnType<typeof driveKeepAlive>> | undefined
-            if (entry.keepAliveTicks) {
-                // The registration falls between these two reads, so the first tick that is 4.5 minutes after it is known.
-                expect(ended! - started, entry.id).toBeLessThan(KEEP_ALIVE_INTERVAL_MS / 2)
-                keepAlive = await driveKeepAlive(fixture, observer!.interval, entry, ended!)
-            }
             results.push(withoutOrigins({
                 database,
                 requests: { count, tape: requestTape, aborted: fixture.abortedCount, ...(entry.overload
@@ -432,24 +349,20 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
                 returned: returned ?? null, thrown: thrown === null ? null : scrub(thrown),
                 ...(historyTokenizer ? { historyTokenizer } : {}),
                 stored: { messageCount: saved.length, outputs, ...(entry.history ? { lastMemory: savedChat.lastMemory ?? null } : {}) },
-                ...(keepAlive ? { keepAlive } : {}),
             }, fixture))
         }
     } finally {
-        observer?.restore()
         restoreAsset?.()
         await dispose()
     }
     for (const secret of [CLAUDE_KEY, PROXY_KEY]) expect(secretPaths(results, secret)).toEqual([])
     const compact = compactRoots(results)
-    const variable = { send: 'RISUNEST_ANTHROPIC_SEND_ORACLE', 'owner-response': 'RISUNEST_ANTHROPIC_OWNER_RESPONSE_ORACLE',
-        keepalive: 'RISUNEST_ANTHROPIC_KEEPALIVE_ORACLE' }[name]
+    const variable = name === 'send' ? 'RISUNEST_ANTHROPIC_SEND_ORACLE' : 'RISUNEST_ANTHROPIC_OWNER_RESPONSE_ORACLE'
     writeFreshCapture(variable, { schema: storeSet.schema, cases: storeSet.cases.map((entry, index) => ({ id: entry.id, result: compact[index] })) })
     return settleOracle(storeSet, compact, {
-        generator: 'benchmarks/generation-send/anthropic-' + (name === 'owner-response' ? 'owner-response-' : '') + 'oracle.test.ts',
+        generator: 'benchmarks/generation-send/anthropic-' + (name === 'send' ? '' : 'owner-response-') + 'oracle.test.ts',
         tsSources: [...tsSources.filter(source => !source.includes('/openAI/')), 'src/ts/process/request/anthropic.ts',
             'src/ts/model/providers/anthropic.ts', 'src/ts/tokenizer.ts', 'src/ts/cbs.ts', 'src/ts/conversationMutations.ts',
-            'src/ts/storage/persistentDataRuntime.svelte.ts', 'src/ts/process/templates/templates.ts',
-            ...(name === 'keepalive' ? ['src/ts/observer.svelte.ts'] : [])],
+            'src/ts/storage/persistentDataRuntime.svelte.ts', 'src/ts/process/templates/templates.ts'],
     })
 }

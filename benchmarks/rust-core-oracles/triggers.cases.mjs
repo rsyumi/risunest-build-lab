@@ -1102,3 +1102,66 @@ const routeFile = { schema: 1, base, cases: routeCases }
 const routePath = fileURLToPath(new URL('../../tests/fixtures/rust-core/triggers/route-declines.cases.json', import.meta.url))
 writeFileSync(routePath, `${JSON.stringify(routeFile, null, 1)}\n`)
 console.log(`${routeCases.length} route cases`)
+
+// Searches through the real `HypaProcesser` (similarity.cases.json): MiniLM, as `hypaModel` is unset. `embeddings` are
+// the vectors each `runEmbedding` call returns, in call order, or the message it throws; `seeds` are embedding cache rows
+// stored before the run, as `HypaProcesser` writes them. The native replay answers the same calls from the page.
+const similarityCases = []
+function searchCase(id, spec) {
+    const entry = { id, mode: 'start', character: { ...low, triggerscript: spec.triggers }, embeddings: spec.embeddings }
+    if (spec.seeds) entry.seeds = spec.seeds
+    similarityCases.push(entry)
+}
+const vectors = (...rows) => ({ vectors: rows })
+searchCase('similarity-v2-ranks', {
+    triggers: [S([similar('q {{getvar::name}}', 'alpha§beta§gamma'), set('after', '[{{getvar::sim}}]')])],
+    embeddings: [vectors([1, 0], [0, 1], [0.5, 0.5]), vectors([0, 1])],
+})
+searchCase('similarity-v1-ranks', {
+    triggers: [S([similar1('{{getvar::name}}', 'one§two§three')])],
+    embeddings: [vectors([0.25, 0], [1, 0], [0.5, 0]), vectors([1, 0])],
+})
+// The sort's comparator (`a.similarity > b.similarity ? -1 : 0`) leaves equal scores in the order the vectors hold.
+searchCase('similarity-equal-scores', {
+    triggers: [S([similar('q', 'a§b§c§d§e')])],
+    embeddings: [vectors([1], [3], [2], [3], [1]), vectors([1])],
+})
+// Documents embed in calls of 50, and 70 rows sort as two runs and a merge.
+const many = Array.from({ length: 70 }, (_, index) => `d${index}`)
+searchCase('similarity-many-documents', {
+    triggers: [S([similar('q', many.join('§'))])],
+    embeddings: [vectors(...many.slice(0, 50).map((_, index) => [index % 3])), vectors(...many.slice(50).map((_, index) => [(index + 50) % 3])), vectors([1])],
+})
+searchCase('similarity-empty-value', { triggers: [S([similar('q', ''), set('after', '[{{getvar::sim}}]')])], embeddings: [vectors([1]), vectors([1])] })
+// Empty segments are documents, and a repeated text is embedded and written once per occurrence.
+searchCase('similarity-empty-segments', {
+    triggers: [S([similar('q', '§a§'), set('after', '[{{getvar::sim}}]')])],
+    embeddings: [vectors([2], [1], [3]), vectors([1])],
+})
+// A cached document comes after the fresh ones, so it loses a tie it would win by position.
+searchCase('similarity-cached-ties', {
+    triggers: [S([similar('q', 'b§c§a')])],
+    seeds: [{ text: 'b', vector: [1, 0] }],
+    embeddings: [vectors([1, 0], [0, 1]), vectors([1, 0])],
+})
+// The second search reads what the first wrote.
+searchCase('similarity-second-search-reads-the-first', {
+    triggers: [S([similar('q', 'x§y'), similar('{{getvar::sim}}', 'y§z', { outputVar: 'sim2' })])],
+    embeddings: [vectors([1, 0], [0, 1]), vectors([0, 1]), vectors([1, 1]), vectors([1, 0])],
+})
+// A cached vector whose width differs from the fresh ones is embedded again.
+searchCase('similarity-stale-dimensions', {
+    triggers: [S([similar('q', 'a§b')])],
+    seeds: [{ text: 'a', vector: [1, 1, 1] }],
+    embeddings: [vectors([0, 1]), vectors([1, 0]), vectors([1, 0])],
+})
+// A failed embedding throws out of the trigger after the variables written before the search were flushed.
+searchCase('similarity-embedding-failure', {
+    triggers: [S([set('before', '1'), similar('q', 'a§b'), set('after', '1')])],
+    embeddings: [{ failure: 'Synthetic MiniLM failure.' }],
+})
+
+const similarityFile = { schema: 1, base, cases: similarityCases }
+const similarityPath = fileURLToPath(new URL('../../tests/fixtures/rust-core/triggers/similarity.cases.json', import.meta.url))
+writeFileSync(similarityPath, `${JSON.stringify(similarityFile, null, 1)}\n`)
+console.log(`${similarityCases.length} similarity cases`)

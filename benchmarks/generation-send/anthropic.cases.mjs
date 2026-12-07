@@ -84,13 +84,6 @@ const owner = [
     { id: 'stop-while-response-held', action: 'stop-held', root: { requestRetrys: 0 } },
 ]
 
-// Retrieval caching: the Send, then the observer's 20-second ticks driven past its five keep-alive requests.
-const keepalive = [
-    { id: 'retrieval-caching', root: { claudeRetrivalCaching: true }, keepAliveTicks: 100 },
-    { id: 'retrieval-caching-proxy', root: { claudeRetrivalCaching: true }, preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/v1' },
-        expectPath: '/fixture/v1/messages', keepAliveTicks: 15 },
-]
-
-for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive]]) {
+for (const [name, cases] of [['send', send], ['owner-response', owner]]) {
     writeFileSync(new URL(name + '.cases.json', output), JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
 }

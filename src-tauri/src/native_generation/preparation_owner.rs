@@ -420,9 +420,10 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 }
                 match request {
                     HostRequest::Embed(request) if core.waiting_on_local_embedding() && context.is_some() => {
-                        // Hanurai and HypaV2 finish their reached inference after a user Stop, while HypaV3
-                        // can interrupt this dependency. Renderer loss and hard cancellation still close the port.
-                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding());
+                        // Hanurai, HypaV2 and a trigger search finish their reached inference after a user Stop, while
+                        // HypaV3, and a trigger search under its page, can interrupt this dependency. Renderer loss and
+                        // hard cancellation still close the port.
+                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding() || core.trigger_search_stops());
                         match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop).await {
                             Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: stop.cloned() },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),

@@ -29,7 +29,6 @@ pub(crate) mod ollama_decode;
 pub(crate) mod ollama_transport;
 mod provider_http;
 mod anthropic_transport;
-mod anthropic_keepalive;
 mod gemini_transport;
 mod openai_transport;
 pub(crate) mod sub_request;
@@ -41,3 +40,4 @@ mod sub_request_tests;
 pub(crate) mod commands;
 #[cfg(test)]
 mod commands_tests;
+mod trigger_similarity;

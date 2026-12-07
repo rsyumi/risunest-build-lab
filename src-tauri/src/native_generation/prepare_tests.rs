@@ -747,7 +747,7 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (json!({"root":{"presetChain":"other"},"character":{"triggerscript":start(json!({"type":"command","value":"/setvar key=ran yes"}))}}),
             "triggers"),
         (json!({"character":{"lowLevelAccess":true,"triggerscript":start(json!({"type":"v2CheckSimilarity","sourceType":"value","source":"a",
-            "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "triggers"),
+            "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "memory-local-embedding"),
         (json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}), "prebuiltAssetCommand"),
         // An editprocess rule declines whether or not it matches.
         (json!({"character":{"customscript":[script("Synthetic", "@@repeat_back end", "")]}}), "regex.repeatBack"),
@@ -1030,6 +1030,7 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("plugins", json!({"root":{"useStreaming":true}})),
         ("tools", json!({"root":{"useStreaming":true},"preset":{"modelTools":["synthetic"]}})),
         ("promptCache", json!({"root":{"claude1HourCaching":true}})),
+        ("claudeRetrivalCaching", json!({"root":{"claudeRetrivalCaching":true}})),
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
         ("tools", json!({"preset":{"modelTools":["synthetic"]}})),
