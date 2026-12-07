@@ -12,7 +12,7 @@ use risunest_prompt::{machine::PromptInput, response::OutputTriggers};
 use risunest_records::{modules::SelectedModules, preset::Preset, root::{copy, Root}, settings::Settings};
 use risunest_regex::engine::JsPatternEngine;
 use risunest_triggers::input::{RandomIds, TriggerInput};
-use risunest_triggers::runner::{self, Dependencies, TriggerRun};
+use risunest_triggers::runner::{self, TriggerRun};
 use std::borrow::Cow;
 
 // The request the prompt machine runs the start trigger with.
@@ -154,12 +154,6 @@ impl TokenCounter for NoOutputTokens {
 /// admission that reserves the send counts exactly. A decline the stored triggers decide is the send's decline.
 pub(super) fn reaches_counts(input: &TriggerInput, budget: &Budget) -> Result<bool, StageError> {
     runner::reaches_counts(input, &start(), budget).map_err(route_error)
-}
-
-/// The declines the machine's admission of the start trigger gives before the run, with the dependencies [`stage`]
-/// wires: Lua, and no search or model host.
-pub(super) fn admit_start(input: &TriggerInput, budget: &Budget) -> Result<(), StageError> {
-    runner::admit(input, &start(), Dependencies { lua: true, ..Dependencies::default() }, budget).map_err(route_error)
 }
 
 /// The start trigger stage: CBS through the prompt's snapshot under the trigger's variables, `Math.random()` from the

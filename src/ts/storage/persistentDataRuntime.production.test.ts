@@ -735,9 +735,9 @@ describe('production persistent working-set publication', () => {
             finally { inBackendCommit = false }
         })
         try {
-            const baseline = coordinator.capturePersistentBaselineRoot().detach().root
+            const baseline = coordinator.capturePersistentBaselineRoot()
             baseline.modules[0].name = 'Detached baseline only'
-            expect(coordinator.capturePersistentBaselineRoot().detach().root.modules[0].name).toBe('Before')
+            expect(coordinator.capturePersistentBaselineRoot().modules[0].name).toBe('Before')
             getDatabase().modules[0].name = 'After'
             runtime.markPersistentDataDirty(1)
             await runtime.flushPendingData('cached-root-adoption')

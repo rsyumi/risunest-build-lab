@@ -1,4 +1,5 @@
 use super::{
+    inputs::{unsupported, PreparationError},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, DiagnosticSecrets, OpenResponse},
 };
@@ -72,6 +73,18 @@ impl GeminiConfig {
         } else { spec };
         Ok(spec)
     }
+}
+
+pub(super) fn dry_check(mut messages: Vec<PromptMessage>, config: &GeminiConfig) -> Result<(), PreparationError> {
+    use super::profile::build_error;
+    let limits = super::owner::OwnerLimits::production();
+    let budget = Budget::new(limits.compat, std::sync::Arc::default()).map_err(|error| build_error(error.into()))?;
+    super::prepare::unescape_messages(&mut messages, &budget).map_err(|error| build_error(error.into()))?;
+    let spec = config.build(messages, &budget).map_err(build_error)?;
+    http::prepare_request(spec, limits.transport, &budget).map(|_| ()).map_err(|error| match error {
+        Failure::Limit(_) => unsupported("requestBudget"),
+        _ => unsupported("requestBuild"),
+    })
 }
 
 fn provider_error(error: BuildError, stage: Stage, status: Option<u16>, secrets: &DiagnosticSecrets, budget: &Budget) -> Failure {

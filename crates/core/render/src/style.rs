@@ -33,7 +33,7 @@ pub struct StyleEntry {
 
 /// `decodeStyleContent` (`src/ts/parser/parser.svelte.ts:1285-1335`) from the CSS after CBS on: the scoped CSS, or the
 /// fallback for the error the parser or the selector parser throws. The scoping container is the `.chattext ` prefix
-/// `decodeStyleRule` writes (`src/ts/parser/parser.svelte.ts`).
+/// `decodeStyleRule` writes (`parser.svelte.ts:1247`).
 pub fn scope_style(text: &Text, return_css_error: bool, budget: &Budget) -> Result<StyleOutcome> {
     let meter = Meter::new(budget);
     let src: Units = units_of(text);
@@ -190,69 +190,4 @@ pub fn has_risu_style(text: &Text) -> bool {
         from = index + 1;
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::RenderError;
-    use risunest_ir::budget::Limits;
-    use std::sync::{atomic::AtomicBool, Arc};
-
-    fn budget(max_work: usize) -> Budget {
-        let limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 24, max_text_units: 1 << 24, max_values: 1 << 22, max_depth: 128,
-            max_work };
-        Budget::new(limits, Arc::new(AtomicBool::new(false))).expect("limits")
-    }
-
-    fn text(value: &str, budget: &Budget) -> Text { Text::from_str(value, budget).expect("text") }
-    fn hex(css: &str, budget: &Budget) -> Text { text(&css.bytes().map(|byte| format!("{byte:02x}")).collect::<String>(), budget) }
-    fn string(value: &Text) -> String { String::from_utf16_lossy(&units_of(value)) }
-
-    /// The node kind and text an outcome puts in place of the element.
-    fn shown(outcome: &StyleOutcome) -> (&'static str, String) {
-        match outcome {
-            StyleOutcome::Style(css) => ("style", string(css)),
-            StyleOutcome::Fallback(text) => ("fallback", string(text)),
-        }
-    }
-
-    #[test]
-    fn the_table_holds_each_payload_once_in_first_seen_order_and_no_outcome_for_cbs() {
-        let budget = budget(1 << 30);
-        let css = ["a{x:1}", "b{y:2}", "a{x:1}", "c{content:\"{{char}}\"}", "b{y:2}"];
-        let payloads: Vec<Text> = css.iter().map(|css| hex(css, &budget)).collect();
-        let table = style_table(&payloads, true, &budget).expect("within the budget");
-        let entries: Vec<(String, String, Option<(&str, String)>)> =
-            table.iter().map(|entry| (string(&entry.payload), string(&entry.decoded), entry.outcome.as_ref().map(shown))).collect();
-        assert_eq!(entries, [
-            (string(&payloads[0]), css[0].to_string(), Some(("style", ".chattext a{x:1;}".to_string()))),
-            (string(&payloads[1]), css[1].to_string(), Some(("style", ".chattext b{y:2;}".to_string()))),
-            (string(&payloads[3]), css[3].to_string(), None),
-        ]);
-    }
-
-    #[test]
-    fn a_budget_error_ends_the_render_instead_of_becoming_a_css_error() {
-        let css = text(&format!("b{{x:{}}}", "a".repeat(10_000)), &budget(1 << 30));
-        let outcome = scope_style(&css, true, &budget(1000));
-        assert!(matches!(outcome, Err(RenderError::Budget(risunest_ir::Error::Limit("work")))), "{outcome:?}");
-    }
-
-    /// The library reads a token past the end of these selectors, and JavaScript throws a `TypeError` whose text
-    /// names engine internals; the port fails with texts of its own.
-    #[test]
-    fn missing_tokens_fail_with_texts_of_the_port() {
-        let budget = budget(1 << 30);
-        for (css, error) in [
-            (".e[x*]{padding:0}", "Expected a token after \"*\" in an attribute selector."),
-            (".e[x|]{padding:0}", "Expected a token after \"|\" in an attribute selector."),
-            (".e[x=a*b]{padding:0}", "An attribute value has no raw text to extend."),
-            (".e:is(/*)*/{padding:0}", "Expected a selector after an opening parenthesis."),
-            ("(/*)*/{padding:0}", "Expected a selector after an opening parenthesis."),
-        ] {
-            let outcome = scope_style(&text(css, &budget), true, &budget).expect("within the budget");
-            assert_eq!(shown(&outcome), ("fallback", format!("CSS ERROR: Error: {error}")), "{css}");
-        }
-    }
 }

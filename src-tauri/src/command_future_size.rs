@@ -154,6 +154,7 @@ async_commands![
     native_media::ipc::native_media_inlay_input_chunk_raw,
     native_media::ipc::native_media_encode_inlay_finish,
     native_media::ipc::native_media_inlay_output_read,
+    native_media::provider_image::native_media_provider_image,
     asset_repository::commands::asset_cas_read_bytes,
     asset_repository::commands::asset_cas_stat_object,
     asset_repository::commands::asset_cas_stat_objects,
@@ -228,11 +229,6 @@ async_commands![
     native_generation::commands::native_generation_active,
     native_generation::commands::native_generation_capture_witness,
     native_generation::commands::native_generation_proof,
-    native_mcp::native_mcp_open,
-    native_mcp::native_mcp_connect,
-    native_mcp::native_mcp_list_tools,
-    native_mcp::native_mcp_call_tool,
-    native_mcp::native_mcp_page_next,
 ];
 
 fn compact(path: &str) -> String {

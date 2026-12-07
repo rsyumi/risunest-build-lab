@@ -2424,41 +2424,6 @@ describe('SaveCoordinator', () => {
         expect(store.readConversation).not.toHaveBeenCalled()
     })
 
-    it('saves a local edit that restores a root field value an explicit operation replaced', async () => {
-        const database = makeDatabase()
-        const before = 'Main prompt before the explicit operation replaced it'
-        const replaced = 'Main prompt that the explicit operation committed in its place'
-        database.mainPrompt = before
-        const store = createStoreStub({
-            commit: vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 })),
-            readRoot: vi.fn(async () => ({ revision: 4, value: captureRoot(database) })),
-            readCharacter: vi.fn(async () => ({
-                revision: 4,
-                value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
-            })),
-        })
-        const coordinator = new SaveCoordinator({
-            store,
-            captureRoot: () => captureRoot(database),
-            captureSelectedCharacter: () => database.characters[0],
-            replaceDatabase: vi.fn(),
-            publishCharacterMutation: vi.fn((result) => { Object.assign(database, result.root) }),
-        })
-        coordinator.initialize(4)
-        await expect(coordinator.mutatePersistentCharacterDetail('char-a', 'replace-main-prompt', ({ root }) => {
-            root.mainPrompt = replaced
-        })).resolves.toBe(true)
-        expect(database.mainPrompt).toBe(replaced)
-
-        database.mainPrompt = before
-        await coordinator.flushPendingDataLocally('restore-main-prompt')
-        expect(store.commit).toHaveBeenCalledTimes(2)
-        expect(store.commit).toHaveBeenLastCalledWith({
-            expectedRevision: 5,
-            rootMutations: [{ key: 'mainPrompt', type: 'set', value: before }],
-        })
-    })
-
     it('commits a stable-ID character detail mutation without replacing its conversations', async () => {
         const database = makeDatabase()
         database.characterOrder = ['char-a', 'unrelated']

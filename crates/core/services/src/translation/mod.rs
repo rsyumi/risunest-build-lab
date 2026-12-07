@@ -238,7 +238,7 @@ fn returned_text(value: Js<'_>) -> Result<Units, Fault> {
 /// A header value as `fetch` takes it: leading and trailing HTTP whitespace removed. `None` is the `TypeError` `fetch`
 /// throws for a value that is not a byte string or holds NUL, CR or LF. A character from U+0080 to U+00FF stays, and the
 /// host sends it as that byte.
-pub(crate) fn header_value(value: &[u16]) -> Option<String> {
+fn header_value(value: &[u16]) -> Option<String> {
     let space = |unit: &u16| matches!(unit, 0x09 | 0x0a | 0x0d | 0x20);
     let start = value.iter().position(|unit| !space(unit)).unwrap_or(value.len());
     let end = value.iter().rposition(|unit| !space(unit)).map_or(start, |index| index + 1);

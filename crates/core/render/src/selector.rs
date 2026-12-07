@@ -366,15 +366,13 @@ struct Node {
     namespace: Option<Namespace>,
     raws_namespace: Option<Units>,
     attribute: Option<Box<Attribute>>,
-    /// `nodes.every(node => node.type === 'comment')`, kept up to date as children are appended.
-    only_comments: bool,
 }
 
 impl Node {
     fn new(kind: Kind, value: Units) -> Self {
         Self {
             kind, parent: 0, nodes: Vec::new(), value, raws_value: None, spaces_before: Units::new(), spaces_after: Units::new(),
-            raws_spaces_before: None, raws_spaces_after: None, namespace: None, raws_namespace: None, attribute: None, only_comments: true,
+            raws_spaces_before: None, raws_spaces_after: None, namespace: None, raws_namespace: None, attribute: None,
         }
     }
 
@@ -528,7 +526,6 @@ impl<'a> Parser<'a> {
     fn append(&mut self, container: usize, node: usize) {
         self.nodes[node].parent = container;
         self.nodes[container].nodes.push(node);
-        if self.nodes[node].kind != Kind::Comment { self.nodes[container].only_comments = false; }
     }
 
     fn unexpected(&self) -> Fail {
@@ -786,7 +783,6 @@ impl<'a> Parser<'a> {
             } else if token.kind == COMMENT {
                 let mut comment = Node::new(Kind::Comment, self.content().to_vec());
                 comment.spaces_before = std::mem::take(&mut space);
-                self.meter.alloc(std::mem::size_of::<Node>() + 2 * (comment.value.len() + comment.spaces_before.len()))?;
                 nodes.push(comment);
                 last_comment = Some(nodes.len() - 1);
             }
@@ -794,7 +790,6 @@ impl<'a> Parser<'a> {
             if self.position >= stop { break; }
         }
         if !space.is_empty() {
-            self.meter.alloc(std::mem::size_of::<Node>() + 2 * space.len())?;
             match last_comment {
                 Some(index) => nodes[index].spaces_after = space,
                 None => {
@@ -929,25 +924,22 @@ impl<'a> Parser<'a> {
     }
 
     fn namespace(&mut self) -> R<()> {
-        let (before, universal) = self.namespace_step()?;
-        self.qualified(Some(before), universal)
-    }
-
-    /// `namespace()` up to its call of `word` or `universal`: the namespace before the `|` at the current position and
-    /// whether a `*` follows it, with the position moved onto that token.
-    fn namespace_step(&mut self) -> R<(Namespace, bool)> {
         let before = match self.prev_token() {
             Some(prev) if matches!(prev.kind, WORD | ASTERISK | AMPERSAND) => Namespace::Text(self.content_of(prev).to_vec()),
             _ => Namespace::True,
         };
         let Some(next) = self.next_token() else { return Err(css_error("Unexpected '|'.")) };
-        let universal = match next.kind {
-            WORD => false,
-            ASTERISK => true,
-            _ => return Err(css_error("Unexpected '|'.")),
-        };
-        self.position += 1;
-        Ok((before, universal))
+        match next.kind {
+            WORD => {
+                self.position += 1;
+                self.word(Some(before))
+            }
+            ASTERISK => {
+                self.position += 1;
+                self.universal(Some(before))
+            }
+            _ => Err(css_error("Unexpected '|'.")),
+        }
     }
 
     fn nesting(&mut self) -> R<()> {
@@ -1045,7 +1037,7 @@ impl<'a> Parser<'a> {
         let content = self.content().to_vec();
         let leading = self.position == 0
             || self.prev_token().is_some_and(|prev| matches!(prev.kind, COMMA | OPEN_PAREN))
-            || self.nodes[self.current].only_comments;
+            || self.nodes[self.current].nodes.iter().all(|&node| self.nodes[node].kind == Kind::Comment);
         if leading {
             self.spaces = content;
             self.position += 1;
@@ -1065,23 +1057,20 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn universal(&mut self, namespace: Option<Namespace>) -> R<()> { self.qualified(namespace, true) }
-
-    fn word(&mut self, namespace: Option<Namespace>) -> R<()> { self.qualified(namespace, false) }
-
-    /// `universal(namespace)` or `word(namespace)`. Each hands a following `|` to `namespace()`, which calls one of
-    /// them again: the library recurses once per `|` of a chain such as `a|a|a`, and the port loops.
-    fn qualified(&mut self, mut namespace: Option<Namespace>, mut universal: bool) -> R<()> {
-        while self.next_token().is_some_and(|next| self.content_of(next) == [0x7c]) {
+    fn universal(&mut self, namespace: Option<Namespace>) -> R<()> {
+        if self.next_token().is_some_and(|next| self.content_of(next) == [0x7c]) {
             self.position += 1;
-            self.meter.work(1)?;
-            let (before, next_universal) = self.namespace_step()?;
-            (namespace, universal) = (Some(before), next_universal);
+            return self.namespace();
         }
-        if universal {
-            self.new_node(Node::new(Kind::Universal, s("*")), namespace)?;
+        self.new_node(Node::new(Kind::Universal, s("*")), namespace)?;
+        self.position += 1;
+        Ok(())
+    }
+
+    fn word(&mut self, namespace: Option<Namespace>) -> R<()> {
+        if self.next_token().is_some_and(|next| self.content_of(next) == [0x7c]) {
             self.position += 1;
-            return Ok(());
+            return self.namespace();
         }
         self.split_word(namespace, None)
     }

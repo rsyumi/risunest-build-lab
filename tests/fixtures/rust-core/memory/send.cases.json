@@ -820,7 +820,7 @@
     {
       "id": "decline-memory-model-separate",
       "mode": "supa",
-      "nativeDecline": "memory-model",
+      "nativeDecline": null,
       "preset": {
         "seperateModelsForAxModels": true,
         "seperateModels": {
@@ -842,7 +842,7 @@
     {
       "id": "decline-local-summary-distilbart",
       "mode": "supa",
-      "nativeDecline": "memory-local-summary",
+      "nativeDecline": null,
       "root": {
         "supaModelType": "distilbart"
       },
@@ -858,7 +858,7 @@
     {
       "id": "decline-local-summary-hypav3",
       "mode": "hypav3",
-      "nativeDecline": "memory-local-summary",
+      "nativeDecline": null,
       "root": {
         "hypaV3": true,
         "hypaV3PresetId": 0,
@@ -970,7 +970,7 @@
     {
       "id": "decline-memory-card-draws",
       "mode": "supa",
-      "nativeDecline": null,
+      "nativeDecline": "memory-draws",
       "preset": {
         "maxContext": 280,
         "promptTemplate": [

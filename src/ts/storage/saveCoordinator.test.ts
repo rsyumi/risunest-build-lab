@@ -7,7 +7,6 @@ import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceV
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { canonicalJson, PersistentMutationFencedError } from './saveCoordinator'
 import { createPersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
-import { createPersistentSaveObserverHarness } from './tests/persistentSaveObserverHarness.svelte'
 import {
     ActiveConversationSession,
     cloneConversationMetadata,
@@ -2491,88 +2490,6 @@ describe('SaveCoordinator', () => {
         expect(commit.mock.calls.map((call) => call[0].expectedRevision)).toEqual([1, 2, 3])
         expect(commit.mock.calls.map((call) => committedChanges(call[0]).rootChanges)).toEqual(
             ['one', 'two', 'three'].map((username) => ({ username })),
-        )
-    })
-
-    it('saves a root edit that keeps the length of a long field', async () => {
-        const database = makeDatabase()
-        database.username = 'a'.repeat(64)
-        const commit = vi.fn().mockResolvedValue({ revision: 2 })
-        const coordinator = new SaveCoordinator({
-            store: makeStore(commit),
-            captureRoot: () => captureRoot(database),
-            captureSelectedCharacter: () => database.characters[0],
-            replaceDatabase: () => undefined,
-        })
-        coordinator.initialize(1)
-        database.username = 'b'.repeat(64)
-        coordinator.markPersistentDataDirty(1)
-
-        await coordinator.flushPendingData('test')
-
-        expect(commit.mock.calls.map((call) => committedChanges(call[0]).rootChanges)).toEqual([{ username: 'b'.repeat(64) }])
-    })
-
-    it('settles a flush when a loaded preset record was removed from the store elsewhere', async () => {
-        const database = makeDatabase()
-        let presetRecords: Record<string, unknown>[] = []
-        // A bounded read count stands in for a flush that never settles.
-        const readPreset = vi.fn(async () => {
-            if (readPreset.mock.calls.length > 4) throw new Error('The flush did not settle')
-            return null
-        })
-        const commit = vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 }))
-        const coordinator = new SaveCoordinator({
-            store: makeStore(commit, { readPreset }),
-            captureRoot: () => captureRoot(database),
-            capturePresetRecords: () => presetRecords as never,
-            captureSelectedCharacter: () => database.characters[0],
-            replaceDatabase: () => undefined,
-        })
-        coordinator.initialize(1)
-        presetRecords = [{ id: 'removed-preset', name: 'Loaded before removal' }]
-        database.username = 'Saved'
-        coordinator.markPersistentDataDirty(1)
-
-        await coordinator.flushPendingData('test')
-
-        expect(commit.mock.calls.map((call) => committedChanges(call[0]))).toEqual([{ expectedRevision: 1, rootChanges: { username: 'Saved' } }])
-        expect(coordinator.hasPendingPersistenceWork).toBe(false)
-    })
-
-    it('commits the reactive root value captured before an edit made while the flush reads the store', async () => {
-        const state = createPersistentSaveObserverHarness(makeDatabase())
-        let presetRecords: Record<string, unknown>[] = []
-        const presetRead = deferred<{ revision: number; value: Record<string, unknown> }>()
-        const readPreset = vi.fn(() => presetRead.promise as never)
-        const commit = vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 }))
-        const coordinator = new SaveCoordinator({
-            store: makeStore(commit, { readPreset }),
-            canonicalCapture: createPersistenceCanonicalCapture({
-                root: () => state.database,
-                presets: () => null,
-                pluginStorage: () => null,
-                character: () => state.database.characters[0],
-            }),
-            captureRoot: () => captureRoot(state.database),
-            capturePresetRecords: () => presetRecords as never,
-            captureSelectedCharacter: () => state.database.characters[0],
-            replaceDatabase: () => undefined,
-        })
-        coordinator.initialize(1)
-        presetRecords = [{ id: 'unread-preset' }]
-        state.database.username = 'Captured'
-        coordinator.markPersistentDataDirty(1)
-        const flushing = coordinator.flushPendingData('test')
-        await vi.waitFor(() => expect(readPreset).toHaveBeenCalled())
-        state.database.username = 'Edited during the flush'
-        coordinator.markPersistentDataDirty(1)
-        presetRead.resolve({ revision: 1, value: { id: 'unread-preset' } })
-
-        await flushing
-
-        expect(commit.mock.calls.map((call) => committedChanges(call[0]).rootChanges)).toEqual(
-            ['Captured', 'Edited during the flush'].map((username) => ({ username })),
         )
     })
 
