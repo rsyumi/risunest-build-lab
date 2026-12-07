@@ -356,12 +356,18 @@ fn the_handlers_call_decides_the_declines_and_writes_nothing() {
         assert_eq!(admit(&mut store, &request), reply, "{text:?} {phase:?}");
     }
 
-    // The `input` trigger's admission declines here; a trigger it admits runs in the call after the handlers.
-    let alert = json!({"type": "v2ShowAlert", "value": "x", "valueType": "value", "indent": 0});
-    for (effect, reply) in [(alert, InputReply::Declined { name: Cow::Borrowed("trigger-effect-v2ShowAlert") }),
-        (json!({"type": "setvar", "operator": "=", "var": "a", "value": "1"}), InputReply::Chained { text: "hello".into() })] {
+    // TypeScript runs a trigger that runs for input before the handlers, so the handlers call declines it; a trigger of
+    // another type does not run for input and the handlers are served.
+    let setvar = json!({"type": "setvar", "operator": "=", "var": "a", "value": "1"});
+    let with_handlers_declined = InputReply::Declined { name: Cow::Borrowed("trigger-with-handlers") };
+    for (trigger, reply) in [
+        (stored_trigger(json!([setvar.clone()])), with_handlers_declined.clone()),
+        (json!({"comment": "", "type": "start", "conditions": [], "effect": [{"type": "triggercode", "code": ""}, setvar.clone()]}),
+            with_handlers_declined),
+        (json!({"comment": "", "type": "output", "conditions": [], "effect": [setvar]}), InputReply::Chained { text: "hello".into() }),
+    ] {
         let (_directory, mut store) = fixture_with(|database| {
-            database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([effect]))]);
+            database["characters"][0]["triggerscript"] = json!([trigger]);
         });
         let revision = store.revision().unwrap();
         let request = with_handlers(&store, "hello", InputPhase::Handlers);
@@ -529,7 +535,7 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         assert_eq!(json!(emotions), result["emotions"], "{id}");
         assert_eq!(result["errors"], json!([]), "{id}");
     }
-    assert_eq!(declined, 2);
+    assert_eq!(declined, 3);
 }
 
 #[test]
@@ -557,6 +563,8 @@ fn every_decline_is_decided_before_any_effect() {
             }
         }), keep()),
         ("history-window", none(), Box::new(|request| request.history_window = Some(HistoryWindowRequest { multiplier: 0.5 }))),
+        ("trigger-with-handlers", trigger(stored_trigger(json!([]))),
+            Box::new(|request| (request.host.plugins.edit_input, request.phase) = (1, InputPhase::Handlers))),
     ];
     let mut covered = Vec::new();
     for (name, edit, adjust) in cases {

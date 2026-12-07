@@ -234,7 +234,7 @@ pub fn build_request(
         for (start, inner, end, stop) in found {
             if start > last { segments.push(Segment::Text { content: js::from_units(&all[last..start], budget)?.trim(budget)?, role }); }
             if let Some(decoded) = decode_tool_call(&js::from_units(&all[inner..end], budget)?)? {
-                if call.tools.iter().any(|tool| tool.name.equals(&decoded.name)) { segments.push(Segment::Call(Box::new(decoded))); }
+                if call.tools.iter().any(|tool| matches!(&tool.name, risunest_ir::Value::Text(name) if name.equals(&decoded.name))) { segments.push(Segment::Call(Box::new(decoded))); }
             }
             last = stop;
         }
@@ -323,8 +323,8 @@ pub fn build_request(
     let mut declarations = Vec::new();
     for tool in &call.tools {
         let mut declaration = js::new_object();
-        js::set_str(&mut declaration, "name", J::Str(tool.name.copy(budget)?), budget)?;
-        js::set_str(&mut declaration, "description", J::Str(tool.description.copy(budget)?), budget)?;
+        js::set_str(&mut declaration, "name", js::from_value(&tool.name, budget)?, budget)?;
+        js::set_str(&mut declaration, "description", js::from_value(&tool.description, budget)?, budget)?;
         js::set_str(&mut declaration, "parameters", simplify_schema(&js::from_value(&tool.input_schema, budget)?, budget)?, budget)?;
         declarations.push(declaration);
     }

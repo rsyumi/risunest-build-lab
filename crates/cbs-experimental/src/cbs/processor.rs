@@ -511,6 +511,21 @@ impl<R: Rng + Send> TextProcessor for Processor<R> {
             }
             // No registration reads the character's global note replacement.
             Effect::CharacterValue { field, .. } if field.equals_ascii(b"replaceGlobalNote") => Ok(()),
+            // Lua's character setters write the stored character, which a later parse reads.
+            Effect::CharacterField { field, value } if field.equals_ascii(b"desc") => {
+                let host = self.context.host.as_deref_mut().ok_or_else(|| StageError::Unsupported("snapshot".into()))?;
+                host::apply_character_value(host, true, &Value::Text(value.copy(budget)?), budget)
+            }
+            Effect::CharacterField { field, value } if field.equals_ascii(b"name") || field.equals_ascii(b"firstMessage") => {
+                let host = self.context.host.as_deref_mut().ok_or_else(|| StageError::Unsupported("snapshot".into()))?;
+                host::apply_character_text(host, field.equals_ascii(b"name"), &text_units(value), budget)
+            }
+            // No registration reads the background embedding.
+            Effect::CharacterField { field, .. } if field.equals_ascii(b"backgroundHTML") => Ok(()),
+            Effect::ChatField { field, value } if field.equals_ascii(b"localLore") => {
+                let host = self.context.host.as_deref_mut().ok_or_else(|| StageError::Unsupported("snapshot".into()))?;
+                host::apply_local_lore(host, value, budget)
+            }
             Effect::PersonaPrompt { value } => {
                 let host = self.context.host.as_deref_mut().ok_or_else(|| StageError::Unsupported("snapshot".into()))?;
                 host::apply_persona_prompt(host, value, budget)

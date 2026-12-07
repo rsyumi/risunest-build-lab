@@ -3,7 +3,7 @@ use super::{
     anthropic_transport::AnthropicConfig,
     gemini_transport::GeminiConfig,
     mistral_transport::MistralConfig,
-    openai_transport::OpenAiConfig,
+    openai_transport::{OpenAiConfig, ToolLoopSettings},
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
     tool_records::ToolRecords,
@@ -499,7 +499,21 @@ pub(super) fn build_error(error: BuildError) -> PreparationError {
 }
 
 fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
-    openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)
+    Ok(openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)?.with_tool_loop(tool_loop_settings(raw_root)))
+}
+
+/// What the Chat Completions tool loop of a send reads from the database: `rememberToolUsage` and `simplifiedToolUse`
+/// by truthiness, and `requestRetrys`.
+fn tool_loop_settings(raw_root: &Value) -> ToolLoopSettings {
+    let truthy = |name: &str| match &raw_root[name] {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(value) => !value.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    };
+    ToolLoopSettings { remember_tool_usage: truthy("rememberToolUsage"), simplified_tool_use: truthy("simplifiedToolUse"),
+        request_retries: raw_root["requestRetrys"].as_f64().unwrap_or(2.0) }
 }
 
 pub(super) fn openai_config_in_mode(id: &str, source: &dyn Source, raw_root: &Value, mode: &'static str, no_multi_gen: bool,
@@ -518,7 +532,7 @@ fn ollama_cloud_openai_config(source: &ProviderSource<'_>, raw_root: &Value, bud
     let model = catalog::describe(&id, source, budget).map_err(build_error)?;
     let projected = openai::project_ollama_cloud(source, model, &mode, budget).map_err(build_error)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-    Ok(OpenAiConfig::new(projected, retry_count))
+    Ok(OpenAiConfig::new(projected, retry_count).with_tool_loop(tool_loop_settings(raw_root)))
 }
 
 /// The request format `requestOllama` selects for `ollama-cloud`; it compares `db.ollamaRequestFormat` with `===`, and

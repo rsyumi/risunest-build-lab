@@ -2017,7 +2017,7 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
         })]).unwrap();
         let reply = Checkpoint { sequence: 1, text: "Synthetic stored reply.".into() };
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
         store.generation_output_commit(&owner, &reply, &plan, &info)?;
         store.generation_settle_owned(&owner, TerminalDecision::Normal { sequence: 1,
             output_hash: risunest_sync_wire::hash(reply.text.as_bytes()), follow_up: None })?;

@@ -80,7 +80,7 @@ impl GeminiConfig {
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let mut tools = Vec::new();
         for tool in &self.offered {
-            tools.push(ToolSpec { name: tool.name.copy(budget)?, description: tool.description.copy(budget)?,
+            tools.push(ToolSpec { name: copy_value(&tool.name, 0, budget)?, description: copy_value(&tool.description, 0, budget)?,
                 input_schema: copy_value(&tool.input_schema, 0, budget)? });
         }
         let call = ProviderCall {
@@ -327,8 +327,8 @@ mod tests {
             serde_json::from_slice(&config.build(messages, &budget).unwrap().spec.body).unwrap()
         };
         let projected = || risunest_providers::google::project::project(&source, &budget).unwrap();
-        let lookup = ToolSpec { name: Text::from_str("synthetic_lookup", &budget).unwrap(),
-            description: Text::from_str("Synthetic lookup.", &budget).unwrap(),
+        let lookup = ToolSpec { name: risunest_ir::Value::Text(Text::from_str("synthetic_lookup", &budget).unwrap()),
+            description: risunest_ir::Value::Text(Text::from_str("Synthetic lookup.", &budget).unwrap()),
             input_schema: risunest_ir::json::parse_json(r#"{"type":"object","properties":{"query":{"type":"string"}}}"#, &budget).unwrap() };
         let offered = body(GeminiConfig::new(projected(), false).with_tool_records(records()).with_offered_tools(vec![lookup]));
         assert_eq!(offered["contents"], serde_json::json!([

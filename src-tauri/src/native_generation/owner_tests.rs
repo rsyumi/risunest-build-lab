@@ -54,6 +54,8 @@ mod plugin_editoutput;
 mod tool_replay_send;
 #[path = "body_intercepter_oracle_tests.rs"]
 mod body_intercepter_oracle;
+#[path = "tool_send_chat_tests.rs"]
+mod tool_send_chat;
 #[path = "cloud_send_owner_tests.rs"]
 mod cloud_send;
 

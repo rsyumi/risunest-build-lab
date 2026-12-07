@@ -800,10 +800,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
             "triggers"),
         (json!({"character":{"lowLevelAccess":true,"triggerscript":start(json!({"type":"v2CheckSimilarity","sourceType":"value","source":"a",
             "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "memory-local-embedding"),
-        // A lorebook, character, persona or global-note write needs an owner that stores it.
-        (json!({"character":{"triggerscript":start(json!({"type":"v2SetCharacterDesc","valueType":"value","value":"d","indent":0}))}}), "triggers"),
-        (json!({"character":{"globalLore":[],"triggerscript":start(json!({"type":"v2CreateLorebook","nameType":"value","name":"n","keyType":"value",
-            "key":"k","contentType":"value","content":"c","insertOrderType":"value","insertOrder":"100","indent":0}))}}), "triggers"),
         (json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}), "prebuiltAssetCommand"),
         // An editprocess rule declines whether or not it matches.
         (json!({"character":{"customscript":[script("Synthetic", "@@repeat_back end", "")]}}), "regex.repeatBack"),
@@ -819,6 +815,17 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{patch}");
         assert!(service::active_generations(&store).unwrap().is_empty(), "{patch}");
     }
+    // A lorebook, character, persona or global-note write reserves, naming the unit the page's guard holds for it.
+    let writes = json!({"character":{"globalLore":[],"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
+        {"type":"v2SetCharacterDesc","valueType":"value","value":"d","indent":0},
+        {"type":"v2CreateLorebook","nameType":"value","name":"n","keyType":"value","key":"k","contentType":"value","content":"c",
+            "insertOrderType":"value","insertOrder":"100","indent":0},
+        {"type":"v2SetPersonaDesc","valueType":"value","value":"p","indent":0},
+        {"type":"v2SetCharacterDesc","valueType":"value","value":"e","indent":0}]}]}});
+    let (_directory, _store, _intent, snapshot) = snapshot_of(&writes);
+    use crate::native_generation::preparation_effects::RecordUnit;
+    assert_eq!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().record_units,
+        [RecordUnit::Character("desc"), RecordUnit::Character("globalLore"), RecordUnit::Persona("persona-a".into())]);
     // The store refuses a group card before admission; admission refuses one too.
     let (_directory, _store, _intent, mut snapshot) = snapshot_of(&json!({}));
     snapshot.history.character["type"] = json!("group");
@@ -2565,7 +2572,7 @@ fn variable_plan_rejects_unrepresentable_effects_without_losing_completed_prefix
         (Effect::ChatField { field: Text::from_str("unknownTestField", &budget).unwrap(), value: Ir::Null }, "effect"),
         (Effect::Message(MessageEdit::Replace { messages: Ir::Number(1.0) }), "effect.message"),
         (Effect::Message(MessageEdit::SetData { index: 0.0, data: Ir::Number(1.0) }), "effect.message"),
-        (Effect::CharacterField { field: Text::from_str("name", &budget).unwrap(), value: Text::from_str("Renamed", &budget).unwrap() }, "effect"),
+        (Effect::CharacterField { field: Text::from_str("chaId", &budget).unwrap(), value: Text::from_str("other", &budget).unwrap() }, "effect"),
     ];
     for (invalid, name) in invalids {
         let effects = vec![lore_variable("__internal_da_prefix", &budget), invalid, lore_variable("__internal_ka_after", &budget)];
@@ -2574,6 +2581,21 @@ fn variable_plan_rejects_unrepresentable_effects_without_losing_completed_prefix
         assert_eq!(plan.assignments, [("__internal_da_prefix".to_owned(), json!("true"))]);
         assert_eq!((plan.original.len(), &plan.note), (1, &None));
     }
+    // A record write of a unit the reservation's guard does not hold declines without a record.
+    let mut snapshot = snapshot;
+    snapshot.record_units = Some(vec![crate::native_generation::preparation_effects::RecordUnit::Character("desc")]);
+    let rename = Effect::CharacterField { field: Text::from_str("name", &budget).unwrap(), value: Text::from_str("Renamed", &budget).unwrap() };
+    let (plan, result) = preparation_variables(&snapshot, &[rename]);
+    assert_eq!(result, Err(PreparationError::Invalid("effect.record".into())));
+    assert!(plan.records.is_empty());
+    // A persona selected after the reservation named another one keeps its prompt, and the other writes stay.
+    use crate::native_generation::preparation_effects::RecordUnit;
+    snapshot.record_units = Some(vec![RecordUnit::Character("desc"), RecordUnit::Persona("persona-other".into())]);
+    let effects = [Effect::PersonaPrompt { value: Ir::Text(Text::from_str("Written persona.", &budget).unwrap()) },
+        Effect::CharacterValue { field: Text::from_str("desc", &budget).unwrap(), value: Ir::Text(Text::from_str("Written.", &budget).unwrap()) }];
+    let (plan, result) = preparation_variables(&snapshot, &effects);
+    assert_eq!(result, Ok(()));
+    assert_eq!(plan.records.iter().map(|record| &record.unit).collect::<Vec<_>>(), [&RecordUnit::Character("desc")]);
 }
 
 // A chat variable, whether a trigger, CBS, lore or Lua wrote it, is stored as TS holds it after its next save and reload:

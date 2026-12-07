@@ -83,7 +83,7 @@ export type NativeHostExchange =
     | { state: 'more' | 'idle' | 'closed' }
 
 export type NativeGenerationReservation =
-    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true }
+    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true; recordKeys?: string[] }
     | { unsupported: string }
 
 export type NativeGenerationFailureCategory =
@@ -138,6 +138,8 @@ export interface NativeGenerationStatus {
     luaOutputTriggerNotice?: { kind: 'error' | 'timeout' }
     /** The `@@emo` names the committed reply's output scripts matched, in order (at most the last five). */
     emotions?: string[]
+    /** The `alertError` texts of the Send's tool rounds, in order. */
+    toolAlerts?: string[]
 }
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,

@@ -4,6 +4,7 @@ use crate::native_generation::{
     ollama_transport::{ConsumerStop, OfferResult, Settlement, Snapshot},
     ollama_transport_tests::generation::loopback::{respond, serve, End, Reply, Server},
     owner::OwnerLimits,
+    provider_http::BufferedResponse,
 };
 use async_trait::async_trait;
 use risunest_ir::{chat::Role, provider::{HttpMethod, HttpRequestSpec, ResponseKind}, Value};
