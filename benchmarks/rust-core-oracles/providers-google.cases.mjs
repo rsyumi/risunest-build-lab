@@ -187,15 +187,6 @@ function writeRequests() {
     add('json-schema-enabled-declines', { db: { jsonSchemaEnabled: true }, messages: chat, declines: 'json-schema' })
     add('schema-argument-declines', { schema: 'answer', messages: chat, declines: 'json-schema' })
 
-    // Text models beyond Flash, one per flag and parameter combination the rows above do not reach.
-    add('model-argon-latest-flags', { model: 'gemini-4-argon', db: { reasoningEffort: 2 }, messages: talk })
-    add('model-2-5-pro-block-off-thinking', { model: 'gemini-2.5-pro-preview-05-06', messages: talk })
-    add('model-thinking-exp-1219-budget', { model: 'gemini-2.0-flash-thinking-exp-1219', stream: true, messages: talk })
-    add('model-exp-1206-pool-without-media', { model: 'gemini-exp-1206', messages: talk })
-    add('model-1-5-pro-002', { model: 'gemini-1.5-pro-002', messages: talk })
-    add('model-1-5-pro-exp-0827-without-streaming-flag', { model: 'gemini-1.5-pro-exp-0827', stream: true, messages: talk })
-    add('model-1-5-pro-latest-repeated-flag', { model: 'gemini-1.5-pro-latest', messages: talk })
-
     // Additional parameters.
     const extra = (pairs, entry = {}) => ({ db: { applyAdditionalParamsToAll: true, additionalParams: pairs }, messages: chat, ...entry })
     add('additional-body-key', extra([['generation_config.candidateCount', '2']]))
@@ -242,21 +233,6 @@ function writeRequests() {
     add('reverse-proxy', { model: 'reverse_proxy', db: { forceReplaceUrl: 'https://proxy.example.test/gemini' }, messages: chat })
     add('reverse-proxy-vertex', { model: 'reverse_proxy', db: { customAPIFormat: 6, forceReplaceUrl: 'https://proxy.example.test/gemini' }, messages: chat })
     add('reverse-proxy-no-url', { model: 'reverse_proxy', messages: chat })
-    const proxied = (db = {}, entry = {}) => ({ model: 'reverse_proxy', db: { forceReplaceUrl: 'https://proxy.example.test/gemini', ...db }, messages: talk, ...entry })
-    add('reverse-proxy-stream', proxied({}, { stream: true }))
-    add('reverse-proxy-trailing-slash-and-port', proxied({ forceReplaceUrl: 'HTTPS://Proxy.Example.test:8443/v1beta/' }))
-    add('reverse-proxy-key-encoded', proxied({ proxyKey: 'a b&c=d/é*' }))
-    add('reverse-proxy-empty-key-uses-google-key', proxied({ proxyKey: '' }))
-    add('reverse-proxy-no-url-empty-key-uses-google-key', { model: 'reverse_proxy', db: { proxyKey: '' }, messages: chat })
-    add('reverse-proxy-additional-params', proxied({ additionalParams: [['generation_config.candidateCount', '2'], ['header::x-synthetic', 'value']] }))
-    add('reverse-proxy-custom-flags', proxied({ enableCustomFlags: true, customFlags: [F.hasFirstSystemPrompt, F.geminiThinking, F.geminiBlockOff] }))
-    add('reverse-proxy-separate-parameters', proxied(separate))
-    add('reverse-proxy-system-content-replacement', proxied({ systemContentReplacement: '[{{slot}}]', systemRoleReplacement: 'user' }))
-add('reverse-proxy-ooba-mode-label', proxied({ reverseProxyOobaMode: true }))
-add('reverse-proxy-output-modality-flags', proxied(flags('hasFirstSystemPrompt', 'hasImageOutput', 'hasAudioOutput'), { stream: true }))
-    add('reverse-proxy-url-with-query-declines', proxied({ forceReplaceUrl: 'https://proxy.example.test/gemini?x=1' }, { declines: 'google-custom-url' }))
-    add('reverse-proxy-unsafe-model-declines', proxied({ customProxyRequestModel: 'gem ini/x' }, { declines: 'google-custom-url' }))
-    add('reverse-proxy-no-url-key-with-ampersand-declines', { model: 'reverse_proxy', db: { proxyKey: 'a&b' }, messages: chat, declines: 'google-key-form' })
 
     // The Vertex access token.
     add('token-cached', { model: V, messages: chat })
@@ -322,8 +298,6 @@ function writeResponses() {
     add('array-reply-with-null-and-empty-items', { replies: [{ json: [null, {}, parts(t('Kept.'))] }] })
     add('array-reply-all-empty', { replies: [{ json: [{}, null] }] })
     add('vertex-text', { model: V, replies: [one(t('Hello from Vertex.'))] })
-    add('pro-preview-thought-and-text', { model: 'gemini-3.1-pro-preview', replies: [one(t('Pro thought.', { thought: true }), t('Pro answer.'))] })
-    add('reverse-proxy-text', { model: 'reverse_proxy', db: { forceReplaceUrl: 'https://proxy.example.test/gemini' }, replies: [one(t('Proxied answer.'))] })
     add('bom-body', { replies: [{ text: '﻿' + JSON.stringify(parts(t('Bom.'))) }] })
     add('status-201-is-ok', { replies: [{ status: 201, json: parts(t('Created.')) }] })
 
@@ -388,8 +362,6 @@ function writeStreams() {
 
     add('text-one-chunk', { replies: [reply(part('Hello') + part(' world'))] })
     add('text-chunk-per-event', { replies: [reply(part('Hello'), part(' world'))] })
-    add('exp-1206-text', { model: 'gemini-exp-1206', replies: [reply(part('Exp'), part(' answer'))] })
-    add('reverse-proxy-thought-and-text', { model: 'reverse_proxy', db: { forceReplaceUrl: 'https://proxy.example.test/gemini' }, replies: [reply(thought('Proxied thought.'), part('Proxied'), part(' answer'))] })
     add('text-split-mid-line', { replies: [reply('data: {"candidates":[{"content":{"parts":[{"te', 'xt":"Hi"}]}}]}\n\n', part('!'))] })
     add('text-chunk-ends-after-data-line', { replies: [reply(part('A').trimEnd() + '\n', '\n', part('B'))] })
     add('text-last-line-without-newline', { replies: [reply(part('A'), 'data: ' + JSON.stringify({ candidates: [{ content: { parts: [{ text: 'B' }] } }] }))] })
@@ -479,4 +451,3 @@ function writeStreams() {
 writeRequests()
 writeResponses()
 writeStreams()
-writeFileSync(`${out}/catalog.cases.json`, JSON.stringify({ schema: 1, cases: [{ id: 'catalog' }] }, null, 2) + '\n')

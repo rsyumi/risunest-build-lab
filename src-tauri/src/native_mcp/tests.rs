@@ -7,7 +7,7 @@ use super::page::{PageBatch, WireRequest};
 use super::*;
 use reqwest::Method;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
-use risunest_services::exchange::{HttpNeed, ReadBody, Transport};
+use risunest_services::exchange::{HttpNeed, Transport};
 use serde_json::{json, Value as Json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -662,7 +662,8 @@ fn need(url: String) -> HttpNeed {
         request: HttpRequestSpec { method: HttpMethod::Get, url, headers: Vec::new(), body: Vec::new(), response: ResponseKind::Sse },
         transport: Transport::Native,
         max_response_bytes: u64::MAX,
-        read_body: ReadBody::Always,
+        read_body: risunest_services::exchange::ReadBody::Always,
+        idle_timeout_ms: Some(risunest_services::exchange::FETCH_NATIVE_IDLE_TIMEOUT_MS),
     }
 }
 

@@ -773,14 +773,13 @@ type SendChatArgs = {
 function hasNativeSendProfile(
     { aiModel, customAPIFormat, openrouterRequestModel, useInstructPrompt }: Partial<Pick<Database,
         'aiModel' | 'customAPIFormat' | 'openrouterRequestModel' | 'useInstructPrompt'>>,
-    { ollamaRequestFormat }: Pick<Database, 'ollamaRequestFormat'>,
+    { ollamaRequestFormat, googleClaudeTokenizing }: Pick<Database, 'ollamaRequestFormat' | 'googleClaudeTokenizing'>,
     continuing: boolean | undefined,
 ): boolean {
     if (aiModel === 'reverse_proxy') {
         return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
             || customAPIFormat === LLMFormat.Anthropic
             || (!continuing && customAPIFormat === LLMFormat.Mistral)
-            || (!continuing && customAPIFormat === LLMFormat.GoogleCloud)
     }
     if (aiModel === 'openrouter') return !continuing && !useInstructPrompt && openrouterRequestModel !== 'risu/free'
     if (aiModel === 'nanogpt') return !continuing
@@ -800,9 +799,11 @@ function hasNativeSendProfile(
             && model.provider === LLMProvider.OpenAI && model.format === LLMFormat.OpenAICompatible
             && model.flags.includes(LLMFlags.hasStreaming)
             && (model.tokenizer === LLMTokenizer.tiktokenCl100kBase || model.tokenizer === LLMTokenizer.tiktokenO200Base)))
-        || (!continuing && GoogleModels.some(model => model.id === aiModel
+        || (!continuing && !googleClaudeTokenizing && GoogleModels.some(model => model.id === aiModel
             && model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
+            && model.name.startsWith('Gemini Flash') && !model.id.includes('-thinking-')
             && model.tokenizer === LLMTokenizer.GoogleCloud
+            && model.flags.includes(LLMFlags.hasStreaming) && model.flags.includes(LLMFlags.hasFirstSystemPrompt)
             && !model.flags.includes(LLMFlags.hasImageOutput) && !model.flags.includes(LLMFlags.hasAudioOutput)))
         || AnthropicModels.some(model => model.id === aiModel
             && model.provider === LLMProvider.Anthropic

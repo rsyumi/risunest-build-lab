@@ -38,10 +38,7 @@ impl GeminiConfig {
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
     pub(super) fn has_retry_request(&self) -> bool { self.retry_request.is_some() }
-    pub(super) fn model_label(&self) -> String {
-        let label = &self.projected.label;
-        label.as_unicode().map(str::to_owned).unwrap_or_else(|| String::from_utf16_lossy(&label.units().collect::<Vec<_>>()))
-    }
+    pub(super) fn model_label(&self) -> String { self.projected.descriptor.id.as_unicode().expect("stock Gemini model ID").to_owned() }
 
     #[cfg(test)]
     pub(super) fn set_test_origin(&mut self, origin: &str) {
@@ -80,8 +77,7 @@ impl GeminiConfig {
 
     // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
-        // The key the request carries: the Custom API's own key where it has one.
-        let secrets = DiagnosticSecrets::for_credential(self.projected.wire_key().as_unicode(), budget)?;
+        let secrets = DiagnosticSecrets::for_credential(self.projected.settings.access_token.as_unicode(), budget)?;
         self.build(messages, budget).and_then(|built| built.preview(budget))
             .map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))
     }
@@ -147,7 +143,7 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
 async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits, context: &TransportContext,
     delivery: &mut Delivery<'_>, overloaded: &mut bool, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let key = config.projected.wire_key().as_unicode();
+    let key = config.projected.settings.access_token.as_unicode();
     let secrets = DiagnosticSecrets::for_credential(key, budget)?;
     let (wire, charge) = match config.retry_request.take() {
         Some(prepared) => prepared,
