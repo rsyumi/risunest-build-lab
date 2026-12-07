@@ -1,6 +1,7 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
+    tool_records::ToolRecords,
 };
 use risunest_ir::{chat::PromptMessage, json, provider::{FailureCategory, HttpRequestSpec, LlmFormat, ProviderCall}, Budget, Text, Value};
 use risunest_providers::openai_compatible::{
@@ -21,9 +22,10 @@ pub(super) struct OpenAiConfig {
     retry_count: u32,
     streaming: bool,
     local_idle: Option<Duration>,
-    stored_tool_ids: Vec<String>,
+    tool_records: ToolRecords,
     #[cfg(test)]
     direct_test_url: Option<String>,
+    continuing: bool,
 }
 
 impl std::fmt::Debug for OpenAiConfig {
@@ -34,8 +36,18 @@ impl std::fmt::Debug for OpenAiConfig {
 
 impl OpenAiConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, streaming: false, local_idle: None, stored_tool_ids: Vec::new(), #[cfg(test)] direct_test_url: None }
+        Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(), #[cfg(test)] direct_test_url: None,
+            continuing: false }
     }
+
+    /// A Continue send, which TS sends without `multiGen`.
+    pub(super) fn with_continue(mut self, continuing: bool) -> Self {
+        self.continuing = continuing;
+        self
+    }
+
+    /// `arg.multiGen` of a Chat Completions request; the Responses API leaves it out.
+    fn multi_gen(&self) -> bool { !self.is_responses() && self.projected.multi_gen(self.continuing, false) }
 
     pub(super) fn with_streaming(mut self, streaming: bool, idle_timeout: Option<Duration>) -> Self {
         self.streaming = streaming;
@@ -59,9 +71,8 @@ impl OpenAiConfig {
         self.projected.ai_model.as_unicode().is_some_and(risunest_providers::catalog::is_direct_deepinfra)
     }
 
-    pub(super) fn with_stored_tool_ids(mut self, mut ids: Vec<String>) -> Self {
-        ids.sort_unstable();
-        self.stored_tool_ids = ids;
+    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self {
+        self.tool_records = records;
         self
     }
 
@@ -131,53 +142,23 @@ impl OpenAiConfig {
     }
 }
 
-fn responses_tool_id(inner: &str) -> Option<&str> {
-    let inner = inner.trim_matches(|character: char| u16::try_from(character as u32).is_ok_and(risunest_ir::text::is_whitespace));
-    if inner.starts_with("<tool_call>") { return None; }
-    inner.split('\u{f100}').next().filter(|id| !id.is_empty())
-}
-
-pub(super) fn references_stored_tool(marker: &Text, sorted_ids: &[String]) -> bool {
-    let has_id = |inner: &str| responses_tool_id(inner).is_some_and(|id| sorted_ids.binary_search_by(|stored| stored.as_str().cmp(id)).is_ok());
-    match marker.as_unicode() {
-        Some(marker) => has_id(marker),
-        None => has_id(&String::from_utf16_lossy(&marker.units().collect::<Vec<_>>())),
-    }
-}
-
-pub(super) fn has_responses_tool_reference(mut text: &str, mut stored: impl FnMut(&str) -> bool) -> bool {
-    while let Some((_, tail)) = text.split_once("<tool_call>") {
-        let Some((inner, tail)) = tail.split_once("</tool_call>") else { break; };
-        if responses_tool_id(inner).is_some_and(&mut stored) { return true; }
-        text = tail;
-    }
-    false
-}
-
 fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
-    if !config.is_responses() && projected.provider_is_openai && projected.multi_gen(false, false) {
-        return Err(BuildError::Unsupported("multiGen"));
-    }
     let messages = reformat(messages, &projected.model.flags, &projected.settings, budget)?;
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
         bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
     };
-    let mut remembered = false;
-    let mut observe_marker = |marker: &Text| {
-        remembered |= references_stored_tool(marker, &config.stored_tool_ids);
-    };
+    let records = &config.tool_records;
     let built = if config.is_responses() {
-        projected.build_stock_responses_request(&call, &mut |marker| { observe_marker(marker); Ok(None) }, budget)?
+        projected.build_stock_responses_request(&call, &mut |marker| records.decode(marker, budget), budget)?
     } else {
-        let built = build_request(&call, &projected.inputs(&[], false), &mut |marker| { observe_marker(marker); Ok(None) }, budget)?;
+        let built = build_request(&call, &projected.inputs(&[], config.multi_gen()), &mut |marker| records.chat(marker, budget), budget)?;
         if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() || config.is_deepinfra() {
             check_ordinary_direct_reply(&built)?;
         }
         built
     };
-    if remembered { return Err(BuildError::Unsupported("toolCallHistory")); }
     Ok(built)
 }
 
@@ -206,7 +187,10 @@ pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budge
     build(messages, config, budget).and_then(|built| built.preview(budget)).map_err(build_failure)
 }
 
-async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
+/// A buffered reply: one text, or the texts of a `multiline` result in choice order.
+enum Received { Text(Text), Lines(Vec<Text>) }
+
+async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits, context: &TransportContext) -> Result<Received, Failure> {
     let budget = &context.budget;
     let built = build(messages, config, budget).map_err(build_failure)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
@@ -225,23 +209,25 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: Tr
         let outcome = responses_response::read_buffered(&BufferedReply::Json { status, data: &data }, &parse, budget)
             .map_err(|error| match error { BuildError::Budget(error) => at(error), _ => unsupported() })?;
         return match outcome.result {
-            ResponsesOutcome::Success(text) => output_secrets.output(text, budget),
+            ResponsesOutcome::Success(text) => output_secrets.output(text, budget).map(Received::Text),
             ResponsesOutcome::Fail(shown) => {
                 let category = if (200..300).contains(&status) { "decode" } else { "http" };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&shown, budget)?)))
             }
         };
     }
-    let parse = ParseContext { flags: &config.projected.model.flags, multi_gen: false, extract_json: None, http_error_prefix: &empty };
+    let parse = ParseContext { flags: &config.projected.model.flags, multi_gen: config.multi_gen(), extract_json: None, http_error_prefix: &empty };
     let outcome = read_buffered(&BufferedReply::Json { status, data: &data }, &parse, budget);
     match outcome {
         Ok(outcome) => match outcome.result {
-            Buffered::Success(text) => output_secrets.output(text, budget),
+            Buffered::Success(text) => output_secrets.output(text, budget).map(Received::Text),
+            Buffered::Multiline(texts) => texts.into_iter().map(|text| output_secrets.output(text, budget)).collect::<Result<_, _>>()
+                .map(Received::Lines),
             Buffered::Fail(shown) => {
                 let category = if outcome.failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&shown, budget)?)))
             }
-            Buffered::Multiline(_) | Buffered::ToolCalls(_) => Err(unsupported()),
+            Buffered::ToolCalls(_) => Err(unsupported()),
         },
         Err(BuildError::Unsupported(_)) => Err(unsupported()),
         Err(BuildError::Budget(error)) => Err(at(error)),
@@ -262,6 +248,15 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &OpenAiConfig
             *prefix = Some(http::HTTP_ERROR_PREFIX);
         }
     }
+    let result = match result {
+        Ok(Received::Text(text)) => Ok(text),
+        Ok(Received::Lines(texts)) => {
+            let mut delivery = Delivery::new(context, sink);
+            let result = delivery.publish_multiline(texts, limits).await;
+            return delivery.settle(result);
+        }
+        Err(failure) => Err(failure),
+    };
     http::deliver(result, limits, context, sink).await
 }
 
@@ -280,7 +275,8 @@ enum OpenAiStream {
 impl OpenAiStream {
     fn new(config: &OpenAiConfig, budget: &Budget) -> Result<Self, Failure> {
         if config.is_responses() { return Ok(Self::Responses(responses_stream::StreamSession::new(None))); }
-        StreamSession::new(StreamContext { flags: config.projected.model.flags.clone(), multi_gen: false, extract_json: None },
+        // With `multiGen` the choices accumulate by index and the reply is choice 0, as TS stores it.
+        StreamSession::new(StreamContext { flags: config.projected.model.flags.clone(), multi_gen: config.multi_gen(), extract_json: None },
             SessionOptions { simplified_tool_use: false, deepseek_thinking_enabled: false }, budget).map(Self::Chat)
             .map_err(|error| transport::at(Stage::StreamJson, error))
     }

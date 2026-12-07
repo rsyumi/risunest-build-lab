@@ -460,12 +460,10 @@ pub fn build_request(
     finish(utf8(&url)?, body, &headers, call.stream, budget)
 }
 
-/// The direct native owner consumes one ordinary text choice. Additional parameters can change the final body.
+/// The direct native owner consumes one ordinary text reply. Additional parameters can change the final body. An `n`
+/// they set needs no check: the decoders read choice 0 of a buffered reply and join every streamed choice, as TS does.
 pub fn check_ordinary_direct_reply(request: &BuiltRequest) -> Result<(), BuildError> {
     let member = |name| js::get(&request.body, name).filter(|value| !matches!(value, J::Undefined | J::Null));
-    if member("n").is_some_and(|value| !matches!(value, J::Num(number) if *number == 1.0)) {
-        return Err(BuildError::Unsupported("multiGen"));
-    }
     if ["tools", "functions"].into_iter().any(|name| member(name).is_some_and(|value| !matches!(value, J::Arr(items) if items.is_empty())))
         || ["tool_choice", "function_call"].into_iter().any(|name| member(name)
             .is_some_and(|value| !matches!(value, J::Str(text) if text.equals_ascii(b"none")))) {

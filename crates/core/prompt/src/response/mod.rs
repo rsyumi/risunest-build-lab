@@ -392,8 +392,10 @@ impl ResponseStage {
         let length = messages(&self.conversation, budget)?.len();
         if self.settings.group_chat { return Err(unsupported("groupChat")); }
         if self.settings.tts_auto_speech { return Err(unsupported("ttsAutoSpeech")); }
-        if self.settings.output_listeners > 0 { return Err(unsupported("chatOutput")); }
-        if self.inlay(budget)? == Some(false) { return Err(unsupported("inlayImageGeneration")); }
+        // A multiline reply with no results commits nothing, so neither the listeners nor the inlay run.
+        let outputs = !self.outputs.is_empty();
+        if outputs && self.settings.output_listeners > 0 { return Err(unsupported("chatOutput")); }
+        if outputs && self.inlay(budget)? == Some(false) { return Err(unsupported("inlayImageGeneration")); }
         if self.output_trigger(budget)? {
             match self.stages.triggers.as_mut() {
                 None => return Err(unsupported("outputTrigger")),

@@ -1,18 +1,17 @@
 use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     anthropic_transport::AnthropicConfig,
-    cohere_transport::CohereConfig,
     gemini_transport::GeminiConfig,
     mistral_transport::MistralConfig,
-    openai_transport::{has_responses_tool_reference, OpenAiConfig},
+    openai_transport::OpenAiConfig,
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
+    tool_records::ToolRecords,
 };
 use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
     anthropic::{project as anthropic, response::supports_literal_json_extraction},
     catalog::{self, Source},
-    cohere::project as cohere,
     google::project as gemini,
     mistral::project as mistral,
     openai_compatible::{project as openai, BuildError},
@@ -23,7 +22,7 @@ use serde_json::Value;
 use std::{sync::{atomic::AtomicBool, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, Cohere }
+pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
@@ -35,7 +34,6 @@ impl Profile {
                 Some(2.0) => Ok(Self::Anthropic),
                 Some(0.0) => Ok(Self::OpenAiCompatible),
                 Some(4.0) => Ok(Self::Mistral),
-                Some(8.0) => Ok(Self::Cohere),
                 None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
                 _ => Err(unsupported("model")),
             },
@@ -50,7 +48,6 @@ impl Profile {
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
             Some(id) if catalog::is_direct_mistral(id) => Ok(Self::Mistral),
-            Some(id) if catalog::is_direct_cohere(id) => Ok(Self::Cohere),
             _ => Err(unsupported("model")),
         }
     }
@@ -68,8 +65,6 @@ impl Profile {
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         // The Mistral branch sends the buffered request whatever `useStreaming` says.
         if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
-        // So does `requestCohere`.
-        if self == Self::Cohere { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
         let streaming = reserved.unwrap_or_else(|| truth(&root["useStreaming"]));
         if mode.is_ordinary() || !streaming { Ok(streaming) } else { Err(unsupported("useStreaming")) }
     }
@@ -84,12 +79,10 @@ impl Profile {
         }
         if self == Self::Gemini {
             if truth(&db["googleClaudeTokenizing"]) { return Err(unsupported("tokenizer")); }
-            if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
             return Ok(());
         }
         if self == Self::Mistral {
             if db["aiModel"] == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
-            if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
             return Ok(());
         }
         if self != Self::OpenAiCompatible { return Ok(()); }
@@ -99,14 +92,10 @@ impl Profile {
             || catalog::is_direct_deepinfra(model);
         let direct_chat = catalog::is_direct_openai_chat(model);
         let direct_responses = catalog::is_direct_openai_responses(model);
-        if (direct_responses || other_direct_chat) && has_stored_tool_history(snapshot) {
-            return Err(unsupported("toolCallHistory"));
-        }
         if (direct_chat || other_direct_chat) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
-        if direct_chat {
-            let count = &db["genTime"];
-            let count = count.as_f64().or_else(|| count.as_str().and_then(|value| value.trim().parse().ok()));
-            if model.starts_with("gpt") && count.is_some_and(|count| count > 1.0) { return Err(unsupported("multiGen")); }
+        // The stage commits a card's `editOutput` listener edits only for a single reply.
+        if multi_gen(db, snapshot.mode) && super::lua_admission::has_output_listener(&snapshot.history.character) {
+            return Err(unsupported("lua-output"));
         }
         if !other_direct_chat && truth(&snapshot.preset["seperateParametersEnabled"]) && truth(&db["seperateParametersByModel"]) {
             return Err(unsupported("seperateParameters"));
@@ -132,7 +121,6 @@ impl Profile {
             }
             Self::Gemini => gemini::FIELDS,
             Self::Mistral => mistral::FIELDS,
-            Self::Cohere => cohere::FIELDS,
         };
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -148,55 +136,33 @@ impl Profile {
             Self::Ollama | Self::OllamaCloud => unreachable!("Ollama has its own transport"),
             Self::OpenAiCompatible => {
                 let id = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
-                let mut config = openai_config(id, &source, &snapshot.root, &budget)?;
+                let config = openai_config(id, &source, &snapshot.root, &budget)?
+                    .with_tool_records(ToolRecords::capture(&snapshot.history.conversation)).with_continue(snapshot.mode.is_continue());
                 let other_direct_chat = matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id)
                     || catalog::is_direct_deepinfra(id);
-                if catalog::is_direct_openai_responses(id) || other_direct_chat {
-                    config = config.with_stored_tool_ids(stored_tool_ids(snapshot));
-                }
                 let idle_timeout = if other_direct_chat { None } else { local_stream_timeout(&source) };
                 CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, idle_timeout)))
             },
             Self::Anthropic => {
                 let config = anthropic_config(&source, &budget)?;
                 let config = config.with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"]));
-                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming)))
+                let records = ToolRecords::capture(&snapshot.history.conversation);
+                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records)))
             }
             Self::Gemini => {
                 let projected = gemini::project(&source, &budget).map_err(build_error)?;
-                CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_ids(stored_tool_ids(snapshot))))
+                let records = ToolRecords::capture(&snapshot.history.conversation);
+                CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_records(records)))
             }
             Self::Mistral => {
                 let projected = mistral::project(&source, &budget).map_err(build_error)?;
                 let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_stored_tool_ids(stored_tool_ids(snapshot))))
-            }
-            Self::Cohere => {
-                let mode = Text::from_str("model", &budget).map_err(|_| unsupported("requestBudget"))?;
-                let projected = cohere::project(&source, &mode, &budget).map_err(build_error)?;
-                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                CompatibleProvider::Cohere(Box::new(CohereConfig::new(projected, retry_count)))
+                let records = ToolRecords::capture(&snapshot.history.conversation);
+                CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_tool_records(records)))
             }
         };
         Ok(Some(provider))
     }
-}
-
-fn stored_tool_ids(snapshot: &PreparationSnapshot) -> Vec<String> {
-    snapshot.history.conversation["toolCalls"].as_object().into_iter().flatten()
-        .filter(|(_, call)| truth(call)).map(|(id, _)| id.clone()).collect()
-}
-
-fn has_stored_tool_history(snapshot: &PreparationSnapshot) -> bool {
-    let Some(calls) = snapshot.history.conversation["toolCalls"].as_object() else { return false; };
-    let messages = &snapshot.history.messages;
-    let start = messages.iter().rposition(|entry| entry["disabled"] == "allBefore").map_or(0, |index| index + 1);
-    messages[start..].iter().any(|entry| {
-        entry["role"] == "char" && entry["disabled"] != true
-            && entry["data"].as_str().is_some_and(|text| {
-                has_responses_tool_reference(text, |id| calls.get(id).is_some_and(truth))
-            })
-    })
 }
 
 pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<TokenizerId, PreparationError> {
@@ -287,7 +253,7 @@ fn custom_tokenizers_count_sends_as_the_typescript_web_tokenizers() {
                     let id = format!("{name}:{case}");
                     let text = Text::from_str(find(&cases, &id)["input"].as_str().unwrap(), &budget).unwrap();
                     let recorded = find(&expected, &id)["result"]["ids"].as_array().unwrap().len();
-                    assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, recorded, "{model} {id}");
+                    assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, recorded, "{model} {id}");
                 }
             }
         }
@@ -318,7 +284,7 @@ fn deepseek_stock_models_use_shipped_generation_counters() {
             ("deepinfra_google/gemma-2-9b-it", 27)] {
             assert!(matches!(Profile::select(&serde_json::json!({"aiModel": model})), Ok(Profile::OpenAiCompatible)), "{model}");
             let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
-            assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap(), tokens, "{model}");
+            assert_eq!(counter.evaluate(&text, &budget, true).unwrap(), tokens, "{model}");
         }
     });
 }
@@ -364,60 +330,7 @@ fn mistral_routes_count_with_the_mistral_model() {
             let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
             for (input, tokens) in &counts {
                 let text = Text::from_str(input, &budget).unwrap();
-                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, *tokens, "{model}: {input}");
-            }
-        }
-    });
-}
-
-#[cfg(test)]
-const COHERE_MODELS: [&str; 6] = ["cohere-command-r", "cohere-command-r-plus", "cohere-command-r-08-2024", "cohere-command-r-03-2024",
-    "cohere-command-r-plus-08-2024", "cohere-command-r-plus-04-2024"];
-
-#[cfg(test)]
-#[test]
-fn cohere_routes_send_buffered_whatever_the_streaming_setting() {
-    for id in COHERE_MODELS {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(Profile::Cohere)), "{id}");
-    }
-    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":8})), Ok(Profile::Cohere)));
-    for preset in [serde_json::json!({"aiModel":"command-r"}), serde_json::json!({"aiModel":"cohere-command-a"}),
-        serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":7})] {
-        assert!(Profile::select(&preset).is_err(), "{preset}");
-    }
-    let streamed = serde_json::json!({"useStreaming": true});
-    assert_eq!(Profile::Cohere.check_streaming(SendMode::Ordinary, &streamed, None), Ok(false));
-    assert_eq!(Profile::Cohere.check_streaming(SendMode::Ordinary, &streamed, Some(true)), Ok(false));
-    assert_eq!(Profile::Cohere.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, None),
-        Err(unsupported("sendMode.continue")));
-}
-
-#[cfg(test)]
-#[test]
-fn cohere_routes_count_with_the_cohere_model() {
-    use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
-
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
-    // A direct model counts with its catalog tokenizer whatever `customTokenizer` says.
-    for model in COHERE_MODELS {
-        assert_eq!(route_tokenizer(&serde_json::json!(model), Some("tik"), &budget), Ok(TokenizerId::Cohere), "{model}");
-    }
-
-    // Token counts of the TypeScript `web-tokenizers` Cohere model.
-    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.cases.json")).unwrap();
-    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.expected.json")).unwrap();
-    let counts: Vec<(&str, usize)> = ["cohere:ascii-word", "cohere:source-code", "cohere:json", "cohere:markdown", "cohere:url"]
-        .into_iter().map(|id| {
-            let input = cases["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["input"].as_str().unwrap();
-            let ids = &expected["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["result"]["ids"];
-            (input, ids.as_array().unwrap().len())
-        }).collect();
-    with_generation_assets(public_asset, || {
-        for model in COHERE_MODELS {
-            let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
-            for (input, tokens) in &counts {
-                let text = Text::from_str(input, &budget).unwrap();
-                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, *tokens, "{model}: {input}");
+                assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, *tokens, "{model}: {input}");
             }
         }
     });
@@ -479,6 +392,20 @@ fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget
     let projected = openai::project(source, model, &mode, budget).map_err(build_error)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
     Ok(OpenAiConfig::new(projected, retry_count))
+}
+
+/// `arg.multiGen` of a direct Chat Completions send (`db.genTime > 1 && aiModel.startsWith('gpt') && !continue`), with
+/// `genTime` read as the request build reads it.
+pub(super) fn multi_gen(db: &Value, mode: SendMode) -> bool {
+    if !db["aiModel"].as_str().is_some_and(|model| catalog::is_direct_openai_chat(model) && model.starts_with("gpt")) { return false; }
+    let count = match &db["genTime"] {
+        Value::Number(count) => count.as_f64(),
+        Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
+        Value::String(count) => Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).ok()
+            .and_then(|budget| Some(risunest_ir::num::to_number(&Text::from_str(count, &budget).ok()?, &budget).ok()?)),
+        _ => None,
+    };
+    mode.is_ordinary() && count.is_some_and(|count| count > 1.0)
 }
 
 #[cfg(test)]

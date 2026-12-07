@@ -2540,6 +2540,40 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
     }
 }
 
+// A buffered output with response variants stores each as a copy of its row before the stage times, as TS precomputes
+// them, and they survive a reopen. A single variant is not a variant set.
+#[test]
+fn output_commit_stores_response_variants_that_survive_a_reopen() {
+    let database = super::preparation_tests::database(&json!({"root":{"useStreaming":false}}));
+    let (directory, mut store, intent) = super::preparation_tests::stored(&database);
+    let (owner, _) = issued(&mut store, &intent);
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})) };
+    let output = checkpoint(1, "First choice.");
+    let plan = PreparedVariablePlan::default();
+    let variants = ["First choice.".to_owned(), "Second choice.".to_owned()];
+    assert!(store.generation_output_commit_with_variants(&owner, &output, &plan, &info, &variants[..1]).is_err());
+    let committed = store.generation_output_commit_with_variants(&owner, &output, &plan, &info, &variants).unwrap();
+    assert_eq!(committed.checkpoint.0, 1);
+    assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    let row = stored_rows(&reopened).last().unwrap().clone();
+    let id = committed.message_id.clone();
+    assert_eq!((&row["data"], &row["chatId"], &row["generationInfo"]["stageTiming"]["stage3"]), (&json!("First choice."), &json!(id), &json!(17)));
+    let mut snapshot = row.clone();
+    snapshot.as_object_mut().unwrap().remove("responseVariants");
+    snapshot["generationInfo"]["stageTiming"]["stage3"] = json!(0);
+    snapshot["generationInfo"]["stageTiming"]["stage4"] = json!(0);
+    let candidate = |index: usize, data: &str| {
+        let mut message = snapshot.clone();
+        message["data"] = json!(data);
+        json!({"id":format!("{id}:{index}"),"messages":[message]})
+    };
+    assert_eq!(row["responseVariants"], json!({"groupId":id,"selectedId":format!("{id}:0"),
+        "candidates":[candidate(0, "First choice."), candidate(1, "Second choice.")]}));
+}
+
 #[test]
 fn preparation_records_without_a_mode_are_ordinary() {
     let database = super::preparation_tests::database(&json!({ "conversation": { "rerollRecovery": null } }));

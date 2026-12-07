@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "cases": [
+    { "id": "buffered-two-choices", "choices": ["First choice.", "Second choice."] },
+    {
+      "id": "buffered-three-choices-edited",
+      "root": { "genTime": 3 },
+      "character": { "customscript": [{ "comment": "", "in": "choice", "out": "pick", "type": "editoutput", "flag": "g", "ableFlag": true }] },
+      "choices": ["First choice.", "Second choice.", "Third choice."]
+    }
+  ]
+}

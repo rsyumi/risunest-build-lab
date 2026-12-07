@@ -50,8 +50,8 @@ mod plugin_editprocess;
 mod anthropic_keepalive_send;
 #[path = "plugin_editoutput_owner_tests.rs"]
 mod plugin_editoutput;
-#[path = "cohere_send_commands_tests.rs"]
-mod cohere_send;
+#[path = "tool_replay_send_tests.rs"]
+mod tool_replay_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -834,6 +834,67 @@ async fn direct_openai_reservation_uses_the_stock_preset_and_persists_its_reply(
     }
 }
 
+// The stored output row with what each run draws replaced, as the TS oracle records it: the message ID, the times and
+// the measured stage times. The candidates keep their stage 3 and 4 times.
+fn multigen_row(row: &Value) -> Value {
+    fn times(value: &mut Value) {
+        match value {
+            Value::Object(fields) => for (key, entry) in fields.iter_mut() {
+                if key == "time" && entry.is_number() { *entry = json!("{time}"); } else { times(entry); }
+            },
+            Value::Array(items) => items.iter_mut().for_each(times),
+            _ => {}
+        }
+    }
+    fn measured(info: &mut Value, keys: &[&str]) {
+        for key in keys {
+            if info["stageTiming"][*key].is_number() { info["stageTiming"][*key] = json!("{measured}"); }
+        }
+    }
+    let id = row["chatId"].as_str().unwrap();
+    let mut value: Value = serde_json::from_str(&row.to_string().replace(id, "{chatId}")).unwrap();
+    times(&mut value);
+    measured(&mut value["generationInfo"], &["stage1", "stage2", "stage3", "stage4"]);
+    if let Some(candidates) = value["responseVariants"]["candidates"].as_array_mut() {
+        for candidate in candidates {
+            for message in candidate["messages"].as_array_mut().unwrap() { measured(&mut message["generationInfo"], &["stage1", "stage2"]); }
+        }
+    }
+    value
+}
+
+// Direct OpenAI chat with several choices sends `n` and stores the first choice with every choice as a response variant.
+#[tokio::test]
+async fn direct_openai_multiple_choices_store_the_typescript_response_variants() {
+    let (definitions, oracle) = buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/multigen.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/openai-compatible/multigen.expected.json"),
+    );
+    let first = &oracle["cases"][0]["result"];
+    for (definition, record) in definitions["cases"].as_array().unwrap().iter().zip(oracle["cases"].as_array().unwrap()) {
+        let id = record["id"].as_str().unwrap();
+        let result = &record["result"];
+        let choices: Vec<Value> = definition["choices"].as_array().unwrap().iter().enumerate()
+            .map(|(index, content)| json!({"index":index,"message":{"role":"assistant","content":content},"finish_reason":"stop"})).collect();
+        let server = serve(vec![Reply::Respond { status: "200 OK", body: json!({"choices":choices}).to_string().into_bytes() }]).await;
+        let mut harness = setup_database(buffered_oracle_database(first, result, &server.origin));
+        let mut ready = harness.ready().await;
+        ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{id}");
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(json!({"model":body["model"],"stream":body["stream"],"n":body["n"]}), result["request"], "{id}");
+        let rows = harness.messages();
+        assert_eq!(rows.len(), harness.message_count + 1, "{id}");
+        assert_eq!(multigen_row(rows.last().unwrap()), result["row"], "{id}");
+        let reopened = PersistentStore::open(harness.directory.path()).unwrap();
+        let persisted = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
+        assert_eq!(persisted.value["message"], json!(rows), "{id}");
+    }
+}
+
 #[tokio::test]
 async fn direct_stock_responses_uses_reserved_buffered_and_streaming_owner_paths() {
     const KEY: &str = "synthetic-stock-responses-owner-key";
@@ -1026,7 +1087,7 @@ async fn buffered_openai_reserved_send_matches_the_typescript_owner_oracle() {
 
 #[tokio::test]
 async fn succ_buffered_literals_store_the_trimmed_row_under_its_exact_receipt() {
-    let cases: Vec<_> = response_cases().into_iter().filter(|case| case.route == "success" && !case.id.starts_with("output-")).collect();
+    let cases: Vec<_> = response_cases().into_iter().filter(|case| case.route == "success" && case.oracle_scope == "provider-envelope").collect();
     assert_eq!(cases.iter().map(|case| case.id.as_str()).collect::<Vec<_>>(),
         ["text-trim", "text-empty", "text-pair", "text-high-unit", "text-low-unit", "thinking-coerces-number", "text-cbs"]);
     for case in cases {
@@ -2136,20 +2197,10 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         database(&patch)
     };
     let custom = |extra: Value, url: &str| proxy(extra, url, None);
-    let tool_history = proxy(json!([]), &fixture, Some(json!([{"role":"char","chatId":"m","data":"<tool_call>synthetic</tool_call>"},
-        {"role":"user","chatId":"u","data":"What happened?"}])));
-    // Admission reads stored tool calls only in replies, so this marker reaches the request builder.
-    let deepinfra_tool_history = database(&json!({
-        "preset":{"aiModel":"deepinfra_deepseek-ai/DeepSeek-V3"},
-        "conversation":{"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
-        "messages":[{"role":"user","chatId":"u","data":"Recall <tool_call>known\u{f100}synthetic</tool_call>."}],
-    }));
     let unsupported = |name: &str| failure("unsupported", Some(name), Some("request"));
     let cases = [
         ("openai prototype key", openai(json!([["constructor.x","true"]])), unsupported("additional-parameter-prototype-key")),
         ("openai receiver", openai(json!([["model.x","true"]])), unsupported("additional-parameter-receiver")),
-        ("custom tool history", tool_history, unsupported("toolCallHistory")),
-        ("deepinfra tool history", deepinfra_tool_history, unsupported("toolCallHistory")),
         ("custom prototype key", custom(json!([["constructor.flag","true"]]), &fixture), unsupported("additional-parameter-prototype-key")),
         ("custom receiver", custom(json!([["model.label","true"]]), &fixture), unsupported("additional-parameter-receiver")),
         ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), unsupported("header-name-non-ascii")),
@@ -2165,7 +2216,6 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
     for (label, data, expected) in cases {
         let mut harness = setup_database(data);
         let mut ready = harness.ready().await;
-        if label == "deepinfra tool history" { ready.set_deepinfra_test_origin(&server.origin); }
         let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
         observed.push((label, phase(&execution), harness.evidence(&ticket).failure, expected));
@@ -3862,12 +3912,22 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 17);
+    assert_eq!(cases.len(), 20);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
     module_only["output"] = json!("Parsed module reply. [module-post]");
     cases.push(module_only);
+    // Seven named images match; a name past 256 UTF-16 units is dropped and the last five of the rest stay.
+    let mut last_five = cases.iter().find(|case| case["id"] == "script-emo").unwrap().clone();
+    let long = "L".repeat(257);
+    let names = ["One", "Two", "Missing", "Three", "Four", "Five", long.as_str(), "Six"];
+    last_five["id"] = json!("script-emo-last-five");
+    last_five["character"]["emotionImages"] = names.iter().filter(|name| **name != "Missing")
+        .map(|name| json!([name, "assets/emotion.png"])).collect();
+    last_five["character"]["customscript"] = names.iter().map(|name| output_rule("smile", &format!("@@emo {name}"))).collect();
+    last_five["emotions"] = json!(["Two", "Three", "Four", "Five", "Six"]);
+    cases.push(last_five);
     for case in &cases {
         let server = serve(vec![reply(&case["content"].to_string(), None)]).await;
         let mut harness = output_harness(&server.origin, case);
@@ -3887,6 +3947,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", case["id"], execution.diagnostic);
         assert_output_row(&harness, &ticket, &execution, case["output"].as_str().unwrap());
+        assert_eq!(json!(execution.emotions), case.get("emotions").cloned().unwrap_or(json!([])), "{}", case["id"]);
         if case["id"] == "output-trigger-parsed-reply" {
             let conversation = harness.conversation();
             assert_eq!(conversation["scriptstate"], json!({"$mood":"bright","$requestComparison":"left < right","$parsedFlag":"yes","$triggerSaw":"bright",
@@ -4019,6 +4080,17 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
     assert_eq!(harness.evidence(&ticket).failure, failure("type", Some("trim"), Some("output")));
     assert_output_row(&harness, &ticket, &execution, "alpha ,,7,nested,tail");
     assert_eq!(server.requests().len(), 1);
+    // Escaping calls `text.replace`, which fails on the same reply before anything is stored.
+    let server = serve(vec![reply(r#"[" alpha ",null,7,["nested","tail"]]"#, None)]).await;
+    let mut harness = output_harness(&server.origin, &json!({"character":{"escapeOutput":true}}));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Failed);
+    assert_eq!(harness.evidence(&ticket).failure, failure("type", Some("replace"), Some("request")));
+    assert_eq!(harness.messages().len(), harness.message_count);
+    assert!(execution.output.is_none());
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -4045,7 +4117,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 28);
+    assert_eq!(scoped.len(), 31);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -4119,6 +4191,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
                 assert_eq!(harness.evidence(&ticket).failure, failure("invalid", Some("trigger-extract-null"), Some("output")));
             }
             assert_output_row(&harness, &ticket, &execution, reply["data"].as_str().unwrap());
+            assert_eq!(json!(execution.emotions), observed["emotions"], "{}", case.id);
             assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
             assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
             if post_parser_lua {
@@ -4154,7 +4227,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 28);
+    assert_eq!(compared, 31);
 }
 
 #[test]
