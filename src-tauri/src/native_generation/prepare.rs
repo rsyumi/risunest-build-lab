@@ -490,12 +490,11 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
 // meets them: building its stages, the records and messages it reads before its first host request, then the
-// `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
-// start trigger can reach a MiniLM similarity search.
+// `editprocess` rules and the memory summary policy, which a run checks only where it uses them.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<bool, PreparationError> {
+    -> Result<(), PreparationError> {
     profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<bool, StageError> {
+    let check = || -> Result<(), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
@@ -503,11 +502,10 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         admit_stored_messages(snapshot, input, budget)?;
         super::triggers::admit_start(&trigger, budget)?;
-        let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget).map(|()| search == Some(super::trigger_similarity::Model::MiniLm))
+        super::memory::admit_summary(snapshot, db, budget)
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -600,17 +598,11 @@ impl MachineCore {
     pub(super) fn waiting_on_hypa_v3_embedding(&self) -> bool { self.trace.memory_cut.pending(Dependency::HypaV3Embedding) }
     pub(super) fn waiting_on_local_embedding(&self) -> bool {
         self.trace.memory_cut.pending(Dependency::LocalEmbedding) || self.waiting_on_hypa_v3_embedding()
-            || self.waiting_on_trigger_search()
     }
     pub(super) fn waiting_on_memory_http(&self) -> bool {
         self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
-            || self.waiting_on_hypa_v3_embedding() || self.waiting_on_trigger_search()
+            || self.waiting_on_hypa_v3_embedding()
     }
-    pub(super) fn waiting_on_trigger_search(&self) -> bool {
-        self.trace.memory_cut.pending(Dependency::TriggerSearch) || self.trigger_search_stops()
-    }
-    /// A trigger's MiniLM search under a page that stops its embedding calls on a user Stop.
-    pub(super) fn trigger_search_stops(&self) -> bool { self.trace.memory_cut.pending(Dependency::StoppableTriggerSearch) }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
@@ -705,9 +697,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?;
         let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(),
-            cache.as_ref().map(|(operation, cache)| (*operation, cache.clone())), budget)?;
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search);
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone());
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
@@ -855,10 +845,8 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
-    let local_search = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
-    // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
-    let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding })
+    admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    Ok(Admission { streaming, local_embedding: super::memory::local_embedding(snapshot, &db) })
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }

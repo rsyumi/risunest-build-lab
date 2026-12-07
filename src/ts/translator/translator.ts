@@ -22,6 +22,7 @@ import localforage from "localforage"
 import sendSound from '../../etc/send.mp3'
 import { ByteBudgetLru } from "../util/byteBudgetLru"
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from "../runtimePerformanceProfile"
+import { nativeRunTranslator, nativeTranslationRoute } from "./nativeTranslation"
 
 // Translations made this session. A key carries the settings the request
 // depends on, so a changed language, translator or DeepLX server translates again.
@@ -77,6 +78,18 @@ function sharesLiveTranslation(captureContext?: TranslateHTMLContext): boolean {
     return !captureContext || captureContext.liveProjection === true
 }
 
+/** Keeps a translation of the live chat for this session, in both directions. */
+function rememberLiveTranslation(text: string, result: string, reverse: boolean, from: string, target: string, captureContext?: TranslateHTMLContext): void {
+    if(!sharesLiveTranslation(captureContext)){
+        return
+    }
+    const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
+    const origin = reverse ? result : text
+    const translated = reverse ? text : result
+    rememberTranslation(translationCacheKey(db, from, target, false, origin), translated)
+    rememberTranslation(translationCacheKey(db, from, target, true, translated), origin)
+}
+
 export function getCurrentTranslatorPreset(database: Database = getDatabase()): TranslatorPreset {
     return getCurrentTranslatorPresetFromState(database)
 }
@@ -119,6 +132,16 @@ export async function translate(text:string, reverse:boolean, captureContext?: T
 }
 
 export async function runTranslator(text:string, reverse:boolean, from:string,target:string, exarg?:{translatorNote?:string}, captureContext?: TranslateHTMLContext, errorMode: 'alert' | 'throw' = 'alert') {
+    if(nativeTranslationRoute()){
+        const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
+        const native = await nativeRunTranslator(text, reverse, from, target, db, sharesLiveTranslation(captureContext), errorMode)
+        if(native !== undefined){
+            if(native.translated){
+                rememberLiveTranslation(text, native.value, reverse, from, target, captureContext)
+            }
+            return native.value
+        }
+    }
     const arg = {
 
         from: reverse ? from : target,
@@ -174,13 +197,7 @@ export async function runTranslator(text:string, reverse:boolean, from:string,ta
 
     const result = fullResult.join("\n").trim()
 
-    if(sharesLiveTranslation(captureContext)){
-        const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
-        const origin = reverse ? result : text
-        const translated = reverse ? text : result
-        rememberTranslation(translationCacheKey(db, from, target, false, origin), translated)
-        rememberTranslation(translationCacheKey(db, from, target, true, translated), origin)
-    }
+    rememberLiveTranslation(text, result, reverse, from, target, captureContext)
 
 
     return result

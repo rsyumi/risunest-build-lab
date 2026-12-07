@@ -720,8 +720,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     }).await?;
     let (session, snapshot) = match captured { CapturedPreparation::Snapshot { session, snapshot } => (session, snapshot), CapturedPreparation::Finished(result) => return Ok(result) };
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
-        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_remote_active(&snapshot)
-        || super::trigger_similarity::may_search(&snapshot) {
+        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_remote_active(&snapshot) {
         Some(access.memory_cache()?)
     } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,

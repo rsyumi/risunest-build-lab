@@ -19,9 +19,6 @@ use tauri::{test::MockRuntime, AppHandle, Manager};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Synthetic) RisuNest-command-test";
 
-#[path = "trigger_similarity_tests.rs"]
-mod trigger_similarity;
-
 mod loopback {
     use std::{sync::{Arc, Mutex}, time::Duration};
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, sync::watch, task::JoinHandle};

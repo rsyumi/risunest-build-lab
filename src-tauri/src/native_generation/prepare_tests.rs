@@ -747,7 +747,7 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (json!({"root":{"presetChain":"other"},"character":{"triggerscript":start(json!({"type":"command","value":"/setvar key=ran yes"}))}}),
             "triggers"),
         (json!({"character":{"lowLevelAccess":true,"triggerscript":start(json!({"type":"v2CheckSimilarity","sourceType":"value","source":"a",
-            "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "memory-local-embedding"),
+            "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "triggers"),
         (json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}), "prebuiltAssetCommand"),
         // An editprocess rule declines whether or not it matches.
         (json!({"character":{"customscript":[script("Synthetic", "@@repeat_back end", "")]}}), "regex.repeatBack"),
