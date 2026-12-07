@@ -1,0 +1,2736 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/render-display-cbs.oracle.test.ts",
+  "fixtureSha256": "1ff96fcafd53bb24393c5d6a25ba5f3efbac04e0e758efbdbc33b8701f390e64",
+  "tsSourceSha256": {
+    "src/lib/ChatScreens/DefaultChatScreen.svelte": "3df75daa21298b1dccb0164867cf5636d4c593a9e83f46cd272c66f1e0dc08d9",
+    "src/lib/ChatScreens/ChatBody.svelte": "d3c3f490e302e23617e32edd434e63272b276cc103cbd623cbcb0d517a772ebe",
+    "src/ts/chatScreenshotRange.ts": "11f7357c24e472aee6dbdbffd33b02dda9cae9f098a53167e2996941b1e1b847",
+    "src/ts/chatParserContextSeed.svelte.ts": "1c734a09c521d95b083e0e8eaebc94e130bb92097f73a1ad1942de11ab6f03d7",
+    "src/ts/chatParserHistoryProjection.ts": "f37da7090739cfd83063860eb89b235e42d2e1d449310cca23d51de8bef69421",
+    "src/ts/chatParserHistory.ts": "20e295cce87b6b4277b7a32092c698a01f21ee184ecd0e3506fee8c14020f55d",
+    "src/ts/prepareCbsHistory.ts": "02b58d7dd313a5a8a1d4ea9eaa76d04353512efe39d5faa816e1f59ca3c39314",
+    "src/ts/selectedConversationLiveParserProjection.ts": "fd5f715791f52015c45fb53b4e645d904eb553b02f5787d9ecf2709705279702",
+    "src/ts/process/scripts.ts": "a9db2f39a06f2a9c3f5edf3a0a16bbc917e77ba990f805520f98850b74495be7",
+    "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2",
+    "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
+    "src/ts/process/modules.ts": "2bda9385874148b88eae3baeaf143d7197dd98eda90f384ae3588c8ec584bcbc",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "names-char-row",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Rin|Ari|Ari|Rin|Ari",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "names-user-row",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 0,
+          "projectedChatID": 0,
+          "historyOffset": 0
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Rin|Ari|user",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "names-without-nickname",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Aria|Aria",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "persona-selected",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Rin|Rin persona.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "persona-second-selected",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Mika|Mika persona.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "persona-bound",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Mika|Mika persona.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "character-fields",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Curious.|Aria description.|A quiet harbor.|<START>\nAri: Hello.|<START>\nAri: Hello.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "character-fields-empty",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[]|[]|[]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "prompts",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Main prompt text.|Jailbreak text.|Jailbreak text.|Global note text.|Global note text.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "author-note-conversation",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Conversation note.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "author-note-template",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Template author note.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "author-note-none",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "model-fields",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "claude-sonnet-4-6|gpt-5.5|1|8000",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "model-jailbreak-off",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "0",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "metadata-model",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Claude 4.6 Sonnet|4.6 Sonnet|claude-sonnet-4-6|2|1|6",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "metadata-platform",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "2026.1.7|2026|0|0|0|web|en|en-US|🫖",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "metadata-language-unset",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "model-ollama-hosted",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Local|0",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "model-gpt",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "0|GPT 5.5|gpt-5.5",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "model-unknown-read",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "0",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "model-unknown-unread",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "synthetic-unknown-model|gpt-5.5",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-captured",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "scripted mood|blue|12|template value|3|true|null|no dollar|two|null",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-dollar-key",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "null|null",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-default-lines",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1|null|char line two|template value",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-template-only",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "template mood|template value",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-globals",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "global value|global mood|local global|null|null|null",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-globals-local-override",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "chat override",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-temp",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[temp value]|[temp value]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-writes-stay-text",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "{{setvar::mood::changed}}|scripted mood|{{addvar::count::2}}|3|{{setdefaultvar::fresh::v}}|null",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-declare",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "{{declare::x}}after|null",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "variables-calc",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "7|4|24",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "index-0",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 0,
+          "projectedChatID": 0,
+          "historyOffset": 0
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "0|0|-1|0|user|4|Good to hear.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "index-2",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 2,
+          "projectedChatID": 0,
+          "historyOffset": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "2|2|-1|0|user|4|Good to hear.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "index-3",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 3,
+          "projectedChatID": 0,
+          "historyOffset": 3
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "3|3|-1|0|char|4|Good to hear.",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "index-4",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 4,
+          "projectedChatID": 0,
+          "historyOffset": 4
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "4|4|-1|0|user|4|{{chatindex}}|{{chat_index}}|{{firstmsgindex}}|{{isfirstmsg}}|{{role}}|{{lastmessageid}}|{{lastmessage}}",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "index-alternate-greeting",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 2,
+          "projectedChatID": 0,
+          "historyOffset": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "previous-rows",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 3,
+          "projectedChatID": 0,
+          "historyOffset": 3
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler.|How is the harbor?|Hi, traveler.|How is the harbor?",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "previous-rows-first",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 0,
+          "projectedChatID": 0,
+          "historyOffset": 0
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[Welcome, {{user}}.]|[Welcome, {{user}}.]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "previous-chat-log",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 3,
+          "projectedChatID": 0,
+          "historyOffset": 3
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler.|Hello there.|Out of range",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "idle-durations",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 4,
+          "projectedChatID": 0,
+          "historyOffset": 4
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "0:05:00|0:25:00",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "idle-without-times",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 4,
+          "projectedChatID": 0,
+          "historyOffset": 4
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[Cannot get time, message was sent in older version]|[Cannot get time, message was sent in older version]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "pick-and-rollp",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 2,
+          "projectedChatID": 0,
+          "historyOffset": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "c|20|15",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "random-tape",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 2,
+          "projectedChatID": 0,
+          "historyOffset": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "a|4|0.9",
+        "styles": [],
+        "draws": 3
+      }
+    },
+    {
+      "id": "random-pure-names",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 2,
+          "projectedChatID": 0,
+          "historyOffset": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "5968560|ABC||abc",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "greeting-fields",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Welcome Rin|-1|1|char|4|-1",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "greeting-alternate",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Alternate Ari|1",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "greeting-empty-history",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[{{lastmessage}}]|-1|[[{{lastmessage}}]|{{lastmessageid}}|[{{previouscharchat}}]]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "greeting-message-time",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[Cannot get time]|[Cannot get time]|[Cannot get time]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "clock-utc",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1768480497|12:34:56|2026-1-15|12:34:56|2026-1-15",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "clock-seoul",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                32400000
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1768480497|21:34:56|2026-1-15|12:34:56|2026-1-15",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "clock-new-york",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                -18000000
+              ],
+              [
+                1741503600000,
+                -14400000
+              ],
+              [
+                1762063200000,
+                -18000000
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1768480497|7:34:56|2026-1-15|12:34:56|2026-1-15",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "clock-new-year-seoul",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1767195000000,
+          "timeZone": {
+            "transitions": [
+              [
+                1701388800000,
+                32400000
+              ]
+            ],
+            "end": 1769787000000
+          }
+        },
+        "main": "1767195000|0:30:0|2026-1-1|15:30:0|2025-12-31",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "clock-formats",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                32400000
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "2026-01-15 21:34:56|09:34 PM|Thursday January Do",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "clock-format-argument",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                -18000000
+              ],
+              [
+                1741503600000,
+                -14400000
+              ],
+              [
+                1762063200000,
+                -18000000
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1970/01/20 11:13",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "screen-desktop",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1280,
+          "viewportHeight": 800,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1280|800",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "screen-mobile",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 390,
+          "viewportHeight": 844,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "390|844",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "trigger-id",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "null|null",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "asset-lists",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[\"happy\",\"sad\"]|[\"banner\",\"theme\"]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "asset-lists-empty",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[[]]|[[]]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "asset-display",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "asset-display-prebuilt",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[\"banner\",\"theme\"]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "asset-tags-pass-through",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "{{asset::banner}}|{{image::banner}}|{{emotion::happy}}|{{raw::banner}}|{{inlay::abc}}|{{inlayed::abc}}",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "modules-enabled",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1|0|[\"alpha-asset\"]|",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "modules-chat",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1|1",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "modules-none",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "0",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "modules-toggle-variable",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1|1",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "lorebook",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[\"{\\\"key\\\":\\\"harbor\\\",\\\"comment\\\":\\\"harbor\\\",\\\"content\\\":\\\"Harbor lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\",\"{\\\"key\\\":\\\"dock\\\",\\\"comment\\\":\\\"dock\\\",\\\"content\\\":\\\"Dock lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"alpha\\\",\\\"comment\\\":\\\"alpha\\\",\\\"content\\\":\\\"Alpha lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\"]",
+        "styles": [],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-plain",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "before<style>.a{color:red}</style>after",
+        "styles": [
+          "<style>.chattext .x-risu-a{color:red;}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-pure-user",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.x::after{content:\"{{user}}\"}</style>text",
+        "styles": [
+          "<style>.chattext .x-risu-x::after{content:\"Rin\";}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-braces-char",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.x::after{content:\"char\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-x::after{content:\"char\";}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-variable",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.x{color:{{getvar::color}}}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-x{color:blue;}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-role",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.x::after{content:\"{{role}}|{{isfirstmsg}}|{{chatindex}}\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-x::after{content:\"char|0|1\";}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-css-error",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style><{{char}} {{{/pure}}</style>",
+        "styles": [
+          "CSS ERROR: Error: :1:7: selector missing"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-css-error-silent",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style><{{char}} {{{/pure}}</style>",
+        "styles": [
+          ""
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-clock",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.x::after{content:\"{{unixtime}}\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-x::after{content:\"1768480497\";}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-greeting",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.g::after{content:\"{{char}}|{{isfirstmsg}}\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-g::after{content:\"Ari|1\";}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-duplicate",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.d{color:{{getvar::color}}}</style>mid<style>.d{color:{{getvar::color}}}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-d{color:blue;}</style>",
+          "<style>.chattext .x-risu-d{color:blue;}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-writes-stay-text",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.w::after{content:\"{{setvar::mood::styled}}{{addvar::count::2}}{{getvar::mood}}{{getvar::count}}\"}</style><style>.v::after{content:\"{{getvar::mood}}\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-w::after{content:\"{{setvar::mood::styled}}{{addvar::count::2}}scripted mood3\";}</style>",
+          "<style>.chattext .x-risu-v::after{content:\"scripted mood\";}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-duplicate-random-same",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.r::after{content:\"{{random}}\"}</style>mid<style>.r::after{content:\"{{random}}\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-r::after{content:\"0.5\";}</style>",
+          "<style>.chattext .x-risu-r::after{content:\"0.5\";}</style>"
+        ],
+        "draws": 2
+      }
+    },
+    {
+      "id": "style-duplicate-random",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.r::after{content:\"{{random}}\"}</style>mid<style>.r::after{content:\"{{random}}\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-r::after{content:\"0.1\";}</style>",
+          "<style>.chattext .x-risu-r::after{content:\"0.9\";}</style>"
+        ],
+        "draws": 2
+      }
+    },
+    {
+      "id": "style-order-random",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.a::after{content:\"{{random}}\"}</style><style>.b::after{content:\"{{random}}\"}</style><style>.a::after{content:\"{{random}}\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-a::after{content:\"0.25\";}</style>",
+          "<style>.chattext .x-risu-b::after{content:\"0.5\";}</style>",
+          "<style>.chattext .x-risu-a::after{content:\"0.25\";}</style>"
+        ],
+        "draws": 3
+      }
+    },
+    {
+      "id": "style-mixed",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.a{color:red}</style><style>.b::after{content:\"{{char}}\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-a{color:red;}</style>",
+          "<style>.chattext .x-risu-b::after{content:\"Ari\";}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-history",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 3,
+          "projectedChatID": 0,
+          "historyOffset": 3
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.h::after{content:\"{{lastmessage}}\"}</style>",
+        "styles": [
+          "<style>.chattext .x-risu-h::after{content:\"Good to hear.\";}</style>"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "style-escape-close",
+      "result": {
+        "kind": "bounded",
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "<style>.e::after{content:\"</style>{{char}}\"}</style>",
+        "styles": [
+          "CSS ERROR: Error: :1:19: missing '}'"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "complete-history",
+      "result": {
+        "kind": "complete",
+        "reasons": [
+          "full-history-cbs"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "complete-user-history",
+      "result": {
+        "kind": "complete",
+        "reasons": [
+          "full-history-cbs"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "complete-message-times",
+      "result": {
+        "kind": "complete",
+        "reasons": [
+          "full-history-cbs"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "complete-dynamic-chat-log",
+      "result": {
+        "kind": "complete",
+        "reasons": [
+          "dynamic-previous-chat-log"
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "complete-lua-trigger",
+      "result": {
+        "kind": "complete",
+        "reasons": [
+          "lua"
+        ],
+        "draws": 0
+      }
+    }
+  ]
+}

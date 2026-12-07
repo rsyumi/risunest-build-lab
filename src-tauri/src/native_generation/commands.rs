@@ -135,16 +135,6 @@ pub(crate) struct RouteStatus {
     pub(crate) defer_streaming_display: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) message_time: Option<u64>,
-    /// What the initiating Send speaks with Auto Speech on, once the reply is committed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) speech: Option<RouteSpeech>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteSpeech {
-    pub(crate) text: String,
-    pub(crate) streamed: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -308,8 +298,7 @@ struct ListenerNotices {
 }
 
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
-    host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices,
-    speech: Option<Arc<RouteSpeech>> }
+    host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices }
 
 #[derive(Clone)]
 struct PreparationPort {
@@ -362,7 +351,7 @@ impl Registry {
         self.order += 1;
         let index = self.operations.len();
         self.operations.push(Operation { scope: scope.to_owned(), ticket: ticket.clone(), target, run, diagnostic: None, diagnostic_ready: false, claim_id: 0,
-            order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default(), speech: None });
+            order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default() });
         Ok(&mut self.operations[index])
     }
 }
@@ -519,19 +508,18 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
 }
 
 fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool)
-    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Option<Arc<RouteSpeech>>)> {
+    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool)> {
     let target = store.generation_target(ticket)?;
     let target = TargetIds { character_id: target.character_id, conversation_id: target.conversation_id, library_identity: target.library_identity };
     let mut registry = registry();
     match registry.find(scope, ticket) {
         Some(operation) => {
             operation.target = Some(target.clone());
-            Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready,
-                operation.speech.clone()))
+            Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready))
         }
         None => {
             if remember { registry.insert(scope, ticket, Some(target.clone()), Run::Reserved)?; }
-            Ok((target, None, ListenerNotices::default(), false, None))
+            Ok((target, None, ListenerNotices::default(), false))
         }
     }
 }
@@ -598,10 +586,8 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
 }
 
 fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>, streaming: bool,
-    lua_notices: ListenerNotices, speech: Option<Arc<RouteSpeech>>) -> RouteStatus {
+    lua_notices: ListenerNotices) -> RouteStatus {
     let OwnerStatus { status, dispatch, output, cancel_decision, failure, .. } = evidence;
-    let speech = speech.filter(|_| status.phase == Phase::Completed && matches!(&output, OutputState::Committed(_)))
-        .map(|speech| RouteSpeech::clone(&speech));
     // An owner or recovery that settled on a cancellation names its reason even when no caller decision was persisted.
     let cancel_decision = cancel_decision.or_else(|| match execution.and_then(|execution| execution.terminal.as_ref()) {
         Some(TerminalDecision::Cancelled { reason }) => Some(*reason),
@@ -623,7 +609,6 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming,
         defer_streaming_display: streaming && status.defer_streaming_display,
         message_time: streaming.then_some(status.message_time),
-        speech,
     }
 }
 
@@ -636,11 +621,11 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let scope = owner::scope(store)?;
     let evidence = service::owner_status(store, ticket)?;
     let execution = store.generation_execution(ticket)?;
-    let (target, live, lua_notices, publishing, speech) = known(store, &scope, ticket, remember)?;
+    let (target, live, lua_notices, publishing) = known(store, &scope, ticket, remember)?;
     let pending = publishing && evidence.status.phase.terminal();
     let streaming = !evidence.status.phase.terminal()
         && stream_in_library(store, &scope, ticket, &target.library_identity)?.is_some();
-    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, speech), pending))
+    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices), pending))
 }
 
 // Settles a deferred or abandoned owner first, so a waiting record progresses without HTTP; an unresolved offer stays pending.
@@ -1193,15 +1178,6 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
         listener_notice(|notices| &mut notices.output),
         listener_notice(|notices| &mut notices.output_trigger),
     );
-    let speech = {
-        let (scope, ticket) = (scope.clone(), ticket.clone());
-        Arc::new(move |text: String, streamed: bool| update_operation(&scope, &ticket, claim_id, |operation| {
-            // A status shows it only once the reply is committed, so readers need no wake for it.
-            if operation.run == Run::Running { operation.speech = Some(Arc::new(RouteSpeech { text, streamed })); }
-            false
-        }))
-    };
-    let host = host.with_speech(speech);
     let embedding = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .and_then(|operation| operation.preparation_host_port.clone());
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());

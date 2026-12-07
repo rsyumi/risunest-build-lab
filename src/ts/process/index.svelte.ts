@@ -1007,24 +1007,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     if (result.completed) {
                         runtime.assertPersistentMutationAllowed(authorityEpoch)
                         noteGenerationMessage(lifecycle.generationTarget, result.messageId)
-                        const { speech, messageId } = result
-                        const speechTarget = lifecycle.generationTarget
-                        // As the TS route speaks: a buffered reply before the chat output listeners, a stream after them,
-                        // and a reroll shows a speech failure without failing the send. Like TS, it speaks only while the
-                        // send still owns its chat, and a stream only while its row outlasts the listeners.
-                        const speak = async (streamed: boolean) => {
-                            if (!speech || speech.streamed !== streamed || !DBState.db.ttsAutoSpeech || !isTargetCurrent()) return
-                            if (streamed && !(messageId && (await runtime.store.readConversationWindow({
-                                ...speechTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
-                            }).catch(() => null))?.value.messages.some(row => row.chatId === messageId))) return
-                            try {
-                                await sayTTS(DBState.db.characters.find(value => value.chaId === speechTarget.characterId) ?? initialCharacter, speech.text)
-                            } catch (error) {
-                                if (!lifecycle.reroll) throw error
-                                alertError(error)
-                            }
-                        }
-                        await speak(false)
                         if (result.chatOutputSampled && result.messageId && pluginV2.chatOutput.size > 0 && !generationSignal.signal?.aborted) {
                             const { characterId, conversationId } = lifecycle.generationTarget
                             // The target can be offscreen and hold only a metadata shell after adoption.
@@ -1044,7 +1026,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             }
                             runtime.assertPersistentMutationAllowed(authorityEpoch)
                         }
-                        await speak(true)
                         lifecycle.onProgress?.(3)
                         const followUp = result.followUp
                         if (followUp && (generationSignal.signal?.aborted || !canAutoContinue())) {

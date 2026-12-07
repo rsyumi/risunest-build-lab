@@ -6,10 +6,6 @@ use crate::persistent_store::generation::FailureDescriptor;
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::{inputs::SendMode, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
-use std::sync::Arc;
-
-// Receives the text TS speaks for a reply with Auto Speech on, and whether the reply was streamed.
-pub(super) type SpeechSink = Arc<dyn Fn(String, bool) + Send + Sync>;
 
 // Text admitted for storage. A failure means output application wrote this fallback and then rethrew.
 pub(super) struct StorageText {
@@ -65,21 +61,18 @@ pub(super) struct Response {
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     #[cfg(test)]
     entropy: Option<super::cbs::Entropy>,
-    speech: Option<SpeechSink>,
 }
 
 impl Response {
     pub(super) fn new(snapshot: PreparationSnapshot, message_id: String) -> Self {
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            #[cfg(test)] entropy: None, speech: None }
+            #[cfg(test)] entropy: None }
     }
 
     pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
         self.output_listener_notice = listener;
         self.output_trigger_notice = trigger;
     }
-
-    pub(super) fn set_speech(&mut self, speech: Option<SpeechSink>) { self.speech = speech; }
 
     fn refresh_host(&self, current: &mut PreparationSnapshot) -> Result<(), Refusal> {
         let previous = &self.snapshot;
@@ -254,13 +247,6 @@ impl Response {
             Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
                     return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
-                }
-                // TS speaks this text, not the stored row: a buffered reply before its output trigger, a stream's raw
-                // final snapshot.
-                if let Some(speech) = self.speech.as_ref().filter(|_| super::inputs::truth(&snapshot.root["ttsAutoSpeech"])) {
-                    if applied.result.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes) {
-                        speech(preparation_effects::saved_text(&applied.result), previous.is_some());
-                    }
                 }
                 let (follow_up, failure) = match if previous.is_none() {
                     // TS counts its semantic result, even if a later parser or output trigger edited the stored row.

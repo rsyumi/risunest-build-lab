@@ -172,7 +172,7 @@ fn replays_the_typescript_application_oracle() {
         count, tally.compared, tally.failed, tally.stale, tally.declined, tally.hooks);
     assert!(tally.mismatches.is_empty(), "{} mismatches:\n{}", tally.mismatches.len(), tally.mismatches.join("\n"));
     assert_eq!(tally.compared + tally.declined, 4 * count);
-    assert!(tally.declined >= 4 * 4 && tally.failed >= 4 * 3 && tally.compared >= 4 * 40);
+    assert!(tally.declined >= 4 * 5 && tally.failed >= 4 * 3 && tally.compared >= 4 * 40);
 }
 
 #[test]

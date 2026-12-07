@@ -35,7 +35,6 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
 function failureMessage(status: NativeGenerationStatus): string {
-    if (status.phase === 'stale') return language.generationConversationChanged
     if (status.failure) {
         if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
         const message = nativeGenerationFailureMessage(status.failure)
@@ -81,8 +80,7 @@ export interface NativeOllamaRouteOptions {
  */
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
     | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean;
-        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket };
-        speech?: NonNullable<NativeGenerationStatus['speech']> }
+        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket } }
     | { completed: false; stopped?: boolean }
     | { refused: string }
 > {
@@ -278,8 +276,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)
         return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled,
-            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
-            ...(status.speech && { speech: status.speech }) }
+            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }) }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {

@@ -190,7 +190,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
-    for field in ["removeIncompleteResponse", "inlayErrorResponse"] {
+    for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
         if truth(&db[field]) { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
@@ -418,7 +418,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
-        for field in ["removeIncompleteResponse", "inlayErrorResponse", "promptInfoInsideChat"] {
+        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse", "promptInfoInsideChat"] {
             if truth(&db[field]) { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
