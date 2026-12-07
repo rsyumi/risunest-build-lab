@@ -151,9 +151,10 @@ function databaseFor(entry: TriggerCase): Fields {
     return structuredClone({ ...base.root, ...entry.root, characters: [character] })
 }
 
-const characterFields = ['chaId', 'triggerscript', 'lowLevelAccess', 'defaultVariables', 'firstMessage', 'alternateGreetings', 'modules']
+const characterFields = ['chaId', 'triggerscript', 'lowLevelAccess', 'defaultVariables', 'firstMessage', 'alternateGreetings', 'modules',
+    'globalLore', 'desc', 'replaceGlobalNote']
 const rootFields = ['templateDefaultVariables', 'modules', 'enabledModules', 'moduleIntergration', 'personas', 'aiModel',
-    'currentPluginProvider', 'useTokenizerCaching']
+    'currentPluginProvider', 'useTokenizerCaching', 'personaPrompt', 'selectedPersona']
 // What the trigger reads must be what the case wrote, so the Rust replay can read the case directly.
 function triggerView(database: Fields): Fields {
     const character = (database.characters as Fields[])[0]
@@ -161,8 +162,20 @@ function triggerView(database: Fields): Fields {
     return {
         root: Object.fromEntries(rootFields.map(field => [field, database[field]])),
         character: Object.fromEntries(characterFields.map(field => [field, character[field]])),
-        chat: { message: chat.message, scriptstate: chat.scriptstate, note: chat.note, fmIndex: chat.fmIndex, modules: chat.modules },
+        chat: { message: chat.message, scriptstate: chat.scriptstate, note: chat.note, fmIndex: chat.fmIndex, modules: chat.modules,
+            bindedPersona: chat.bindedPersona },
     }
+}
+
+/** The records the record effects write, as the database holds them. */
+function records(): unknown {
+    const database = getDatabase({ snapshot: true }) as unknown as Fields
+    const character = (database.characters as Fields[])[0]
+    const persona = (database.personas as Fields[] | undefined)?.[database.selectedPersona as number]
+    return JSON.parse(JSON.stringify({
+        globalLore: character.globalLore, desc: character.desc, replaceGlobalNote: character.replaceGlobalNote,
+        personaPrompt: database.personaPrompt, persona: persona?.personaPrompt,
+    }))
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -243,6 +256,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         // Let the store effects settle before the tape starts.
         await immediate()
         expect(triggerView(getDatabase({ snapshot: true }) as unknown as Fields), entry.id).toEqual(expectedView)
+        const recordsBefore = records()
         const prefix = entry.historyStart === undefined ? [] : Array.from({ length: entry.historyStart }, (_, index) => ({
             role: 'user' as const, data: `unloaded ${index}`, chatId: `prefix-${index}`,
         }))
@@ -314,6 +328,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
             if (!known) expect(message.chatId, entry.id).toMatch(uuid)
             return [message.role, message.data, known ? message.chatId : 'new']
         }) ?? chat.message
+        const recordsAfter = records()
         results.push({
             returned: result === undefined ? 'undefined' : result === null ? 'null' : 'result',
             ...(result ? {
@@ -329,6 +344,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
             tokenizer: tokenizer.slice(),
             console: logged,
             hosts: runtime.hosts.slice(),
+            ...(JSON.stringify(recordsAfter) !== JSON.stringify(recordsBefore) ? { records: recordsAfter } : {}),
             ...(error ? { error } : {}),
         })
     }
@@ -337,10 +353,10 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         generator: import.meta.url,
         tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/scriptConversationAccess.ts', 'src/ts/process/historyWindowIndex.ts',
             'src/ts/process/historyWindowController.ts', 'src/ts/process/outputScriptConversation.ts',
-            'src/ts/process/regexOperations.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts',
+            'src/ts/process/regexOperations.ts', 'src/ts/process/regexExecutor.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts',
             'src/ts/storage/database.svelte.ts', 'src/ts/storage/effectiveIdentityState.ts'],
     })
-})
+}, 60000)
 
 type RouteCase = TriggerCase & { route: Fields }
 

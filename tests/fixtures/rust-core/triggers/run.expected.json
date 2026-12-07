@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
-  "fixtureSha256": "13fb34d38d5dacb0b1dcfa4b88860846a7ac125cd1c2c985706bfb724074d9ba",
+  "fixtureSha256": "8d5354b7a824a188f3792a36b9b0742ba23fc879e5350f5f665d057cb9b05159",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
@@ -9,6 +9,7 @@
     "src/ts/process/historyWindowController.ts": "6a95c1c3c09d636a82151170a7f3b02173a375b4711a49145eca929d6736153f",
     "src/ts/process/outputScriptConversation.ts": "c0ce64f3c0c18ae58792767f5e9e384df70ca9e8a52c6e416f0a09a4f96774a0",
     "src/ts/process/regexOperations.ts": "16d53048a01af2ac16e85751781a12ef7e015fe781b327e44224f88dc76b3bbc",
+    "src/ts/process/regexExecutor.ts": "15c93b976968998007c42ff20438f5f7326b23d9e160de2d1b96659a9c394374",
     "src/ts/process/modules.ts": "2bda9385874148b88eae3baeaf143d7197dd98eda90f384ae3588c8ec584bcbc",
     "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
     "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
@@ -25565,6 +25566,3606 @@
       }
     },
     {
+      "id": "records-reads-object-entries",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "g1",
+            "v"
+          ],
+          [
+            "g2",
+            "objval"
+          ],
+          [
+            "g3",
+            "x"
+          ],
+          [
+            "g4",
+            "null"
+          ],
+          [
+            "g5",
+            "null"
+          ],
+          [
+            "c1",
+            "7"
+          ],
+          [
+            "c2",
+            "7"
+          ],
+          [
+            "e1",
+            "v"
+          ],
+          [
+            "e2",
+            "null"
+          ],
+          [
+            "e3",
+            "objval"
+          ],
+          [
+            "e4",
+            "x"
+          ],
+          [
+            "e5",
+            "null"
+          ],
+          [
+            "e6",
+            "null"
+          ],
+          [
+            "e7",
+            "null"
+          ],
+          [
+            "e8",
+            "null"
+          ],
+          [
+            "e9",
+            "null"
+          ],
+          [
+            "i1",
+            "3"
+          ],
+          [
+            "i2",
+            "-1"
+          ],
+          [
+            "all",
+            "[\"first\",\"second\",\"third\",\"oc\"]"
+          ],
+          [
+            "n1",
+            "[0,2]"
+          ],
+          [
+            "n2",
+            "[1]"
+          ],
+          [
+            "b1",
+            "oc"
+          ],
+          [
+            "b2",
+            "null"
+          ],
+          [
+            "b3",
+            "first"
+          ],
+          [
+            "b4",
+            "null"
+          ],
+          [
+            "b5",
+            "null"
+          ],
+          [
+            "b6",
+            "null"
+          ],
+          [
+            "b7",
+            "null"
+          ],
+          [
+            "desc",
+            "A test character"
+          ],
+          [
+            "note",
+            ""
+          ],
+          [
+            "persona",
+            ""
+          ],
+          [
+            "cbs",
+            "[\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"Alpha\\\",\\\"content\\\":\\\"first\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"b\\\",\\\"comment\\\":\\\"Beta\\\",\\\"content\\\":\\\"second\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":5,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"ab\\\",\\\"comment\\\":\\\"alphabet\\\",\\\"content\\\":\\\"third\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"[\\\"k\\\",\\\"v\\\",true]\",\"{\\\"0\\\":\\\"o\\\",\\\"1\\\":\\\"objval\\\",\\\"2\\\":false,\\\"content\\\":\\\"oc\\\"}\",\"\\\"sx\\\"\",\"7\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$target",
+            "o"
+          ],
+          [
+            "$g1",
+            "v"
+          ],
+          [
+            "$g2",
+            "objval"
+          ],
+          [
+            "$g3",
+            "x"
+          ],
+          [
+            "$g4",
+            "null"
+          ],
+          [
+            "$g5",
+            "null"
+          ],
+          [
+            "$c1",
+            "7"
+          ],
+          [
+            "$c2",
+            "7"
+          ],
+          [
+            "$e1",
+            "v"
+          ],
+          [
+            "$e2",
+            "null"
+          ],
+          [
+            "$e3",
+            "objval"
+          ],
+          [
+            "$e4",
+            "x"
+          ],
+          [
+            "$e5",
+            "null"
+          ],
+          [
+            "$e6",
+            "null"
+          ],
+          [
+            "$e7",
+            "null"
+          ],
+          [
+            "$e8",
+            "null"
+          ],
+          [
+            "$e9",
+            "null"
+          ],
+          [
+            "$i1",
+            "3"
+          ],
+          [
+            "$i2",
+            "-1"
+          ],
+          [
+            "$all",
+            "[\"first\",\"second\",\"third\",\"oc\"]"
+          ],
+          [
+            "$n1",
+            "[0,2]"
+          ],
+          [
+            "$n2",
+            "[1]"
+          ],
+          [
+            "$b1",
+            "oc"
+          ],
+          [
+            "$b2",
+            "null"
+          ],
+          [
+            "$b3",
+            "first"
+          ],
+          [
+            "$b4",
+            "null"
+          ],
+          [
+            "$b5",
+            "null"
+          ],
+          [
+            "$b6",
+            "null"
+          ],
+          [
+            "$b7",
+            "null"
+          ],
+          [
+            "$desc",
+            "A test character"
+          ],
+          [
+            "$note",
+            ""
+          ],
+          [
+            "$persona",
+            ""
+          ],
+          [
+            "$cbs",
+            "[\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"Alpha\\\",\\\"content\\\":\\\"first\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"b\\\",\\\"comment\\\":\\\"Beta\\\",\\\"content\\\":\\\"second\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":5,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"ab\\\",\\\"comment\\\":\\\"alphabet\\\",\\\"content\\\":\\\"third\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"[\\\"k\\\",\\\"v\\\",true]\",\"{\\\"0\\\":\\\"o\\\",\\\"1\\\":\\\"objval\\\",\\\"2\\\":false,\\\"content\\\":\\\"oc\\\"}\",\"\\\"sx\\\"\",\"7\"]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "records-reads-without-lorebook",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "cbs0",
+            "[[]]"
+          ],
+          [
+            "g",
+            "null"
+          ],
+          [
+            "c",
+            "0"
+          ],
+          [
+            "e",
+            "null"
+          ],
+          [
+            "i",
+            "-1"
+          ],
+          [
+            "all",
+            "[]"
+          ],
+          [
+            "n",
+            "[]"
+          ],
+          [
+            "b",
+            "null"
+          ],
+          [
+            "cbs1",
+            "[[]]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$cbs0",
+            "[[]]"
+          ],
+          [
+            "$g",
+            "null"
+          ],
+          [
+            "$c",
+            "0"
+          ],
+          [
+            "$e",
+            "null"
+          ],
+          [
+            "$i",
+            "-1"
+          ],
+          [
+            "$all",
+            "[]"
+          ],
+          [
+            "$n",
+            "[]"
+          ],
+          [
+            "$b",
+            "null"
+          ],
+          [
+            "$cbs1",
+            "[[]]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "records-lorebook-null-entry-throws-in-a-search",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "c",
+            "3"
+          ],
+          [
+            "e",
+            "null"
+          ],
+          [
+            "all",
+            "[\"first\"]"
+          ],
+          [
+            "n",
+            "[0]"
+          ],
+          [
+            "b",
+            "null"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$c",
+            "3"
+          ],
+          [
+            "$e",
+            "null"
+          ],
+          [
+            "$all",
+            "[\"first\"]"
+          ],
+          [
+            "$n",
+            "[0]"
+          ],
+          [
+            "$b",
+            "null"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "TypeError",
+          "message": "Cannot read properties of null (reading '0')"
+        }
+      }
+    },
+    {
+      "id": "records-modify-lorebook",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "after",
+            "changed Bob"
+          ],
+          [
+            "all",
+            "[\"first\",\"oc\"]"
+          ],
+          [
+            "cbs",
+            "[\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"Alpha\\\",\\\"content\\\":\\\"first\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"[\\\"k\\\",\\\"changed Bob\\\",true]\",\"[\\\"solo\\\",\\\"second\\\"]\",\"{\\\"0\\\":\\\"o\\\",\\\"1\\\":\\\"from var\\\",\\\"content\\\":\\\"oc\\\"}\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$newv",
+            "from var"
+          ],
+          [
+            "$after",
+            "changed Bob"
+          ],
+          [
+            "$all",
+            "[\"first\",\"oc\"]"
+          ],
+          [
+            "$cbs",
+            "[\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"Alpha\\\",\\\"content\\\":\\\"first\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"[\\\"k\\\",\\\"changed Bob\\\",true]\",\"[\\\"solo\\\",\\\"second\\\"]\",\"{\\\"0\\\":\\\"o\\\",\\\"1\\\":\\\"from var\\\",\\\"content\\\":\\\"oc\\\"}\"]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            {
+              "key": "a",
+              "comment": "Alpha",
+              "content": "first",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            [
+              "k",
+              "changed Bob",
+              true
+            ],
+            [
+              "solo",
+              "second"
+            ],
+            {
+              "0": "o",
+              "1": "from var",
+              "content": "oc"
+            }
+          ],
+          "desc": "A test character",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-modify-lorebook-on-a-missing-lorebook-stores-an-empty-one",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "c",
+            "0"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$c",
+            "0"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [],
+          "desc": "A test character",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-modify-lorebook-string-entry-throws",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "a",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$a",
+            "1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "TypeError",
+          "message": "Cannot assign to read only property '1' of string 'sx'"
+        }
+      }
+    },
+    {
+      "id": "records-set-lorebook-activation",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "e",
+            "null"
+          ],
+          [
+            "cbs",
+            "[\"[\\\"k\\\",\\\"v\\\",false]\",\"[\\\"solo\\\",null,\\\"{{getvar\\\\u003A\\\\u003Aname}}\\\"]\",\"{\\\"0\\\":\\\"o\\\",\\\"1\\\":\\\"objval\\\",\\\"2\\\":true}\",\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"Alpha\\\",\\\"content\\\":\\\"first\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$e",
+            "null"
+          ],
+          [
+            "$cbs",
+            "[\"[\\\"k\\\",\\\"v\\\",false]\",\"[\\\"solo\\\",null,\\\"{{getvar\\\\u003A\\\\u003Aname}}\\\"]\",\"{\\\"0\\\":\\\"o\\\",\\\"1\\\":\\\"objval\\\",\\\"2\\\":true}\",\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"Alpha\\\",\\\"content\\\":\\\"first\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\"]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            [
+              "k",
+              "v",
+              false
+            ],
+            [
+              "solo",
+              null,
+              "{{getvar::name}}"
+            ],
+            {
+              "0": "o",
+              "1": "objval",
+              "2": true
+            },
+            {
+              "key": "a",
+              "comment": "Alpha",
+              "content": "first",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "desc": "A test character",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-set-lorebook-activation-missing-entry-throws",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "a",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$a",
+            "1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "TypeError",
+          "message": "Cannot set properties of undefined (setting '2')"
+        }
+      }
+    },
+    {
+      "id": "records-set-lorebook-activation-nan-index-throws",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "a",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$a",
+            "1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "TypeError",
+          "message": "Cannot set properties of undefined (setting '2')"
+        }
+      }
+    },
+    {
+      "id": "records-lorebook-by-name",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "n1",
+            "[0]"
+          ],
+          [
+            "n2",
+            "[1]"
+          ],
+          [
+            "n3",
+            "[2]"
+          ],
+          [
+            "n4",
+            "[0,1,2,3]"
+          ],
+          [
+            "n5",
+            "[0]"
+          ],
+          [
+            "n6",
+            "[]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$pattern",
+            "ALPHA|five"
+          ],
+          [
+            "$n1",
+            "[0]"
+          ],
+          [
+            "$n2",
+            "[1]"
+          ],
+          [
+            "$n3",
+            "[2]"
+          ],
+          [
+            "$n4",
+            "[0,1,2,3]"
+          ],
+          [
+            "$n5",
+            "[0]"
+          ],
+          [
+            "$n6",
+            "[]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "records-lorebook-by-name-batches",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "n",
+            "[6,60,61,62,63,64,65,66,67,68,69]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$n",
+            "[6,60,61,62,63,64,65,66,67,68,69]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "records-lorebook-by-name-invalid-pattern-throws",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "a",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$a",
+            "1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "SyntaxError",
+          "message": "Invalid regular expression: /(/i: Unterminated group"
+        }
+      }
+    },
+    {
+      "id": "records-lorebook-by-name-invalid-pattern-without-comments",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "n",
+            "[]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$n",
+            "[]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "records-create-lorebook",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "c",
+            "4"
+          ],
+          [
+            "n",
+            "[1]"
+          ],
+          [
+            "b",
+            "nc"
+          ],
+          [
+            "all",
+            "[\"first\",\"nc\",\"c2\",\"c3\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$c",
+            "4"
+          ],
+          [
+            "$n",
+            "[1]"
+          ],
+          [
+            "$b",
+            "nc"
+          ],
+          [
+            "$all",
+            "[\"first\",\"nc\",\"c2\",\"c3\"]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            {
+              "key": "a",
+              "comment": "Alpha",
+              "content": "first",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "nk",
+              "comment": "New Bob",
+              "content": "nc",
+              "mode": "normal",
+              "insertorder": 7,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "k2",
+              "comment": "10",
+              "content": "c2",
+              "mode": "normal",
+              "insertorder": 0,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "k3",
+              "comment": "Third",
+              "content": "c3",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "desc": "A test character",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-create-lorebook-without-lorebook",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "c",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$c",
+            "1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            {
+              "key": "k",
+              "comment": "Only",
+              "content": "c",
+              "mode": "normal",
+              "insertorder": 1.5,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "desc": "A test character",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-modify-lorebook-by-index",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "b",
+            "c:oc"
+          ],
+          [
+            "n",
+            "[0]"
+          ],
+          [
+            "all",
+            "[\"c:oc\",\"Bob\",\"C2\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$t",
+            "a{{slot}}b"
+          ],
+          [
+            "$tk",
+            "{{slot}}+{{slot}}"
+          ],
+          [
+            "$tc",
+            "c:{{slot}}"
+          ],
+          [
+            "$to",
+            "{{slot}}0"
+          ],
+          [
+            "$tx",
+            "x"
+          ],
+          [
+            "$b",
+            "c:oc"
+          ],
+          [
+            "$n",
+            "[0]"
+          ],
+          [
+            "$all",
+            "[\"c:oc\",\"Bob\",\"C2\"]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            {
+              "key": "ok+ok",
+              "comment": "aOld{{slot}}$b",
+              "content": "c:oc",
+              "mode": "normal",
+              "insertorder": 50,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "K",
+              "comment": "a[a|b|$1|$<n>]b",
+              "content": "Bob",
+              "mode": "normal",
+              "insertorder": 1000,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "K2",
+              "comment": "N",
+              "content": "C2",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "desc": "A test character",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-modify-lorebook-by-index-guards",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "c",
+            "3"
+          ],
+          [
+            "b",
+            "EC"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$c",
+            "3"
+          ],
+          [
+            "$b",
+            "EC"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            {
+              "key": "EK",
+              "comment": "E",
+              "content": "EC",
+              "mode": "normal",
+              "insertorder": 2,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            null,
+            0
+          ],
+          "desc": "A test character",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-modify-lorebook-by-index-non-string-name-throws",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "num",
+            5
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            5
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "TypeError",
+          "message": "name.replace is not a function"
+        }
+      }
+    },
+    {
+      "id": "records-modify-lorebook-by-index-partial-after-a-write",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "num",
+            5
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            5
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            [
+              "n",
+              "w"
+            ],
+            {
+              "key": "K",
+              "comment": "P",
+              "content": "C",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "desc": "A test character",
+          "personaPrompt": ""
+        },
+        "error": {
+          "name": "TypeError",
+          "message": "insertOrder.replace is not a function"
+        }
+      }
+    },
+    {
+      "id": "records-modify-lorebook-by-index-partial-without-a-write",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "num",
+            5
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            5
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "TypeError",
+          "message": "insertOrder.replace is not a function"
+        }
+      }
+    },
+    {
+      "id": "records-delete-lorebook",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "c",
+            "2"
+          ],
+          [
+            "b",
+            "3"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$c",
+            "2"
+          ],
+          [
+            "$b",
+            "3"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            {
+              "key": "a",
+              "comment": "A",
+              "content": "1",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "c",
+              "comment": "C",
+              "content": "3",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "desc": "A test character",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-set-lorebook-always-active",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "cbs",
+            "[\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"A\\\",\\\"content\\\":\\\"1\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":true,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"b\\\",\\\"comment\\\":\\\"B\\\",\\\"content\\\":\\\"2\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":\\\"{{getvar\\\\u003A\\\\u003Aname}}\\\",\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"[\\\"arr\\\",\\\"v\\\"]\",\"{\\\"key\\\":\\\"d\\\",\\\"comment\\\":\\\"D\\\",\\\"content\\\":\\\"4\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$cbs",
+            "[\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"A\\\",\\\"content\\\":\\\"1\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":true,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"b\\\",\\\"comment\\\":\\\"B\\\",\\\"content\\\":\\\"2\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":\\\"{{getvar\\\\u003A\\\\u003Aname}}\\\",\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"[\\\"arr\\\",\\\"v\\\"]\",\"{\\\"key\\\":\\\"d\\\",\\\"comment\\\":\\\"D\\\",\\\"content\\\":\\\"4\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\"]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            {
+              "key": "a",
+              "comment": "A",
+              "content": "1",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": true,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "b",
+              "comment": "B",
+              "content": "2",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": "{{getvar::name}}",
+              "secondkey": "",
+              "selective": false
+            },
+            [
+              "arr",
+              "v"
+            ],
+            {
+              "key": "d",
+              "comment": "D",
+              "content": "4",
+              "mode": "normal",
+              "insertorder": 100,
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "desc": "A test character",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-set-lorebook-always-active-on-a-string-throws",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "a",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$a",
+            "1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "error": {
+          "name": "TypeError",
+          "message": "Cannot create property 'alwaysActive' on string 'sx'"
+        }
+      }
+    },
+    {
+      "id": "records-desc",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "d0",
+            "A test character"
+          ],
+          [
+            "c0",
+            "A test character"
+          ],
+          [
+            "d1",
+            "New desc Bob"
+          ],
+          [
+            "c1",
+            "New desc Bob"
+          ],
+          [
+            "d2",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$d0",
+            "A test character"
+          ],
+          [
+            "$c0",
+            "A test character"
+          ],
+          [
+            "$d1",
+            "New desc Bob"
+          ],
+          [
+            "$c1",
+            "New desc Bob"
+          ],
+          [
+            "$d2",
+            "[\"a\",\"b\",\"c\"]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [],
+          "desc": "[\"a\",\"b\",\"c\"]",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-replace-global-note",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "g0",
+            ""
+          ],
+          [
+            "g1",
+            "note 10"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$g0",
+            ""
+          ],
+          [
+            "$g1",
+            "note 10"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [],
+          "desc": "A test character",
+          "replaceGlobalNote": "note 10",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-replace-global-note-stored",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "g0",
+            "stored note"
+          ],
+          [
+            "g1",
+            "Bob"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$g0",
+            "stored note"
+          ],
+          [
+            "$g1",
+            "Bob"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [],
+          "desc": "A test character",
+          "replaceGlobalNote": "Bob",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-persona-selected",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "p0",
+            "root prompt"
+          ],
+          [
+            "c0",
+            "root prompt"
+          ],
+          [
+            "p1",
+            "new persona Bob"
+          ],
+          [
+            "c1",
+            "new persona Bob"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$p0",
+            "root prompt"
+          ],
+          [
+            "$c0",
+            "root prompt"
+          ],
+          [
+            "$p1",
+            "new persona Bob"
+          ],
+          [
+            "$c1",
+            "new persona Bob"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [],
+          "desc": "A test character",
+          "personaPrompt": "new persona Bob",
+          "persona": "new persona Bob"
+        }
+      }
+    },
+    {
+      "id": "records-persona-root-prompt-empty-reads-the-saved-prompt",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "p0",
+            "other prompt"
+          ],
+          [
+            "c0",
+            ""
+          ],
+          [
+            "p1",
+            "10"
+          ],
+          [
+            "c1",
+            "10"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$p0",
+            "other prompt"
+          ],
+          [
+            "$c0",
+            ""
+          ],
+          [
+            "$p1",
+            "10"
+          ],
+          [
+            "$c1",
+            "10"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [],
+          "desc": "A test character",
+          "personaPrompt": "10",
+          "persona": "10"
+        }
+      }
+    },
+    {
+      "id": "records-persona-none-selected",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "p0",
+            "root prompt"
+          ],
+          [
+            "c0",
+            "root prompt"
+          ],
+          [
+            "p1",
+            "root prompt"
+          ],
+          [
+            "c1",
+            "root prompt"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$p0",
+            "root prompt"
+          ],
+          [
+            "$c0",
+            "root prompt"
+          ],
+          [
+            "$p1",
+            "root prompt"
+          ],
+          [
+            "$c1",
+            "root prompt"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "records-persona-bound-to-another",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "p0",
+            "root prompt"
+          ],
+          [
+            "c0",
+            "other prompt"
+          ],
+          [
+            "p1",
+            "changed"
+          ],
+          [
+            "c1",
+            "other prompt"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$p0",
+            "root prompt"
+          ],
+          [
+            "$c0",
+            "other prompt"
+          ],
+          [
+            "$p1",
+            "changed"
+          ],
+          [
+            "$c1",
+            "other prompt"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [],
+          "desc": "A test character",
+          "personaPrompt": "changed",
+          "persona": "changed"
+        }
+      }
+    },
+    {
+      "id": "records-persona-bound-to-the-selected",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "p0",
+            "root prompt"
+          ],
+          [
+            "c0",
+            "saved prompt"
+          ],
+          [
+            "p1",
+            "changed"
+          ],
+          [
+            "c1",
+            "changed"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$p0",
+            "root prompt"
+          ],
+          [
+            "$c0",
+            "saved prompt"
+          ],
+          [
+            "$p1",
+            "changed"
+          ],
+          [
+            "$c1",
+            "changed"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [],
+          "desc": "A test character",
+          "personaPrompt": "changed",
+          "persona": "changed"
+        }
+      }
+    },
+    {
+      "id": "records-called-trigger-sees-the-callers-writes",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "inSub",
+            "caller desc"
+          ],
+          [
+            "countSub",
+            "2"
+          ],
+          [
+            "after",
+            "caller desc"
+          ],
+          [
+            "countAfter",
+            "2"
+          ],
+          [
+            "cbs",
+            "caller desc|[\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"A\\\",\\\"content\\\":\\\"x\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"c\\\",\\\"comment\\\":\\\"C1\\\",\\\"content\\\":\\\"cc\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":1,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\"]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$inSub",
+            "caller desc"
+          ],
+          [
+            "$countSub",
+            "2"
+          ],
+          [
+            "$after",
+            "caller desc"
+          ],
+          [
+            "$countAfter",
+            "2"
+          ],
+          [
+            "$cbs",
+            "caller desc|[\"{\\\"key\\\":\\\"a\\\",\\\"comment\\\":\\\"A\\\",\\\"content\\\":\\\"x\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"c\\\",\\\"comment\\\":\\\"C1\\\",\\\"content\\\":\\\"cc\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":1,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\"]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            {
+              "key": "a",
+              "comment": "A",
+              "content": "x",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "c",
+              "comment": "C1",
+              "content": "cc",
+              "mode": "normal",
+              "insertorder": 1,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "s",
+              "comment": "S1",
+              "content": "sc",
+              "mode": "normal",
+              "insertorder": 1,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "desc": "sub desc",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
+      "id": "records-caller-write-after-a-call-replaces-the-called-write",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "inSub",
+            "caller desc"
+          ],
+          [
+            "countSub",
+            "2"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$inSub",
+            "caller desc"
+          ],
+          [
+            "$countSub",
+            "2"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [],
+        "records": {
+          "globalLore": [
+            {
+              "key": "a",
+              "comment": "A",
+              "content": "x",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "c",
+              "comment": "C1",
+              "content": "cc",
+              "mode": "normal",
+              "insertorder": 1,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "desc": "caller again",
+          "personaPrompt": ""
+        }
+      }
+    },
+    {
       "id": "decline-v1-command",
       "result": {
         "returned": "result",
@@ -26152,231 +29753,6 @@
             "hi"
           ]
         ]
-      }
-    },
-    {
-      "id": "decline-lorebook-count",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "out",
-            "0"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$out",
-            "0"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
-      "id": "decline-set-character-desc",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
-      "id": "decline-get-character-desc",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "out",
-            "A test character"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$out",
-            "A test character"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
       }
     },
     {

@@ -868,6 +868,189 @@ add('v2-similarity-parses-source-first', { character: low, random: [0.1, 0.9], t
 add('v1-similarity-input-var-as-written', { character: low, triggers: [S([similar1('q', 'a§b', '{{getvar::name}}sim')])] })
 add('v1-similarity-then-llm', { character: low, triggers: [S([similar1('q', 'a§b'), llm1('{{getvar::sim}}')])], llm: [ok('after search')] })
 
+// Lorebook, character, persona and global-note effects. The lorebook effects read and write the invocation's copy of the
+// character's `globalLore` and index its entries with `[0]`, `[1]` and `[2]` whatever their shape. A write stores the
+// copy, `desc` or `replaceGlobalNote` through the character's owner, and the persona prompt in the root; the oracle
+// records what the stored records became (`records`) when the run changed them.
+const typed = (key, source) => typeof source === 'object' ? { [key]: source.var, [`${key}Type`]: 'var' } : { [key]: source, [`${key}Type`]: 'value' }
+const vr = name => ({ var: name })
+const withValue = value => value === undefined ? {} : { value }
+const lore = (comment, key, content, extra = {}) => ({
+    key, comment, content, mode: 'normal', insertorder: 100, alwaysActive: false, secondkey: '', selective: false, ...extra,
+})
+const book = [lore('Alpha', 'a', 'first'), lore('Beta', 'b', 'second', { insertorder: 5 }), lore('alphabet', 'ab', 'third')]
+const getLore = (target, outputVar) => out('v2GetLorebook', { ...typed('target', target), outputVar })
+const loreCount = (outputVar, type = 'v2GetLorebookCount') => out(type, { outputVar })
+const loreEntry = (index, outputVar) => out('v2GetLorebookEntry', { ...typed('index', index), outputVar })
+const loreIndex = (name, outputVar) => out('v2GetLorebookIndexViaName', { ...typed('name', name), outputVar })
+const allLore = outputVar => out('v2GetAllLorebooks', { outputVar })
+const loreByName = (name, outputVar) => out('v2GetLorebookByName', { ...typed('name', name), outputVar })
+const loreByIndex = (index, outputVar) => out('v2GetLorebookByIndex', { ...typed('index', index), outputVar })
+const modifyLore = (target, value) => e('v2ModifyLorebook', { ...typed('target', target), ...typed('value', value) })
+const activate = (index, value) => e('v2SetLorebookActivation', { ...typed('index', index), ...withValue(value) })
+const createLore = (name, key, content, insertOrder) =>
+    e('v2CreateLorebook', { ...typed('name', name), ...typed('key', key), ...typed('content', content), ...typed('insertOrder', insertOrder) })
+const modifyAt = (index, name, key, content, insertOrder) => e('v2ModifyLorebookByIndex', {
+    ...typed('index', index), ...typed('name', name), ...typed('key', key), ...typed('content', content), ...typed('insertOrder', insertOrder),
+})
+const deleteAt = index => e('v2DeleteLorebookByIndex', typed('index', index))
+const alwaysActive = (index, value) => e('v2SetLorebookAlwaysActive', { ...typed('index', index), ...withValue(value) })
+const getDesc = outputVar => out('v2GetCharacterDesc', { outputVar })
+const setDesc = value => e('v2SetCharacterDesc', typed('value', value))
+const getPersona = outputVar => out('v2GetPersonaDesc', { outputVar })
+const setPersona = value => e('v2SetPersonaDesc', typed('value', value))
+const getNote = outputVar => out('v2GetReplaceGlobalNote', { outputVar })
+const setNote = value => e('v2SetReplaceGlobalNote', typed('value', value))
+add('records-reads-object-entries', {
+    character: { globalLore: [...book, ['k', 'v', true], { 0: 'o', 1: 'objval', 2: false, content: 'oc' }, 'sx', 7] },
+    chat: { scriptstate: { $target: 'o' } },
+    triggers: [S([getLore('k', 'g1'), getLore(vr('target'), 'g2'), getLore('s', 'g3'), getLore('Alpha', 'g4'), getLore('missing', 'g5'),
+        loreCount('c1'), loreCount('c2', 'v2GetLorebookCountNew'),
+        loreEntry('3', 'e1'), loreEntry('x', 'e2'), loreEntry('4', 'e3'), loreEntry('5', 'e4'), loreEntry('6', 'e5'), loreEntry('99', 'e6'),
+        loreEntry('-1', 'e7'), loreEntry('1.5', 'e8'), loreEntry('', 'e9'),
+        loreIndex('k', 'i1'), loreIndex('nope', 'i2'), allLore('all'), loreByName('alpha', 'n1'), loreByName('^b', 'n2'),
+        loreByIndex('4', 'b1'), loreByIndex('3', 'b2'), loreByIndex('0', 'b3'), loreByIndex('7', 'b4'), loreByIndex('-1', 'b5'),
+        loreByIndex('x', 'b6'), loreByIndex('1.5', 'b7'), getDesc('desc'), getNote('note'), getPersona('persona'),
+        set('cbs', '{{lorebook}}')])],
+})
+add('records-reads-without-lorebook', {
+    character: { globalLore: null },
+    triggers: [S([set('cbs0', '[{{lorebook}}]'), getLore('x', 'g'), loreCount('c'), loreEntry('0', 'e'), loreIndex('x', 'i'), allLore('all'),
+        loreByName('a', 'n'), loreByIndex('0', 'b'), set('cbs1', '[{{lorebook}}]')])],
+})
+add('records-lorebook-null-entry-throws-in-a-search', {
+    character: { globalLore: [lore('Alpha', 'a', 'first'), null, ['k', 'v']] },
+    triggers: [S([loreCount('c'), loreEntry('1', 'e'), allLore('all'), loreByName('a', 'n'), loreByIndex('1', 'b'), getLore('k', 'g')])],
+})
+add('records-modify-lorebook', {
+    character: { globalLore: [lore('Alpha', 'a', 'first'), ['k', 'v', true], ['solo'], { 0: 'o', 1: 'objval', content: 'oc' }] },
+    chat: { scriptstate: { $newv: 'from var' } },
+    triggers: [S([modifyLore('k', 'changed {{getvar::name}}'), modifyLore('solo', 'second'), modifyLore('o', vr('newv')),
+        modifyLore('nothing', 'x'), getLore('k', 'after'), allLore('all'), set('cbs', '{{lorebook}}')])],
+})
+add('records-modify-lorebook-on-a-missing-lorebook-stores-an-empty-one', {
+    character: { globalLore: null }, triggers: [S([modifyLore('x', 'y'), loreCount('c')])],
+})
+add('records-modify-lorebook-string-entry-throws', {
+    character: { globalLore: ['sx'] }, triggers: [S([set('a', '1'), modifyLore('s', 'y'), set('b', '1')])],
+})
+add('records-set-lorebook-activation', {
+    character: { globalLore: [['k', 'v', true], ['solo'], { 0: 'o', 1: 'objval', 2: false }, lore('Alpha', 'a', 'first')] },
+    triggers: [S([activate('0', false), activate('1', '{{getvar::name}}'), activate(' 2 ', true), activate('3'),
+        loreEntry('1', 'e'), getLore('solo', 'g'), set('cbs', '{{lorebook}}')])],
+})
+add('records-set-lorebook-activation-missing-entry-throws', {
+    character: { globalLore: [lore('Alpha', 'a', 'first')] }, triggers: [S([set('a', '1'), activate('5', true), set('b', '1')])],
+})
+add('records-set-lorebook-activation-nan-index-throws', {
+    character: { globalLore: [['k', 'v']] }, triggers: [S([set('a', '1'), activate('x', true)])],
+})
+add('records-lorebook-by-name', {
+    character: { globalLore: [lore('Alpha', 'a', 'first'), { comment: null, content: 'n' }, { comment: 5, content: 'five' },
+        lore('', 'e', 'empty'), ['Alpha'], 'Alpha'] },
+    chat: { scriptstate: { $pattern: 'ALPHA|five' } },
+    triggers: [S([loreByName('alpha', 'n1'), loreByName('nu', 'n2'), loreByName('5', 'n3'), loreByName('', 'n4'),
+        loreByName(vr('pattern'), 'n5'), loreByName(vr('name'), 'n6')])],
+})
+add('records-lorebook-by-name-batches', {
+    character: { globalLore: Array.from({ length: 70 }, (_, index) => lore(`n${index}`, `k${index}`, `c${index}`)) },
+    triggers: [S([loreByName('^n6', 'n')])],
+})
+add('records-lorebook-by-name-invalid-pattern-throws', {
+    character: { globalLore: [lore('Alpha', 'a', 'first')] }, triggers: [S([set('a', '1'), loreByName('(', 'n')])],
+})
+add('records-lorebook-by-name-invalid-pattern-without-comments', {
+    character: { globalLore: [['k', 'v'], 'sx'] }, triggers: [S([loreByName('(', 'n')])],
+})
+add('records-create-lorebook', {
+    character: { globalLore: [lore('Alpha', 'a', 'first')] },
+    triggers: [S([createLore('New {{getvar::name}}', 'nk', 'nc', '7'), createLore(vr('hp'), 'k2', 'c2', ''), createLore('Third', 'k3', 'c3', 'x'),
+        loreCount('c'), loreByName('new', 'n'), loreByIndex('1', 'b'), allLore('all')])],
+})
+add('records-create-lorebook-without-lorebook', {
+    character: { globalLore: null }, triggers: [S([createLore('Only', 'k', 'c', '1.5'), loreCount('c')])],
+})
+// `{{slot}}` is also a CBS function, so the templates come from variables.
+const slots = { $t: 'a{{slot}}b', $tk: '{{slot}}+{{slot}}', $tc: 'c:{{slot}}', $to: '{{slot}}0', $tx: 'x' }
+add('records-modify-lorebook-by-index', {
+    character: { globalLore: [lore('Old$&$$', 'ok', 'oc', { insertorder: 5 }), lore('[$`|$\'|$1|$<n>]', 'k1', 'c1', { insertorder: 0 }),
+        lore('Keep', 'kk', 'kc')] },
+    chat: { scriptstate: slots },
+    triggers: [S([modifyAt('0', vr('t'), vr('tk'), vr('tc'), vr('to')), modifyAt('1', vr('t'), 'K', '{{getvar::name}}', vr('to')),
+        modifyAt('2', 'N', 'K2', 'C2', vr('tx')), loreByIndex('0', 'b'), loreByName('aold', 'n'), allLore('all')])],
+})
+add('records-modify-lorebook-by-index-guards', {
+    character: { globalLore: [lore('Alpha', 'a', 'first'), null, 0] },
+    triggers: [S([modifyAt('x', 'N', 'K', 'C', '1'), modifyAt('-1', 'N', 'K', 'C', '1'), modifyAt('3', 'N', 'K', 'C', '1'),
+        modifyAt('1', 'N', 'K', 'C', '1'), modifyAt('2', 'N', 'K', 'C', '1'), modifyAt('0.5', 'N', 'K', 'C', '1'), loreCount('c'),
+        modifyAt('', 'E', 'EK', 'EC', '2'), loreByIndex('0', 'b')])],
+})
+add('records-modify-lorebook-by-index-non-string-name-throws', {
+    character: { globalLore: [['n', 5], lore('Alpha', 'a', 'first')] },
+    triggers: [S([getLore('n', 'num'), modifyAt('1', vr('num'), 'K', 'C', '1'), set('b', '1')])],
+})
+// A throw after the entry's first fields were set leaves them set in the copy, which the stored records hold when an
+// earlier write of the invocation stored that copy.
+add('records-modify-lorebook-by-index-partial-after-a-write', {
+    character: { globalLore: [['n', 5], lore('Alpha', 'a', 'first')] },
+    triggers: [S([getLore('n', 'num'), modifyLore('n', 'w'), modifyAt('1', 'P', 'K', 'C', vr('num'))])],
+})
+add('records-modify-lorebook-by-index-partial-without-a-write', {
+    character: { globalLore: [['n', 5], lore('Alpha', 'a', 'first')] },
+    triggers: [S([getLore('n', 'num'), modifyAt('1', 'P', 'K', 'C', vr('num'))])],
+})
+add('records-delete-lorebook', {
+    character: { globalLore: [lore('A', 'a', '1'), lore('B', 'b', '2'), lore('C', 'c', '3')] },
+    triggers: [S([deleteAt('1'), deleteAt('5'), deleteAt('0.5'), loreCount('c'), loreByIndex('1', 'b')])],
+})
+add('records-set-lorebook-always-active', {
+    character: { globalLore: [lore('A', 'a', '1'), lore('B', 'b', '2'), ['arr', 'v'], lore('D', 'd', '4')] },
+    triggers: [S([alwaysActive('0', true), alwaysActive('1', '{{getvar::name}}'), alwaysActive('2', true), alwaysActive('3'), alwaysActive('9', true),
+        set('cbs', '{{lorebook}}')])],
+})
+add('records-set-lorebook-always-active-on-a-string-throws', {
+    character: { globalLore: ['sx'] }, triggers: [S([set('a', '1'), alwaysActive('0', true)])],
+})
+add('records-desc', {
+    triggers: [S([getDesc('d0'), set('c0', '{{description}}'), setDesc('New desc {{getvar::name}}'), getDesc('d1'), set('c1', '{{description}}'),
+        setDesc(vr('arr')), getDesc('d2')])],
+})
+add('records-replace-global-note', { triggers: [S([getNote('g0'), setNote('note {{getvar::hp}}'), getNote('g1')])] })
+add('records-replace-global-note-stored', { character: { replaceGlobalNote: 'stored note' }, triggers: [S([getNote('g0'), setNote(vr('name')), getNote('g1')])] })
+const personas = [{ name: 'P0', personaPrompt: 'saved prompt', id: 'p0' }, { name: 'P1', personaPrompt: 'other prompt', id: 'p1' }]
+const personaReads = suffix => [getPersona(`p${suffix}`), set(`c${suffix}`, '{{persona}}')]
+add('records-persona-selected', {
+    root: { personas, personaPrompt: 'root prompt', selectedPersona: 0 },
+    triggers: [S([...personaReads(0), setPersona('new persona {{getvar::name}}'), ...personaReads(1)])],
+})
+add('records-persona-root-prompt-empty-reads-the-saved-prompt', {
+    root: { personas, personaPrompt: '', selectedPersona: 1 }, triggers: [S([...personaReads(0), setPersona(vr('hp')), ...personaReads(1)])],
+})
+add('records-persona-none-selected', {
+    root: { personas, personaPrompt: 'root prompt', selectedPersona: 5 }, triggers: [S([...personaReads(0), setPersona('changed'), ...personaReads(1)])],
+})
+add('records-persona-bound-to-another', {
+    root: { personas, personaPrompt: 'root prompt', selectedPersona: 0 }, chat: { bindedPersona: 'p1' },
+    triggers: [S([...personaReads(0), setPersona('changed'), ...personaReads(1)])],
+})
+add('records-persona-bound-to-the-selected', {
+    root: { personas, personaPrompt: 'root prompt', selectedPersona: 0 }, chat: { bindedPersona: 'p0' },
+    triggers: [S([...personaReads(0), setPersona('changed'), ...personaReads(1)])],
+})
+// A called trigger copies the caller's character, so it reads the caller's writes; the caller keeps its own copy, and
+// the stored records hold the last write.
+const calledWrites = [getDesc('inSub'), loreCount('countSub'), setDesc('sub desc'), createLore('S1', 's', 'sc', '1')]
+add('records-called-trigger-sees-the-callers-writes', {
+    character: { globalLore: [lore('A', 'a', 'x')] },
+    triggers: [S([setDesc('caller desc'), createLore('C1', 'c', 'cc', '1'), run('sub'), getDesc('after'), loreCount('countAfter'),
+        set('cbs', '{{description}}|{{lorebook}}')]), T('sub', 'manual', calledWrites)],
+})
+add('records-caller-write-after-a-call-replaces-the-called-write', {
+    character: { globalLore: [lore('A', 'a', 'x')] },
+    triggers: [S([setDesc('caller desc'), createLore('C1', 'c', 'cc', '1'), run('sub'), setDesc('caller again'), modifyLore('zz', 'x')]),
+        T('sub', 'manual', calledWrites)],
+})
+
 // Declines: the native runner refuses before any effect. Unless a case is `admitted`, the refusal is admission's, which
 // an owner can ask for before its own first request.
 add('decline-v1-command', { triggers: [S([v1('command', { value: '/pass x' })])], native: 'unsupported-trigger-effect-command' })
@@ -878,9 +1061,6 @@ add('decline-wait', { triggers: [S([e('v2Wait', { value: '0', valueType: 'value'
 add('decline-update-gui', { triggers: [S([e('v2UpdateGUI')])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
 add('decline-command', { triggers: [S([e('v2Command', { value: '/pass x', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Command' })
 add('decline-show-alert', { triggers: [S([e('v2ShowAlert', { value: 'hi', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2ShowAlert' })
-add('decline-lorebook-count', { triggers: [S([out('v2GetLorebookCountNew')])], native: 'unsupported-trigger-effect-v2GetLorebookCountNew' })
-add('decline-set-character-desc', { triggers: [S([e('v2SetCharacterDesc', { value: 'new', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2SetCharacterDesc' })
-add('decline-get-character-desc', { triggers: [S([out('v2GetCharacterDesc')])], native: 'unsupported-trigger-effect-v2GetCharacterDesc' })
 add('decline-display-state-outside-display', { triggers: [S([set('a', '1'), out('v2GetDisplayState')])], native: 'unsupported-trigger-early-return' })
 add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [e('v2UpdateGUI')])], native: 'unsupported-trigger-effect-v2UpdateGUI' })
 add('unreachable-unsupported-ignored', { triggers: [S([set('a', '1')]), T('other', 'manual', [e('v2UpdateGUI')])] })
@@ -1096,6 +1276,26 @@ route('route-send-ai-v1', {
 })
 route('route-send-ai-without-low-level-is-a-no-op', {
     mode: 'output', triggers: [T('o', 'output', [e('v2SendAIprompt'), v1('sendAIprompt', {}), set('a', '1')])], route: noSend,
+})
+// An owner that does not store the record writes declines each of them; the reads run without it.
+const noRecords = { records: false }
+const recordWrites = [modifyLore('k', 'w'), activate('0', true), createLore('N', 'k', 'c', '1'), modifyAt('0', 'N', 'K', 'C', '1'), deleteAt('0'),
+    alwaysActive('0', true), setDesc('d'), setPersona('p'), setNote('n')]
+for (const write of recordWrites) {
+    route(`route-records-${write.type}`, {
+        character: { globalLore: [['k', 'v'], lore('Alpha', 'a', 'first')] }, triggers: [S([set('a', '1'), getDesc('d'), write])], route: noRecords,
+        native: `unsupported-trigger-effect-${write.type}`,
+    })
+}
+route('route-records-write-in-a-called-trigger', {
+    triggers: [S([set('a', '1'), run('sub')]), T('sub', 'manual', [setDesc('d')])], route: noRecords,
+    native: 'unsupported-trigger-effect-v2SetCharacterDesc',
+})
+route('route-records-reads-without-the-switch', {
+    character: { globalLore: [['k', 'v'], lore('Alpha', 'a', 'first')] },
+    triggers: [S([getLore('k', 'g'), loreCount('c'), loreCount('n', 'v2GetLorebookCountNew'), loreEntry('0', 'e'), loreIndex('k', 'i'),
+        allLore('all'), loreByName('a', 'bn'), loreByIndex('1', 'bi'), getDesc('d'), getPersona('p'), getNote('n')])],
+    route: noRecords,
 })
 
 const routeFile = { schema: 1, base, cases: routeCases }
