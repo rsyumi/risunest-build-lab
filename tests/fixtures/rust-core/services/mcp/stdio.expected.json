@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-mcp.oracle.test.ts",
-  "fixtureSha256": "72ee03ebaf9148712db9795d4a4b2a51cfe275d2d3f64ecc1dc8370d8a7c2bfb",
+  "fixtureSha256": "4de926f74fca0335774358afce863dbbf78f69f01ba586c5e402f02f8b8cc5ce",
   "tsSourceSha256": {
     "src/ts/process/mcp/mcplib.ts": "4ed11c84026f457ecf216eed9c3a2a489b24cf0100f9dbccffe8c6b0ddee8863",
     "src/ts/process/mcp/mcp.ts": "a5d0acd79e3ecf5d9b6303f5d5eb8eabe2bea8bf15bd7a000ea369259908bc06",
@@ -43,6 +43,77 @@
             "settled": [
               {
                 "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "stdio-connect-twice-handshakes-only",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "again",
                 "value": {
                   "protocolVersion": "2025-03-26",
                   "capabilities": {

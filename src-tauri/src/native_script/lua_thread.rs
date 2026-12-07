@@ -8,7 +8,7 @@ use super::lua_edit::answer;
 pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, PROCESSOR_API, WRAPPER};
 #[cfg(test)]
 pub(crate) use super::lua_edit::{test_hold, TEST_HOLD};
-pub(crate) use super::lua_view::{history_projection, most_escapes, ConversationSnapshot};
+pub(crate) use super::lua_view::{history_projection, ConversationSnapshot};
 use risunest_ir::stage::{Effect, HostReply, HostRequest};
 use risunest_ir::Budget;
 use risunest_native_lua_experimental::{Cancellation, Limits};

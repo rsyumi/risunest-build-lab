@@ -15,6 +15,15 @@ const LEGACY: &str = "2024-11-05";
 
 fn protocol() -> Fault { ServiceError::Protocol("mcp-delivery").into() }
 
+/// What a call ends with when it needs a URL whose serialization the URL model does not cover.
+const URL_FORM: &str = "Error: mcp-url-form";
+
+/// A URL the URL model does not cover, met after the client's first request: it travels as a stop to the call that
+/// needs it, which [`operation`] ends with [`URL_FORM`] instead of stopping the client.
+pub(super) fn url_form() -> Fault { ServiceError::Unsupported("mcp-url-form").into() }
+
+fn is_url_form(fault: &Fault) -> bool { matches!(fault, Fault::Stop(ServiceError::Unsupported("mcp-url-form"))) }
+
 pub(super) fn text(value: &str, budget: &Budget) -> Result<Value, Error> { Ok(Value::Text(Text::from_str(value, budget)?)) }
 
 pub(super) fn text_units(value: &[u16], budget: &Budget) -> Result<Value, Error> { Ok(Value::Text(Text::from_units(value, budget)?)) }
@@ -78,7 +87,7 @@ fn header_value(value: &[u16]) -> Option<String> { crate::translation::header_va
 pub(super) async fn fetch(ctx: &Ctx, url: &[u16], method: HttpMethod, headers: &[(&str, Units)], body: Option<Vec<u8>>, kind: ResponseKind) -> Result<Response, Fault> {
     let source = lossy(url);
     let url = match href(&source) {
-        Err(Unmodeled) => return Err(ServiceError::Unsupported("mcp-url-form").into()),
+        Err(Unmodeled) => return Err(url_form()),
         Ok(Href::Invalid) => return Err(thrown(&format!("TypeError: Failed to parse URL from {source}"))),
         Ok(Href::Credentials) => return Err(thrown(&format!("TypeError: Request cannot be constructed from a URL that includes credentials: {source}"))),
         Ok(Href::Scheme) => return Err(thrown("TypeError: Unsupported URL scheme")),
@@ -129,8 +138,12 @@ fn connect_sse(ctx: &Ctx, request: u64, abortable: bool) -> Result<(), Fault> {
             return state.unhandled(&utf16("TypeError: Cannot read properties of null (reading 'getReader')"));
         }
         state.client.sses.push(abortable.then_some(request));
-        state.spawn(None, Box::pin(async move {
+        state.spawn(Box::pin(async move {
             let result = read_stream(&reader, request).await;
+            let result = match result {
+                Err(fault) if is_url_form(&fault) => Err(thrown(URL_FORM)),
+                other => other,
+            };
             reader.with(|state| match result {
                 Ok(()) => {}
                 Err(Fault::Thrown(error)) => if let Err(error) = state.unhandled(&error) { state.fail(error.into()) },
@@ -164,19 +177,23 @@ fn take_parts(buffer: &mut Units) -> Vec<Units> {
 async fn read_stream(ctx: &Ctx, request: u64) -> Result<(), Fault> {
     let mut decoder = Utf8Decoder::new();
     let mut buffer: Units = Vec::new();
+    // The buffer and the events taken from it, charged before the buffer grows.
     let mut _held: Option<Charge> = None;
     loop {
-        let bytes = match ctx.body(request).await {
-            BodyItem::Data(bytes, _charge) => bytes,
+        let (bytes, chunk) = match ctx.body(request).await {
+            BodyItem::Data(bytes, charge) => (bytes, charge),
             BodyItem::End => return Ok(()),
             BodyItem::Failed(error) => return Err(Fault::Thrown(error)),
         };
         let budget = ctx.budget();
-        buffer.extend(decoder.decode(&bytes, false, &budget)?.units());
+        let decoded = decoder.decode(&bytes, false, &budget)?;
+        drop((bytes, chunk));
+        let grown = budget.reserve_owned((buffer.len() + decoded.len_units()) * 2)?;
+        buffer.extend(decoded.units());
+        drop(decoded);
+        _held = Some(grown);
         budget.work(buffer.len() + 1)?;
         let parts = take_parts(&mut buffer);
-        _held = None;
-        _held = Some(budget.reserve_owned((buffer.len() + parts.iter().map(Vec::len).sum::<usize>()) * 2)?);
         for part in parts { handle_event(ctx, part).await?; }
     }
 }
@@ -211,12 +228,18 @@ async fn handle_event(ctx: &Ctx, part: Units) -> Result<(), Fault> {
     };
     if matches!(parsed, Value::Null) { return Ok(()); }
     let key = IdKey::of_message(&parsed, &budget)?;
-    if ctx.with(|state| state.client.sse_id_done.iter().any(|(done, _)| done.same(&key))) { return Ok(()); }
+    if ctx.with(|state| state.is_done(&key)) { return Ok(()); }
     let ping = matches!(read(Js::Value(&parsed), "method", &budget)?, Js::Value(Value::Text(method)) if method.equals_ascii(b"ping"));
     if ping {
         let id = owned(read(Js::Value(&parsed), "id", &budget)?, &budget)?;
         let result = object(Vec::new(), &budget)?;
-        request(ctx.clone(), "response", result, Options { notifications: true, init: false }, Some(id)).await?;
+        match request(ctx.clone(), "response", result, Options { notifications: true, init: false }, Some(id)).await {
+            Ok(_) => {}
+            // As the `try` around the reply catches a throw: no reply, the ping is not marked done, and the stream
+            // goes on.
+            Err(fault) if is_url_form(&fault) => return Ok(()),
+            Err(fault) => return Err(fault),
+        }
         ctx.with(|state| state.done(key))?;
         return Ok(());
     }
@@ -314,7 +337,10 @@ pub(super) fn request(ctx: Ctx, method: &'static str, params: Value, options: Op
         let fetched = match fetch(&ctx, &url, HttpMethod::Post, &headers, Some(body.into_bytes()), ResponseKind::Sse).await {
             Ok(fetched) => fetched,
             Err(Fault::Thrown(_)) => return internal_error(&ctx.budget()),
-            Err(stop) => return Err(stop),
+            Err(stop) => {
+                if let Some(cell) = waiter { ctx.with(|state| state.forget(cell)); }
+                return Err(stop);
+            }
         };
         let budget = ctx.budget();
         let status = fetched.status;
@@ -601,9 +627,11 @@ pub(super) fn stdio_line(state: &mut State, line: &[u8]) -> Result<(), Error> {
 /// A call the owner started, which ends with its [`super::Action::Settled`].
 pub(super) fn operation(ctx: Ctx, op: u64, call: Call) -> Boxed<()> {
     Box::pin(async move {
-        let stdio = ctx.with(|state| state.client.stdio.is_some());
+        // The first Connect of a stdio client runs the start.
+        let start = matches!(call, Call::Connect)
+            && ctx.with(|state| state.client.stdio.as_mut().is_some_and(|stdio| !std::mem::replace(&mut stdio.started, true)));
         let result = match call {
-            Call::Connect if stdio => match stdio_start(&ctx).await {
+            Call::Connect if start => match stdio_start(&ctx).await {
                 Err(Fault::Thrown(error)) => {
                     let mut message = utf16("Error: Failed to initialize stdio MCP: ");
                     message.extend(error);
@@ -618,6 +646,10 @@ pub(super) fn operation(ctx: Ctx, op: u64, call: Call) -> Boxed<()> {
                 ctx.with(destroy);
                 Ok(Value::Undefined)
             }
+        };
+        let result = match result {
+            Err(fault) if is_url_form(&fault) => Err(thrown(URL_FORM)),
+            other => other,
         };
         ctx.with(|state| state.settle(op, result));
     })

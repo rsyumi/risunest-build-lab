@@ -280,15 +280,13 @@ impl SummaryService for QualifiedSummary {
 struct SupaStage<T, R> {
     policy: SupaMemory<T, R, QualifiedSummary>,
     cut: DependencyCut,
-    probe: bool,
 }
 impl<T: TokenCounter + Send, R: Retrieval + Send> SupaStage<T, R> {
-    fn step(&mut self, step: Result<Step<MemoryOutput>, StageError>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+    fn step(&self, step: Result<Step<MemoryOutput>, StageError>) -> Result<Step<MemoryOutput>, StageError> {
         let step = step.map_err(policy_error)?;
         if matches!(&step, Step::NeedsHost(HostRequest::Llm(_) | HostRequest::Http(_)))
             && !self.cut.pending(Dependency::Embedding) {
             self.cut.wait(Dependency::Summary);
-            if self.probe { return self.policy.probe_at_summary(budget); }
         }
         Ok(step)
     }
@@ -301,12 +299,12 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for SupaStage<T, R
     fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, budget: &Budget)
         -> Result<Step<MemoryOutput>, StageError> {
         let step = self.policy.run_with_memos(input, raw_memos, budget);
-        self.step(step, budget)
+        self.step(step)
     }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         self.cut.resumed();
         let step = self.policy.resume(reply, budget);
-        self.step(step, budget)
+        self.step(step)
     }
 }
 
@@ -321,16 +319,13 @@ fn policy_error(error: StageError) -> StageError {
 struct V3Stage<T, R> {
     policy: HypaV3<T, R, QualifiedSummary, SharedRng>,
     cut: DependencyCut,
-    probe: bool,
 }
 
 impl<T: TokenCounter + Send, R: Retrieval + Send> V3Stage<T, R> {
-    fn step(&mut self, step: Result<Step<MemoryOutput>, StageError>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
-        if self.policy.reached_similarity_dependency() { self.cut.start(); }
+    fn step(&self, step: Result<Step<MemoryOutput>, StageError>) -> Result<Step<MemoryOutput>, StageError> {
         let step = step.map_err(policy_error)?;
         if matches!(&step, Step::NeedsHost(HostRequest::Llm(_))) {
             self.cut.wait(Dependency::HypaV3Summary);
-            if self.probe { return self.policy.probe_at_summary(budget); }
         }
         Ok(step)
     }
@@ -344,17 +339,19 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V3Stage<T, R> 
     fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, budget: &Budget)
         -> Result<Step<MemoryOutput>, StageError> {
         let step = self.policy.run_with_memos(input, raw_memos, budget);
-        self.step(step, budget)
+        self.step(step)
     }
 
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         self.cut.resumed();
         let step = self.policy.resume(reply, budget);
-        self.step(step, budget)
+        self.step(step)
     }
 }
 
 struct RouteRetrieval<R> {
+    /// `None` where the policy never searches: HypaV3 without a similarity share, and SupaMemory without legacy Hypa
+    /// or without a remote embedding model, where `LegacyRetrieval` refuses before it searches.
     inner: Option<R>,
     cut: DependencyCut,
     dependency: Dependency,
@@ -385,7 +382,6 @@ impl<R: Retrieval> RouteRetrieval<R> {
 impl<R: Retrieval> Retrieval for RouteRetrieval<R> {
     fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         if !documents.is_empty() { self.cut.start(); }
-        // Admission observes this boundary without opening the synchronous device cache.
         let Some(inner) = &mut self.inner else { return Ok(Step::Done(RetrievalOutput::Prepared)); };
         let step = inner.prepare(documents, budget);
         self.accept(step, budget)
@@ -423,8 +419,7 @@ impl<R> LegacyRetrieval<R> {
 impl<R: Retrieval> Retrieval for LegacyRetrieval<R> {
     fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         if !self.supported { return Err(decline("memory-local-embedding")); }
-        // Ranked text can push the retained messages back over the limit. With no documents, the dry path can
-        // determine the exact summary demand from its empty result.
+        // Ranked text can push the retained messages back over the limit.
         if !documents.is_empty() { self.ranked_summary.clone()?; }
         let result = self.inner.prepare(documents, budget);
         self.step(result)
@@ -440,7 +435,7 @@ impl<R: Retrieval> Retrieval for LegacyRetrieval<R> {
 }
 
 fn hanurai_stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnapshot, db: &Value, tokens: T, cut: DependencyCut,
-    cache: Option<(&Operation, NativeCache)>, probe: bool, budget: &Budget) -> Result<Stage, StageError>
+    cache: Option<(&Operation, NativeCache)>, budget: &Budget) -> Result<Stage, StageError>
 {
     let context_limit_error = snapshot.host.as_ref().and_then(HostCapture::hanurai_context_limit_error)
         .unwrap_or("Error: The minimum required token is greater than the Max Context Size.");
@@ -453,14 +448,14 @@ fn hanurai_stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnapsho
     };
     let local = full_history_local_embedding(snapshot, db);
     let dependency = if local { Dependency::LocalEmbedding } else { Dependency::Embedding };
-    let retrieval = route_retrieval(db, local, cut, dependency, cache, probe, budget)?;
+    let retrieval = route_retrieval(db, local, cut, dependency, cache, false, budget)?;
     Ok(Box::new(Hanurai::new(config, tokens, retrieval)))
 }
 
-fn route_retrieval(db: &Value, local: bool, cut: DependencyCut, dependency: Dependency, cache: Option<(&Operation, NativeCache)>, probe: bool, budget: &Budget)
-    -> Result<impl Retrieval + Send + 'static, StageError>
+fn route_retrieval(db: &Value, local: bool, cut: DependencyCut, dependency: Dependency, cache: Option<(&Operation, NativeCache)>,
+    unsearched: bool, budget: &Budget) -> Result<impl Retrieval + Send + 'static, StageError>
 {
-    if probe { return Ok(RouteRetrieval { inner: None, cut, dependency, credential: None }); }
+    if unsearched { return Ok(RouteRetrieval { inner: None, cut, dependency, credential: None }); }
     let (operation, cache) = cache.ok_or_else(|| invalid("memory-cache"))?;
     let model = if local { "MiniLM" } else { remote_embedding(db).ok_or_else(|| decline("memory-local-embedding"))? };
     let custom = model == "custom";
@@ -488,21 +483,17 @@ fn route_retrieval(db: &Value, local: bool, cut: DependencyCut, dependency: Depe
 struct V2Stage<T, R> {
     policy: HypaV2<T, R, QualifiedSummary>,
     cut: DependencyCut,
-    probe: bool,
 }
 
 impl<T: TokenCounter + Send, R: Retrieval + Send> V2Stage<T, R> {
-    fn accept(&mut self, step: Result<Step<MemoryOutput>, StageError>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+    fn accept(&self, step: Result<Step<MemoryOutput>, StageError>) -> Result<Step<MemoryOutput>, StageError> {
         let step = step.map_err(policy_error)?;
         let summary = match &step {
             Step::NeedsHost(HostRequest::Llm(_)) => true,
             Step::NeedsHost(HostRequest::Http(_)) => !self.cut.pending(Dependency::Embedding),
             _ => false,
         };
-        if summary {
-            self.cut.wait(Dependency::Summary);
-            if self.probe { return self.policy.probe_at_summary(budget); }
-        }
+        if summary { self.cut.wait(Dependency::Summary); }
         Ok(step)
     }
 }
@@ -515,13 +506,13 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V2Stage<T, R> 
     fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, budget: &Budget)
         -> Result<Step<MemoryOutput>, StageError> {
         let step = self.policy.run_with_memos(input, raw_memos, budget);
-        self.accept(step, budget)
+        self.accept(step)
     }
 
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         if self.cut.pending(Dependency::Summary) { self.cut.resumed(); }
         let step = self.policy.resume(reply, budget);
-        self.accept(step, budget)
+        self.accept(step)
     }
 }
 
@@ -532,22 +523,15 @@ impl MemoryStage for NoMemory {
 }
 
 type Stage = Box<dyn MemoryStage + Send>;
-fn pending_refusal(summary: &Result<(Summary<SharedText>, Option<Text>), StageError>) -> Option<Cow<'static, str>> {
-    // A preceding Lua trigger can cross the summary threshold even when its neutral probe reply did not.
-    summary.as_ref().err().map(|error| match error {
-        StageError::Unsupported(name) => name.clone(),
-        _ => Cow::Borrowed("memory"),
-    })
-}
 
 pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnapshot, db: &Value,
-    tokens: T, processor: SharedText, runtime: (DependencyCut, SharedRng), cache: Option<(&Operation, NativeCache)>, probe: bool, budget: &Budget)
-    -> Result<(Stage, Option<Cow<'static, str>>), StageError>
+    tokens: T, processor: SharedText, runtime: (DependencyCut, SharedRng), cache: Option<(&Operation, NativeCache)>, budget: &Budget)
+    -> Result<Stage, StageError>
 {
-    if !active(snapshot, db) { return Ok((Box::new(NoMemory), None)); }
+    if !active(snapshot, db) { return Ok(Box::new(NoMemory)); }
     let (cut, rng) = runtime;
     if hanurai_active(snapshot) {
-        return Ok((hanurai_stage(snapshot, db, tokens, cut, cache, probe, budget)?, None));
+        return hanurai_stage(snapshot, db, tokens, cut, cache, budget);
     }
     if hypa_v3_active(snapshot, db) {
         let preset = V3Preset::selected(db).ok_or_else(|| decline("memory"))?;
@@ -557,7 +541,6 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
             let prompt = Text::from_str(preset.prompt(), budget)?;
             Ok((Summary::hypa_v3(&model, &prompt, processor, budget)?, None))
         })();
-        let pending_refusal = pending_refusal(&summary);
         let config = HypaV3Config {
             max_response: stored_scalar(&db["maxResponse"], budget)?.stored_number(budget)?
                 .filter(|value| value.is_finite()).unwrap_or(500.0),
@@ -582,10 +565,9 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
             }).transpose()?,
         };
         let stored = snapshot.history.conversation.get("hypaV3Data").map(|value| ir_value(value, 0, budget)).transpose()?;
-        let retrieval = route_retrieval(db, local_mini_lm(snapshot, db, LocalEmbedding::InterruptOnStop), cut.clone(), Dependency::HypaV3Embedding, cache, probe || config.similar_memory_ratio <= 0.0, budget)?;
+        let retrieval = route_retrieval(db, local_mini_lm(snapshot, db, LocalEmbedding::InterruptOnStop), cut.clone(), Dependency::HypaV3Embedding, cache, config.similar_memory_ratio <= 0.0, budget)?;
         let policy = HypaV3::new(config, stored, tokens, retrieval, QualifiedSummary(summary), rng);
-        let policy = if probe { policy.with_similarity_probe() } else { policy };
-        return Ok((Box::new(V3Stage { policy, cut, probe }), pending_refusal));
+        return Ok(Box::new(V3Stage { policy, cut }));
     }
     let hypa_v2 = hypa_v2_active(snapshot);
     let model = scalar_text(&db["supaModelType"], budget)?;
@@ -602,7 +584,6 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         let credential = (!model.equals_ascii(b"subModel")).then_some(key);
         Ok((summary, credential))
     })();
-    let pending_refusal = pending_refusal(&summary);
     if hypa_v2 {
         let setting = |name: &str, default| -> Result<f64, StageError> {
             Ok(if db[name].is_null() { default } else {
@@ -618,9 +599,9 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         let stored = snapshot.history.conversation.get("hypaV2Data").map(|value| ir_value(value, 0, budget)).transpose()?;
         let local = full_history_local_embedding(snapshot, db);
         let dependency = if local { Dependency::LocalEmbedding } else { Dependency::Embedding };
-        let retrieval = route_retrieval(db, local, cut.clone(), dependency, cache, probe, budget)?;
+        let retrieval = route_retrieval(db, local, cut.clone(), dependency, cache, false, budget)?;
         let policy = HypaV2::new(config, stored, tokens, retrieval, QualifiedSummary(summary));
-        return Ok((Box::new(V2Stage { policy, cut, probe }), pending_refusal));
+        return Ok(Box::new(V2Stage { policy, cut }));
     }
     let names = names(snapshot, db, budget).map_err(|_| invalid("response-marker"))?;
     let limit = if db["maxSupaChunkSize"].is_null() { 1200.0 } else {
@@ -633,18 +614,11 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
     let stored = stored_scalar(&snapshot.history.conversation["supaMemoryData"], budget)?
         .stored_text(budget)?.map(Ir::Text);
     let supported = as_hyper && remote_embedding(db).is_some();
-    let inner = route_retrieval(db, false, cut.clone(), Dependency::Embedding, cache, probe || !supported, budget)?;
+    let inner = route_retrieval(db, false, cut.clone(), Dependency::Embedding, cache, !supported, budget)?;
     let ranked_summary = if as_hyper { summary.as_ref().map_err(Clone::clone).and_then(|(summary, _)| {
         // The rank can change which batch first reaches a ChatML processor.
         if summary.may_process_chat_ml(budget)? { Err(decline("memory")) } else { Ok(()) }
     }) } else { Ok(()) };
-    let pending_refusal = pending_refusal.or_else(|| {
-        if !as_hyper || !snapshot.history.conversation["supaMemoryData"].as_str().is_some_and(|value| value.starts_with("hypa:")) {
-            return None;
-        }
-        if !supported { return Some(Cow::Borrowed("memory-local-embedding")); }
-        ranked_summary.as_ref().err().map(|_| Cow::Borrowed("memory"))
-    });
     let retrieval = LegacyRetrieval { inner, cut: cut.clone(), supported, ranked_summary };
-    Ok((Box::new(SupaStage { policy: SupaMemory::new(config, stored, tokens, retrieval, QualifiedSummary(summary)), cut, probe }), pending_refusal))
+    Ok(Box::new(SupaStage { policy: SupaMemory::new(config, stored, tokens, retrieval, QualifiedSummary(summary)), cut }))
 }
