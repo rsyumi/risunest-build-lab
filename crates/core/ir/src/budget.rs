@@ -72,6 +72,17 @@ impl Budget {
         Ok(())
     }
 
+    /// Starts another interval of both the work and the JSON value counters on a budget dedicated to sequential calls.
+    /// Every previous call, including its metering leases, must have returned. Owned memory and cancellation still
+    /// apply; values parsed in an earlier interval and still held are no longer counted, so their holder keeps them
+    /// charged as owned bytes.
+    pub fn restart_interval(&mut self) -> Result<(), Error> {
+        self.check()?;
+        self.0.work.store(0, Ordering::Relaxed);
+        self.0.values.store(0, Ordering::Relaxed);
+        Ok(())
+    }
+
     // The reference parser's per-value charge, which `Meter::value` makes in blocks.
     #[cfg(test)]
     pub(crate) fn value(&self) -> Result<(), Error> {
@@ -331,4 +342,31 @@ fn restarting_work_intervals_keeps_allocations_and_cancellation() {
     assert_eq!(budget.peak_bytes(), baseline + 12);
     cancel.store(true, Ordering::Relaxed);
     assert_eq!(budget.restart_work_interval(), Err(Error::Cancelled));
+}
+
+#[cfg(test)]
+#[test]
+fn restarting_intervals_counts_values_again_and_keeps_allocations() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let baseline = Budget::context_bytes();
+    // `[0,0]` is three values.
+    let mut budget = Budget::new(Limits { max_owned_bytes: baseline + 4096, max_json_bytes: 64, max_text_units: 64,
+        max_values: 3, max_depth: 4, max_work: 1 << 20 }, cancel.clone()).unwrap();
+    let mut kept = Vec::new();
+    for _ in 0..3 {
+        kept.push(crate::json::parse_json("[0,0]", &budget).unwrap());
+        assert_eq!(crate::json::parse_json("[0,0]", &budget).unwrap_err(), Error::Limit("json-values"));
+        budget.restart_interval().unwrap();
+    }
+    assert_eq!(budget.counters(), (0, 0));
+    let owned = budget.owned_bytes();
+    assert!(owned > baseline, "the parsed values stay charged");
+    // Restarting the work interval alone leaves the value count.
+    kept.push(crate::json::parse_json("[0,0]", &budget).unwrap());
+    budget.restart_work_interval().unwrap();
+    assert_eq!(crate::json::parse_json("[0,0]", &budget).unwrap_err(), Error::Limit("json-values"));
+    drop(kept);
+    assert_eq!(budget.owned_bytes(), baseline);
+    cancel.store(true, Ordering::Relaxed);
+    assert_eq!(budget.restart_interval(), Err(Error::Cancelled));
 }

@@ -129,22 +129,6 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
     Ok(request)
 }
 
-pub(super) fn dry_check(mut messages: Vec<PromptMessage>, config: &AnthropicConfig) -> Result<(), super::inputs::PreparationError> {
-    use super::profile::build_error;
-    let limits = super::owner::OwnerLimits::production();
-    let budget = Budget::new(limits.compat, std::sync::Arc::default()).map_err(|error| build_error(error.into()))?;
-    super::prepare::unescape_messages(&mut messages, &budget).map_err(|error| build_error(error.into()))?;
-    let request = build(messages, config, &budget).map_err(build_error)?;
-    http::prepare_request(request.spec, limits.transport, &budget).map(|_| ()).map_err(|failure| {
-        let name = match failure {
-            Failure::Limit(_) => "requestBudget",
-            Failure::InvalidHost | Failure::Userinfo => "url-form",
-            _ => "requestBuild",
-        };
-        super::inputs::unsupported(name)
-    })
-}
-
 fn build_failure(error: BuildError, config: &AnthropicConfig, budget: &Budget) -> Failure {
     let (category, detail, text) = match error {
         BuildError::Fail(text) => ("decode", "request-rejected", text),

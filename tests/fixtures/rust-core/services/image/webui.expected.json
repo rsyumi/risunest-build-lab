@@ -1,0 +1,2075 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
+  "fixtureSha256": "e94b3d72f6d927b9b22b36bc9da62a3b09649be8f0a07c7cb2b2aceed398fdeb",
+  "tsSourceSha256": {
+    "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
+    "src/ts/stores.svelte.ts": "a3b867be748eff7deaa99fbe64c07227698ce584640701a00a47ebb2ff064bc5"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "webui-inlay",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-emotion",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [],
+        "emotion": [
+          [
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data:image/png;base64,iVBORw0KGgo=",
+            1767225600000
+          ]
+        ]
+      }
+    },
+    {
+      "id": "webui-emotion-returns-mode",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"p\",\"negative_prompt\":\"n\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "kept-value"
+        },
+        "alerts": [],
+        "emotion": [
+          [
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data:image/png;base64,iVBORw0KGgo=",
+            1767225600000
+          ]
+        ]
+      }
+    },
+    {
+      "id": "webui-url-keeps-query-and-fragment",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/some/path?x=1&y=a b#frag",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img?x=1&y=a%20b#frag",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-url-normalized",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "  HTTP://LocalHost:80  ",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://localhost/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-url-without-slashes",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http:127.0.0.1:7861",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7861/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-url-backslashes",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "https:\\\\sd.example.test\\ui\\",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://sd.example.test/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-url-dot-segments",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/a/../b/./c",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-url-invalid",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "not a url",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [],
+        "outcome": {
+          "rejected": "TypeError: Invalid URL"
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-url-empty",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [],
+        "outcome": {
+          "rejected": "TypeError: Invalid URL"
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-url-credentials",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://user:secret@127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [
+          {
+            "message": "\"TypeError: Request cannot be constructed from a URL that includes credentials: http://user:secret@127.0.0.1:7860/sdapi/v1/txt2img\""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-url-opaque-scheme",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "localhost:7860",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [
+          {
+            "message": "\"TypeError: fetch failed\""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-settings",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 50,
+          "sdCFG": 9.5,
+          "sdConfig": {
+            "width": 768,
+            "height": 1024,
+            "sampler_name": "DPM++ 2M Karras",
+            "script_name": "x",
+            "denoising_strength": 0.35,
+            "enable_hr": true,
+            "hr_scale": 2,
+            "hr_upscaler": "4x-UltraSharp"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":768,\"height\":1024,\"seed\":-1,\"steps\":50,\"cfg_scale\":9.5,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"DPM++ 2M Karras\",\"enable_hr\":true,\"denoising_strength\":0.35,\"hr_scale\":2,\"hr_upscaler\":\"4x-UltraSharp\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-config-partial",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 640,
+            "sampler_name": null,
+            "extra": [
+              1,
+              2
+            ]
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":640,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":null}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-config-malformed",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": "25",
+          "sdCFG": {
+            "scale": 7
+          },
+          "sdConfig": "malformed",
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"seed\":-1,\"steps\":\"25\",\"cfg_scale\":{\"scale\":7},\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-plain-fetch",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": true,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-prompt-json-looking",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"{\\\"subject\\\": \\\"한글 \\\\\\\"quoted\\\\\\\" \\\\\\\\ 😀\\\", \\\"n\\\": 1}\\n<tag a=\\\"b\\\">\",\"negative_prompt\":\"neg \\\"x\\\" \\\\ \\u0001\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-prompt-lone-surrogate",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"castle \\ud800 tail\",\"negative_prompt\":\"\\udc00\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgo="
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-inlay-http-error-json",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [
+          {
+            "message": "{\"error\":\"OutOfMemoryError\",\"detail\":\"CUDA out of memory\"}"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-emotion-http-error-json",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "{\"detail\":\"Not Found\"}"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-inlay-http-error-text",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [
+          {
+            "message": "\"SyntaxError: Unexpected token 'B', \\\"Bad gateway\\\" is not valid JSON\""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-inlay-not-json",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [
+          {
+            "message": "\"SyntaxError: Unexpected token '<', \\\"<html>not \\\"... is not valid JSON\""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-emotion-empty-body",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "\"SyntaxError: Unexpected end of JSON input\""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-inlay-transport-error",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [
+          {
+            "message": "\"TypeError: fetch failed\""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-emotion-transport-error",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "\"TypeError: fetch failed\""
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-inlay-missing-images",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "error": "TypeError: Cannot read properties of undefined (reading '0')"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-emotion-missing-images",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "error": "TypeError: Cannot read properties of undefined (reading '0')"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-inlay-null-body",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "error": "TypeError: Cannot read properties of null (reading 'images')"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-inlay-string-body",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "error": "TypeError: Cannot read properties of undefined (reading '0')"
+          }
+        ],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-inlay-empty-images",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,undefined"
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-inlay-image-object",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,[object Object]"
+        },
+        "alerts": [],
+        "emotion": null
+      }
+    },
+    {
+      "id": "webui-emotion-image-number",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [],
+        "emotion": [
+          [
+            "data:image/png;base64,42",
+            "data:image/png;base64,42",
+            1767225600000
+          ]
+        ]
+      }
+    },
+    {
+      "id": "webui-inlay-image-to-string-key",
+      "result": {
+        "db": {
+          "sdProvider": "webui",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:7860/sdapi/v1/txt2img",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"width\":512,\"height\":512,\"seed\":-1,\"steps\":30,\"cfg_scale\":7,\"prompt\":\"a castle on a hill\",\"negative_prompt\":\"blurry\",\"sampler_name\":\"Euler a\",\"enable_hr\":false,\"denoising_strength\":0.7,\"hr_scale\":1.25,\"hr_upscaler\":\"Latent\"}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "error": "TypeError: Cannot convert object to primitive value"
+          }
+        ],
+        "emotion": null
+      }
+    }
+  ]
+}

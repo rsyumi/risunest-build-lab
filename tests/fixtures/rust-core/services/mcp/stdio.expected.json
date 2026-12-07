@@ -1,0 +1,649 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-mcp.oracle.test.ts",
+  "fixtureSha256": "72ee03ebaf9148712db9795d4a4b2a51cfe275d2d3f64ecc1dc8370d8a7c2bfb",
+  "tsSourceSha256": {
+    "src/ts/process/mcp/mcplib.ts": "4ed11c84026f457ecf216eed9c3a2a489b24cf0100f9dbccffe8c6b0ddee8863",
+    "src/ts/process/mcp/mcp.ts": "a5d0acd79e3ecf5d9b6303f5d5eb8eabe2bea8bf15bd7a000ea369259908bc06",
+    "src/ts/process/mcp/stdio.ts": "eef5863e2b83afc43e21f63fc94d425c19b1f84379f3fb7054f87aec14414128",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "stdio-connect-after-notification",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "stdio-quiet-server-leaves-connect-pending",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          }
+        ],
+        "pending": [
+          "c"
+        ],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "stdio-late-pong",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 2,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "stdio-no-pong",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 2,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 3,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 4,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 5,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 6,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000007-0000-4000-8000-000000000007\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 7,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000008-0000-4000-8000-000000000008\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 8,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000009-0000-4000-8000-000000000009\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 9,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000010-0000-4000-8000-000000000010\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 10,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000011-0000-4000-8000-000000000011\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "Error: Failed to initialize stdio MCP: Error: MCP did not respond"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 11
+      }
+    },
+    {
+      "id": "stdio-list-and-call",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/list\",\"params\":{}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"안녕 \\\"x\\\"\"}}}\n"
+            ]
+          },
+          {},
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "called"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 6
+      }
+    },
+    {
+      "id": "stdio-call-rpc-error",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "Error calling echo: {\"code\":-32601,\"message\":\"Method not found\"}"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "stdio-primitive-line-ends-wait",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "stdio-server-ping-unanswered",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "ok"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "stdio-close-kills",
+      "result": {
+        "steps": [
+          {
+            "timers": [
+              {
+                "timer": 1,
+                "ms": 1000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {},
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}\n"
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "x",
+                "undefined": true
+              }
+            ],
+            "kills": 1
+          },
+          {}
+        ],
+        "pending": [
+          "t"
+        ],
+        "uuids": 5
+      }
+    }
+  ]
+}

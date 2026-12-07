@@ -1,0 +1,1458 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "oauth-full-flow",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize\",\"token_endpoint\":\"https://auth.synthetic.test/token\",\"registration_endpoint\":\"https://auth.synthetic.test/register\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 201,
+            "statusText": "Created",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"client_id\":\"client-1\",\"client_secret\":\"secret-1\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        },
+        {
+          "answer": {
+            "prompt": 1,
+            "text": "synthetic-code"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 4,
+            "text": "{\"success\":true,\"payload\":{\"code\":\"auth-code-1\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 4
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 5,
+            "text": "{\"access_token\":\"token-1\",\"refresh_token\":\"refresh-1\",\"token_type\":\"Bearer\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 5
+          }
+        },
+        {
+          "head": {
+            "request": 6,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 6,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 6
+          }
+        },
+        {
+          "head": {
+            "request": 7,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-discovery-defaults",
+      "client": {
+        "url": "https://mcp.synthetic.test:8443/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": []
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 201,
+            "statusText": "Created",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"client_id\":42}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-discovery-keeps-query-and-fragment",
+      "client": {
+        "url": "https://mcp.synthetic.test/tenant/mcp?tenant=a%20b&x=1#frag"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "fail": {
+            "request": 2,
+            "error": "fetch failed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-registration-refused",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize\",\"token_endpoint\":\"https://auth.synthetic.test/token\",\"registration_endpoint\":\"https://auth.synthetic.test/register\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 200,
+            "statusText": "OK",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-auth-url-replaces-query",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize?client_id=old&x=a+b&y=%7E~&scope=all&client_id=dup#top\",\"token_endpoint\":\"https://auth.synthetic.test/token\",\"registration_endpoint\":\"https://auth.synthetic.test/register\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 201,
+            "statusText": "Created",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"client_id\":\"client 1/é\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-helper-refuses",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize\",\"token_endpoint\":\"https://auth.synthetic.test/token\",\"registration_endpoint\":\"https://auth.synthetic.test/register\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 201,
+            "statusText": "Created",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"client_id\":\"client-1\",\"client_secret\":\"secret-1\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        },
+        {
+          "answer": {
+            "prompt": 1,
+            "text": ""
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 4,
+            "text": "{\"success\":false,\"message\":\"expired\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 4
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-helper-not-json",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "engine": [
+        "c"
+      ],
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize\",\"token_endpoint\":\"https://auth.synthetic.test/token\",\"registration_endpoint\":\"https://auth.synthetic.test/register\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 201,
+            "statusText": "Created",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"client_id\":\"client-1\",\"client_secret\":\"secret-1\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        },
+        {
+          "answer": {
+            "prompt": 1,
+            "text": "code"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 4,
+            "text": "Bad gateway"
+          }
+        },
+        {
+          "end": {
+            "request": 4
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-token-refused",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize\",\"token_endpoint\":\"https://auth.synthetic.test/token\",\"registration_endpoint\":\"https://auth.synthetic.test/register\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 201,
+            "statusText": "Created",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"client_id\":\"client-1\",\"client_secret\":\"secret-1\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        },
+        {
+          "answer": {
+            "prompt": 1,
+            "text": "코드 & ="
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 4,
+            "text": "{\"success\":true,\"payload\":{}}"
+          }
+        },
+        {
+          "end": {
+            "request": 4
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 400,
+            "statusText": "Bad Request",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-token-without-refresh-token",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize\",\"token_endpoint\":\"https://auth.synthetic.test/token\",\"registration_endpoint\":\"https://auth.synthetic.test/register\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 201,
+            "statusText": "Created",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"client_id\":\"client-2\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        },
+        {
+          "answer": {
+            "prompt": 1,
+            "text": "code"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 4,
+            "text": "{\"success\":true,\"payload\":{\"code\":\"auth-code-1\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 4
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 5,
+            "text": "{\"access_token\":\"token-2\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 5
+          }
+        },
+        {
+          "head": {
+            "request": 6,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 6,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 6
+          }
+        },
+        {
+          "head": {
+            "request": 7,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-refresh-non-200-sets-token",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": {
+              "url": "https://mcp.synthetic.test/mcp",
+              "clientId": "client-1",
+              "clientSecret": "secret-1",
+              "refreshToken": "refresh-1",
+              "tokenUrl": "https://auth.synthetic.test/token"
+            }
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 400,
+            "statusText": "Bad Request",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"access_token\":\"refreshed\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-refresh-200-runs-full-flow",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": {
+              "url": "https://mcp.synthetic.test/mcp",
+              "clientId": "client-1",
+              "clientSecret": "secret 1",
+              "refreshToken": "refresh+1",
+              "tokenUrl": "https://auth.synthetic.test/token"
+            }
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"access_token\":\"ignored\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "fail": {
+            "request": 3,
+            "error": "fetch failed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-token-401-clears-token-and-starts-again",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize\",\"token_endpoint\":\"https://auth.synthetic.test/token\",\"registration_endpoint\":\"https://auth.synthetic.test/register\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 201,
+            "statusText": "Created",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"client_id\":\"client-1\",\"client_secret\":\"secret-1\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        },
+        {
+          "answer": {
+            "prompt": 1,
+            "text": "code"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 4,
+            "text": "{\"success\":true,\"payload\":{\"code\":\"auth-code-1\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 4
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 5,
+            "text": "{\"access_token\":\"token-1\",\"refresh_token\":\"refresh-1\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 5
+          }
+        },
+        {
+          "head": {
+            "request": 6,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 7,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-token-outside-latin1-fails-requests",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize\",\"token_endpoint\":\"https://auth.synthetic.test/token\",\"registration_endpoint\":\"https://auth.synthetic.test/register\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 201,
+            "statusText": "Created",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "{\"client_id\":\"client-1\",\"client_secret\":\"secret-1\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        },
+        {
+          "answer": {
+            "prompt": 1,
+            "text": "code"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 4,
+            "text": "{\"success\":true,\"payload\":{\"code\":\"auth-code-1\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 4
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 5,
+            "text": "{\"access_token\":\"토큰\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 5
+          }
+        }
+      ]
+    },
+    {
+      "id": "oauth-registration-endpoint-missing",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "engine": [
+        "c"
+      ],
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "refresh": {
+            "load": 1,
+            "record": null
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "{\"authorization_endpoint\":\"https://auth.synthetic.test/authorize\"}"
+          }
+        },
+        {
+          "end": {
+            "request": 2
+          }
+        }
+      ]
+    }
+  ]
+}
