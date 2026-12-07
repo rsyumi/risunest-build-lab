@@ -324,8 +324,8 @@ async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &MemoryCo
     }
 }
 
-async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>)
-    -> Result<HostReply, OwnerError> {
+async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>,
+    finish_on_stop: bool) -> Result<HostReply, OwnerError> {
     let budget = operation.budget();
     let failed = |message: &str| -> Result<HostReply, OwnerError> { Ok(HostReply::Failed { message: Text::from_str(message, budget)? }) };
     if stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
@@ -335,7 +335,7 @@ async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operatio
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?)).ok_or_else(http::limit)?;
     let _charge = budget.reserve_owned(controls)?;
     let io = Cancellation::new();
-    let pending = port.call(HostCall::Embed { model: request.model, texts: request.texts }, &io, budget);
+    let pending = port.call(HostCall::Embed { model: request.model, texts: request.texts, finish_on_stop }, &io, budget);
     tokio::pin!(pending);
     let reply = tokio::select! { biased;
         _ = operation.cancel().cancelled() => { io.cancel_as(CancelOrigin::Owner); pending.await }
@@ -469,10 +469,11 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 match request {
                     HostRequest::Embed(request) if core.waiting_on_local_embedding() && context.is_some() => {
                         // Hanurai, HypaV2 and a trigger search finish their reached inference after a user Stop, while
-                        // HypaV3, and a trigger search under its page, can interrupt this dependency. Renderer loss and
-                        // hard cancellation still close the port.
-                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding() || core.trigger_search_stops());
-                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop).await {
+                        // HypaV3 can interrupt this dependency. A trigger search's call asks a page that stops on Stop to
+                        // finish it. Renderer loss and hard cancellation still close the port.
+                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding());
+                        let finish_on_stop = core.waiting_on_trigger_search();
+                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop, finish_on_stop).await {
                             Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: stop.cloned() },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
@@ -514,7 +515,8 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let module_lua = core.module_lua.clone();
                         let handle = tokio::task::spawn_blocking(move || {
-                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice);
+                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
+                                &mut lua_admission::serve_timers);
                             (snapshot, names, records, answer)
                         });
                         let Ok((snapshot, names, records, answer)) = handle.await else {

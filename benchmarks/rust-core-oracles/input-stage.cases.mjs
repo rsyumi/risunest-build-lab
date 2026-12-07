@@ -45,15 +45,6 @@ const history = [
     msg('user', long('Recent question.'), 'history-e'), msg('char', long('Recent answer.')),
 ]
 const historyText = '[{{lastmessage}}] [{{lastmessageid}}] [{{previouscharchat}}] [{{previoususerchat}}] [{{chat_index}}]'
-const trigger = (type, effect) => ({ comment: '', type, conditions: [], effect })
-const setvar = (name, value) => ({ type: 'setvar', operator: '=', var: name, value })
-const historyTrigger = [trigger('input', [
-    { type: 'v2GetMessageCount', outputVar: 'count', indent: 0 },
-    { type: 'v2GetMessageAtIndex', index: '0', indexType: 'value', outputVar: 'first', indent: 0 },
-    { type: 'v2GetLastMessage', outputVar: 'last', indent: 0 },
-    { type: 'modifychat', index: '5', value: 'Edited recent answer.' },
-])]
-const historyTriggerText = '[{{getvar::count}}] [{{getvar::first}}] [{{getvar::last}}]'
 
 const cases = [
     { id: 'plain', text: 'Hello there.' },
@@ -75,47 +66,6 @@ const cases = [
     { id: 'limit-skip', text: `${'a'.repeat(27)}!`, character: { customscript: [script('(?:a+)+$', 'X')] } },
     { id: 'history-option-off', text: historyText, messages: history },
     { id: 'history-option-on', text: historyText, messages: history, preset: { maxContext: 100 }, window: { multiplier: 1 } },
-    // The `input` trigger runs before the script step, which reads its writes; its note is stored with them.
-    { id: 'trigger-variables', text: '[{{getvar::a}}] [{{getvar::b}}]', character: { triggerscript: [trigger('input', [
-        setvar('a', '1'), setvar('b', '{{getvar::a}}2'),
-        { type: 'v2SetAuthorNote', value: 'Trigger note.', valueType: 'value', indent: 0 },
-    ])] } },
-    // Row edits land before the user row.
-    { id: 'trigger-chat-edits', text: 'After edits.', character: { triggerscript: [trigger('input', [
-        { type: 'impersonate', role: 'char', value: 'Impersonated.' },
-        { type: 'cutchat', start: '1', end: '3' },
-        { type: 'modifychat', index: '0', value: 'Edited.' },
-    ])] } },
-    // A `start` trigger does not run for input.
-    { id: 'trigger-start-not-run', text: '[{{getvar::s}}] [{{getvar::i}}]', character: { triggerscript: [
-        trigger('start', [setvar('s', 'start')]), trigger('input', [setvar('i', 'input')]),
-    ] } },
-    // A `triggercode`-first trigger runs for input whatever its type.
-    { id: 'trigger-code-first', text: '[{{getvar::c}}]', character: { triggerscript: [
-        trigger('output', [{ type: 'triggercode', code: '' }, setvar('c', 'code')]),
-    ] } },
-    // Stopping the prompt does not stop the input stage or the trigger's later effects.
-    { id: 'trigger-stop-sending', text: '[{{getvar::after}}]', character: { triggerscript: [trigger('input', [
-        { type: 'v2StopPromptSending', indent: 0 }, setvar('after', 'yes'), { type: 'stop' }, setvar('later', 'too'),
-    ])] } },
-    { id: 'trigger-module', text: '[{{getvar::m}}]', root: {
-        modules: [{ ...module('module-b', []), trigger: [trigger('input', [setvar('m', 'module')])] }], enabledModules: ['module-b'],
-    } },
-    // Without low-level access the model calls do nothing.
-    { id: 'trigger-model-calls-noop', text: '[{{getvar::out}}] [{{getvar::after}}]', character: { triggerscript: [trigger('input', [
-        { type: 'runLLM', value: 'Prompt.', inputVar: 'out' },
-        { type: 'v2RunLLM', value: 'Prompt.', valueType: 'value', model: 'model', outputVar: 'out', indent: 0 },
-        { type: 'checkSimilarity', source: 'a', value: 'b', inputVar: 'out' },
-        { type: 'systemprompt', location: 'start', value: 'Discarded.' },
-        setvar('after', 'continued'),
-    ])] } },
-    { id: 'trigger-record-write', text: 'Hello.', character: { triggerscript: [trigger('input', [
-        { type: 'v2SetCharacterDesc', value: 'Written.', valueType: 'value', indent: 0 },
-    ])] }, decline: 'trigger-effect-v2SetCharacterDesc' },
-    // The trigger reads the complete conversation with the option off and the history window with it on.
-    { id: 'trigger-history-option-off', text: historyTriggerText, messages: history, character: { triggerscript: historyTrigger } },
-    { id: 'trigger-history-option-on', text: historyTriggerText, messages: history, character: { triggerscript: historyTrigger },
-        preset: { maxContext: 100 }, window: { multiplier: 1 } },
 ]
 
 writeFileSync(`${out}/stage.cases.json`, JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')

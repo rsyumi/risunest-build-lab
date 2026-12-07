@@ -3,9 +3,10 @@ use super::{
     anthropic_transport::AnthropicConfig,
     gemini_transport::GeminiConfig,
     mistral_transport::MistralConfig,
-    openai_transport::{has_responses_tool_reference, OpenAiConfig},
+    openai_transport::OpenAiConfig,
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
+    tool_records::ToolRecords,
 };
 use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
@@ -53,7 +54,11 @@ impl Profile {
 
     pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
 
-    pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
+    // A family whose TS request passes through the plugin body interceptors without a native call to them. Hosted
+    // Ollama has no label; every other family calls them from its transport.
+    pub(super) fn uses_body_interceptors(self) -> bool {
+        match self { Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral => false }
+    }
 
     pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
@@ -78,12 +83,10 @@ impl Profile {
         }
         if self == Self::Gemini {
             if truth(&db["googleClaudeTokenizing"]) { return Err(unsupported("tokenizer")); }
-            if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
             return Ok(());
         }
         if self == Self::Mistral {
             if db["aiModel"] == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
-            if has_stored_tool_history(snapshot) { return Err(unsupported("toolCallHistory")); }
             return Ok(());
         }
         if self != Self::OpenAiCompatible { return Ok(()); }
@@ -93,9 +96,6 @@ impl Profile {
             || catalog::is_direct_deepinfra(model);
         let direct_chat = catalog::is_direct_openai_chat(model);
         let direct_responses = catalog::is_direct_openai_responses(model);
-        if (direct_responses || other_direct_chat) && has_stored_tool_history(snapshot) {
-            return Err(unsupported("toolCallHistory"));
-        }
         if (direct_chat || other_direct_chat) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
         if direct_chat {
             let count = &db["genTime"];
@@ -141,49 +141,33 @@ impl Profile {
             Self::Ollama | Self::OllamaCloud => unreachable!("Ollama has its own transport"),
             Self::OpenAiCompatible => {
                 let id = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
-                let mut config = openai_config(id, &source, &snapshot.root, &budget)?;
+                let config = openai_config(id, &source, &snapshot.root, &budget)?
+                    .with_tool_records(ToolRecords::capture(&snapshot.history.conversation));
                 let other_direct_chat = matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id)
                     || catalog::is_direct_deepinfra(id);
-                if catalog::is_direct_openai_responses(id) || other_direct_chat {
-                    config = config.with_stored_tool_ids(stored_tool_ids(snapshot));
-                }
                 let idle_timeout = if other_direct_chat { None } else { local_stream_timeout(&source) };
                 CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, idle_timeout)))
             },
             Self::Anthropic => {
                 let config = anthropic_config(&source, &budget)?;
                 let config = config.with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"]));
-                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming)))
+                let records = ToolRecords::capture(&snapshot.history.conversation);
+                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records)))
             }
             Self::Gemini => {
                 let projected = gemini::project(&source, &budget).map_err(build_error)?;
-                CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_ids(stored_tool_ids(snapshot))))
+                let records = ToolRecords::capture(&snapshot.history.conversation);
+                CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_records(records)))
             }
             Self::Mistral => {
                 let projected = mistral::project(&source, &budget).map_err(build_error)?;
                 let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_stored_tool_ids(stored_tool_ids(snapshot))))
+                let records = ToolRecords::capture(&snapshot.history.conversation);
+                CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_tool_records(records)))
             }
         };
         Ok(Some(provider))
     }
-}
-
-fn stored_tool_ids(snapshot: &PreparationSnapshot) -> Vec<String> {
-    snapshot.history.conversation["toolCalls"].as_object().into_iter().flatten()
-        .filter(|(_, call)| truth(call)).map(|(id, _)| id.clone()).collect()
-}
-
-fn has_stored_tool_history(snapshot: &PreparationSnapshot) -> bool {
-    let Some(calls) = snapshot.history.conversation["toolCalls"].as_object() else { return false; };
-    let messages = &snapshot.history.messages;
-    let start = messages.iter().rposition(|entry| entry["disabled"] == "allBefore").map_or(0, |index| index + 1);
-    messages[start..].iter().any(|entry| {
-        entry["role"] == "char" && entry["disabled"] != true
-            && entry["data"].as_str().is_some_and(|text| {
-                has_responses_tool_reference(text, |id| calls.get(id).is_some_and(truth))
-            })
-    })
 }
 
 pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<TokenizerId, PreparationError> {
@@ -274,7 +258,7 @@ fn custom_tokenizers_count_sends_as_the_typescript_web_tokenizers() {
                     let id = format!("{name}:{case}");
                     let text = Text::from_str(find(&cases, &id)["input"].as_str().unwrap(), &budget).unwrap();
                     let recorded = find(&expected, &id)["result"]["ids"].as_array().unwrap().len();
-                    assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, recorded, "{model} {id}");
+                    assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, recorded, "{model} {id}");
                 }
             }
         }
@@ -305,7 +289,7 @@ fn deepseek_stock_models_use_shipped_generation_counters() {
             ("deepinfra_google/gemma-2-9b-it", 27)] {
             assert!(matches!(Profile::select(&serde_json::json!({"aiModel": model})), Ok(Profile::OpenAiCompatible)), "{model}");
             let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
-            assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap(), tokens, "{model}");
+            assert_eq!(counter.evaluate(&text, &budget, true).unwrap(), tokens, "{model}");
         }
     });
 }
@@ -351,7 +335,7 @@ fn mistral_routes_count_with_the_mistral_model() {
             let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
             for (input, tokens) in &counts {
                 let text = Text::from_str(input, &budget).unwrap();
-                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, *tokens, "{model}: {input}");
+                assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, *tokens, "{model}: {input}");
             }
         }
     });
