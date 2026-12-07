@@ -447,8 +447,8 @@
     {
       "path": "benchmarks/ios/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197667,
-      "sha256": "bb8cbfd008a1668ac7162a2276b1738042efaa5febbe40198209619d831cabf8"
+      "bytes": 197678,
+      "sha256": "72b383a97fbb2beeb8ac9609dfeba1ac0430d323fb3782405b9ffc32dc5bb2c0"
     },
     {
       "path": "benchmarks/ios/native/Cargo.toml",
@@ -867,8 +867,8 @@
     {
       "path": "benchmarks/macos/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197497,
-      "sha256": "8ca195535477f1d4af7dd9ac3756cccb31f950026b997be411aa89db5c6c9984"
+      "bytes": 197508,
+      "sha256": "153a5d07f8cf3e4fa0bc5b51f3b62e81a4aa39f20a5cf5e189c2e3341417443e"
     },
     {
       "path": "benchmarks/macos/native/Cargo.toml",
@@ -1403,6 +1403,18 @@
       "mode": "100644",
       "bytes": 16351,
       "sha256": "3672865aef4a7decb8375c138716432c4646ac29ad4609b26e888ab861020339"
+    },
+    {
+      "path": "benchmarks/rust-core-oracles/inlay-provider.cases.mjs",
+      "mode": "100644",
+      "bytes": 5539,
+      "sha256": "caf2cecb7035dac46dc17068c49c5370f6fda495d621d3d19bf460a2b634a3e3"
+    },
+    {
+      "path": "benchmarks/rust-core-oracles/inlay-provider.oracle.test.ts",
+      "mode": "100644",
+      "bytes": 8249,
+      "sha256": "e6aaf2567fd6e070c50788abeadd7831c1c1f5e2b84a57f366b152b45711d29e"
     },
     {
       "path": "benchmarks/rust-core-oracles/ir.cases.mjs",
@@ -10449,14 +10461,14 @@
     {
       "path": "src-tauri/Cargo.lock",
       "mode": "100644",
-      "bytes": 201529,
-      "sha256": "6af8da409b5e616911be4fd85bfb884d9a139d40e21b8bb6433c3a944aaa0caf"
+      "bytes": 201540,
+      "sha256": "2810f0756d5ee97bf05ce3a8f26fd5288706a202bd51b815d206ebb922c1a604"
     },
     {
       "path": "src-tauri/Cargo.toml",
       "mode": "100644",
-      "bytes": 9946,
-      "sha256": "06eb600699df18c14493f83e91287dc5b9720cbe3e8633e5e2362b85ba5d9c03"
+      "bytes": 9963,
+      "sha256": "7d0e6b92034f2c4f68fce8acf3388a3b2f4d121dedd068da1b3fedba79b5ecad"
     },
     {
       "path": "src-tauri/Info.plist",
@@ -11709,8 +11721,8 @@
     {
       "path": "src-tauri/src/asset_repository/mod.rs",
       "mode": "100644",
-      "bytes": 812,
-      "sha256": "c042b2abc19ed852a69dca9ca5120c21db92393d7c117b1d5edfe63068bd74b7"
+      "bytes": 824,
+      "sha256": "cc09103651560be065f488c60d57ce2e748486ebadeefbf1b45bef29a498edea"
     },
     {
       "path": "src-tauri/src/asset_repository/parallel_stage.rs",
@@ -12711,8 +12723,8 @@
     {
       "path": "src-tauri/src/lib.rs",
       "mode": "100644",
-      "bytes": 70146,
-      "sha256": "e545da7f3e8bf52cf71d29be346003ff2611a0bdf32187d93b87861f30a72ec9"
+      "bytes": 70213,
+      "sha256": "5c1d7f74bdd31fd2b551952fe1b62424722766d7555fbff91af03545b8ae8d82"
     },
     {
       "path": "src-tauri/src/linux_session.rs",
@@ -13581,14 +13593,26 @@
     {
       "path": "src-tauri/src/native_media/ipc.rs",
       "mode": "100644",
-      "bytes": 55918,
-      "sha256": "535027f28f795fda1785951d9dc74eea7f70968e65c2b308f36f45046539df24"
+      "bytes": 58746,
+      "sha256": "4026008f03ca95bb6cced9963f342a21f99ac0a95f95f06b5969da00af726262"
     },
     {
       "path": "src-tauri/src/native_media/mod.rs",
       "mode": "100644",
-      "bytes": 31519,
-      "sha256": "25390d83f3eac94a57caceb0a1776bb683356aee1aec368d2ff41bd84885266d"
+      "bytes": 31938,
+      "sha256": "e3f1e41552b27a4952cd6720a67fc8fa9a65669ad123c5011dfeffcb3a1e8555"
+    },
+    {
+      "path": "src-tauri/src/native_media/provider_image.rs",
+      "mode": "100644",
+      "bytes": 27026,
+      "sha256": "75caf9cee8696c90a194fb77d805f6d25c402f36435706d02591d4553bd5f486"
+    },
+    {
+      "path": "src-tauri/src/native_media/provider_image/tests.rs",
+      "mode": "100644",
+      "bytes": 27666,
+      "sha256": "49cd1c4a8798fb785e4c6899efaff426f7b1f0c2de0423716f0fdf2538e50c38"
     },
     {
       "path": "src-tauri/src/native_media/streaming.rs",
@@ -13617,8 +13641,8 @@
     {
       "path": "src-tauri/src/native_media/tests.rs",
       "mode": "100644",
-      "bytes": 32637,
-      "sha256": "9e0a8295fdd86c16889654b2316a892c0405302304c16c6c562d1280071fcf84"
+      "bytes": 34647,
+      "sha256": "68dceb87c60029c1a9ae7d0b1cd035a50b4229bb37459a946281ca807432532d"
     },
     {
       "path": "src-tauri/src/native_media/thumbnail.rs",
@@ -21393,8 +21417,14 @@
     {
       "path": "src/ts/process/files/inlayProviderImage.ts",
       "mode": "100644",
-      "bytes": 4947,
-      "sha256": "e4d6a2e326f6223a81d20b4a9863a52f31f4341de24ec89d90cf84048e8f88fe"
+      "bytes": 7658,
+      "sha256": "da3a67dd720e1b54f83f83dbe5b32fa6b7829473bfb00a78655ea345ce003c89"
+    },
+    {
+      "path": "src/ts/process/files/inlayProviderImageNative.ts",
+      "mode": "100644",
+      "bytes": 3358,
+      "sha256": "d2ff89f8f068664fd5643a9fbde8e131a224c6a456e053c6e94035e069cfda50"
     },
     {
       "path": "src/ts/process/files/inlayRenderSource.ts",
@@ -21471,8 +21501,8 @@
     {
       "path": "src/ts/process/files/tests/inlayProviderImage.test.ts",
       "mode": "100644",
-      "bytes": 7148,
-      "sha256": "224c82ae453faae98c1acbe91c7de5cec74d2fd3cbe2bcae16b101162ba0c23a"
+      "bytes": 12282,
+      "sha256": "33f2b8b9340aa564af2da6c6f5183c9c2da264b84b5bac54bae2ea319847f94e"
     },
     {
       "path": "src/ts/process/files/tests/inlayRenderSource.test.ts",
@@ -27613,6 +27643,30 @@
       "sha256": "82a0f7811fe815c5a58515c1fc7d2e9cc6f624918c0514e33f433f34cfbd8637"
     },
     {
+      "path": "tests/fixtures/rust-core/inlay-provider/decisions.cases.json",
+      "mode": "100644",
+      "bytes": 6539,
+      "sha256": "74769f17b39d213d8abe4920c9b0ab87b290d842c0815b904be0ec16987fb645"
+    },
+    {
+      "path": "tests/fixtures/rust-core/inlay-provider/decisions.expected.json",
+      "mode": "100644",
+      "bytes": 10523,
+      "sha256": "edb0cd2a5d9abead990b64fe1bea5c6245cb4295a7edfe0d5338b59af73cc0f4"
+    },
+    {
+      "path": "tests/fixtures/rust-core/inlay-provider/targets.cases.json",
+      "mode": "100644",
+      "bytes": 1873,
+      "sha256": "54c38464c687a98ec5231761dbe10a2a04e438c3d25ee250427dbcf6cd0da25b"
+    },
+    {
+      "path": "tests/fixtures/rust-core/inlay-provider/targets.expected.json",
+      "mode": "100644",
+      "bytes": 3933,
+      "sha256": "352d42a48cee6acf6a674a112fa1d62926b58d24e7c1cce45938372703e8bcf3"
+    },
+    {
       "path": "tests/fixtures/rust-core/ir/json-parse-units.cases.json",
       "mode": "100644",
       "bytes": 10906,
@@ -29079,8 +29133,8 @@
     {
       "path": "tests/native/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197475,
-      "sha256": "0cee56c1ff1648ee1b36b375cf8c909f219af6867f018de2dba8964ea04ae790"
+      "bytes": 197486,
+      "sha256": "1cfea3dce8ce2c2fd9aacc4ad53a457086ec8595b5c1de4228dc1077776f41f8"
     },
     {
       "path": "tests/native/native/Cargo.toml",

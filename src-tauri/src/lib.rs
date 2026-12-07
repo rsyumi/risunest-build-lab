@@ -927,6 +927,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_media::ipc::native_media_encode_inlay_finish,
         native_media::ipc::native_media_inlay_output_read,
         native_media::ipc::native_media_inlay_output_cancel,
+        native_media::provider_image::native_media_provider_image,
         asset_repository::commands::asset_cas_read_bytes,
         asset_repository::commands::asset_cas_stat_object,
             asset_repository::commands::asset_cas_stat_objects,

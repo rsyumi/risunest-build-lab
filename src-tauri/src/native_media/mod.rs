@@ -30,6 +30,7 @@ pub(crate) mod ipc;
 mod canvas;
 mod animation_policy;
 mod thumbnail;
+pub(crate) mod provider_image;
 
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
 const EXPOSED_HEADERS: &str = "Accept-Ranges, Content-Length, Content-Range, Content-Type, ETag";
@@ -38,6 +39,8 @@ const MAX_INLAY_ANIMATION_FPS: u32 = 240;
 const MAX_ANIMATION_FRAMES: usize = 600;
 const MAX_ANIMATION_RGBA_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ANIMATION_CANVAS_SIDE: u32 = 4096;
+/// The longest side libwebp encodes.
+const MAX_WEBP_SIDE: u32 = 16_383;
 /// Browsers play a GIF frame at or under this delay as `SLOW_FRAME_DELAY_MS`.
 const GIF_FAST_FRAME_DELAY_MS: u32 = 10;
 const SLOW_FRAME_DELAY_MS: u32 = 100;
@@ -657,19 +660,26 @@ fn encode_inlay_image<'a>(
             return Ok(preserved);
         }
     }
+    // Each side rounds on its own, as the canvas encoder rounds it.
+    let (output_width, output_height) = if needs_resize {
+        let scale = options.max_dimension as f64 / width.max(height) as f64;
+        (
+            (width as f64 * scale).round().max(1.0) as u32,
+            (height as f64 * scale).round().max(1.0) as u32,
+        )
+    } else {
+        (width, height)
+    };
+    if options.format == InlayEncodeFormat::Webp && output_width.max(output_height) > MAX_WEBP_SIDE {
+        return Ok(preserved_inlay_image(id, data, name, Some((width, height))));
+    }
     let Ok(mut decoded) = DynamicImage::from_decoder(decoder) else {
         return Ok(preserved_inlay_image(id, data, name, None));
     };
     decoded.apply_orientation(orientation);
     if needs_resize {
-        let scale = options.max_dimension as f64 / width.max(height) as f64;
-        decoded = decoded.resize(
-            (width as f64 * scale).round().max(1.0) as u32,
-            (height as f64 * scale).round().max(1.0) as u32,
-            FilterType::Lanczos3,
-        );
+        decoded = decoded.resize_exact(output_width, output_height, FilterType::Lanczos3);
     }
-    let (output_width, output_height) = (decoded.width(), decoded.height());
     // Encoding the decoded pixels directly avoids holding a converted copy beside them.
     let (encoded, mime, ext) = match options.format {
         InlayEncodeFormat::Original => unreachable!(),

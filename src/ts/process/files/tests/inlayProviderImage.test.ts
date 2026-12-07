@@ -1,12 +1,17 @@
 // @vitest-environment happy-dom
 
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
     getDatabase: vi.fn(() => ({ risunestInlayAnimationStillFrame: true, risunestInlayWebpQuality: 85 })),
 }))
+const native = vi.hoisted(() => ({ tauri: false, invoke: vi.fn() }))
 vi.mock('src/ts/storage/database.svelte', () => mocks)
 vi.mock('src/ts/util', () => ({ asBuffer: (bytes: Uint8Array) => bytes }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({
+    runtime: native.tauri ? 'tauri' : 'web', os: 'windows',
+})))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }))
 
 import { forgetInlayProviderImages, inlayImageForProvider } from '../inlayProviderImage'
 import * as performanceProfile from '../../../runtimePerformanceProfile'
@@ -48,6 +53,8 @@ describe('inlayImageForProvider', () => {
     beforeEach(() => {
         forgetInlayProviderImages()
         vi.clearAllMocks()
+        native.tauri = false
+        native.invoke.mockReset()
         mocks.getDatabase.mockReturnValue({ risunestInlayAnimationStillFrame: true, risunestInlayWebpQuality: 85 })
         encodedBytes = Uint8Array.of(9, 9, 9)
         createBitmap = vi.fn(async () => ({ width: 40, height: 20, close: vi.fn() }))
@@ -148,5 +155,91 @@ describe('inlayImageForProvider', () => {
         const asset = { data: dataUri('image/gif', gifBytes) }
 
         await expect(inlayImageForProvider('gif-inlay', asset)).resolves.toBe(asset)
+    })
+
+    describe('on the native app', () => {
+        const hash = 'ab'.repeat(32)
+        const asset = { data: dataUri('image/gif', gifBytes) }
+        let digest: ReturnType<typeof vi.spyOn>
+        beforeEach(() => {
+            native.tauri = true
+            digest = vi.spyOn(crypto.subtle, 'digest')
+        })
+        afterEach(() => digest.mockRestore())
+
+        function converted(bytes: number[]) {
+            return {
+                kind: 'converted',
+                size: gifBytes.length,
+                contentHash: hash,
+                output: {
+                    data: bytes, outputId: null, outputSize: bytes.length, sourceKept: false,
+                    metadata: { mime: 'image/webp', width: 40, height: 20 },
+                },
+            }
+        }
+
+        test('sends the stored object as the native side reads it without decoding it in the page', async () => {
+            mocks.getDatabase.mockReturnValue({ risunestInlayAnimationStillFrame: false, risunestInlayWebpQuality: 40 })
+            native.invoke.mockResolvedValue({ kind: 'stored', size: gifBytes.length })
+
+            await expect(inlayImageForProvider('gif-inlay', asset)).resolves.toBe(asset)
+
+            expect(native.invoke).toHaveBeenCalledWith('native_media_provider_image', {
+                key: 'gif-inlay', quality: 40, stillFrame: false, reuse: null, document: expect.any(String),
+            })
+            expect(createBitmap).not.toHaveBeenCalled()
+            expect(digest).not.toHaveBeenCalled()
+        })
+
+        test('remembers a native conversion and asks for it again by its stored object', async () => {
+            native.invoke.mockResolvedValueOnce(converted([1, 2, 3]))
+            const first = await inlayImageForProvider('gif-inlay', asset)
+            expect(first).toEqual({ data: dataUri('image/webp', Uint8Array.of(1, 2, 3)), width: 40, height: 20 })
+
+            native.invoke.mockResolvedValueOnce({ kind: 'reused', size: gifBytes.length, contentHash: hash })
+            await expect(inlayImageForProvider('gif-inlay', asset)).resolves.toEqual(first)
+            expect(native.invoke).toHaveBeenLastCalledWith('native_media_provider_image', expect.objectContaining({ reuse: hash }))
+
+            mocks.getDatabase.mockReturnValue({ risunestInlayAnimationStillFrame: true, risunestInlayWebpQuality: 50 })
+            native.invoke.mockResolvedValueOnce(converted([4, 5]))
+            await inlayImageForProvider('gif-inlay', asset)
+            expect(native.invoke).toHaveBeenLastCalledWith('native_media_provider_image', expect.objectContaining({ quality: 50, reuse: null }))
+
+            forgetInlayProviderImages()
+            native.invoke.mockResolvedValueOnce(converted([4, 5]))
+            await expect(inlayImageForProvider('gif-inlay', asset)).resolves.toMatchObject({ data: dataUri('image/webp', Uint8Array.of(4, 5)) })
+            expect(native.invoke).toHaveBeenLastCalledWith('native_media_provider_image', expect.objectContaining({ reuse: null }))
+            expect(createBitmap).not.toHaveBeenCalled()
+            expect(digest).not.toHaveBeenCalled()
+        })
+
+        test('a native conversion in flight cannot repopulate an invalidated cache', async () => {
+            let resume!: (value: unknown) => void
+            native.invoke.mockImplementationOnce(() => new Promise((resolve) => { resume = resolve }))
+            const pending = inlayImageForProvider('gif-inlay', asset)
+            await vi.waitFor(() => expect(native.invoke).toHaveBeenCalledTimes(1))
+            forgetInlayProviderImages()
+            resume(converted([1, 2, 3]))
+            await pending
+
+            native.invoke.mockResolvedValueOnce(converted([1, 2, 3]))
+            await inlayImageForProvider('gif-inlay', asset)
+            expect(native.invoke).toHaveBeenLastCalledWith('native_media_provider_image', expect.objectContaining({ reuse: null }))
+        })
+
+        test.each([
+            ['cannot convert it', () => native.invoke.mockResolvedValue({ kind: 'unsupported' })],
+            ['read an object of another length', () => native.invoke.mockResolvedValue({ kind: 'stored', size: gifBytes.length + 1 })],
+            ['fails', () => native.invoke.mockRejectedValue(new Error('store closed'))],
+            ['returns an invalid conversion', () => native.invoke.mockResolvedValue({ ...converted([1]), contentHash: 'not a hash' })],
+        ])('converts in the page when the native side %s', async (_name, arrange) => {
+            arrange()
+
+            await expect(inlayImageForProvider('gif-inlay', asset)).resolves.toEqual({
+                data: dataUri('image/webp', encodedBytes), width: 40, height: 20,
+            })
+            expect(createBitmap).toHaveBeenCalledOnce()
+        })
     })
 })
