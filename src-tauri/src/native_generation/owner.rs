@@ -12,10 +12,7 @@ use super::{
     owner_response::{self, descriptor, Refusal, StreamPreview},
     preparation_effects::{saved_text, PreparedVariablePlan},
     prepare::{lower_messages, unescape_text, PreparedOllamaTurn},
-    tool_driver::{FollowUps, ToolCallRecords, ToolSession},
-    tools::{self, Tools},
 };
-use crate::native_mcp::McpOwner;
 use crate::persistent_store::{
     commands::hypa::native_cache::NativeCache,
     generation::{CancelReason, DispatchClaim, FailureDescriptor, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
@@ -480,18 +477,12 @@ impl CompatibleProvider {
 
     pub(super) async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
         sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
-        self.generate_with_tools(prompt, None, limits, context, sink).await
-    }
-
-    async fn generate_with_tools(&mut self, prompt: Vec<PromptMessage>, tools: Option<&mut ToolSession>, limits: TransportLimits,
-        context: &TransportContext, sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
         match self {
             Self::OpenAiCompatible(config) if config.is_streaming() => {
                 let (outcome, allow_retry) = Box::pin(openai_transport::generate_streamed(prompt, config, limits, context, sink)).await;
                 (outcome, false, allow_retry)
             }
-            Self::OpenAiCompatible(config) =>
-                (Box::pin(openai_transport::generate_with_tools(prompt, config, tools, limits, context, sink)).await, false, true),
+            Self::OpenAiCompatible(config) => (Box::pin(openai_transport::generate(prompt, config, limits, context, sink)).await, false, true),
             Self::Gemini(config) => Box::pin(gemini_transport::generate(prompt, config, limits, context, sink)).await,
             Self::Anthropic(config) if config.is_streaming() =>
                 Box::pin(anthropic_transport::generate_streamed(prompt, config, limits, context, sink)).await,
@@ -544,13 +535,6 @@ pub(crate) struct ReadyOllama {
     host_port: Option<Arc<HostPort>>,
     edit_output: bool,
     body_intercepters: bool,
-    tools: Option<SendTools>,
-}
-
-/// What a send lists and calls its tools with: the MCP owner and the `Math.random` of `internal:dice`.
-pub(super) struct SendTools {
-    registry: McpOwner,
-    rng: Box<dyn ir::rng::Rng + Send>,
 }
 
 impl std::fmt::Debug for ReadyOllama {
@@ -572,18 +556,8 @@ impl ReadyOllama {
         let body_intercepters = snapshot.host.as_ref().is_some_and(|host| host.has_body_intercepters());
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
         Self { variables, owner, lifecycle, prepared, config, status, response, after_request, preparation_retention: None, host_port: None,
-            edit_output, body_intercepters, tools: None }
+            edit_output, body_intercepters }
     }
-    /// Lists the send's tools through `registry` once its request is claimed.
-    pub(super) fn attach_tools(&mut self, registry: McpOwner) {
-        self.tools = Some(SendTools { registry, rng: Box::new(ir::rng::OsEntropy) });
-    }
-    #[cfg(test)]
-    pub(super) fn attach_tools_with(&mut self, registry: McpOwner, rng: Box<dyn ir::rng::Rng + Send>) {
-        self.tools = Some(SendTools { registry, rng });
-    }
-    #[cfg(test)]
-    pub(super) fn set_tool_selection(&mut self, selection: super::tool_entries::ToolSelection) { self.prepared.tools = selection; }
     #[cfg(test)]
     pub(super) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }
     #[cfg(test)]
@@ -715,8 +689,6 @@ pub(crate) struct OwnerExecution {
     pub(crate) diagnostic: Option<Diagnostic>,
     // The `@@emo` names of the committed reply, for the WebView's `CharEmotion`; never journaled.
     pub(crate) emotions: Vec<String>,
-    // The `alertError` texts of the tool rounds, for the WebView to show; never journaled.
-    pub(crate) tool_alerts: Vec<String>,
 }
 
 fn token(value: &str) -> Option<String> {
@@ -844,8 +816,6 @@ struct CheckpointSink {
     emotions: Vec<String>,
     // The plugin message of a committed fallback row's failure.
     failure_message: Option<Vec<u16>>,
-    // The send's tool-call records, which the output row writes.
-    tool_calls: Option<Arc<ToolCallRecords>>,
 }
 
 struct StreamingOutput {
@@ -1100,8 +1070,7 @@ impl OutputSink for CheckpointSink {
         let (owner, hash) = (self.owner.clone(), output_hash.clone());
         // A fallback-error row never reaches TS completion timing updates.
         let info = OutputInfo { stage3: if storage.failure.is_none() { u64::try_from(self.dispatched.elapsed().as_millis()).unwrap_or(u64::MAX) } else { 0 },
-            stage4_started: storage.failure.is_none().then(Instant::now),
-            tool_calls: self.tool_calls.as_ref().map(|records| records.snapshot()).unwrap_or_default(), ..self.info.clone() };
+            stage4_started: storage.failure.is_none().then(Instant::now), ..self.info.clone() };
         let sequence = checkpoint.sequence;
         let streaming = self.stream.is_some();
         #[cfg(not(all(test, target_os = "windows")))]
@@ -1383,10 +1352,9 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
 
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
     let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, edit_output,
-        body_intercepters, tools, .. } = ready;
+        body_intercepters, .. } = ready;
     let data = PreparedData { variables, prepared, config, response, retention: preparation_retention };
-    let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None, emotions: Vec::new(),
-        tool_alerts: Vec::new() };
+    let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None, emotions: Vec::new() };
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
     let checked = preflight(&limits, &data.config, &lifecycle.cancel);
     let can_dispatch = checked.is_ok();
@@ -1412,7 +1380,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
         output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
-        prompt_info: data.prepared.prompt_info.clone(), tool_calls: Vec::new() };
+        prompt_info: data.prepared.prompt_info.clone() };
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let live_output = data.config.is_streaming().then(|| lifecycle.start_stream(info.clone()));
     let (data, claim) = {
@@ -1458,31 +1426,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut data = data.expect("issued dispatch task returned its actual data");
     // Created before the prompt and response bindings, so it survives every later consumer destruction.
     let _preparation_retention = data.retention.take();
-    let PreparedData { variables, mut prepared, mut config, response, .. } = data;
+    let PreparedData { variables, mut prepared, config, response, .. } = data;
     drop(variables);
-    // `getTools()`: listed once the request is claimed, before it is built.
-    let dispatch = Arc::new(Mutex::new(execution.dispatch_id.clone()));
-    let records = Arc::new(ToolCallRecords::default());
-    let mut tool_session = match tools {
-        Some(send_tools) => {
-            let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
-                cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone() };
-            match offer_tools(send_tools, std::mem::take(&mut prepared.tools), &mut config, &context).await {
-                Ok(tools) => Some(ToolSession::new(tools, Box::new(follow_ups), records.clone())),
-                Err(failure) => {
-                    let decision = if matches!(failure, Failure::Cancelled) { TerminalDecision::Cancelled { reason: lifecycle.reason() } } else {
-                        let diagnostic = transport_failure(&failure);
-                        let decision = TerminalDecision::Failed { failure: diagnostic.failure.clone() };
-                        execution.diagnostic = Some(diagnostic);
-                        decision
-                    };
-                    execution.result = settle_now(&access, &owner, lifecycle, decision).await;
-                    return execution;
-                }
-            }
-        }
-        None => None,
-    };
     let stream = live_output.map(|latest| StreamingOutput {
         latest, preview: None, ready_at: tokio::time::Instant::now(), idle_at: (!edit_output).then(tokio::time::Instant::now),
         live: lifecycle.live.as_ref().expect("streaming runs on a live owner").clone(), worker_done: None,
@@ -1496,7 +1441,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, follow_up: None, refusal: None, after_request,
         host_port: if after_request || edit_output { host_port.clone() } else { None }, transport: limits.transport, info, dispatched,
-        emotions: Vec::new(), failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()) };
+        emotions: Vec::new(), failure_message: None };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
             if let Some(messages) = prepared.before_request.take() {
@@ -1554,12 +1499,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 else { copy_attempt_messages(&messages, &context.budget).map_err(|error| transport::at(Stage::Request, error)) };
                 first = false;
                 let (outcome, overloaded, allow_retry) = match attempt {
-                    Ok(prompt) => provider.generate_with_tools(prompt, tool_session.as_mut(), limits.transport, &context, &mut sink).await,
+                    Ok(prompt) => provider.generate(prompt, limits.transport, &context, &mut sink).await,
                     Err(failure) => (transport::Delivery::new(&context, &mut sink).settle(Err(failure)), false, false),
                 };
-                // Follow-up requests replaced the attempt's dispatch.
-                execution.dispatch_id = dispatch.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                if let Some(session) = tool_session.as_mut() { execution.tool_alerts.extend(session.take_alerts()); }
                 // Streams retry only after a complete rejected response, before any stream is accepted.
                 if !allow_retry { break outcome; }
                 let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
@@ -1585,7 +1527,6 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 }))).await;
                 let decision = match claim {
                     Ok(Some(DispatchClaim::Issued { dispatch_id, .. })) => {
-                        *dispatch.lock().unwrap_or_else(PoisonError::into_inner) = Some(dispatch_id.clone());
                         execution.dispatch_id = Some(dispatch_id);
                         continue;
                     }
@@ -1666,64 +1607,6 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         })
     } else { settle_now(&access, &owner, lifecycle, decision).await };
     execution
-}
-
-/// `getTools()` for a claimed send: lists its tools and offers them in its request. Static admission refuses a send
-/// with tool entries on a family whose tool rounds the owner does not run, so such a send lists none.
-async fn offer_tools(send_tools: SendTools, selection: super::tool_entries::ToolSelection, config: &mut ReadyConfig,
-    context: &TransportContext) -> Result<Tools, Failure> {
-    let SendTools { registry, rng } = send_tools;
-    // The main send gives `getTools` no signal, so the listing does not observe Stop.
-    let budget = Budget::new(*context.budget.limits(), Arc::new(AtomicBool::new(false))).map_err(|error| transport::at(Stage::Request, error))?;
-    let mut tools = Tools::new(registry, selection.selected, selection.call_only, selection.entries, rng).map_err(super::tool_driver::tools_failure)?;
-    let listed = match tools.list(&budget).await.map_err(super::tool_driver::tools_failure)? {
-        Ok(listed) => listed,
-        // A client that throws fails the TypeScript send with what it threw.
-        Err(thrown) => return Err(Failure::Sdk { stage: Stage::Request, message: thrown }),
-    };
-    if listed.is_empty() { return Ok(tools); }
-    match config {
-        ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(openai), .. } if openai.serves_tool_loop() => {
-            openai.offer(listed.into_iter().map(|tool| ir::provider::ToolSpec { name: tool.name, description: tool.description,
-                input_schema: tool.input_schema }).collect());
-        }
-        _ => return Err(super::provider_http::diagnostic("unsupported", Stage::Request, Some("tools.loop"), None, None)),
-    }
-    Ok(tools)
-}
-
-/// The journal claims of a send's follow-up requests.
-struct JournalFollowUps {
-    access: Arc<dyn OwnerStore>,
-    owner: Owner,
-    lifecycle_id: String,
-    cancel: Cancellation,
-    /// The dispatch the next follow-up replaces, shared with the attempt loop.
-    dispatch: Arc<Mutex<Option<String>>>,
-}
-
-impl FollowUps for JournalFollowUps {
-    fn claim(&mut self) -> tools::Pending<'_, Result<bool, Failure>> {
-        Box::pin(async move {
-            let interrupted = || super::provider_http::diagnostic("interrupted", Stage::Request, Some("follow-up-claim"), None, None);
-            let current = self.dispatch.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(interrupted)?;
-            let (owner, id, cancel) = (self.owner.clone(), self.lifecycle_id.clone(), self.cancel.clone());
-            let claim = joined(segment(&self.access, move |store| store.waiting_for_admission(|store| {
-                if cancel.is_cancelled() { return Ok(None); }
-                store.generation_claim_follow_up(&owner, &id, &current).map(Some)
-            }))).await;
-            match claim {
-                Ok(Some(DispatchClaim::Issued { dispatch_id, .. })) => {
-                    *self.dispatch.lock().unwrap_or_else(PoisonError::into_inner) = Some(dispatch_id);
-                    Ok(true)
-                }
-                // A stop or a terminal decision was admitted first.
-                Ok(_) => Ok(false),
-                // A lost acknowledgement is never permission to send the request.
-                Err(_) => Err(interrupted()),
-            }
-        })
-    }
 }
 
 fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<CancelReason>, pending: Option<Pending>,

@@ -82,7 +82,7 @@ pub fn answer_tool_calls(
     budget: &Budget,
 ) -> Result<RoundReplies, BuildError> {
     let mut output = RoundReplies::default();
-    let names: Vec<&Text> = tools.iter().filter_map(|tool| match &tool.name { risunest_ir::Value::Text(name) => Some(name), _ => None }).collect();
+    let names: Vec<&Text> = tools.iter().map(|tool| &tool.name).collect();
     let starts = prepare_calls(calls, &names, budget)?;
     for (call, start) in calls.iter().zip(starts) {
         let (name, arguments) = match start {

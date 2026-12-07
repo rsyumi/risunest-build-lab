@@ -625,7 +625,6 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
         row.attempt = issued.then(|| Attempt {
             request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
             intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false,
-            records_written: Vec::new(),
         });
         validate_protection_journal(&journal).unwrap();
         let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&ticket.sequence.0)
@@ -2416,7 +2415,7 @@ fn a_send_over_a_prepared_reroll_record_commits_without_tracking_the_reply() {
     let status = store.generation_status(&owner.ticket).unwrap();
     let before = effects_conversation(&store)["message"].as_array().unwrap().clone();
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
     let output = checkpoint(1, "Synthetic reply.");
     assert_eq!(store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &info).unwrap().checkpoint.0, 1);
     assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
@@ -2445,7 +2444,7 @@ fn buffered_reroll_commits_the_exact_reply_and_protects_the_attempt_across_a_rev
         {"role":"user","data":"Question.","chatId":"anchor"}
     ]);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
     let output = checkpoint(1, "Final candidate.");
     for (model, windowed, replaced) in [
         ("ollama-hosted", false, false), ("ollama-hosted", true, false), ("ollama-hosted", true, true),
@@ -2532,7 +2531,7 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
     }));
     let (directory, mut store, mut intent) = super::preparation_tests::stored(&database);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
-        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None };
     let (mut owner, _) = issued(&mut store, &intent);
     let mut text = "Initial.";
     store.generation_checkpoint_with(&owner, &checkpoint(1, text), Some(&info)).unwrap();
@@ -3298,7 +3297,7 @@ fn windowed_continue_recovers_the_replacement_and_only_maps_retained_normalized_
     let prior = effects_conversation(&store);
     assert_eq!(prior["message"][3]["chatId"], continued);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
-        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None };
     let output = checkpoint(1, "Original. More.");
     let committed = checkpoint_with_lagging_journal_and_info(&mut store, &owner, &output, Some(&info));
     assert!(store.generation_status(&owner.ticket).unwrap().pending_commit);
@@ -3394,7 +3393,7 @@ fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
         let before = effects_conversation(&store);
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
         let closing = StreamClosing { output: Some(ClosingOutput { text: same_text.into(), info: info.clone() }) };
         let first_store = store.open_native_job_store().unwrap();
         let second_store = store.open_native_job_store().unwrap();
@@ -3468,7 +3467,7 @@ fn streamed_closing_partial_receipt_alone_closes_the_late_terminal_offer() {
         let revision = store.revision().unwrap();
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
         let closing = ClosingOutput { text: same_text.into(), info: info.clone() };
         let checkpoint = checkpoint(1, same_text);
         if lost_acknowledgement {
@@ -3505,11 +3504,11 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     let request_id = uuid::Uuid::new_v4().to_string();
     pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
         expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted.") },
-        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() });
+        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false });
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
     let preview = "Last published text.";
     let status = store.generation_cancel_with_output(&owner.ticket, CancelReason::Edit, Some(&(owner.clone(),
         StreamClosing { output: Some(ClosingOutput { text: preview.into(), info }) }))).unwrap();
@@ -3550,7 +3549,7 @@ fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
     }
     let (directory, mut store, intents) = owned_fixture(2);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
     for (index, intent) in intents.iter().enumerate() {
         let (owner, _) = issued(&mut store, intent);
         let revision = store.revision().unwrap();
@@ -3567,7 +3566,7 @@ fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
 fn partial_output(text: &str) -> ClosingOutput {
     ClosingOutput { text: text.into(), info: OutputInfo { model: "Synthetic stream model".into(),
         input_tokens: 3.into(), output_tokens: 2.into(), max_context: 200.into(), stage3: 13, stage4_started: None,
-        prompt_info: Some(partial_prompt_info()), tool_calls: Vec::new() } }
+        prompt_info: Some(partial_prompt_info()) } }
 }
 
 fn partial_prompt_info() -> Value { json!({"promptName":"Synthetic preset","promptToggles":[{"key":"Flag","value":"ON"}]}) }
@@ -4697,7 +4696,7 @@ fn output_metadata_measures_completion_until_the_store_ownership_check() {
     let start = std::time::Instant::now() - Duration::from_millis(1234);
     let info = OutputInfo { model: "Synthetic timing model".into(), input_tokens: 3.into(), output_tokens: serde_json::Number::from_f64(7.5).unwrap(),
         max_context: serde_json::Number::from_f64(100.25).unwrap(),
-        stage3: 17, stage4_started: Some(start), prompt_info: Some(json!({"promptName":7,"promptToggles":[{"key":"Mode","value":"High"},{"key":"Unset"}]})), tool_calls: Vec::new() };
+        stage3: 17, stage4_started: Some(start), prompt_info: Some(json!({"promptName":7,"promptToggles":[{"key":"Mode","value":"High"},{"key":"Unset"}]})) };
     store.generation_checkpoint_with(&owner, &checkpoint(1, "Synthetic timing output."), Some(&info)).unwrap();
     let end = u64::try_from(start.elapsed().as_millis()).unwrap();
     let row = effects_conversation(&store)["message"].as_array().unwrap().last().unwrap().clone();
@@ -5902,88 +5901,6 @@ fn preparing_conflicts_retry_only_the_live_plan_and_stale_target_or_original_val
     }
 }
 
-// A trigger or Lua record write lands as TS's next save stores it, in the write that carries the send's chat variables: a
-// character field, the selected persona's prompt and the conversation's local lorebook, each a unit the reservation
-// names. A unit the page changed after preparation read it keeps the page's value while the other writes land, and the
-// evidence names only the units written.
-#[test]
-fn record_writes_store_what_ts_saves_and_a_unit_the_page_changed_keeps_the_live_value() {
-    use crate::native_generation::preparation_effects::preparation_variables;
-    use risunest_ir::{stage::Effect, OwnedVec, Text, Value as Ir};
-    let card = json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
-        {"type":"v2SetCharacterDesc","valueType":"value","value":"d","indent":0},
-        {"type":"v2SetPersonaDesc","valueType":"value","value":"p","indent":0},
-        {"type":"v2CreateLorebook","nameType":"value","name":"n","keyType":"value","key":"k","contentType":"value","content":"c",
-            "insertOrderType":"value","insertOrder":"100","indent":0},
-        {"type":"v2SetReplaceGlobalNote","valueType":"value","value":"g","indent":0},
-        {"type":"triggerlua","code":"function onStart(id) setName(id, 'n') upsertLocalLoreBook(id, 'k', 'c', {}) setCharacterFirstMessage(id, 'f') \
-            setBackgroundEmbedding(id, 'b') end"}]}]}});
-    let budget = risunest_ir::Budget::new(risunest_ir::Limits { max_owned_bytes: 1 << 20, max_json_bytes: 1 << 20,
-        max_text_units: 1 << 18, max_values: 1 << 16, max_depth: 128, max_work: 1 << 20 },
-        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).unwrap();
-    let text = |value: &str| Text::from_str(value, &budget).unwrap();
-    let lore = |entries: Vec<(&str, Ir)>| {
-        let mut object = OwnedVec::new(&budget).unwrap();
-        for (key, value) in entries { object.push((text(key), value)).unwrap(); }
-        let mut list = OwnedVec::new(&budget).unwrap();
-        list.push(Ir::Object(object)).unwrap();
-        Ir::Array(list)
-    };
-    let effects = vec![
-        Effect::ChatVariable { name: text("__internal_ka_a"), value: Ir::Text(text("true")) },
-        Effect::CharacterValue { field: text("desc"), value: Ir::Text(text("Written description.")) },
-        // A lone surrogate is saved as U+FFFD, and an `undefined` member is left out.
-        Effect::CharacterField { field: text("name"), value: Text::from_units(&[0x4E, 0xD800], &budget).unwrap() },
-        Effect::CharacterValue { field: text("globalLore"), value: lore(vec![("key", Ir::Text(text("k"))), ("content", Ir::Undefined)]) },
-        Effect::CharacterValue { field: text("replaceGlobalNote"), value: Ir::Text(text("Written note.")) },
-        Effect::CharacterField { field: text("firstMessage"), value: text("Written greeting.") },
-        Effect::CharacterField { field: text("backgroundHTML"), value: text("<div>Written</div>") },
-        Effect::PersonaPrompt { value: Ir::Text(text("Written persona.")) },
-        Effect::ChatField { field: text("localLore"), value: lore(vec![("key", Ir::Text(text("lk"))), ("content", Ir::Text(text("lc")))]) },
-    ];
-    let key = |parts: &[&str]| UnitKey::new(parts).unwrap().as_str().to_owned();
-    let (desc, persona, global, name, local) = (key(&["character", "character", "desc"]), key(&["persona", "persona-a", "personaPrompt"]),
-        key(&["character", "character", "globalLore"]), key(&["character", "character", "name"]),
-        key(&["conversation", "character", "conversation", "localLore"]));
-    let (note, first, background) = (key(&["character", "character", "replaceGlobalNote"]), key(&["character", "character", "firstMessage"]),
-        key(&["character", "character", "backgroundHTML"]));
-    for page_edit in [false, true] {
-        let (_directory, mut store, intent) = effects_fixture(card.clone());
-        let owner = effects_owner(&mut store, &intent);
-        // The reservation names the units the start trigger and the card's Lua can write, which the page's guard holds.
-        assert_eq!(store.generation_record_units(&owner.ticket).unwrap(), [&desc, &persona, &global, &note, &name, &local, &first, &background]
-            .map(String::clone));
-        store.generation_ensure_history_ids(&owner).unwrap();
-        let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
-        let (plan, result) = preparation_variables(&snapshot, &effects);
-        result.unwrap();
-        let lifecycle = uuid::Uuid::new_v4().to_string();
-        store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
-        if page_edit {
-            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![
-                UnitMutation::Set { key: UnitKey::new(&["character", "character", "name"]).unwrap(), value: json!("Page name") },
-            ]), ..Default::default() }).unwrap();
-        }
-        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running);
-        store.generation_send_memory(&owner, &lifecycle, None).unwrap();
-        let character = store.read_character("character", None).unwrap().unwrap().value;
-        assert_eq!(character["desc"], "Written description.");
-        assert_eq!(character["name"], if page_edit { "Page name" } else { "N\u{FFFD}" });
-        assert_eq!(character["globalLore"], json!([{"key":"k"}]));
-        assert_eq!([&character["replaceGlobalNote"], &character["firstMessage"], &character["backgroundHTML"]],
-            [&json!("Written note."), &json!("Written greeting."), &json!("<div>Written</div>")]);
-        assert_eq!(store.read_root(None).unwrap().value["personas"][0]["personaPrompt"], "Written persona.");
-        let conversation = effects_conversation(&store);
-        assert_eq!(conversation["localLore"], json!([{"key":"lk","content":"lc"}]));
-        assert_eq!(conversation["scriptstate"]["$__internal_ka_a"], "true");
-        let written: Vec<_> = [&desc, &name, &global, &note, &first, &background, &persona, &local].into_iter()
-            .filter(|unit| !page_edit || **unit != name).cloned().collect();
-        assert_eq!(store.generation_record(&owner.ticket).unwrap().preparation.unwrap().records_written, written);
-        let affected = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap().affected_unit_keys;
-        assert!(written.iter().all(|unit| affected.contains(unit)) && affected.contains(&name) != page_edit, "{affected:?}");
-    }
-}
-
 #[test]
 fn preparing_empty_prefix_keeps_last_memory_and_hard_stop_before_normalization_admits_no_effects() {
     for promote in [false, true] {
@@ -6531,7 +6448,7 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
                 }]), ..Default::default() }).unwrap();
         })));
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
         let checkpoint = checkpoint(1, "Visible reply.");
         let revision = store.revision().unwrap();
         let status = store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap();

@@ -4,7 +4,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     NormalizationWitness, NormalizationReceipt, NormalizationEvidence, NormalizationResolution,
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
-use crate::native_generation::preparation_effects::{PreparedVariablePlan, RecordUnit};
+use crate::native_generation::preparation_effects::PreparedVariablePlan;
 use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -141,9 +141,6 @@ struct Attempt {
     hypa_v2_written: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     hypa_v3_written: bool,
-    // The record unit keys this Variables attempt writes, which its receipt proves.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    records_written: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -191,7 +188,6 @@ pub(crate) struct SendEffectKeys {
     hypa_v2_data: UnitKey,
     hypa_v3_data: UnitKey,
     reroll_recovery: UnitKey,
-    tool_calls: UnitKey,
     messages: UnitKey,
 }
 
@@ -216,43 +212,8 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
         hypa_v2_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV2Data"])?,
         hypa_v3_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV3Data"])?,
         reroll_recovery: key(&["conversation", &target.character_id, &target.conversation_id, "rerollRecovery"])?,
-        tool_calls: key(&["conversation", &target.character_id, &target.conversation_id, "toolCalls"])?,
         messages: key(&["messages", &target.character_id, &target.conversation_id])?,
     })
-}
-
-// The character's six record fields, the persona's prompt and the conversation's `localLore`.
-const MAX_RECORD_UNITS: usize = 8;
-
-// A trigger or Lua record write's unit under the send's target.
-fn record_unit_key(unit: &RecordUnit, target: &Target) -> StoreResult<UnitKey> {
-    let parts = match unit {
-        RecordUnit::Character(field) => vec!["character", target.character_id.as_str(), *field],
-        RecordUnit::Persona(id) => vec!["persona", id.as_str(), "personaPrompt"],
-        RecordUnit::LocalLore => vec!["conversation", target.character_id.as_str(), target.conversation_id.as_str(), "localLore"],
-    };
-    UnitKey::new(&parts).map_err(|_| invalid("invalid-target"))
-}
-
-// The record unit a guarded key names under the send's target.
-fn record_unit(key: &str, target: &Target) -> Option<RecordUnit> {
-    let parts = UnitKey::try_from(key.to_owned()).ok()?.components();
-    match parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["character", character, field] if *character == target.character_id =>
-            RecordUnit::of(field, None).filter(|unit| matches!(unit, RecordUnit::Character(_))),
-        ["persona", id, "personaPrompt"] => RecordUnit::of("personaPrompt", Some(*id)),
-        ["conversation", character, conversation, "localLore"]
-            if *character == target.character_id && *conversation == target.conversation_id => Some(RecordUnit::LocalLore),
-        _ => None,
-    }
-}
-
-/// `chat.toolCalls ??= {}` and `chat.toolCalls[key] = record` for each record in order. A stored value that is not an
-/// object is replaced by a fresh one.
-fn with_tool_calls(stored: &Value, records: &[(String, Value)]) -> Value {
-    let mut calls = match stored { Value::Object(calls) => calls.clone(), _ => serde_json::Map::new() };
-    for (key, record) in records { calls.insert(key.clone(), record.clone()); }
-    Value::Object(calls)
 }
 
 /// Whether the store reads `messages` back as a whole history, as a reservation requires of the stored one.
@@ -267,11 +228,9 @@ fn effect_error(error: GenerationError) -> StoreError {
     match error { GenerationError::Store(error) => error, GenerationError::Preparation(_) => invalid("send-effects") }
 }
 
-// The chat variables, author note, summaries, record writes and message edits share a write guarded by the values
-// preparation read. The effect's fence holds the `count` history rows unchanged until the write. `root` is the current
-// root, which a persona write reads.
-fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &PreparedVariablePlan, keys: &SendEffectKeys, target: &Target,
-    count: i64) -> StoreResult<EffectPlan> {
+// The chat variables, author note, summaries and message edits share a write guarded by the values preparation read.
+// The effect's fence holds the `count` history rows unchanged until the write.
+fn variable_mutation(history: &StoredHistory, plan: &PreparedVariablePlan, keys: &SendEffectKeys, target: &Target, count: i64) -> StoreResult<EffectPlan> {
     if plan.is_empty() { return Ok(EffectPlan::Settled); }
     let written: BTreeSet<_> = plan.assignments.iter().map(|(name, _)| format!("${name}")).collect();
     if written.len() != plan.original.len() || written.iter().any(|key| !plan.original.contains_key(key)) { return Err(invalid("variable-plan")); }
@@ -306,23 +265,6 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
         let current = history.conversation.get(field);
         if current != planned.original.as_ref() { return Ok(EffectPlan::Stale); }
         if let Some(mutation) = memory_mutation(key, current, planned.value.as_ref()) { mutations.push(mutation); }
-    }
-    // A record unit another writer changed since preparation read it keeps the live value, as `updateCapturedCharacterField`
-    // returns false, and the other writes still land.
-    for record in &plan.records {
-        let current = match &record.unit {
-            RecordUnit::Character(field) => history.character.get(*field),
-            RecordUnit::LocalLore => history.conversation.get("localLore"),
-            RecordUnit::Persona(id) => {
-                let root = root.ok_or_else(|| invalid("variable-plan"))?;
-                let persona = root["personas"].as_array().and_then(|personas| personas.iter().find(|persona| persona["id"] == id.as_str()));
-                // A removed persona keeps nothing.
-                let Some(persona) = persona.and_then(Value::as_object) else { continue };
-                persona.get("personaPrompt")
-            }
-        };
-        if current != record.original.as_ref() { continue; }
-        if let Some(mutation) = memory_mutation(&record_unit_key(&record.unit, target)?, current, record.value.as_ref()) { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
         let integer = |value: usize| i64::try_from(value).map_err(|_| invalid("variable-plan"));
@@ -412,10 +354,6 @@ pub(crate) struct OutputInfo {
     // `promptInfo` as the send started; `None` writes `{}`. A partial saved without it reads as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompt_info: Option<serde_json::Value>,
-    // The records `encodeToolCall` stored during the send, each under its key in order; the first output row writes
-    // them into the chat's `toolCalls`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) tool_calls: Vec<(String, serde_json::Value)>,
 }
 
 #[derive(Clone)]
@@ -519,12 +457,6 @@ struct Preparation {
     // request, as a pinned `error` ends it Failed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     stopped: bool,
-    // The record unit keys the reservation's guard holds, which the send may write, and those a settled Variables
-    // receipt wrote.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    record_units: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    records_written: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -577,10 +509,6 @@ pub(crate) enum DispatchClaim {
     Issued { dispatch_id: String, status: Status },
     Refused(Status),
 }
-
-/// Which request a dispatch claim issues, with the dispatch it replaces.
-#[derive(Clone, Copy)]
-enum AttemptClaim<'a> { First, Retry(&'a str), FollowUp(&'a str) }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OutputResolution {
@@ -870,10 +798,8 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         } else if record.phase == Phase::Reserved { reserved += 1; } else { terminal += 1; }
         if let Some(attempt) = &record.attempt {
             if !canonical_uuid(&attempt.request_id) || !digest(&attempt.intent_digest) || attempt.expected_revision < 0
-                || ((attempt.settles_memory || attempt.supa_memory_written || attempt.hypa_v2_written || attempt.hypa_v3_written
-                    || !attempt.records_written.is_empty()) && attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables })
-                // A send writes only the record units the reservation's guard holds.
-                || attempt.records_written.iter().any(|key| !record.preparation.as_ref().is_some_and(|value| value.record_units.contains(key)))
+                || ((attempt.settles_memory || attempt.supa_memory_written || attempt.hypa_v2_written || attempt.hypa_v3_written)
+                    && attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables })
                 || attempt.edited_count.is_some_and(|count| !within_history_limit(count)
                     || attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables }) {
                 return Err(invalid("protection-attempt"));
@@ -929,18 +855,12 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 && (preparation.ready || !matches!(preparation.normalization, Normalization::Pending { assignments: None })) {
                 return Err(invalid("protection-effects"));
             }
-            // Edits, summary and record writes must be backed by a Variables receipt.
+            // Edits and summary writes must be backed by a Variables receipt.
             if preparation.edited_count.is_some_and(|count| !within_history_limit(count))
                 || ((preparation.edited_count.is_some() || preparation.supa_memory_written
-                    || preparation.hypa_v2_written || preparation.hypa_v3_written || !preparation.records_written.is_empty())
-                    && !matches!(preparation.effects.variables, EffectState::Settled { receipt: Some(_) }))
-                || preparation.records_written.iter().any(|key| !preparation.record_units.contains(key)) {
+                    || preparation.hypa_v2_written || preparation.hypa_v3_written)
+                    && !matches!(preparation.effects.variables, EffectState::Settled { receipt: Some(_) })) {
                 return Err(invalid("protection-effects"));
-            }
-            if preparation.record_units.len() > MAX_RECORD_UNITS
-                || preparation.record_units.iter().enumerate().any(|(index, key)| record_unit(key, &record.target).is_none()
-                    || preparation.record_units[..index].contains(key)) {
-                return Err(invalid("protection-preparation"));
             }
             if preparation.pinned_phase().is_some() && (preparation.ready || record.execution.is_some() || record.phase == Phase::Reserved
                 || (record.phase == Phase::Running && !matches!(preparation.normalization, Normalization::Settled { .. }))
@@ -1849,7 +1769,7 @@ impl PersistentStore {
         let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_messages, max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
         Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
-            hypa_v3_window: None, record_units: None }, fence))
+            hypa_v3_window: None }, fence))
     }
 
     fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
@@ -1943,8 +1863,6 @@ impl PersistentStore {
             normalized_history_fits(&snapshot.history.messages, max_bytes).map_err(history_read_decline)?;
         }
         let admission = admit_ollama(&snapshot)?;
-        let record_units = admission.record_units.iter().map(|unit| record_unit_key(unit, &intent.target).map(|key| key.as_str().to_owned()))
-            .collect::<StoreResult<Vec<_>>>()?;
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
             preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, window: snapshot.history.window,
             hypa_v3_window, streaming: admission.streaming,
@@ -1957,7 +1875,6 @@ impl PersistentStore {
                 host.page_calls = admission.page_calls;
                 host
             }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, stopped: false,
-            record_units, records_written: Vec::new(),
         }), parent_ticket)?;
         Ok((ticket, admission.streaming, admission.local_embedding, admission.page_calls))
     }
@@ -2106,7 +2023,7 @@ impl PersistentStore {
             let (target, count) = (previous.target.clone(), previous.fence.count);
             let selection = (!plan.is_empty()).then_some(plan.selected_preset_id.as_deref());
             self.generation_commit_effect(owner, previous, SendEffect::Variables, end, completion.as_ref(), selection, true, external_hard,
-                &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?
+                &mut |history, _| variable_mutation(history, plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?
         };
         Ok(status(&owner.ticket, &self.generation_finish_preparing_record(&owner.ticket, &record, false)?))
     }
@@ -2289,10 +2206,8 @@ impl PersistentStore {
                 let memos = self.generation_hypa_v3_memos(&record.target, &lease, total)?;
                 snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: memos.into_effective_memos() });
             }
-            let record_units = preparation.record_units.iter().map(|key| record_unit(key, &record.target).ok_or_else(|| invalid("record-unit")))
-                .collect::<StoreResult<_>>()?;
             Ok((PreparationSnapshot { streaming: Some(preparation.streaming), defer_streaming_display: Some(preparation.defer_streaming_display),
-                record_units: Some(record_units), ..snapshot }, fence))
+                ..snapshot }, fence))
         })();
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
@@ -2403,22 +2318,13 @@ impl PersistentStore {
                 let wrote = |key: &UnitKey| units.iter().any(|unit| unit.key() == key);
                 (wrote(&keys.supa_memory_data), wrote(&keys.hypa_v2_data), wrote(&keys.hypa_v3_data))
             } else { (false, false, false) };
-            // Every other unit a Variables write stores is a record write.
-            let records_written = match mutations.as_ref().filter(|_| effect == SendEffect::Variables) {
-                Some(units) => {
-                    let keys = send_effect_unit_keys(&previous.target)?;
-                    let own = [&keys.variables, &keys.note, &keys.memory, &keys.supa_memory_data, &keys.hypa_v2_data, &keys.hypa_v3_data];
-                    units.iter().map(UnitMutation::key).filter(|key| !own.contains(key)).map(|key| key.as_str().to_owned()).collect()
-                }
-                None => Vec::new(),
-            };
             let request_id = uuid::Uuid::new_v4().to_string();
             let commit = WorkingSetCommit { expected_revision: history.revision, request_id: Some(request_id.clone()),
                 binding_authority: Some(previous.target.binding_authority), unit_mutations: mutations,
                 conversations: messages.as_ref().map(|(messages, _)| vec![messages.clone()]), ..Default::default() };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 expected_revision: commit.expected_revision, kind: AttemptKind::Effect { effect }, edited_count: messages.map(|(_, count)| count),
-                settles_memory, supa_memory_written, hypa_v2_written, hypa_v3_written, records_written };
+                settles_memory, supa_memory_written, hypa_v2_written, hypa_v3_written };
             let mut issued = previous.clone();
             if let Some(end) = end { pin_preparation_end(&mut issued, end)?; }
             if let Some(completion) = completion { pin_preparing_completion(&mut issued, completion)?; }
@@ -2486,7 +2392,7 @@ impl PersistentStore {
         let selection = (!plan.is_empty()).then_some(plan.selected_preset_id.as_deref());
         let (target, count) = (previous.target.clone(), previous.fence.count);
         let record = self.generation_commit_effect(owner, previous, SendEffect::Variables, None, None, selection, plan.last_memory.is_some(), None,
-            &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
+            &mut |history, _| variable_mutation(history, plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
         Ok(status(&owner.ticket, &record))
     }
 
@@ -2521,7 +2427,7 @@ impl PersistentStore {
         let keys = send_effect_unit_keys(&previous.target)?;
         let (target, count) = (previous.target.clone(), previous.fence.count);
         let record = self.generation_commit_effect(owner, previous, SendEffect::Variables, Some(end), None, Some(plan.selected_preset_id.as_deref()), plan.last_memory.is_some(), None,
-            &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
+            &mut |history, _| variable_mutation(history, plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
         Ok(status(&owner.ticket, &self.generation_finish_preparation_end(&owner.ticket, &record)?))
     }
 
@@ -2618,7 +2524,7 @@ impl PersistentStore {
         let request_id = uuid::Uuid::new_v4().to_string();
         let commit = normalization_commit(&previous.target, snapshot.history.offset(), &snapshot.history.messages, &assignments, snapshot.history.revision, &request_id)?;
         let attempt = Attempt { request_id, expected_revision: commit.expected_revision,
-            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() };
+            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false };
         let mut issued = previous.clone();
         issued.attempt = Some(attempt.clone());
         let hold = |store: &Self| store.generation_barrier(owner, &attempt);
@@ -2946,7 +2852,6 @@ impl PersistentStore {
                     if attempt.supa_memory_written { preparation.supa_memory_written = true; }
                     if attempt.hypa_v2_written { preparation.hypa_v2_written = true; }
                     if attempt.hypa_v3_written { preparation.hypa_v3_written = true; }
-                    if !attempt.records_written.is_empty() { preparation.records_written = attempt.records_written.clone(); }
                     attempt.edited_count.unwrap_or(previous.initial_count)
                 }
             };
@@ -3118,7 +3023,7 @@ impl PersistentStore {
             let mut rows = Vec::new();
             let mut units = None;
             if let Some(effects) = effects {
-                match variable_mutation(&snapshot, None, effects, &keys, &previous.target, before_count)? {
+                match variable_mutation(&snapshot, effects, &keys, &previous.target, before_count)? {
                     EffectPlan::Settled => {}
                     EffectPlan::Stale => return self.generation_stale(&owner.ticket, &previous),
                     EffectPlan::Mutations(mutations) => units = Some(mutations),
@@ -3155,11 +3060,6 @@ impl PersistentStore {
                     key: keys.reroll_recovery.clone(), value: std::mem::take(recovery),
                 });
             }
-            if let Some(info) = info.filter(|info| !info.tool_calls.is_empty()) {
-                units.get_or_insert_with(Vec::new).push(UnitMutation::Set {
-                    key: keys.tool_calls.clone(), value: with_tool_calls(&snapshot.conversation["toolCalls"], &info.tool_calls),
-                });
-            }
             rows.push(message);
             let request_id = uuid::Uuid::new_v4().to_string();
             let commit = WorkingSetCommit {
@@ -3172,7 +3072,7 @@ impl PersistentStore {
             };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 kind: AttemptKind::Output { sequence: checkpoint.sequence, output_hash: output_hash.clone() }, expected_revision: snapshot.revision,
-                edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() };
+                edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false };
             let mut issued = previous.clone();
             issued.attempt = Some(attempt.clone());
             self.generation_replace_record(&owner.ticket, &previous, &issued)?;
@@ -3304,14 +3204,8 @@ impl PersistentStore {
                 if preparation.hypa_v3_written { effect_keys.push(&keys.hypa_v3_data); }
             }
             evidence.affected_unit_keys.extend(effect_keys.iter().map(|key| key.as_str().to_owned()));
-            if effect == SendEffect::Variables { evidence.affected_unit_keys.extend(preparation.records_written.iter().cloned()); }
         }
         Ok(Some(evidence))
-    }
-
-    // The record unit keys a reserved send may write, which the page's guard holds beside its target.
-    pub(crate) fn generation_record_units(&self, ticket: &Ticket) -> StoreResult<Vec<String>> {
-        Ok(self.generation_record(ticket)?.preparation.map(|preparation| preparation.record_units).unwrap_or_default())
     }
 
     // Read-only origin, including terminal records retained for receipt adoption.
@@ -3478,22 +3372,15 @@ impl PersistentStore {
     // Compare-and-replace from ReadyOwned to Issued. Only a call that returns Issued may send a request.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_claim_dispatch(&mut self, owner: &Owner, lifecycle_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::First)
+        self.generation_claim_attempt(owner, lifecycle_id, None)
     }
 
     // The failed dispatch is the compare operand. A repeated or unacknowledged claim cannot issue another attempt.
     pub(crate) fn generation_claim_retry(&mut self, owner: &Owner, lifecycle_id: &str, failed_dispatch_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::Retry(failed_dispatch_id))
+        self.generation_claim_attempt(owner, lifecycle_id, Some(failed_dispatch_id))
     }
 
-    // A tool round's follow-up request inside the attempt of `dispatch_id`, which is the compare operand: it neither
-    // counts as an attempt nor needs the attempt to be without output.
-    pub(crate) fn generation_claim_follow_up(&mut self, owner: &Owner, lifecycle_id: &str, dispatch_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::FollowUp(dispatch_id))
-    }
-
-    fn generation_claim_attempt(&mut self, owner: &Owner, lifecycle_id: &str, claim: AttemptClaim<'_>) -> StoreResult<DispatchClaim> {
-        let retry_of = match claim { AttemptClaim::First => None, AttemptClaim::Retry(id) | AttemptClaim::FollowUp(id) => Some(id) };
+    fn generation_claim_attempt(&mut self, owner: &Owner, lifecycle_id: &str, retry_of: Option<&str>) -> StoreResult<DispatchClaim> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3504,7 +3391,7 @@ impl PersistentStore {
             return Err(invalid(if retry_of.is_some() { "stale-dispatch" } else { "dispatch-claimed" }));
         }
         // Test before resolving an output attempt. Even an unacknowledged offer closes the retry path.
-        if matches!(claim, AttemptClaim::Retry(_)) && (previous.attempt.is_some() || previous.checkpoint != 0
+        if retry_of.is_some() && (previous.attempt.is_some() || previous.checkpoint != 0
             || previous.output_hash.is_some() || execution.output_receipt.is_some()) {
             return Err(invalid("retry-output-offered"));
         }
@@ -3537,11 +3424,9 @@ impl PersistentStore {
         if let Some(preparation) = next.preparation.as_mut() { preparation.continued_message_id = continued_message_id; }
         if let Some(execution) = next.execution.as_mut() {
             // A journal written before attempt counts were recorded already issued its first dispatch.
-            execution.dispatch_attempts = match claim {
-                AttemptClaim::Retry(_) => execution.dispatch_attempts.max(1).checked_add(1).ok_or_else(|| invalid("dispatch-attempts"))?,
-                AttemptClaim::FollowUp(_) => execution.dispatch_attempts.max(1),
-                AttemptClaim::First => 1,
-            };
+            execution.dispatch_attempts = if retry_of.is_some() {
+                execution.dispatch_attempts.max(1).checked_add(1).ok_or_else(|| invalid("dispatch-attempts"))?
+            } else { 1 };
             execution.dispatch_id = Some(dispatch_id.clone());
         }
         self.generation_replace_record(&owner.ticket, &previous, &next)?;

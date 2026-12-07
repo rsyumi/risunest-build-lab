@@ -60,8 +60,6 @@ pub(crate) struct PreparationSnapshot {
     pub selected_preset_id: Option<String>,
     /// The WebView's host capture the reservation carried, which every run reads.
     pub host: Option<super::cbs::HostCapture>,
-    /// The record units the reservation's guard holds, which the run may write. An unreserved snapshot checks none.
-    pub record_units: Option<Vec<super::preparation_effects::RecordUnit>>,
 }
 
 impl PreparationSnapshot {

@@ -88,8 +88,6 @@ pub struct LoreInput {
     pub greeting: f64,
     pub variables: ChatVariables,
     pub settings: LoreSettings,
-    /// How many of `entries` come from the character's `globalLore` and then from the chat's `localLore`.
-    pub record_entries: [usize; 2],
 }
 
 static UNDEFINED: Value = Value::Undefined;
@@ -119,49 +117,27 @@ impl LoreInput {
     /// Reads one conversation from its stored root, character and conversation records. `root.characters`, when
     /// present, names the speakers of `saying` messages.
     pub fn from_records(root: &Value, character: &Value, conversation: &Value, budget: &Budget) -> Result<Self, StageError> {
-        let (entries, counts) = Self::character_entries(character, conversation, budget)?;
+        let entries = Self::character_entries(character, conversation, budget)?;
         let sources = ModuleSources::for_conversation(root, character, conversation, budget)?;
         let modules = select_conversation_modules(&sources, budget)?;
         Self::from_records_with_selected(root, character, conversation, entries, &modules, budget)
-            .map(|input| Self { record_entries: counts, ..input })
     }
 
     /// Uses the same captured module records as the caller's other preparation stages.
     pub fn from_records_with_modules(root: &Value, character: &Value, conversation: &Value, modules: &SelectedModules, budget: &Budget) -> Result<Self, StageError> {
-        let (entries, counts) = Self::character_entries(character, conversation, budget)?;
+        let entries = Self::character_entries(character, conversation, budget)?;
         let modules: Vec<&Value> = modules.records().iter().collect();
         Self::from_records_with_selected(root, character, conversation, entries, &modules, budget)
-            .map(|input| Self { record_entries: counts, ..input })
     }
 
-    fn character_entries(character: &Value, conversation: &Value, budget: &Budget) -> Result<(OwnedVec<LoreEntry>, [usize; 2]), StageError> {
+    fn character_entries(character: &Value, conversation: &Value, budget: &Budget) -> Result<OwnedVec<LoreEntry>, StageError> {
         let mut entries = OwnedVec::new(budget)?;
-        let mut counts = [0; 2];
-        for (list, count) in [get(character, "globalLore", budget)?, get(conversation, "localLore", budget)?].into_iter().zip(&mut counts) {
+        for list in [get(character, "globalLore", budget)?, get(conversation, "localLore", budget)?] {
             for value in list.stored_list() {
                 entries.push(LoreEntry::from_value(value, budget)?)?;
             }
-            *count = list.stored_list().len();
         }
-        Ok((entries, counts))
-    }
-
-    /// The entries with the character's `globalLore` (`list` 0) or the chat's `localLore` (`list` 1) replaced by
-    /// `value`, which a start trigger or Lua call wrote before selection.
-    fn replace_record_entries(&mut self, list: usize, value: &Value, budget: &Budget) -> Result<(), StageError> {
-        let start = if list == 0 { 0 } else { self.record_entries[0] };
-        let end = start + self.record_entries[list];
-        let mut entries = OwnedVec::new(budget)?;
-        let moved = |entries: &mut OwnedVec<LoreEntry>, slot: &mut LoreEntry| -> Result<(), StageError> {
-            entries.push(std::mem::replace(slot, LoreEntry::from_value(&UNDEFINED, budget)?))?;
-            Ok(())
-        };
-        for slot in &mut self.entries.as_mut_slice()[..start] { moved(&mut entries, slot)?; }
-        for value in value.stored_list() { entries.push(LoreEntry::from_value(value, budget)?)?; }
-        for slot in &mut self.entries.as_mut_slice()[end..] { moved(&mut entries, slot)?; }
-        self.entries = entries;
-        self.record_entries[list] = value.stored_list().len();
-        Ok(())
+        Ok(entries)
     }
 
     fn from_records_with_selected(root: &Value, character: &Value, conversation: &Value, mut entries: OwnedVec<LoreEntry>, modules: &[&Value], budget: &Budget) -> Result<Self, StageError> {
@@ -224,7 +200,6 @@ impl LoreInput {
 
         Ok(Self {
             entries, messages, history_start: 0, username: stored_text(get(root, "username", budget)?, budget)?, greeting, variables, settings,
-            record_entries: [0; 2],
         })
     }
 }
@@ -909,12 +884,6 @@ impl<P, C, E, R> LoreSelector for LoreSelection<P, C, E, R>
 where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     fn apply_preparation_effect(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         if self.started { return Err(invalid("lore-apply")); }
-        // `loadLoreBookV3Prompt` reads the character's and the chat's lorebooks as the start trigger and Lua left them.
-        match effect {
-            Effect::CharacterValue { field, value } if field.equals_ascii(b"globalLore") => return self.input.replace_record_entries(0, value, budget),
-            Effect::ChatField { field, value } if field.equals_ascii(b"localLore") => return self.input.replace_record_entries(1, value, budget),
-            _ => {}
-        }
         if let Effect::Message(MessageEdit::SetData { index, data }) = effect {
             let messages = &mut self.input.messages;
             if let Some(at) = risunest_records::edits::window_at_index(*index, self.input.history_start, messages.len()) {
