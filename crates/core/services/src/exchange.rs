@@ -56,7 +56,8 @@ pub enum Need {
     /// `new DOMParser().parseFromString(html, 'text/html').querySelector(selector)?.textContent?.trim()` in the
     /// WebView: answer with [`Reply::SelectedText`], `None` where the expression is `undefined`.
     SelectText { html: Text, selector: &'static str },
-    /// The bytes of a stored asset: answer with [`Reply::Asset`].
+    /// The bytes of a stored asset: answer with [`Reply::Asset`]. A stored asset that cannot be read is answered with
+    /// [`Reply::Failed`], `error` being `String(error)` of what the read threw.
     ReadAsset(AssetRef),
     /// Store `bytes` as a new asset of type `mime`: answer with [`Reply::Stored`].
     StoreAsset { bytes: Vec<u8>, mime: Text },

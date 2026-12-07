@@ -1,0 +1,3437 @@
+{
+  "schema": 1,
+  "userAgent": "SyntheticAgent/1.0 (synthetic)",
+  "httpError": "Error: error in request:",
+  "baseDb": {
+    "translatorType": "google",
+    "translator": "ko",
+    "translatorInputLanguage": "auto",
+    "aiModel": "gpt-4o",
+    "usePlainFetch": false,
+    "deeplOptions": {
+      "key": "synthetic-deepl-key",
+      "freeApi": false
+    },
+    "deeplXOptions": {
+      "url": "http://localhost:1188",
+      "token": ""
+    },
+    "useExperimentalGoogleTranslator": false,
+    "noWaitForTranslate": true,
+    "elevenLabKey": "synthetic-eleven-key",
+    "voicevoxUrl": "http://localhost:50021",
+    "openAIKey": "sk-synthetic",
+    "NAIApiKey": "synthetic-nai-key",
+    "huggingfaceKey": "hf_synthetic",
+    "fishSpeechKey": "synthetic-fish-key"
+  },
+  "baseCharacter": {
+    "chaId": "synthetic-character",
+    "ttsMode": "elevenlab",
+    "ttsSpeech": "synthetic-voice",
+    "ttsReadOnlyQuoted": false,
+    "voicevoxConfig": {
+      "SPEED_SCALE": 1,
+      "PITCH_SCALE": 0,
+      "INTONATION_SCALE": 1,
+      "VOLUME_SCALE": 1
+    },
+    "hfTTS": {
+      "model": "synthetic/tts-model",
+      "language": "en"
+    },
+    "oaiVoice": ""
+  },
+  "cases": [
+    {
+      "id": "prepare-empty-text",
+      "text": "",
+      "replies": [],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "prepare-stars-removed",
+      "text": "*Hello* there **friend**",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmFXQVZF"
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "prepare-only-stars",
+      "text": "***",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmFXQVZF"
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "prepare-quoted",
+      "text": "He said \"Hello\" and 「こんにちは」 then \"bye」 *end*",
+      "character": {
+        "ttsMode": "elevenlab",
+        "ttsReadOnlyQuoted": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmFXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "prepare-quoted-none",
+      "text": "No quotes here",
+      "character": {
+        "ttsMode": "elevenlab",
+        "ttsReadOnlyQuoted": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmFXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "prepare-quoted-line-break",
+      "text": "\"broken\nline\" then \"ok\" and 「a b」 「」\"\"",
+      "character": {
+        "ttsMode": "elevenlab",
+        "ttsReadOnlyQuoted": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmFXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "prepare-quoted-nested",
+      "text": "「outer \"inner\" tail」 \"x「y」z\"",
+      "character": {
+        "ttsMode": "elevenlab",
+        "ttsReadOnlyQuoted": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmFXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "prepare-quoted-truthy-string",
+      "text": "say \"this\" only",
+      "character": {
+        "ttsMode": "elevenlab",
+        "ttsReadOnlyQuoted": "yes"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmFXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "hook-replaces-text",
+      "text": "Original",
+      "hook": {
+        "text": "Replaced by hook"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmFXQVZF"
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "hook-skips",
+      "text": "Skipped",
+      "hook": {
+        "skip": true
+      },
+      "replies": [],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "mode-unknown",
+      "text": "Nothing",
+      "replies": [],
+      "character": {
+        "ttsMode": "synthetic-mode"
+      }
+    },
+    {
+      "id": "mode-empty",
+      "text": "Nothing",
+      "replies": [],
+      "character": {
+        "ttsMode": ""
+      }
+    },
+    {
+      "id": "eleven-basic",
+      "text": "Hello there",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-content-type-missing",
+      "text": "Default type",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-content-type-other",
+      "text": "Ogg type",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/ogg; codecs=opus"
+            ]
+          ],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-content-type-empty",
+      "text": "Empty type",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              ""
+            ]
+          ],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-status-201",
+      "text": "Created",
+      "replies": [
+        {
+          "status": 201,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-empty-key",
+      "text": "No key",
+      "db": {
+        "elevenLabKey": ""
+      },
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-voice-in-url",
+      "text": "Voice path",
+      "character": {
+        "ttsMode": "elevenlab",
+        "ttsSpeech": "voice id/목소리?x=1"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ]
+    },
+    {
+      "id": "eleven-non-ascii-text",
+      "text": "안녕 😀 \"quote\" \\ back\ttab \u0001",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-status-401",
+      "text": "Denied",
+      "replies": [
+        {
+          "status": 401,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "detail": {
+              "status": "invalid_api_key",
+              "message": "Invalid API key"
+            }
+          }
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-status-500-empty",
+      "text": "Empty error",
+      "replies": [
+        {
+          "status": 500,
+          "headers": [],
+          "text": ""
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-error-bom",
+      "text": "Bom error",
+      "replies": [
+        {
+          "status": 400,
+          "headers": [],
+          "bytes": "77u/RYBy4oJBwK/toIDvu79a8J+Y"
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-transport",
+      "text": "Offline",
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-key-above-latin1",
+      "text": "Wide key",
+      "db": {
+        "elevenLabKey": "synthetic키"
+      },
+      "replies": [],
+      "engine": "TTS Error: ",
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-key-padded",
+      "text": "Padded key",
+      "db": {
+        "elevenLabKey": " synthetic-pad \t"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "eleven-decode-fails",
+      "text": "Bad audio",
+      "decode": "fail",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmVsZXZlbldBVkU="
+        }
+      ],
+      "character": {
+        "ttsMode": "elevenlab"
+      }
+    },
+    {
+      "id": "vox-basic",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Hello",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "こんにちは",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRnZveFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "vox-query-status",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Query fails",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "失敗",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 422,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "detail": "x"
+          }
+        }
+      ]
+    },
+    {
+      "id": "vox-synthesis-status",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Synthesis fails",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "失敗",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        },
+        {
+          "status": 500,
+          "headers": [],
+          "text": "Internal Server Error"
+        }
+      ]
+    },
+    {
+      "id": "vox-synthesis-type",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Wrong type",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "型",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRnZveFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "vox-synthesis-type-missing",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "No type",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "型",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRnZveFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "vox-url-empty",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Default url",
+      "db": {
+        "voicevoxUrl": ""
+      },
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "既定",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRnZveFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "vox-config-values",
+      "text": "Config",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": 8,
+        "voicevoxConfig": {
+          "SPEED_SCALE": 1.25,
+          "PITCH_SCALE": -0.05,
+          "INTONATION_SCALE": 1e+21,
+          "VOLUME_SCALE": "2"
+        }
+      },
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "設定",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [],
+            "kana": null,
+            "outputStereo": true,
+            "extra": 1
+          }
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRnZveFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "vox-query-text-characters",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Characters",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "a b&c=d#e/f?g \"h\" 한 😀",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRnZveFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "vox-query-not-json",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Garbage",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "ごみ",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [],
+          "text": "not json"
+        }
+      ],
+      "engine": "TTS Error: "
+    },
+    {
+      "id": "vox-query-null",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Null",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "ヌル",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": null
+        }
+      ],
+      "engine": "TTS Error: "
+    },
+    {
+      "id": "vox-translation-alert",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Untranslated",
+      "replies": [
+        {
+          "status": 500,
+          "headers": [],
+          "text": "Server Error"
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRnZveFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "vox-translation-throws",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Offline",
+      "replies": [
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        },
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "vox-query-transport",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Offline query",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "オフライン",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "vox-config-missing",
+      "text": "No config",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "1"
+      },
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "なし",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        }
+      ],
+      "engine": "TTS Error: ",
+      "unset": [
+        "voicevoxConfig"
+      ]
+    },
+    {
+      "id": "vox-two-lines",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "First line\n\nSecond line",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "一行目",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "json": [
+            [
+              [
+                "二行目",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRnZveFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "vox-empty-after-prepare",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "**",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "accent_phrases": [
+              {
+                "moras": [
+                  {
+                    "text": "コ",
+                    "vowel": "o",
+                    "vowel_length": 0.1
+                  }
+                ],
+                "accent": 1,
+                "pause_mora": null,
+                "is_interrogative": false
+              }
+            ],
+            "speedScale": 1,
+            "pitchScale": 0,
+            "intonationScale": 1,
+            "volumeScale": 1,
+            "prePhonemeLength": 0.1,
+            "postPhonemeLength": 0.1,
+            "outputSamplingRate": 24000,
+            "outputStereo": false,
+            "kana": "コ'"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRnZveFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-default",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "format": "mp3"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Hello OpenAI",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-custom",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "https://tts.example.test/v1///",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Custom endpoint",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-custom-blank-base",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "   ",
+          "apiKey": "",
+          "model": "gpt-4o-mini-tts",
+          "voice": "",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Blank base",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-disabled-ignores-config",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "baseURL": "https://tts.example.test/v1///",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Disabled",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-config-missing",
+      "character": {
+        "ttsMode": "openai",
+        "oaiVoice": ""
+      },
+      "text": "No config",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ],
+      "unset": [
+        "oaiTTSConfig"
+      ]
+    },
+    {
+      "id": "openai-no-key",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "format": "mp3"
+        },
+        "oaiVoice": "nova"
+      },
+      "db": {
+        "openAIKey": ""
+      },
+      "text": "No key",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-key-trimmed",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "https://tts.example.test/v1///",
+          "apiKey": "  sk-padded  ",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Padded",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-plain-fetch",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "format": "mp3"
+        },
+        "oaiVoice": "nova"
+      },
+      "db": {
+        "usePlainFetch": true
+      },
+      "text": "Plain",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-non-ascii-text",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "format": "mp3"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "한국어 😀 \"q\" \\",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-status-400",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "format": "mp3"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Bad",
+      "replies": [
+        {
+          "status": 400,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "error": {
+              "message": "Invalid voice",
+              "type": "invalid_request_error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "openai-status-invalid-utf8",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "format": "mp3"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Bytes",
+      "replies": [
+        {
+          "status": 500,
+          "headers": [],
+          "bytes": "RYBy4oJBwK/toIDvu79a8J+Y"
+        }
+      ]
+    },
+    {
+      "id": "openai-transport",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "format": "mp3"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Offline",
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "openai-invalid-url",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "not a url",
+          "apiKey": "sk-custom",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Invalid",
+      "replies": [],
+      "engine": "Error: error in request:"
+    },
+    {
+      "id": "openai-decode-fails",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "format": "mp3"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Bad audio",
+      "decode": "fail",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "openai-header-above-latin1",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": true,
+          "baseURL": "https://tts.example.test/v1///",
+          "apiKey": "sk-키",
+          "model": "gpt-4o-mini-tts",
+          "voice": "coral",
+          "format": "wav"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "Wide key",
+      "replies": [],
+      "engine": "Error: error in request:"
+    },
+    {
+      "id": "openai-empty-after-prepare",
+      "character": {
+        "ttsMode": "openai",
+        "oaiTTSConfig": {
+          "enabled": false,
+          "format": "mp3"
+        },
+        "oaiVoice": "nova"
+      },
+      "text": "*",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm9haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "novelai-basic",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2"
+        }
+      },
+      "text": "Hello NovelAI",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRm5haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "novelai-empty-after-prepare",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2"
+        }
+      },
+      "text": "**",
+      "replies": []
+    },
+    {
+      "id": "novelai-encoded-text",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2"
+        }
+      },
+      "text": "a b&c=d+e?f#g/h%i 'j' 한글 😀",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm5haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "novelai-custom-voice",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": true,
+          "voice": "my seed/1 한",
+          "version": "v1"
+        }
+      },
+      "text": "Seed",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm5haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "novelai-version-odd",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2 \"x\"#frag"
+        }
+      },
+      "text": "Version",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm5haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "novelai-version-missing",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "voice": "Aini"
+        }
+      },
+      "text": "No version",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm5haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "novelai-status-500",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2"
+        }
+      },
+      "text": "Fails",
+      "replies": [
+        {
+          "status": 500,
+          "headers": [],
+          "text": "error"
+        }
+      ]
+    },
+    {
+      "id": "novelai-transport",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2"
+        }
+      },
+      "text": "Offline",
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "novelai-lone-surrogate",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2"
+        }
+      },
+      "text": "half \ud800 pair",
+      "replies": [],
+      "engine": "TTS Error: "
+    },
+    {
+      "id": "novelai-config-missing",
+      "character": {
+        "ttsMode": "novelai"
+      },
+      "text": "No config",
+      "replies": [],
+      "engine": "TTS Error: ",
+      "unset": [
+        "naittsConfig"
+      ]
+    },
+    {
+      "id": "novelai-plain-fetch",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2"
+        }
+      },
+      "db": {
+        "usePlainFetch": true
+      },
+      "text": "Plain",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm5haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "novelai-key-empty",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2"
+        }
+      },
+      "db": {
+        "NAIApiKey": ""
+      },
+      "text": "No key",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm5haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "novelai-decode-fails",
+      "character": {
+        "ttsMode": "novelai",
+        "naittsConfig": {
+          "customvoice": false,
+          "voice": "Aini",
+          "version": "v2"
+        }
+      },
+      "text": "Bad audio",
+      "decode": "fail",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRm5haVdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "hf-basic",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "Hello HF",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/flac"
+            ]
+          ],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "hf-type-missing",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "No type",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "hf-translates",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "ko"
+        }
+      },
+      "text": "Translate me",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "Translated",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "hf-wait-then-audio",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "Loading",
+      "replies": [
+        {
+          "status": 503,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "error": "loading",
+            "estimated_time": 1.5
+          }
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "hf-wait-translates-again",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "ja"
+        }
+      },
+      "text": "Again",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "一回",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 503,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "estimated_time": 0.25
+          }
+        },
+        {
+          "json": [
+            [
+              [
+                "二回",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "hf-wait-string-estimate",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "String",
+      "replies": [
+        {
+          "status": 503,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "estimated_time": "2"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "hf-503-no-estimate",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "No estimate",
+      "replies": [
+        {
+          "status": 503,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "error": "loading"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hf-503-text",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "Text 503",
+      "replies": [
+        {
+          "status": 503,
+          "headers": [
+            [
+              "content-type",
+              "text/plain"
+            ]
+          ],
+          "text": "Service Unavailable"
+        }
+      ]
+    },
+    {
+      "id": "hf-503-json-charset",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "Charset",
+      "replies": [
+        {
+          "status": 503,
+          "headers": [
+            [
+              "content-type",
+              "application/json; charset=utf-8"
+            ]
+          ],
+          "json": {
+            "estimated_time": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "hf-503-not-json",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "Garbage",
+      "replies": [
+        {
+          "status": 503,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "text": "{\"estimated_time\":"
+        }
+      ],
+      "engine": "TTS Error: "
+    },
+    {
+      "id": "hf-404",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "Missing",
+      "replies": [
+        {
+          "status": 404,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "error": "Model not found"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hf-201",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "Created",
+      "replies": [
+        {
+          "status": 201,
+          "headers": [
+            [
+              "content-type",
+              "audio/wav"
+            ]
+          ],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "hf-transport",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "text": "Offline",
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "hf-config-missing",
+      "character": {
+        "ttsMode": "huggingface"
+      },
+      "text": "No config",
+      "replies": [],
+      "engine": "TTS Error: ",
+      "unset": [
+        "hfTTS"
+      ]
+    },
+    {
+      "id": "hf-key-empty",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "en"
+        }
+      },
+      "db": {
+        "huggingfaceKey": ""
+      },
+      "text": "No key",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "hf-translation-alert",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "de"
+        }
+      },
+      "text": "Untranslated",
+      "replies": [
+        {
+          "status": 500,
+          "headers": [],
+          "text": "Bad"
+        },
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "hf-empty-after-prepare",
+      "character": {
+        "ttsMode": "huggingface",
+        "hfTTS": {
+          "model": "synthetic/tts-model",
+          "language": "ja"
+        }
+      },
+      "text": "***",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmhmV0FWRQ=="
+        }
+      ]
+    },
+    {
+      "id": "gpt-basic",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Hello GPT",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-volume",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 0.5,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Quiet",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-volume-missing",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Default volume",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-prompt",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": true,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0",
+          "prompt": "Reference words 한"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Prompted",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-long-audio",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": true,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": true,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0",
+          "prompt": "unused"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Long",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-auto-path",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": true,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Auto",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "message": "D:/GPT-SoVITS-auto"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-auto-path-status",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": true,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Auto fails",
+      "replies": [
+        {
+          "status": 500,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "message": "x"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gpt-auto-path-not-json",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": true,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Auto garbage",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "text": "oops"
+        }
+      ]
+    },
+    {
+      "id": "gpt-auto-path-transport",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": true,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Auto offline",
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "gpt-auto-path-message-missing",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": true,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Auto missing",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "path": "x"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-status-500",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Fails",
+      "replies": [
+        {
+          "status": 500,
+          "headers": [],
+          "text": "{\"detail\":\"tts failed 한\"}"
+        }
+      ]
+    },
+    {
+      "id": "gpt-status-invalid-utf8",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Bytes",
+      "replies": [
+        {
+          "status": 400,
+          "headers": [],
+          "bytes": "RYBy4oJBwK/toIDvu79a8J+Y"
+        }
+      ]
+    },
+    {
+      "id": "gpt-transport",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Offline",
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "gpt-asset-missing",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "gone.wav",
+            "assetId": "assets/gone.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Gone",
+      "replies": []
+    },
+    {
+      "id": "gpt-config-missing",
+      "character": {
+        "ttsMode": "gptsovits"
+      },
+      "text": "No config",
+      "replies": [],
+      "engine": "TTS Error: ",
+      "unset": [
+        "gptSoVitsConfig"
+      ]
+    },
+    {
+      "id": "gpt-plain-fetch",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": true,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "db": {
+        "usePlainFetch": true
+      },
+      "text": "Plain",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "message": "/srv"
+          }
+        },
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-url-empty",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "No url",
+      "replies": []
+    },
+    {
+      "id": "gpt-non-ascii-text",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "ko",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "한국어 \"따옴표\" 😀",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "gpt-empty-after-prepare",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "*",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmdwdFdBVkU="
+        }
+      ]
+    },
+    {
+      "id": "fish-basic",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "Hello Fish",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "audio/mpeg"
+            ]
+          ],
+          "bytes": "UklGRmZpc2hXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "fish-model-unselected",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "",
+            "title": "",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "No model",
+      "replies": []
+    },
+    {
+      "id": "fish-model-missing",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "Missing model",
+      "replies": [],
+      "engine": "TTS Error: "
+    },
+    {
+      "id": "fish-config-missing",
+      "character": {
+        "ttsMode": "fishspeech"
+      },
+      "text": "No config",
+      "replies": [],
+      "engine": "TTS Error: ",
+      "unset": [
+        "fishSpeechConfig"
+      ]
+    },
+    {
+      "id": "fish-options",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 100,
+          "normalize": true
+        }
+      },
+      "text": "Options",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmZpc2hXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "fish-status-402",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "Payment",
+      "replies": [
+        {
+          "status": 402,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "json": {
+            "status": 402,
+            "message": "No credit"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fish-status-invalid-utf8",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "Bytes",
+      "replies": [
+        {
+          "status": 500,
+          "headers": [],
+          "bytes": "RYBy4oJBwK/toIDvu79a8J+Y"
+        }
+      ]
+    },
+    {
+      "id": "fish-transport",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "Offline",
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "fish-plain-fetch",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "db": {
+        "usePlainFetch": true
+      },
+      "text": "Plain",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmZpc2hXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "fish-key-empty",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "db": {
+        "fishSpeechKey": ""
+      },
+      "text": "No key",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmZpc2hXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "fish-key-above-latin1",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "db": {
+        "fishSpeechKey": "key키"
+      },
+      "text": "Wide key",
+      "replies": []
+    },
+    {
+      "id": "fish-non-ascii-text",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "こんにちは 😀 \"q\"",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmZpc2hXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "fish-decode-fails",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "Bad audio",
+      "decode": "fail",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmZpc2hXQVZF"
+        }
+      ]
+    },
+    {
+      "id": "fish-empty-after-prepare",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "**",
+      "replies": [
+        {
+          "status": 200,
+          "headers": [],
+          "bytes": "UklGRmZpc2hXQVZF"
+        }
+      ]
+    }
+  ]
+}
