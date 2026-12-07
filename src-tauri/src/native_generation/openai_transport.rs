@@ -55,6 +55,10 @@ impl OpenAiConfig {
         self.projected.ai_model.as_unicode().is_some_and(risunest_providers::catalog::is_direct_deepseek)
     }
 
+    fn is_deepinfra(&self) -> bool {
+        self.projected.ai_model.as_unicode().is_some_and(risunest_providers::catalog::is_direct_deepinfra)
+    }
+
     pub(super) fn with_stored_tool_ids(mut self, mut ids: Vec<String>) -> Self {
         ids.sort_unstable();
         self.stored_tool_ids = ids;
@@ -90,6 +94,8 @@ impl OpenAiConfig {
             ("openrouter.ai", "/api/v1/chat/completions")
         } else if self.is_deepseek() {
             ("api.deepseek.com", "/beta/chat/completions")
+        } else if self.is_deepinfra() {
+            ("api.deepinfra.com", "/v1/openai/chat/completions")
         } else {
             assert!(self.projected.provider_is_openai);
             ("api.openai.com", if self.is_responses() { "/v1/responses" } else { "/v1/chat/completions" })
@@ -166,7 +172,7 @@ fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -
         projected.build_stock_responses_request(&call, &mut |marker| { observe_marker(marker); Ok(None) }, budget)?
     } else {
         let built = build_request(&call, &projected.inputs(&[], false), &mut |marker| { observe_marker(marker); Ok(None) }, budget)?;
-        if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() {
+        if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() || config.is_deepinfra() {
             check_ordinary_direct_reply(&built)?;
         }
         built
@@ -185,19 +191,6 @@ fn wire_request(built: BuiltRequest, _config: &OpenAiConfig) -> HttpRequestSpec 
         return request;
     }
     built.spec
-}
-
-pub(super) fn dry_check(mut messages: Vec<PromptMessage>, config: &OpenAiConfig) -> Result<(), super::inputs::PreparationError> {
-    use super::profile::build_error;
-    let limits = super::owner::OwnerLimits::production();
-    let budget = Budget::new(limits.compat, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
-        .map_err(|error| build_error(error.into()))?;
-    super::prepare::unescape_messages(&mut messages, &budget).map_err(|error| build_error(error.into()))?;
-    let request = build(messages, config, &budget).map_err(build_error)?;
-    if request.spec.body.len() > limits.transport.max_request_bytes || request.spec.url.len() > limits.transport.max_url_bytes {
-        return Err(super::inputs::unsupported("requestBudget"));
-    }
-    Ok(())
 }
 
 fn build_failure(failure: BuildError) -> Failure {

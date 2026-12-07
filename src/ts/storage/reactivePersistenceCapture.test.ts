@@ -9,6 +9,7 @@ import {
 import type { Database } from './database.svelte'
 import { captureMaterializedCharacter, diffMaterializedCharacter } from './persistentUnitCapture'
 import { cloneConversationByMessage } from './conversationInsertPages'
+import { PersistentRootBaseline, diffRootCapture, type PersistentRootCapture } from './persistentRootBaseline'
 
 function fixture() {
     return createPersistentSaveObserverHarness({
@@ -27,6 +28,10 @@ function capture(state: ReturnType<typeof fixture>, root = () => state.database)
         presets: () => state.database.botPresets,
         character: () => state.database.characters[state.selectedIndex] ?? null,
     })
+}
+/** The root JSON a capture that kept every field's text describes. */
+function rootJson(captured: PersistentRootCapture) {
+    return '{' + [...captured.digests.keys()].map((key) => JSON.stringify(key) + ':' + captured.json.get(key)).join(',') + '}'
 }
 function root(state: ReturnType<typeof fixture>) {
     const {
@@ -230,7 +235,7 @@ describe('production reactive persistence captures', () => {
             nested: { plugin: 'plugin-a', updatedAt: 1 },
         }
         const cached = capture(state)
-        expect(JSON.parse(cached.root())).not.toHaveProperty('pluginStorageMeta')
+        expect(JSON.parse(rootJson(cached.root()))).not.toHaveProperty('pluginStorageMeta')
     })
 
     it('reuses initialized strings on first reactive capture and defers whole-object encoding', () => {
@@ -297,7 +302,7 @@ describe('production reactive persistence captures', () => {
         raw.storage.a.count++
         raw.presets.push(2)
         raw.character.name = 'second'
-        expect(cached.root()).toBe(canonicalJson(raw.root))
+        expect(rootJson(cached.root())).toBe(canonicalJson(raw.root))
         expect(cached.pluginStorage()!.json).toBe(pluginStorageJson(raw.storage))
         expect(cached.presets()).toBe(canonicalJson(raw.presets))
         expect(cached.character()).toBe(canonicalJson(raw.character))
@@ -306,16 +311,17 @@ describe('production reactive persistence captures', () => {
     it('observes immediate nested edits without waiting for effects and creates only changed root fields', () => {
         const state = fixture()
         const cached = capture(state)
-        const before = cached.root()
+        const before = PersistentRootBaseline.fromCapture(cached.root(), null)
         ;(state.database as unknown as Record<string, any>).setting.nested.count++
-        const after = cached.root()
-        expect(after).toBe(canonicalJson(root(state)))
-        expect(cached.diffRoot(before, after)).toEqual([
+        expect(rootJson(cached.root())).toBe(canonicalJson(root(state)))
+        const after = cached.root(before.digests)
+        expect(diffRootCapture(before, after)).toEqual([
             { type: 'set', key: 'setting', value: { nested: { count: 1 } } },
         ])
-        expect(JSON.stringify(cached.diffRoot(before, after)).length).toBeLessThan(256)
+        expect(JSON.stringify(diffRootCapture(before, after)).length).toBeLessThan(256)
+        const next = PersistentRootBaseline.fromCapture(after, before)
         delete (state.database as unknown as Record<string, any>).setting
-        expect(cached.diffRoot(after, cached.root())).toEqual([{ type: 'delete', key: 'setting' }])
+        expect(diffRootCapture(next, cached.root(next.digests))).toEqual([{ type: 'delete', key: 'setting' }])
     })
 
     it('does not visit unchanged fields during a setting save', () => {
@@ -331,10 +337,10 @@ describe('production reactive persistence captures', () => {
                     },
                 }),
         )
-        cached.root()
+        const baseline = cached.root().digests
         reads.mockClear()
         state.database.username = 'After'
-        cached.root()
+        cached.root(baseline)
         expect(reads.mock.calls.map(([key]) => key)).not.toContain('large')
         expect(reads.mock.calls.map(([key]) => key)).not.toContain('setting')
     })
@@ -381,9 +387,9 @@ describe('production reactive persistence captures', () => {
             },
         }
         const cached = capture(state)
-        expect(cached.root()).toBe(canonicalJson(root(state)))
+        expect(rootJson(cached.root())).toBe(canonicalJson(root(state)))
         outside++
-        expect(cached.root()).toBe(canonicalJson(root(state)))
+        expect(rootJson(cached.root())).toBe(canonicalJson(root(state)))
         expect(cached.pluginStorage()!.json).toBe(
             pluginStorageJson(state.database.pluginCustomStorage),
         )

@@ -7,7 +7,7 @@ pub mod files;
 pub mod image;
 pub mod mcp;
 pub mod speech;
+pub mod tools;
 pub mod translation;
 
 mod js;
-mod url;

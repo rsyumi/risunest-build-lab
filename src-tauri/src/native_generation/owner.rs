@@ -456,14 +456,6 @@ pub(super) enum CompatibleProvider {
 }
 
 impl CompatibleProvider {
-    pub(super) fn dry_check(&self, messages: Vec<PromptMessage>) -> Result<(), super::inputs::PreparationError> {
-        match self {
-            Self::OpenAiCompatible(config) => openai_transport::dry_check(messages, config),
-            Self::Anthropic(config) => anthropic_transport::dry_check(messages, config),
-            Self::Gemini(config) => gemini_transport::dry_check(messages, config),
-        }
-    }
-
     fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
@@ -626,6 +618,11 @@ impl ReadyOllama {
     #[cfg(test)]
     pub(super) fn set_deepseek_test_origin(&mut self, origin: &str) {
         self.set_openai_direct_test_url(format!("{origin}/beta/chat/completions"));
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_deepinfra_test_origin(&mut self, origin: &str) {
+        self.set_openai_direct_test_url(format!("{origin}/v1/openai/chat/completions"));
     }
 
     #[cfg(test)]
@@ -1333,7 +1330,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     }
     let data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
-        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None };
+        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
+        prompt_info: data.prepared.prompt_info.clone() };
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let live_output = data.config.is_streaming().then(|| lifecycle.start_stream(info.clone()));
     let (data, claim) = {

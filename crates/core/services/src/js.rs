@@ -54,17 +54,7 @@ fn code_points(value: &[u16]) -> impl Iterator<Item = Result<char, u16>> + '_ {
 
 /// `encodeURIComponent`, which throws `URIError: URI malformed` on an isolated surrogate.
 pub(crate) fn encode_uri_component(value: &[u16]) -> Result<String, Fault> {
-    let mut output = String::with_capacity(value.len());
-    let mut buffer = [0u8; 4];
-    for item in code_points(value) {
-        let character = item.map_err(|_| thrown("URIError: URI malformed"))?;
-        if character.is_ascii_alphanumeric() || "-_.!~*'()".contains(character) {
-            output.push(character);
-        } else {
-            for byte in character.encode_utf8(&mut buffer).bytes() { output.push_str(&format!("%{byte:02X}")); }
-        }
-    }
-    Ok(output)
+    risunest_url::encode_uri_component(value).map_err(|_| thrown("URIError: URI malformed"))
 }
 
 /// `String.prototype.toUpperCase`: the full Unicode mapping without a locale.
@@ -212,5 +202,71 @@ pub(crate) fn response_json(body: &[u8], budget: &Budget) -> Result<Value, Fault
             Err(Fault::Thrown(utf16(&message)))
         }
         Err(other) => Err(other.into()),
+    }
+}
+
+/// `JSON.stringify(value, null, 2)`: every key and leaf is [`json::stringify`]'s text, each member starts on a new line
+/// indented by two spaces per level, a key is followed by `": "`, and an empty array or an object without members
+/// stays `[]` or `{}`. `None` where JS returns `undefined`.
+pub(crate) fn stringify_indented(value: &Value, budget: &Budget) -> Result<Option<Text>, Error> {
+    if matches!(value, Value::Undefined) { budget.work(1)?; return Ok(None); }
+    let mut writer = Indented { out: Text::from_str("", budget)?, lines: Vec::new(), budget };
+    writer.value(value, 0)?;
+    Ok(Some(writer.out))
+}
+
+struct Indented<'a> { out: Text, lines: Vec<Text>, budget: &'a Budget }
+
+impl Indented<'_> {
+    fn ascii(&mut self, value: &str) -> Result<(), Error> { self.out.append(&Text::from_str(value, self.budget)?) }
+
+    // A new line and the indent of `depth`, built once per depth.
+    fn line(&mut self, depth: usize) -> Result<(), Error> {
+        while self.lines.len() <= depth {
+            let line = format!("\n{}", "  ".repeat(self.lines.len()));
+            self.lines.push(Text::from_str(&line, self.budget)?);
+        }
+        self.out.append(&self.lines[depth])
+    }
+
+    fn leaf(&mut self, value: &Value) -> Result<(), Error> {
+        let text = json::stringify(value, self.budget)?.ok_or(Error::Invariant("json-leaf"))?;
+        self.out.append(&text)
+    }
+
+    fn value(&mut self, value: &Value, depth: usize) -> Result<(), Error> {
+        self.budget.work(1)?;
+        if depth > self.budget.limits().max_depth { return Err(Error::Limit("json-depth")); }
+        match value {
+            Value::Array(values) if values.as_slice().is_empty() => self.ascii("[]"),
+            Value::Array(values) => {
+                self.ascii("[")?;
+                for (index, value) in values.as_slice().iter().enumerate() {
+                    if index != 0 { self.ascii(",")?; }
+                    self.line(depth + 1)?;
+                    // An undefined element is written as null.
+                    if matches!(value, Value::Undefined) { self.ascii("null")?; } else { self.value(value, depth + 1)?; }
+                }
+                self.line(depth)?;
+                self.ascii("]")
+            }
+            Value::Object(entries) => {
+                let mut any = false;
+                for (key, value) in entries.as_slice() {
+                    self.budget.work(1)?;
+                    if matches!(value, Value::Undefined) { continue; }
+                    self.ascii(if any { "," } else { "{" })?;
+                    any = true;
+                    self.line(depth + 1)?;
+                    self.leaf(&Value::Text(key.copy(self.budget)?))?;
+                    self.ascii(": ")?;
+                    self.value(value, depth + 1)?;
+                }
+                if !any { return self.ascii("{}"); }
+                self.line(depth)?;
+                self.ascii("}")
+            }
+            leaf => self.leaf(leaf),
+        }
     }
 }

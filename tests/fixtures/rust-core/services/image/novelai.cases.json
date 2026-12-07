@@ -1,0 +1,6103 @@
+{
+  "schema": 1,
+  "now": 1767225600000,
+  "boundaryTape": [
+    0.01,
+    0.12,
+    0.25,
+    0.37,
+    0.5,
+    0.62,
+    0.75,
+    0.87,
+    0.99,
+    0.05,
+    0.3,
+    0.45,
+    0.7,
+    0.8,
+    0.9,
+    0.95
+  ],
+  "baseDb": {
+    "sdProvider": "webui",
+    "usePlainFetch": false,
+    "webUiUrl": "http://127.0.0.1:7860/",
+    "sdSteps": 30,
+    "sdCFG": 7,
+    "sdConfig": {
+      "width": 512,
+      "height": 512,
+      "sampler_name": "Euler a",
+      "script_name": "",
+      "denoising_strength": 0.7,
+      "enable_hr": false,
+      "hr_scale": 1.25,
+      "hr_upscaler": "Latent"
+    },
+    "openAIKey": "synthetic-openai-key",
+    "dallEQuality": "standard",
+    "stabilityModel": "sd3-large",
+    "stabllityStyle": "",
+    "falModel": "fal-ai/flux/dev",
+    "falLoraScale": 1,
+    "ImagenModel": "imagen-4.0-generate-001",
+    "ImagenImageSize": "1K",
+    "ImagenAspectRatio": "1:1",
+    "ImagenPersonGeneration": "allow_all",
+    "google": {
+      "accessToken": "synthetic-google-key",
+      "projectId": ""
+    },
+    "openaiCompatImage": {
+      "url": "https://images.example.test/v1/images/generations",
+      "key": "synthetic-compat-key",
+      "model": "synthetic-image-model",
+      "size": "1024x1024",
+      "quality": "auto"
+    }
+  },
+  "cases": [
+    {
+      "id": "novelai-inlay",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-emotion",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-emotion-returns-mode",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "p",
+        "neg": "n",
+        "returnSdData": "kept-value"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-v45-curated",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-curated",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-v4-full",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-v4-curated",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-curated-preview",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-v3",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-3",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": false,
+          "sm_dyn": true,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": true,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-furry-v3",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-furry-3",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-v2",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-2",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-other-model",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "synthetic-model",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-model-array",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": [
+          "nai-diffusion-3"
+        ],
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-model-number",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": 3,
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "engine": "",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-orientation-landscape",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 640,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "options": {
+        "orientation": "landscape"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-orientation-portrait",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 640,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "options": {
+        "orientation": "portrait"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-orientation-string-size",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": "832",
+          "height": 1216,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "options": {
+        "orientation": "landscape"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-orientation-size-missing",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "options": {
+        "orientation": "portrait"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-size-as-stored",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": "768",
+          "height": null,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-orientation-array-size",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": [
+            832
+          ],
+          "height": [],
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "options": {
+        "orientation": "portrait"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-orientation-to-string-key",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": {
+            "toString": 1
+          },
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "options": {
+        "orientation": "landscape"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-variety-plus-object-size",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": {
+            "w": 1
+          },
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": true,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-variety-plus-v45",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 832,
+          "height": 1216,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": true,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-variety-plus-v4",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": true,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-variety-plus-v3",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-3",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 640,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": true,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-variety-plus-other-model",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "synthetic-model",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": true,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-variety-plus-bad-size",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": "wide",
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": true,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-config-sparse",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 512,
+          "height": 768
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-config-values-as-stored",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": [
+            "k_euler"
+          ],
+          "noise_schedule": true,
+          "steps": "28",
+          "scale": null,
+          "cfg_rescale": {
+            "x": 1
+          },
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": "yes",
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-seed-bounds",
+      "random": [
+        0,
+        0.9999999999999999,
+        0.5
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-key-empty",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-key-number",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": 12345,
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-key-above-latin1",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic키",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "engine": "",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-plain-fetch",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        },
+        "usePlainFetch": true
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-url-invalid",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "not a url",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "engine": "",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-prompt-weighting",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a (castle), \\(literal\\), ((strong)) ♧ ♤ \\\\(x",
+        "neg": "neg (kept)",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-prompt-json-looking",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "{\"subject\": \"한글 \\\"quoted\\\" \\\\ 😀\", \"n\": 1}\n<tag a=\"b\">",
+        "neg": "{\"subject\": \"한글 \\\"quoted\\\" \\\\ 😀\", \"n\": 1}\n<tag a=\"b\">",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-prompt-lone-surrogate",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "castle \ud800 tail",
+        "neg": "\udc00",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-first-encoding",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4-5full": {
+                "first": {
+                  "encoding": "ENC-FIRST",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                },
+                "second": {
+                  "encoding": "ENC-SECOND",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          },
+          "reference_strength_multiple": [
+            0.7,
+            0.2
+          ]
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-selection",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 0.5,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4full": {
+                "a": {
+                  "encoding": "ENC-A",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                },
+                "b": {
+                  "encoding": "ENC-B",
+                  "params": {
+                    "information_extracted": 0.5
+                  }
+                }
+              }
+            }
+          },
+          "vibe_model_selection": "v4full"
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-selection-default-information",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 0,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4curated": {
+                "a": {
+                  "encoding": "ENC-A",
+                  "params": {
+                    "information_extracted": 0.7
+                  }
+                },
+                "b": {
+                  "encoding": "ENC-B",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          },
+          "vibe_model_selection": "v4curated"
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-selection-strict",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": "1",
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4-5full": {
+                "a": {
+                  "encoding": "ENC-A",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          },
+          "vibe_model_selection": "v4-5full"
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-selection-unicode-key",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "모델": {
+                "a": {
+                  "encoding": "ENC-U",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          },
+          "vibe_model_selection": "모델"
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-model-group-missing",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4full": {
+                "a": {
+                  "encoding": "ENC-A",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-default-strength",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4-5full": {
+                "a": {
+                  "encoding": "ENC-A",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          },
+          "reference_strength_multiple": []
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-strength-string",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4-5full": {
+                "a": {
+                  "encoding": "ENC-A",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          },
+          "reference_strength_multiple": "xyz"
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-other-model",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-3",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4-5full": {
+                "a": {
+                  "encoding": "ENC-A",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-index-keys-first",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4-5full": {
+                "2": {
+                  "encoding": "ENC-2",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                },
+                "10": {
+                  "encoding": "ENC-10",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                },
+                "b": {
+                  "encoding": "ENC-B",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-encoding-missing",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4-5full": {
+                "a": {
+                  "params": {}
+                }
+              }
+            }
+          }
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-vibe-entry-without-params",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4-5full": {
+                "a": {
+                  "encoding": "ENC-A"
+                }
+              }
+            }
+          },
+          "vibe_model_selection": "v4-5full"
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-vibe-empty-key",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "vibe",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false,
+          "vibe_data": {
+            "identifier": "synthetic",
+            "version": 1,
+            "encodings": {
+              "v4-5full": {
+                "": {
+                  "encoding": "ENC-EMPTY",
+                  "params": {
+                    "information_extracted": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-character-stored-image",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "reference.png",
+          "character_base64image": "iVBORw0KGgoAAAANSUhEUgAAAAUAAAAECAIAAADJUWIXAAAAS0lEQVR4AQFAAL//AMgoKMgoKMgoKMgoKMgoKADIKCjIKCjIKCjIKCjIKCgAyCgoyCgoyCgoyCgoyCgoAMgoKMgoKMgoKMgoKMgoKMjeFeETWNRjAAAAAElFTkSuQmCC",
+          "style_aware": false
+        }
+      },
+      "canvas": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AAAAAAAAAAAAAAAAAAAADgAB4NMOewAAAABJRU5ErkJggg==",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-character-own-image",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.png"
+      },
+      "assets": {
+        "assets/synthetic-character.png": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAAHCAIAAABC22D+AAAAUUlEQVR4AQFGALn/AMgoKMgoKMgoKADIKCjIKCjIKCgAyCgoyCgoyCgoAMgoKMgoKMgoKADIKCjIKCjIKCgAyCgoyCgoyCgoAMgoKMgoKMgoKDF7FvkZuxmMAAAAAElFTkSuQmCC"
+      },
+      "canvas": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AAAAAAAAAAAAAAAAAAAADgAB4NMOewAAAABJRU5ErkJggg==",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-character-own-jpeg",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.jpg"
+      },
+      "assets": {
+        "assets/synthetic-character.jpg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAADAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDCoooryz9TP//Z"
+      },
+      "canvas": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AAAAAAAAAAAAAAAAAAAADgAB4NMOewAAAABJRU5ErkJggg==",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-character-style-aware",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-curated",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "reference.png",
+          "character_base64image": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAACCAIAAADq9gq6AAAAPUlEQVR4AQEyAM3/AMgoKMgoKMgoKMgoKMgoKMgoKMgoKMgoKADIKCjIKCjIKCjIKCjIKCjIKCjIKCjIKCi/wRGBfzYtfgAAAABJRU5ErkJggg==",
+          "style_aware": true
+        }
+      },
+      "canvas": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AAAAAAAAAAAAAAAAAAAADgAB4NMOewAAAABJRU5ErkJggg==",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-character-no-blob",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "reference.png",
+          "character_base64image": "iVBORw0KGgoAAAANSUhEUgAAAAUAAAAECAIAAADJUWIXAAAAS0lEQVR4AQFAAL//AMgoKMgoKMgoKMgoKMgoKADIKCjIKCjIKCjIKCjIKCgAyCgoyCgoyCgoyCgoyCgoAMgoKMgoKMgoKMgoKMgoKMjeFeETWNRjAAAAAElFTkSuQmCC",
+          "style_aware": false
+        }
+      },
+      "canvas": null,
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-character-padded-base64",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "reference.png",
+          "character_base64image": "iVBORw0K \nGgoAAAAN\tSUhEUg%41AAAUAAAAECAIAAADJUWIXAAAAS0lEQVR4AQFAAL//AMgoKMgoKMgoKMgoKMgoKADIKCjIKCjIKCjIKCjIKCgAyCgoyCgoyCgoyCgoyCgoAMgoKMgoKMgoKMgoKMgoKMjeFeETWNRjAAAAAElFTkSuQmCC  ",
+          "style_aware": false
+        }
+      },
+      "canvas": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AAAAAAAAAAAAAAAAAAAADgAB4NMOewAAAABJRU5ErkJggg==",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-character-asset-missing",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/missing.png"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-character-image-undefined",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {},
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-character-other-model",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.png"
+      },
+      "assets": {
+        "assets/synthetic-character.png": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAAHCAIAAABC22D+AAAAUUlEQVR4AQFGALn/AMgoKMgoKMgoKADIKCjIKCjIKCgAyCgoyCgoyCgoAMgoKMgoKMgoKADIKCjIKCjIKCgAyCgoyCgoyCgoAMgoKMgoKMgoKDF7FvkZuxmMAAAAAElFTkSuQmCC"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-character-not-an-image",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "reference.png",
+          "character_base64image": "bm90IGFuIGltYWdlIGF0IGFsbA==",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-character-invalid-base64",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "reference.png",
+          "character_base64image": "not base64!",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-character-stored-to-string-key",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "reference.png",
+          "character_base64image": {
+            "toString": 1
+          },
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-character-empty-asset",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.png"
+      },
+      "assets": {
+        "assets/synthetic-character.png": ""
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-i2i-stored-image",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": true,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "source.png",
+          "base64image": "QUJD",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-i2i-own-image",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": true,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0.25,
+          "strength": 0,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.png"
+      },
+      "assets": {
+        "assets/synthetic-character.png": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAAHCAIAAABC22D+AAAAUUlEQVR4AQFGALn/AMgoKMgoKMgoKADIKCjIKCjIKCgAyCgoyCgoyCgoAMgoKMgoKMgoKADIKCjIKCjIKCgAyCgoyCgoyCgoAMgoKMgoKMgoKDF7FvkZuxmMAAAAAElFTkSuQmCC"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-i2i-asset-missing",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": true,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/missing.png"
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
+    },
+    {
+      "id": "novelai-i2i-with-character-reference",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": true,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "character",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.png"
+      },
+      "assets": {
+        "assets/synthetic-character.png": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAAHCAIAAABC22D+AAAAUUlEQVR4AQFGALn/AMgoKMgoKMgoKADIKCjIKCjIKCgAyCgoyCgoyCgoAMgoKMgoKMgoKADIKCjIKCjIKCgAyCgoyCgoyCgoAMgoKMgoKMgoKDF7FvkZuxmMAAAAAElFTkSuQmCC"
+      },
+      "canvas": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AAAAAAAAAAAAAAAAAAAADgAB4NMOewAAAABJRU5ErkJggg==",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-i2i-no-source-error-json",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": true,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.png"
+      },
+      "assets": {
+        "assets/synthetic-character.png": ""
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "statusCode": 400,
+            "message": "missing input"
+          }
+        }
+      ]
+    },
+    {
+      "id": "novelai-i2i-no-source-error-text",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": true,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.png"
+      },
+      "assets": {
+        "assets/synthetic-character.png": ""
+      },
+      "engine": "",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 401,
+          "text": "Unauthorized"
+        }
+      ]
+    },
+    {
+      "id": "novelai-i2i-no-source-ok-object",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": true,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.png"
+      },
+      "assets": {
+        "assets/synthetic-character.png": ""
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "ok": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "novelai-i2i-no-source-ok-null",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": true,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "character": {
+        "image": "assets/synthetic-character.png"
+      },
+      "assets": {
+        "assets/synthetic-character.png": ""
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "json": null
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-jpg-before-png",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDSowh4AQAAAAEAAAAJAAAAbm90ZXMudHh0blBLAwQUAAAIAAAAACEAS1LhcwoAAAAKAAAABQAAAGIuSlBHanBlZyBieXRlc1BLAwQUAAAIAAAAACEAfKbN7QkAAAAJAAAABQAAAGMucG5ncG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhANKjCHgBAAAAAQAAAAkAAAAAAAAAAAAAAAAAAAAAAG5vdGVzLnR4dFBLAQIUABQAAAgAAAAAIQBLUuFzCgAAAAoAAAAFAAAAAAAAAAAAAAAAACgAAABiLkpQR1BLAQIUABQAAAgAAAAAIQB8ps3tCQAAAAkAAAAFAAAAAAAAAAAAAAAAAFUAAABjLnBuZ1BLBQYAAAAAAwADAJ0AAACBAAAAAAA="
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-png-before-jpeg",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDlCyXOCQAAAAkAAAALAAAAaW1hZ2VfMC5wbmdwbmcgZmlyc3RQSwMEFAAACAAAAAAhANceDysLAAAACwAAAAYAAAB4LmpwZWdqcGVnIHNlY29uZFBLAQIUABQAAAgAAAAAIQDlCyXOCQAAAAkAAAALAAAAAAAAAAAAAAAAAAAAAABpbWFnZV8wLnBuZ1BLAQIUABQAAAgAAAAAIQDXHg8rCwAAAAsAAAAGAAAAAAAAAAAAAAAAADIAAAB4LmpwZWdQSwUGAAAAAAIAAgBtAAAAYQAAAAAA"
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-no-image",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQCDFtyMAQAAAAEAAAAKAAAAcmVhZG1lLnR4dHhQSwMEFAAACAAAAAAhABUm2/sBAAAAAQAAAAoAAABpbWFnZS53ZWJweVBLAQIUABQAAAgAAAAAIQCDFtyMAQAAAAEAAAAKAAAAAAAAAAAAAAAAAAAAAAByZWFkbWUudHh0UEsBAhQAFAAACAAAAAAhABUm2/sBAAAAAQAAAAoAAAAAAAAAAAAAAAAAKQAAAGltYWdlLndlYnBQSwUGAAAAAAIAAgBwAAAAUgAAAAAA"
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-no-entries",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "base64": "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-not-a-zip",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsgdGhpcyBpcyBub3QgYW4gYXJjaGl2ZQ=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-not-a-zip-emotion",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "base64": "eyJlcnJvciI6ImEgSlNPTiBib2R5IHdpdGggc3RhdHVzIDIwMCJ9"
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-deflated",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgIAAAAIQCOwFY1GgAAABUAAAAJAAAAaW1hZ2UucG5nARUA6v9zdG9yZWQgZGVmbGF0ZSBibG9ja3NQSwECFAAUAAAICAAAACEAjsBWNRoAAAAVAAAACQAAAAAAAAAAAAAAAAAAAAAAaW1hZ2UucG5nUEsFBgAAAAABAAEANwAAAEEAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-fixed-huffman",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgIAAAAIQDRJFiVJQAAAD4AAAAJAAAAaW1hZ2UucG5nK67MK8lILclMVkhJTctJLElNUcjMTUxPVUiqLEkt1lEoxisPAFBLAQIUABQAAAgIAAAAIQDRJFiVJQAAAD4AAAAJAAAAAAAAAAAAAAAAAAAAAABpbWFnZS5wbmdQSwUGAAAAAAEAAQA3AAAATAAAAAAA"
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-unknown-method",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgMAAAAIQCDFtyMAQAAAAEAAAAJAAAAaW1hZ2UucG5neFBLAQIUABQAAAgMAAAAIQCDFtyMAQAAAAEAAAAJAAAAAAAAAAAAAAAAAAAAAABpbWFnZS5wbmdQSwUGAAAAAAEAAQA3AAAAKAAAAAAA"
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-unknown-method-elsewhere",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQBH3dx5AgAAAAIAAAAJAAAAaW1hZ2UucG5nb2tQSwMEFAAACGMAAAAhAIMW3IwBAAAAAQAAAAkAAABvdGhlci5iaW54UEsBAhQAFAAACAAAAAAhAEfd3HkCAAAAAgAAAAkAAAAAAAAAAAAAAAAAAAAAAGltYWdlLnBuZ1BLAQIUABQAAAhjAAAAIQCDFtyMAQAAAAEAAAAJAAAAAAAAAAAAAAAAACkAAABvdGhlci5iaW5QSwUGAAAAAAIAAgBuAAAAUQAAAAAA"
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-duplicate-name",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQBX7nGSBQAAAAUAAAAFAAAAYS5wbmdmaXJzdFBLAwQUAAAIAAAAACEAaREftgYAAAAGAAAABQAAAGIucG5nc2Vjb25kUEsDBBQAAAgAAAAAIQBkIDIkBQAAAAUAAAAFAAAAYS5wbmd0aGlyZFBLAQIUABQAAAgAAAAAIQBX7nGSBQAAAAUAAAAFAAAAAAAAAAAAAAAAAAAAAABhLnBuZ1BLAQIUABQAAAgAAAAAIQBpER+2BgAAAAYAAAAFAAAAAAAAAAAAAAAAACgAAABiLnBuZ1BLAQIUABQAAAgAAAAAIQBkIDIkBQAAAAUAAAAFAAAAAAAAAAAAAAAAAFEAAABhLnBuZ1BLBQYAAAAAAwADAJkAAAB5AAAAAAA="
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-latin1-name",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAAAAAAAIQDAnq6zDAAAAAwAAAAKAAAAYmlsZC3kLlBOR2xhdGluMSBuYW1lZFBLAQIUABQAAAAAAAAAIQDAnq6zDAAAAAwAAAAKAAAAAAAAAAAAAAAAAAAAAABiaWxkLeQuUE5HUEsFBgAAAAABAAEAOAAAADQAAAAAAA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-comment",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQBbqKFfCQAAAAkAAAAJAAAAaW1hZ2UucG5nY29tbWVudGVkUEsBAhQAFAAACAAAAAAhAFuooV8JAAAACQAAAAkAAAAAAAAAAAAAAAAAAAAAAGltYWdlLnBuZ1BLBQYAAAAAAQABADcAAAAwAAAAEQBzeW50aGV0aWMgY29tbWVudA=="
+        }
+      ]
+    },
+    {
+      "id": "novelai-zip-empty-image",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQAAAAAAAAAAAAAAAAAJAAAAZW1wdHkucG5nUEsBAhQAFAAACAAAAAAhAAAAAAAAAAAAAAAAAAkAAAAAAAAAAAAAAAAAAAAAAGVtcHR5LnBuZ1BLBQYAAAAAAQABADcAAAAnAAAAAAA="
+        }
+      ]
+    },
+    {
+      "id": "novelai-http-error-text",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "status": 500,
+          "base64": "SW50ZXJuYWwgZXJyb3Ig7ZWc6riA"
+        }
+      ]
+    },
+    {
+      "id": "novelai-http-error-json-emotion",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "status": 402,
+          "base64": "eyJzdGF0dXNDb2RlIjo0MDIsIm1lc3NhZ2UiOiJBbiBhY3RpdmUgc3Vic2NyaXB0aW9uIGlzIHJlcXVpcmVkIn0="
+        }
+      ]
+    },
+    {
+      "id": "novelai-transport-error",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "novelai-transport-error-emotion",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "https://image.novelai.example.test/ai/generate-image",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": ""
+      },
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ]
+    },
+    {
+      "id": "novelai-url-ipv6",
+      "random": [
+        0.5,
+        0.25,
+        0.75
+      ],
+      "db": {
+        "sdProvider": "novelai",
+        "NAIImgUrl": "http://[::1]:7860/old?q#f",
+        "NAIApiKey": "synthetic-nai-key",
+        "NAIImgModel": "nai-diffusion-4-5-full",
+        "NAII2I": false,
+        "NAIImgConfig": {
+          "width": 1024,
+          "height": 1024,
+          "sampler": "k_euler_ancestral",
+          "noise_schedule": "karras",
+          "steps": 28,
+          "scale": 5,
+          "cfg_rescale": 0,
+          "sm": true,
+          "sm_dyn": false,
+          "noise": 0,
+          "strength": 0.6,
+          "image": "",
+          "base64image": "",
+          "InfoExtracted": 1,
+          "autoSmea": false,
+          "legacy_uc": false,
+          "use_coords": false,
+          "v4_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "use_coords": false,
+            "use_order": true
+          },
+          "v4_negative_prompt": {
+            "caption": {
+              "base_caption": "",
+              "char_captions": []
+            },
+            "legacy_uc": false
+          },
+          "variety_plus": false,
+          "decrisp": false,
+          "reference_mode": "",
+          "character_image": "",
+          "character_base64image": "",
+          "style_aware": false
+        }
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "base64": "UEsDBBQAAAgAAAAAIQDDW73OEwAAABMAAAALAAAAaW1hZ2VfMC5wbmdzeW50aGV0aWMgcG5nIGJ5dGVzUEsBAhQAFAAACAAAAAAhAMNbvc4TAAAAEwAAAAsAAAAAAAAAAAAAAAAAAAAAAGltYWdlXzAucG5nUEsFBgAAAAABAAEAOQAAADwAAAAAAA=="
+        }
+      ]
+    }
+  ]
+}

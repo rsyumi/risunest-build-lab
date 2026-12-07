@@ -130,15 +130,19 @@ fn decoded(entry: &Jv, b: &Budget) -> DecodedToolCall {
 }
 
 fn build(prepared: &Prepared, bearer: Option<&Text>, b: &Budget) -> Result<BuiltRequest, BuildError> {
-    let inputs = RequestInputs {
-        key: prepared.key.as_ref(), custom_url: prepared.custom_url.as_ref(), max_tokens: prepared.max_tokens, image_response: prepared.image_response,
-        bearer, sampling: &prepared.sampling, settings: &prepared.settings,
-    };
     let mut decode = |marker: &Text| -> Result<Option<DecodedToolCall>, Error> {
         let key = lossy(&marker.trim(b)?.units().collect::<Vec<_>>());
         Ok(prepared.decodings.iter().find(|(name, _)| *name == key).map(|(_, entry)| decoded(entry, b)))
     };
-    build_request(&prepared.call, &inputs, &mut decode, b)
+    build_with(prepared, bearer, &mut decode, b)
+}
+
+fn build_with(prepared: &Prepared, bearer: Option<&Text>, decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, b: &Budget) -> Result<BuiltRequest, BuildError> {
+    let inputs = RequestInputs {
+        key: prepared.key.as_ref(), custom_url: prepared.custom_url.as_ref(), max_tokens: prepared.max_tokens, image_response: prepared.image_response,
+        bearer, sampling: &prepared.sampling, settings: &prepared.settings,
+    };
+    build_request(&prepared.call, &inputs, decode, b)
 }
 
 fn mint_reply(reply: &Jv) -> Result<(u16, Vec<u8>), Text> {
@@ -488,3 +492,5 @@ fn streams_match_the_typescript_snapshots() {
     }
     assert_eq!(compared, STREAM_CASES - STREAM_DECLINED.len());
 }
+
+mod tool_loop_replay;

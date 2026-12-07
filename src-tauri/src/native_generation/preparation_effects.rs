@@ -99,17 +99,6 @@ pub(super) fn stored(value: &Ir) -> Option<Value> {
     })
 }
 
-// Whether TS's next save stores a value as it is: null, a boolean, a finite number or well-formed text. TS reads any other
-// value as it was written until that save.
-fn as_is(value: &Ir) -> bool {
-    match value {
-        Ir::Null | Ir::Bool(_) => true,
-        Ir::Number(number) => number.is_finite(),
-        Ir::Text(text) => string(text).is_some(),
-        _ => false,
-    }
-}
-
 // The stored array `setFullChatMain` assigns, as `JSON.stringify` writes it; a row that is not an object with text data
 // declines.
 fn replaced(messages: &Ir) -> Option<Vec<Value>> {
@@ -168,23 +157,15 @@ fn replacement(stored: &[Value], rows: &[Value], offset: usize) -> Option<Prepar
         rows: rows[start..rows.len() - end].to_vec() })
 }
 
-// Retain the representable prefix if a later completed effect cannot be stored by this route. A chat variable whose name
-// or value TS's next save would change (`as_is`) is one: a trigger or CBS write of one declines.
+// Retain the representable prefix if a later completed effect cannot be stored by this route. Every chat variable is
+// stored as TS's next save stores it (`stored`), whether a trigger, CBS, lore or Lua wrote it.
 pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[Effect])
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
-    converted(snapshot, effects, false)
+    converted(snapshot, effects)
 }
 
-/// `preparation_variables` for a run whose Lua thread ran a call: every chat variable is stored as TS's next save stores
-/// it (`stored`), since a Lua write can hold any value.
-pub(crate) fn lua_preparation_variables(snapshot: &PreparationSnapshot, effects: &[Effect])
-    -> (PreparedVariablePlan, Result<(), PreparationError>)
-{
-    converted(snapshot, effects, true)
-}
-
-fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) -> (PreparedVariablePlan, Result<(), PreparationError>) {
+fn converted(snapshot: &PreparationSnapshot, effects: &[Effect]) -> (PreparedVariablePlan, Result<(), PreparationError>) {
     let mut plan = PreparedVariablePlan::default();
     let mut edited: Option<Vec<Value>> = None;
     let scriptstate = snapshot.history.conversation.get("scriptstate");
@@ -193,8 +174,6 @@ fn converted(snapshot: &PreparationSnapshot, effects: &[Effect], saved: bool) ->
         for effect in effects {
             match effect {
                 Effect::ChatVariable { name, value } => {
-                    if !saved && string(name).is_none() { return Err(PreparationError::Invalid("effect.variable.name".into())); }
-                    if !saved && !as_is(value) { return Err(PreparationError::Invalid("effect.variable.value".into())); }
                     let name = saved_text(name);
                     let value = stored(value);
                     if plan.assignments.is_empty() && state.is_none() {
@@ -279,7 +258,7 @@ pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effect
             ResponseEffect::Conversation(_) => return Err(PreparationError::Invalid("effect".into())),
         }
     }
-    let (mut plan, result) = converted(snapshot, &variables, true);
+    let (mut plan, result) = converted(snapshot, &variables);
     result?;
     if let Some(rows) = edited {
         let start = stored.iter().zip(&rows).take_while(|(previous, current)| previous == current).count();
@@ -289,13 +268,4 @@ pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effect
         }
     }
     Ok(plan)
-}
-
-/// Admission's dry run of the same conversion: an effect this route cannot store declines as `effect`, so TS runs the
-/// send instead. The probe runs no Lua, so every chat variable here is a trigger or CBS write.
-pub(crate) fn preparation_plan(snapshot: &PreparationSnapshot, effects: &[Effect])
-    -> (PreparedVariablePlan, Result<(), PreparationError>)
-{
-    let (plan, result) = preparation_variables(snapshot, effects);
-    (plan, result.map_err(|_| PreparationError::Unsupported("effect".into())))
 }

@@ -1,0 +1,3862 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-tools.oracle.test.ts",
+  "fixtureSha256": "2f7beb7b7826f9074c64394b0a60d8a0f41a2197370b77f51a4e8b519b37f922",
+  "tsSourceSha256": {
+    "src/ts/process/mcp/googlesearchclient.ts": "64468a92ae6313ed1536fb56088292d7989c807b04aea9c7dbdc63be904f683a",
+    "src/ts/process/mcp/internalmcp.ts": "7cac788fb7ef1517e632a018fdb611b32bf8a50e789ee03ba05306dc2a6e3262",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "server-info",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              null,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "list",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"name\":\"google_search\",\"description\":\"Search the web using Google Custom Search API. Returns web page results with titles, links, and snippets.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"The search query to execute\"},\"num\":{\"type\":\"integer\",\"description\":\"Number of search results to return (1-10, default: 10)\",\"minimum\":1,\"maximum\":10,\"default\":10},\"start\":{\"type\":\"integer\",\"description\":\"The index of the first result to return (default: 1)\",\"minimum\":1,\"default\":1},\"dateRestrict\":{\"type\":\"string\",\"description\":\"Restrict results to a specific time period (e.g., 'd1' for past day, 'w1' for past week)\"},\"siteSearch\":{\"type\":\"string\",\"description\":\"Restrict search to a specific site (e.g., 'reddit.com')\"},\"fileType\":{\"type\":\"string\",\"description\":\"Restrict search to specific file types (e.g., 'pdf', 'doc')\"},\"language\":{\"type\":\"string\",\"description\":\"Language code for search results (e.g., 'en', 'es')\"},\"safe\":{\"type\":\"string\",\"description\":\"SafeSearch setting\",\"enum\":[\"active\",\"off\"],\"default\":\"active\"}},\"required\":[\"query\"]}},{\"name\":\"google_search_images\",\"description\":\"Search for images using Google Custom Search API. Returns image results with thumbnails, dimensions, and context.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"The image search query to execute\"},\"num\":{\"type\":\"integer\",\"description\":\"Number of image results to return (1-10, default: 10)\",\"minimum\":1,\"maximum\":10,\"default\":10},\"start\":{\"type\":\"integer\",\"description\":\"The index of the first result to return (default: 1)\",\"minimum\":1,\"default\":1},\"imageSize\":{\"type\":\"string\",\"description\":\"Size of images to search for\",\"enum\":[\"huge\",\"icon\",\"large\",\"medium\",\"small\",\"xlarge\",\"xxlarge\"]},\"imageType\":{\"type\":\"string\",\"description\":\"Type of images to search for\",\"enum\":[\"clipart\",\"face\",\"lineart\",\"stock\",\"photo\",\"animated\"]},\"imageColorType\":{\"type\":\"string\",\"description\":\"Color type of images\",\"enum\":[\"color\",\"gray\",\"mono\",\"trans\"]},\"safe\":{\"type\":\"string\",\"description\":\"SafeSearch setting\",\"enum\":[\"active\",\"off\"],\"default\":\"active\"}},\"required\":[\"query\"]}}]"
+            },
+            "stored": [
+              null,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-stored",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 2,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 2,\\n      \\\"title\\\": \\\"Result 2\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/2\\\",\\n      \\\"snippet\\\": \\\"Snippet 2.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-stored-untrimmed",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "  padded-key  ",
+              "\tpadded-engine "
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=++padded-key++&cx=%09padded-engine+&q=dogs&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"dogs\\\"\"}]"
+            },
+            "stored": [
+              "  padded-key  ",
+              "\tpadded-engine "
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-prompted",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": "  typed-key  "
+              },
+              {
+                "prompt": "Please enter your Google Custom Search Engine ID:",
+                "answer": "\ttyped-engine\n"
+              }
+            ],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "typed-key",
+              "typed-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=typed-key&cx=typed-engine&q=birds&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"birds\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "typed-key",
+              "typed-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-key-only-stored",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": "new-key"
+              },
+              {
+                "prompt": "Please enter your Google Custom Search Engine ID:",
+                "answer": "new-engine"
+              }
+            ],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "new-key",
+              "new-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-engine-only-stored",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": "new-key"
+              },
+              {
+                "prompt": "Please enter your Google Custom Search Engine ID:",
+                "answer": "new-engine"
+              }
+            ],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "new-key",
+              "new-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-empty-stored",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": "new-key"
+              },
+              {
+                "prompt": "Please enter your Google Custom Search Engine ID:",
+                "answer": "new-engine"
+              }
+            ],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "new-key",
+              "new-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-empty-key-answer",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": ""
+              }
+            ],
+            "outcome": {
+              "thrown": "Error: Google Custom Search API Key is required"
+            },
+            "stored": [
+              null,
+              null
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Google Custom Search API key and Search Engine ID must be configured.\"}]"
+            },
+            "stored": [
+              null,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-blank-key-answer",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": " \t\n　"
+              }
+            ],
+            "outcome": {
+              "thrown": "Error: Google Custom Search API Key is required"
+            },
+            "stored": [
+              null,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-empty-engine-answer",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": "typed-key"
+              },
+              {
+                "prompt": "Please enter your Google Custom Search Engine ID:",
+                "answer": ""
+              }
+            ],
+            "outcome": {
+              "thrown": "Error: Google Custom Search Engine ID is required"
+            },
+            "stored": [
+              null,
+              null
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Google Custom Search API key and Search Engine ID must be configured.\"}]"
+            },
+            "stored": [
+              null,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-blank-engine-answer",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": "typed-key"
+              },
+              {
+                "prompt": "Please enter your Google Custom Search Engine ID:",
+                "answer": "  "
+              }
+            ],
+            "outcome": {
+              "thrown": "Error: Google Custom Search Engine ID is required"
+            },
+            "stored": [
+              "only-key",
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-again-after-failure",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": ""
+              }
+            ],
+            "outcome": {
+              "thrown": "Error: Google Custom Search API Key is required"
+            },
+            "stored": [
+              null,
+              null
+            ]
+          },
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": " second-key "
+              },
+              {
+                "prompt": "Please enter your Google Custom Search Engine ID:",
+                "answer": " second-engine "
+              }
+            ],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "second-key",
+              "second-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=second-key&cx=second-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "second-key",
+              "second-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake-twice",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "close-clears-credentials",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "undefined": true
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Google Custom Search API key and Search Engine ID must be configured.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "close-then-handshake",
+      "result": {
+        "ops": [
+          {
+            "events": [
+              {
+                "prompt": "Please enter your Google Custom Search API Key:",
+                "answer": "typed-key"
+              },
+              {
+                "prompt": "Please enter your Google Custom Search Engine ID:",
+                "answer": "typed-engine"
+              }
+            ],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "typed-key",
+              "typed-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "undefined": true
+            },
+            "stored": [
+              "typed-key",
+              "typed-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "typed-key",
+              "typed-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=typed-key&cx=typed-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "typed-key",
+              "typed-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "call-before-handshake",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Google Custom Search API key and Search Engine ID must be configured.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Google Custom Search API key and Search Engine ID must be configured.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "unknown-tool",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Unknown tool: google_maps\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "unknown-tool-empty-name",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Unknown tool: \"}]"
+            },
+            "stored": [
+              null,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "args-undefined",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot destructure property 'query' of 'args' as it is undefined.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "args-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot destructure property 'query' of 'args' as it is null.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "args-string",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "args-number",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "args-array",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "args-empty-object",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-empty",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-blank",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-zero",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-false",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-number",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: query.trim is not a function\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-array",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: query.trim is not a function\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-object-with-trim",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: query.trim is not a function\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-untrimmed",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=big+cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"  big cats  \\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-encoding",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=a%26b%3Dc%2Bd+%7E*-._+%27%21%28%29%22%3C%3E+caf%C3%A9+%F0%9F%98%80+%2F%3F%23%25&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"a&b=c+d ~*-._ '!()\\\"<> café 😀 /?#%\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "query-isolated-surrogate",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=x%EF%BF%BDy%EF%BF%BD&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"x\\ud800y\\udc00\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-number",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=5&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-string",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=7&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-fraction",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=1.5&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-large",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=1e%2B21&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-true",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=true&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-array",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=1%2C2%2C&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-object",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=%5Bobject+Object%5D&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Cannot read properties of null (reading 'toString')\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-own-tostring",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: num.toString is not a function\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "num-array-own-tostring",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Cannot convert object to primitive value\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "start-number",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=3&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 2,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 3,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 4,\\n      \\\"title\\\": \\\"Result 2\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/2\\\",\\n      \\\"snippet\\\": \\\"Snippet 2.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "start-zero",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=0&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 2,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 0,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 2\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/2\\\",\\n      \\\"snippet\\\": \\\"Snippet 2.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "start-string",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=3&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 2,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": \\\"30\\\",\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": \\\"31\\\",\\n      \\\"title\\\": \\\"Result 2\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/2\\\",\\n      \\\"snippet\\\": \\\"Snippet 2.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "start-true",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=true&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 2,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 2,\\n      \\\"title\\\": \\\"Result 2\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/2\\\",\\n      \\\"snippet\\\": \\\"Snippet 2.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "start-array",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=2&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 2,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": \\\"20\\\",\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": \\\"21\\\",\\n      \\\"title\\\": \\\"Result 2\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/2\\\",\\n      \\\"snippet\\\": \\\"Snippet 2.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "start-object",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=%5Bobject+Object%5D&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": \\\"[object Object]0\\\",\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "start-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Cannot read properties of null (reading 'toString')\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "safe-off",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=off",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "safe-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=null",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "safe-zero",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=0",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "safe-own-tostring",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Cannot convert object to primitive value\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "optional-all",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active&dateRestrict=d7&siteSearch=pages.synthetic.test&fileType=pdf&hl=ko",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "optional-falsy",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "optional-values",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active&dateRestrict=5&siteSearch=a%2Cb&fileType=true&hl=%5Bobject+Object%5D",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "optional-own-tostring",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Cannot convert object to primitive value\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-two",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 2,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 2,\\n      \\\"title\\\": \\\"Result 2\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/2\\\",\\n      \\\"snippet\\\": \\\"Snippet 2.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-ten",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 10,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 2,\\n      \\\"title\\\": \\\"Result 2\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/2\\\",\\n      \\\"snippet\\\": \\\"Snippet 2.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 3,\\n      \\\"title\\\": \\\"Result 3\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/3\\\",\\n      \\\"snippet\\\": \\\"Snippet 3.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 4,\\n      \\\"title\\\": \\\"Result 4\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/4\\\",\\n      \\\"snippet\\\": \\\"Snippet 4.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 5,\\n      \\\"title\\\": \\\"Result 5\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/5\\\",\\n      \\\"snippet\\\": \\\"Snippet 5.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 6,\\n      \\\"title\\\": \\\"Result 6\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/6\\\",\\n      \\\"snippet\\\": \\\"Snippet 6.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 7,\\n      \\\"title\\\": \\\"Result 7\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/7\\\",\\n      \\\"snippet\\\": \\\"Snippet 7.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 8,\\n      \\\"title\\\": \\\"Result 8\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/8\\\",\\n      \\\"snippet\\\": \\\"Snippet 8.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 9,\\n      \\\"title\\\": \\\"Result 9\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/9\\\",\\n      \\\"snippet\\\": \\\"Snippet 9.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    },\\n    {\\n      \\\"position\\\": 10,\\n      \\\"title\\\": \\\"Result 10\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/10\\\",\\n      \\\"snippet\\\": \\\"Snippet 10.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-fallbacks",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"unknown\\\",\\n  \\\"searchTime\\\": \\\"unknown\\\",\\n  \\\"resultsCount\\\": 3,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/a\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    },\\n    {\\n      \\\"position\\\": 2,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"link\\\": \\\"b\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\",\\n      \\\"displayLink\\\": \\\"d\\\"\\n    },\\n    {\\n      \\\"position\\\": 3,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\",\\n      \\\"displayLink\\\": 7\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-item-primitives",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"unknown\\\",\\n  \\\"searchTime\\\": \\\"unknown\\\",\\n  \\\"resultsCount\\\": 5,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    },\\n    {\\n      \\\"position\\\": 2,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    },\\n    {\\n      \\\"position\\\": 3,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    },\\n    {\\n      \\\"position\\\": 4,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    },\\n    {\\n      \\\"position\\\": 5,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-item-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Cannot read properties of null (reading 'title')\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-values-copied",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"unknown\\\",\\n  \\\"searchTime\\\": \\\"unknown\\\",\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": {\\n        \\\"nested\\\": [\\n          1,\\n          \\\"two\\\",\\n          null\\n        ]\\n      },\\n      \\\"link\\\": [\\n        \\\"x\\\"\\n      ],\\n      \\\"snippet\\\": \\\"café 😀 \\\\ud800\\\",\\n      \\\"displayLink\\\": 1.5e+300\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-empty-items",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-no-items",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-items-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-items-length-zero",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-items-string",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: data.items.map is not a function\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-items-object",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: data.items.map is not a function\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-items-number",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: data.items.map is not a function\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-data-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Cannot read properties of null (reading 'items')\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-data-string",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-data-array",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No search results found for query: \\\"cats\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-not-json",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Unexpected token '<', \\\"<html>busy</html>\\\" is not valid JSON\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-empty-body",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Unexpected end of JSON input\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-bom",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-search-information-falsy",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"unknown\\\",\\n  \\\"searchTime\\\": \\\"unknown\\\",\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-search-information-values",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"0\\\",\\n  \\\"searchTime\\\": [\\n    0.5\\n  ],\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-search-information-string",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"unknown\\\",\\n  \\\"searchTime\\\": \\\"unknown\\\",\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-search-information-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"unknown\\\",\\n  \\\"searchTime\\\": \\\"unknown\\\",\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "results-status-201",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"cats\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Result 1\\\",\\n      \\\"link\\\": \\\"https://pages.synthetic.test/1\\\",\\n      \\\"snippet\\\": \\\"Snippet 1.\\\",\\n      \\\"displayLink\\\": \\\"pages.synthetic.test\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "api-error-text",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search API error (403): Forbidden: the key is not valid.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "api-error-json",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search API error (429): {\\\"error\\\":{\\\"code\\\":429,\\\"message\\\":\\\"Quota exceeded.\\\"}}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "api-error-bytes",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search API error (500): a�b�\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "api-error-empty",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search API error (404): \"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "api-error-300",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search API error (300): Choices\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "transport-error",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: fetch failed\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "transport-error-empty-message",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: \"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "transport-rejection",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Unknown error occurred\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "transport-rejection-error-like",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=cats&num=10&start=1&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search failed: Unknown error occurred\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-results",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=sunset&num=2&start=1&searchType=image&safe=off&imgSize=large&imgType=photo&imgColorType=color",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"sunset\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 2,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Image 1\\\",\\n      \\\"link\\\": \\\"https://images.synthetic.test/1.png\\\",\\n      \\\"displayLink\\\": \\\"images.synthetic.test\\\",\\n      \\\"thumbnail\\\": \\\"https://thumbs.synthetic.test/1.jpg\\\",\\n      \\\"contextLink\\\": \\\"https://pages.synthetic.test/gallery/1\\\",\\n      \\\"width\\\": 641,\\n      \\\"height\\\": 481,\\n      \\\"size\\\": 1000,\\n      \\\"snippet\\\": \\\"Image snippet 1.\\\"\\n    },\\n    {\\n      \\\"position\\\": 2,\\n      \\\"title\\\": \\\"Image 2\\\",\\n      \\\"link\\\": \\\"https://images.synthetic.test/2.png\\\",\\n      \\\"displayLink\\\": \\\"images.synthetic.test\\\",\\n      \\\"thumbnail\\\": \\\"https://thumbs.synthetic.test/2.jpg\\\",\\n      \\\"contextLink\\\": \\\"https://pages.synthetic.test/gallery/2\\\",\\n      \\\"width\\\": 642,\\n      \\\"height\\\": 482,\\n      \\\"size\\\": 2000,\\n      \\\"snippet\\\": \\\"Image snippet 2.\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-defaults",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=moon&num=10&start=1&searchType=image&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"moon\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 1,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"Image 1\\\",\\n      \\\"link\\\": \\\"https://images.synthetic.test/1.png\\\",\\n      \\\"displayLink\\\": \\\"images.synthetic.test\\\",\\n      \\\"thumbnail\\\": \\\"https://thumbs.synthetic.test/1.jpg\\\",\\n      \\\"contextLink\\\": \\\"https://pages.synthetic.test/gallery/1\\\",\\n      \\\"width\\\": 641,\\n      \\\"height\\\": 481,\\n      \\\"size\\\": 1000,\\n      \\\"snippet\\\": \\\"Image snippet 1.\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-optional-falsy",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=moon&num=10&start=1&searchType=image&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No image results found for query: \\\"moon\\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-optional-values",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=moon&num=10&start=2&searchType=image&safe=active&imgSize=5&imgType=a&imgColorType=true",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"moon\\\",\\n  \\\"totalResults\\\": \\\"1230\\\",\\n  \\\"searchTime\\\": 0.25,\\n  \\\"resultsCount\\\": 2,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": \\\"20\\\",\\n      \\\"title\\\": \\\"Image 1\\\",\\n      \\\"link\\\": \\\"https://images.synthetic.test/1.png\\\",\\n      \\\"displayLink\\\": \\\"images.synthetic.test\\\",\\n      \\\"thumbnail\\\": \\\"https://thumbs.synthetic.test/1.jpg\\\",\\n      \\\"contextLink\\\": \\\"https://pages.synthetic.test/gallery/1\\\",\\n      \\\"width\\\": 641,\\n      \\\"height\\\": 481,\\n      \\\"size\\\": 1000,\\n      \\\"snippet\\\": \\\"Image snippet 1.\\\"\\n    },\\n    {\\n      \\\"position\\\": \\\"21\\\",\\n      \\\"title\\\": \\\"Image 2\\\",\\n      \\\"link\\\": \\\"https://images.synthetic.test/2.png\\\",\\n      \\\"displayLink\\\": \\\"images.synthetic.test\\\",\\n      \\\"thumbnail\\\": \\\"https://thumbs.synthetic.test/2.jpg\\\",\\n      \\\"contextLink\\\": \\\"https://pages.synthetic.test/gallery/2\\\",\\n      \\\"width\\\": 642,\\n      \\\"height\\\": 482,\\n      \\\"size\\\": 2000,\\n      \\\"snippet\\\": \\\"Image snippet 2.\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-fields-missing",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=moon&num=10&start=1&searchType=image&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"{\\n  \\\"query\\\": \\\"moon\\\",\\n  \\\"totalResults\\\": \\\"unknown\\\",\\n  \\\"searchTime\\\": \\\"unknown\\\",\\n  \\\"resultsCount\\\": 5,\\n  \\\"results\\\": [\\n    {\\n      \\\"position\\\": 1,\\n      \\\"title\\\": \\\"t\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    },\\n    {\\n      \\\"position\\\": 2,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    },\\n    {\\n      \\\"position\\\": 3,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    },\\n    {\\n      \\\"position\\\": 4,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"width\\\": 0,\\n      \\\"size\\\": null,\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    },\\n    {\\n      \\\"position\\\": 5,\\n      \\\"title\\\": \\\"No title\\\",\\n      \\\"snippet\\\": \\\"No snippet available\\\"\\n    }\\n  ]\\n}\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-no-results",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=moon&num=10&start=1&searchType=image&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No image results found for query: \\\"  moon  \\\"\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-api-error",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=moon&num=10&start=1&searchType=image&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Image search API error (500): Backend error\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-transport-error",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=moon&num=10&start=1&searchType=image&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Image search failed: fetch failed\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-transport-rejection",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=moon&num=10&start=1&searchType=image&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Image search failed: Unknown error occurred\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-item-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [
+              {
+                "request": {
+                  "method": "GET",
+                  "url": "https://customsearch.googleapis.com/customsearch/v1?key=synthetic-key&cx=synthetic-engine&q=moon&num=10&start=1&searchType=image&safe=active",
+                  "headers": [
+                    [
+                      "Accept",
+                      "application/json"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Image search failed: Cannot read properties of null (reading 'title')\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-num-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Image search failed: Cannot read properties of null (reading 'toString')\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-query-empty",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Search query cannot be empty.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "image-args-null",
+      "result": {
+        "ops": [
+          {
+            "events": [],
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Google Search Client\",\"version\":\"1.0.0\"},\"instructions\":\"Provides Google Custom Search functionality using the Google Custom Search REST API to search the web and find images\"}"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          },
+          {
+            "events": [],
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot destructure property 'query' of 'args' as it is null.\"}]"
+            },
+            "stored": [
+              "synthetic-key",
+              "synthetic-engine"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

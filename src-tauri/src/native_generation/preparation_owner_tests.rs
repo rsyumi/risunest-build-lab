@@ -1,5 +1,5 @@
 use super::*;
-use crate::{native_generation::{cbs::Entropy, prepare::{PreparedSend, prepare_ollama_owned}, owner::OwnerLimits},
+use crate::{native_generation::{prepare::{PreparedSend, prepare_ollama_owned}, owner::OwnerLimits},
     persistent_store::generation::preparation_tests::{database, stored}};
 use serde_json::{json, Value};
 use std::{future::Future, task::Poll, time::Duration};
@@ -19,9 +19,7 @@ fn operation_fixture() -> (Operation, Arc<Semaphore>, std::sync::Weak<()>) {
 
 fn snapshot(patch: &Value) -> PreparationSnapshot {
     let (_directory, mut store, intent) = stored(&database(patch));
-    let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    snapshot.entropy = Some(Entropy::pinned(1_700_000_000_000.0, &[0.25, 0.75]));
-    snapshot
+    store.generation_preparation_snapshot(&intent).unwrap()
 }
 
 fn result(attempt: PreparationAttempt) -> (Result<Value, PreparationError>, super::super::preparation_effects::PreparedVariablePlan) {
@@ -34,7 +32,7 @@ fn result(attempt: PreparationAttempt) -> (Result<Value, PreparationError>, supe
 #[tokio::test]
 async fn owned_preparation_matches_sync_prompt_prefix_stop_and_failures() {
     for (patch, stopped, failure) in [
-        (json!({"preset":{"mainPrompt":"{{random::FIRST::SECOND}}"}}), false, None),
+        (json!({"preset":{"mainPrompt":"{{random::SAME::SAME}}"}}), false, None),
         (json!({"preset":{"maxContext":1,"maxResponse":0}}), false, Some(PreparationError::ContextLimit)),
         (json!({"root":{"ttsAutoSpeech":true}}), false, Some(PreparationError::Unsupported("ttsAutoSpeech".into()))),
         (json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
@@ -45,8 +43,7 @@ async fn owned_preparation_matches_sync_prompt_prefix_stop_and_failures() {
             {"type":"v2SetVar","operator":"=","var":"stopped","valueType":"value","value":"true","indent":0},
             {"type":"v2StopPromptSending","indent":0}]}]}}), true, None),
     ] {
-        let mut snapshot = snapshot(&patch);
-        snapshot.admitted_stop = stopped;
+        let snapshot = snapshot(&patch);
         let expected = result(prepare_ollama_owned(&snapshot));
         assert_eq!(expected.0.as_ref().err(), failure.as_ref(), "{patch}");
         let (operation, slots, weak) = operation_fixture();
@@ -591,6 +588,24 @@ async fn exhausted_step_admission_keeps_unrun_snapshot_and_owner_without_fabrica
     assert!(weak.upgrade().is_none());
 }
 
+// A start trigger loop that draws `Math.random()` without end runs until the preparation budget ends it, under limits
+// that prepare the same send without the loop.
+#[tokio::test]
+async fn a_runaway_drawing_loop_ends_at_the_preparation_work_limit() {
+    let looping = json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
+        {"type":"v2Loop","indent":0},
+        {"type":"v2SetVar","operator":"=","var":"drawn","valueType":"value","value":"{{random}}","indent":1},
+        {"type":"v2EndIndent","endOfLoop":true,"indent":1}]}]}});
+    for (patch, failure) in [(json!({}), None), (looping, Some(PreparationError::Invalid("limit:work".into())))] {
+        let operation = Operation::new_with_liveness(Arc::new(Semaphore::new(1)), risunest_ir::Limits {
+            max_work: 1 << 22, ..prepare::PREPARATION_LIMITS
+        }, Arc::new(())).unwrap();
+        let resources = Resources::no_memory(operation, OwnerLimits::production().transport).unwrap();
+        let completion = prepare(snapshot(&patch), resources).await;
+        let CompletionValue::Prepared { attempt, .. } = &completion.value else { panic!("{patch}") };
+        assert_eq!(attempt.result.as_ref().err(), failure.as_ref(), "{patch}");
+    }
+}
 
 #[tokio::test]
 async fn hard_stop_after_blocking_terminal_conversion_retains_real_prefix_until_output_drop() {
