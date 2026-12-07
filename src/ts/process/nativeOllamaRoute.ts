@@ -140,6 +140,8 @@ export interface NativeOllamaRouteOptions {
     ollamaSdk?: boolean
     /** The send's memory is hanurai. */
     hanuraiMemory?: boolean
+    /** Speaks a buffered reply that a later failure keeps, before the failure is handled, as TS speaks it first. */
+    speakFailedOutput?(speech: NonNullable<NativeGenerationStatus['speech']>): Promise<void>
 }
 
 /**
@@ -150,7 +152,8 @@ export interface NativeOllamaRouteOptions {
  */
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
     | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean;
-        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket } }
+        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket };
+        speech?: NonNullable<NativeGenerationStatus['speech']> }
     | { completed: false; stopped?: boolean }
     | { completed: false; error: string; errorResponse: boolean }
     | { refused: string }
@@ -386,6 +389,9 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         // TS shows each one while the tool rounds run.
         for (const message of status.toolAlerts ?? []) alertError(message)
         options.onProgress?.(2)
+        if (status.phase === 'failed' && status.output === 'committed' && status.speech && !status.speech.streamed) {
+            await options.speakFailedOutput?.(status.speech)
+        }
         // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.
         if (!signal?.aborted && (status.phase === 'stale'
             || (status.phase === 'failed' && status.failure && reportsFailure(status.failure, status.streaming, options)))) {
@@ -397,7 +403,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)
         return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled,
-            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }) }
+            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
+            ...(status.speech && { speech: status.speech }) }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {

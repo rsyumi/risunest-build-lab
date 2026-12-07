@@ -381,22 +381,27 @@ fn the_handlers_call_decides_the_declines_and_writes_nothing() {
 fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
     let (_directory, mut store) = fixture_with(|database| {
         database["characters"][0]["customscript"] = json!([editinput("plugin", "regex")]);
-        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
-            {"type": "impersonate", "role": "char", "value": "Impersonated."},
-        ]))]);
     });
     // Neither a returned `/` nor an empty text is a command or a blank input, and the starting state was already decided.
-    // The composer was not blank, so the `input` trigger runs before the rest.
     for (text, data) in [("/hello [plugin]", "/hello [regex]"), ("", "")] {
         let mut request = with_handlers(&store, text, InputPhase::Chained);
         request.host.plugins.settled = false;
         let InputReply::Committed { revision, .. } = run(&mut store, &request).unwrap() else { panic!("{text:?} not committed") };
         assert_eq!(revision, request.expected_revision + 1);
-        let mut rows = rows(&store);
-        let (row, trigger) = (rows.pop().unwrap(), rows.pop().unwrap());
-        assert_eq!((trigger["role"].as_str(), trigger["data"].as_str()), (Some("char"), Some("Impersonated.")), "{text:?}");
+        let row = rows(&store).pop().unwrap();
         assert_eq!((row["role"].as_str(), row["data"].as_str(), row["time"].as_f64()), (Some("user"), Some(data), Some(NOW)), "{text:?}");
     }
+
+    // A trigger that runs for input and appeared between the two calls declines this one, and nothing is written.
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+            {"type": "impersonate", "role": "char", "value": "Impersonated."},
+        ]))]);
+    });
+    let revision = store.revision().unwrap();
+    let request = with_handlers(&store, "hello", InputPhase::Chained);
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed("trigger-with-handlers") });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 }
 
 #[test]

@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/response.oracle.test.ts",
-  "fixtureSha256": "140519e8d2ebb5971efded9ef53ea857c27bf704cae1ee5afd607127c71bd896",
+  "fixtureSha256": "b52a7140d168f9996e6287ce6b10d3773be9ea7d6b73dedc41994fe032dc9581",
   "tsSourceSha256": {
     "src/ts/characters.ts": "01d8ced5c3c4c7ffc226f5b78fb4cd8eb217ea44735ac2428f666a9f6d818ee9",
     "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
-    "src/ts/process/index.svelte.ts": "30fef03e01762efd3c3d5978bf0bdc42ae37dcf5821707b7426070f05d260922",
+    "src/ts/process/index.svelte.ts": "5776936f3ff083858ab62ff59345023514ea4e2fa3a0b1ed34ab3f8d8988b1ba",
     "src/ts/process/scripts.ts": "a9db2f39a06f2a9c3f5edf3a0a16bbc917e77ba990f805520f98850b74495be7",
     "src/ts/process/currentChatParserPass.ts": "8e463cdc7a708aeb8c342c869ec865c4b21b4940cc02a25c8b8661ca6cf5fca5",
     "src/ts/process/inlayScreen.ts": "4003ffc532ceff0a4b96ddb7fc06ab20bec1640fb750dc8b357806741f5a6827",
@@ -9386,6 +9386,172 @@
       }
     },
     {
+      "id": "tts-auto-speech",
+      "result": {
+        "entry": {
+          "response": {
+            "type": "success",
+            "result": "Spoken.",
+            "model": "ollama-hosted"
+          },
+          "continue": false,
+          "generationId": "00000000-0000-4000-8000-000000000001",
+          "saying": "character",
+          "generationInfo": {
+            "model": "Ollama Local synthetic-model",
+            "generationId": "00000000-0000-4000-8000-000000000001",
+            "inputTokens": 71,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "stageTiming": {
+              "stage1": 0,
+              "stage2": 0,
+              "stage3": 0,
+              "stage4": 0
+            }
+          },
+          "promptInfo": {},
+          "character": {
+            "chaId": "character",
+            "name": "Synthetic character",
+            "type": "character",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "emotionImages": [],
+            "inlayViewScreen": null,
+            "viewScreen": "none",
+            "customscript": [],
+            "triggerscript": []
+          },
+          "presetRegex": [],
+          "settings": {
+            "removeIncompleteResponse": false,
+            "ttsAutoSpeech": true
+          },
+          "plugins": {
+            "editoutput": 1,
+            "chatOutput": 0
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a",
+                "futureMessage": {
+                  "preserve": true
+                }
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              }
+            ],
+            "lastMemory": "NewChat"
+          }
+        },
+        "exit": {
+          "application": {
+            "result": "Spoken. [h]",
+            "emoChanged": false,
+            "resendChat": false
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a",
+                "futureMessage": {
+                  "preserve": true
+                }
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              },
+              {
+                "role": "char",
+                "data": "Spoken. [h]",
+                "saying": "character",
+                "time": 1767225600000,
+                "generationInfo": {
+                  "model": "Ollama Local synthetic-model",
+                  "generationId": "00000000-0000-4000-8000-000000000001",
+                  "inputTokens": 71,
+                  "outputTokens": 64,
+                  "maxContext": 4000,
+                  "stageTiming": {
+                    "stage1": 0,
+                    "stage2": 0,
+                    "stage3": 0,
+                    "stage4": 0
+                  }
+                },
+                "promptInfo": {},
+                "chatId": "00000000-0000-4000-8000-000000000001"
+              }
+            ],
+            "lastMemory": "NewChat"
+          }
+        },
+        "hooks": [
+          {
+            "hook": 0,
+            "data": "Spoken.",
+            "reply": {
+              "value": "Spoken. [h]"
+            }
+          }
+        ],
+        "listenerCalls": 0,
+        "emotions": null,
+        "send": {
+          "returned": true
+        },
+        "alerts": [],
+        "requests": 1
+      }
+    },
+    {
       "id": "decline-output-trigger",
       "result": {
         "entry": {
@@ -9724,172 +9890,6 @@
           }
         ],
         "listenerCalls": 1,
-        "emotions": null,
-        "send": {
-          "returned": true
-        },
-        "alerts": [],
-        "requests": 1
-      }
-    },
-    {
-      "id": "decline-tts",
-      "result": {
-        "entry": {
-          "response": {
-            "type": "success",
-            "result": "Spoken.",
-            "model": "ollama-hosted"
-          },
-          "continue": false,
-          "generationId": "00000000-0000-4000-8000-000000000001",
-          "saying": "character",
-          "generationInfo": {
-            "model": "Ollama Local synthetic-model",
-            "generationId": "00000000-0000-4000-8000-000000000001",
-            "inputTokens": 71,
-            "outputTokens": 64,
-            "maxContext": 4000,
-            "stageTiming": {
-              "stage1": 0,
-              "stage2": 0,
-              "stage3": 0,
-              "stage4": 0
-            }
-          },
-          "promptInfo": {},
-          "character": {
-            "chaId": "character",
-            "name": "Synthetic character",
-            "type": "character",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [
-              "Alternate greeting."
-            ],
-            "emotionImages": [],
-            "inlayViewScreen": null,
-            "viewScreen": "none",
-            "customscript": [],
-            "triggerscript": []
-          },
-          "presetRegex": [],
-          "settings": {
-            "removeIncompleteResponse": false,
-            "ttsAutoSpeech": true
-          },
-          "plugins": {
-            "editoutput": 1,
-            "chatOutput": 0
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "exit": {
-          "application": {
-            "result": "Spoken. [h]",
-            "emoChanged": false,
-            "resendChat": false
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Spoken. [h]",
-                "saying": "character",
-                "time": 1767225600000,
-                "generationInfo": {
-                  "model": "Ollama Local synthetic-model",
-                  "generationId": "00000000-0000-4000-8000-000000000001",
-                  "inputTokens": 71,
-                  "outputTokens": 64,
-                  "maxContext": 4000,
-                  "stageTiming": {
-                    "stage1": 0,
-                    "stage2": 0,
-                    "stage3": 0,
-                    "stage4": 0
-                  }
-                },
-                "promptInfo": {},
-                "chatId": "00000000-0000-4000-8000-000000000001"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "hooks": [
-          {
-            "hook": 0,
-            "data": "Spoken.",
-            "reply": {
-              "value": "Spoken. [h]"
-            }
-          }
-        ],
-        "listenerCalls": 0,
         "emotions": null,
         "send": {
           "returned": true

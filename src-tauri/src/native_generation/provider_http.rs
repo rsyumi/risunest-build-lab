@@ -7,6 +7,7 @@ use super::{
 use reqwest::{header::{self, HeaderMap, HeaderName, HeaderValue}, Method, Url};
 use risunest_ir::{json, Budget, Charge, Error, Text, TextBuilder, Value};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
+use risunest_providers::common::built::{BuiltRequest, FetchError};
 use std::time::Duration;
 
 pub(super) const HTTP_ERROR_PREFIX: &str = "httpError";
@@ -98,7 +99,8 @@ pub(super) fn prepare_request(request: HttpRequestSpec, limits: TransportLimits,
     }
     if request.url.len() > limits.max_url_bytes { return Err(Failure::Limit("url-bytes")); }
     let url = Url::parse(&request.url).map_err(|_| Failure::InvalidHost)?;
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() { return Err(Failure::InvalidHost); }
+    let fetched = url.scheme() == "data" || (matches!(url.scheme(), "http" | "https") && url.host().is_some());
+    if !fetched { return Err(Failure::InvalidHost); }
     if !url.username().is_empty() || url.password().is_some() { return Err(Failure::Userinfo); }
     if request.body.len() > limits.max_request_bytes { return Err(Failure::Limit("request-body-bytes")); }
     let body_charge = budget.reserve_owned(request.body.capacity()).map_err(|error| transport::at(Stage::Request, error))?;
@@ -141,6 +143,7 @@ async fn exchange_with_idle(request: HttpRequestSpec, limits: TransportLimits, c
 
 pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportLimits, context: &TransportContext, source: &str,
     stream_idle: Option<Duration>) -> Result<OpenResponse, Failure> {
+    if wire.url().scheme() == "data" { return data_response(wire.url()); }
     let cancel = &context.cancel;
     let idle = stream_idle.map(|local| if local_stream_url(wire.url()) { local } else { DEFAULT_STREAM_IDLE });
     let client = plugin_client_with_idle_timeout(idle).map_err(|_| network_failure(Stage::Request))?;
@@ -163,6 +166,39 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
             .filter(|n| *n <= limits.decode.max_header_bytes).ok_or(Failure::Limit("response-header-bytes"))?;
     }
     Ok(OpenResponse { status, response })
+}
+
+/// The HTTP plugin answers a `data:` URL itself: status 200, the URL's media type and its decoded body.
+fn data_response(url: &Url) -> Result<OpenResponse, Failure> {
+    let refused = |text: &str| diagnostic("network", Stage::Request, None, None, Some(quoted(text)));
+    let data = data_url::DataUrl::process(url.as_str()).map_err(|_| refused("failed to process data url"))?;
+    let (body, _) = data.decode_to_vec().map_err(|_| refused("failed to decode data url into bytes"))?;
+    let mut response = tauri::http::Response::new(reqwest::Body::from(body));
+    let media = HeaderValue::from_str(&data.mime_type().to_string()).map_err(|_| refused("failed to process data url"))?;
+    response.headers_mut().insert(header::CONTENT_TYPE, media);
+    Ok(OpenResponse { status: 200, response: response.into() })
+}
+
+/// A request whose URL `fetch` refuses fails before any network access, as a `fetch` that threw. Both `globalFetch` and
+/// `fetchNative` run the body interceptors first, so a route calls this after `intercept`.
+pub(super) fn fetch_refusal(error: Option<FetchError>) -> Result<(), Failure> {
+    match error {
+        Some(error) => Err(fetch_failure(error)),
+        None => Ok(()),
+    }
+}
+
+/// `globalFetch` reads the URL with `new URL` before its body interceptors run, so on a buffered route a URL that does
+/// not parse fails before `intercept`; credentials and a refused scheme fail after it, in `fetch`.
+pub(super) fn global_fetch_url_refusal(built: &BuiltRequest) -> Result<(), Failure> {
+    match built.fetch_error {
+        Some(error @ FetchError::InvalidUrl) => Err(fetch_failure(error)),
+        _ => Ok(()),
+    }
+}
+
+fn fetch_failure(error: FetchError) -> Failure {
+    diagnostic("network", Stage::Request, None, None, Some(quoted(error.error_text())))
 }
 
 pub(super) async fn read_buffered(opened: OpenResponse, limits: TransportLimits, context: &TransportContext) -> Result<BufferedResponse, Failure> {

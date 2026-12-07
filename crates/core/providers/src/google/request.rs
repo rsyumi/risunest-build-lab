@@ -3,17 +3,17 @@
 //! the plugin hooks arrive as resolved inputs.
 
 use super::settings::Settings;
-use crate::common::built::{utf8, wire_headers, BuiltRequest};
+use crate::common::built::{url_text, wire_headers, wire_spec, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::params;
 use crate::common::schema::simplify_schema;
 use crate::common::settings::SamplingSettings;
 use crate::common::tools::{tool_call_matches, DecodedToolCall, ToolResponsePart};
-use crate::common::url::href;
 use crate::common::{wire, BuildError};
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, Role};
-use risunest_ir::provider::{HttpMethod, HttpRequestSpec, LlmFlag, LlmFormat, ProviderCall, ResponseKind};
+use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall, ResponseKind};
 use risunest_ir::{Budget, Error, Text};
+use risunest_url::Url;
 
 /// What `requestGoogleCloudVertex` takes from `arg` besides the [`ProviderCall`].
 pub struct RequestInputs<'a> {
@@ -80,49 +80,6 @@ fn vertex_global_only(id: &Text) -> bool {
     let flash = all.starts_with(&text("gemini-3.")) && matches!(all.get(9), Some(&unit) if (0x35..=0x38).contains(&unit))
         && all[10..].starts_with(&text("-flash"));
     preview || flash
-}
-
-fn safe_segment(text: &Text) -> bool {
-    text.units().all(|unit| unit < 128 && ((unit as u8).is_ascii_alphanumeric() || matches!(unit as u8, b'.' | b'_' | b'-')))
-}
-
-/// `URLSearchParams` serialization of one value (`application/x-www-form-urlencoded`).
-fn form_encode(value: &Text) -> Result<String, BuildError> {
-    let plain = value.as_unicode().ok_or(BuildError::Unsupported("google-key-form"))?;
-    let mut output = String::new();
-    for byte in plain.bytes() {
-        match byte {
-            b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => output.push(byte as char),
-            b' ' => output.push('+'),
-            _ => output.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    Ok(output)
-}
-
-/// A key interpolated into the query as it is must read the same after `fetch` has parsed the URL.
-pub(super) fn raw_key(key: &Text) -> Result<&str, BuildError> {
-    key.as_unicode().filter(|plain| plain.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'~' | b'*')))
-        .ok_or(BuildError::Unsupported("google-key-form"))
-}
-
-/// The URL of a request that is not sent to Vertex: `arg.customURL` joined with the model path and the form-encoded
-/// key, or the fixed Gemini URL with the key as it is. It reads settings only, so a projection checks it before a
-/// request is built.
-pub(super) fn studio_url(custom_url: Option<&Text>, internal_id: &Text, api_key: &Text, stream: bool) -> Result<String, BuildError> {
-    let endpoint_name = if stream { "streamGenerateContent" } else { "generateContent" };
-    if let Some(custom) = custom_url.filter(|url| url.len_units() != 0) {
-        let mut base = utf8(custom)?;
-        if !base.ends_with('/') { base.push('/'); }
-        if base.contains(['?', '#']) || !safe_segment(internal_id) { return Err(BuildError::Unsupported("google-custom-url")); }
-        let mut url = href(&format!("{base}models/{}:{endpoint_name}", utf8(internal_id)?))?;
-        url.push_str(&format!("?key={}", form_encode(api_key)?));
-        if stream { url.push_str("&alt=sse"); }
-        return Ok(url);
-    }
-    if !safe_segment(internal_id) { return Err(BuildError::Unsupported("google-url-form")); }
-    let suffix = if stream { "&alt=sse" } else { "" };
-    Ok(format!("https://generativelanguage.googleapis.com/v1beta/models/{}:{endpoint_name}?key={}{suffix}", utf8(internal_id)?, raw_key(api_key)?))
 }
 
 fn tool_chat(call: &DecodedToolCall, budget: &Budget) -> Result<(Chat, Chat), BuildError> {
@@ -391,19 +348,33 @@ pub fn build_request(
     if settings.json_schema_enabled || call.schema.is_some() { return Err(BuildError::Unsupported("json-schema")); }
 
     let api_key = match inputs.key.filter(|key| key.len_units() != 0) { Some(key) => key, None => &settings.access_token };
-    let custom_url = inputs.custom_url.filter(|url| url.len_units() != 0);
-    let url: String = if custom_url.is_none() && vertex {
+    let endpoint_name = if stream { "streamGenerateContent" } else { "generateContent" };
+    let (id, key) = (url_text(internal_id), url_text(api_key));
+    let url: String = if let Some(custom) = inputs.custom_url.filter(|url| url.len_units() != 0) {
+        // `new URL(`models/${id}:${endpoint}`, baseURL)` throws when the base or the joined URL is invalid.
+        let invalid = || -> Result<BuildError, Error> { Ok(BuildError::Thrown(js::text("Invalid URL", budget)?)) };
+        let mut base = url_text(custom);
+        if !base.ends_with('/') { base.push('/'); }
+        let Ok(base) = Url::parse_in(&base, None, budget)? else { return Err(invalid()?) };
+        let Ok(mut joined) = Url::parse_in(&format!("models/{id}:{endpoint_name}"), Some(&base), budget)? else { return Err(invalid()?) };
+        let mut search = joined.search_params();
+        search.set("key", &key);
+        if stream { search.set("alt", "sse"); }
+        joined.set_search_params(&search)?;
+        joined.href().to_owned()
+    } else if vertex {
         let endpoint = if stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
-        let region = if vertex_global_only(internal_id) { js::text("global", budget)? } else { settings.vertex_region.copy(budget)? };
-        if !safe_segment(&settings.project_id) || !safe_segment(&region) || !safe_segment(internal_id) { return Err(BuildError::Unsupported("google-url-form")); }
-        let (project, region, id) = (utf8(&settings.project_id)?, utf8(&region)?, utf8(internal_id)?);
+        let region = if vertex_global_only(internal_id) { "global".to_owned() } else { url_text(&settings.vertex_region) };
+        let project = url_text(&settings.project_id);
         if region == "global" {
             format!("https://aiplatform.googleapis.com/v1/projects/{project}/locations/{region}/publishers/google/models/{id}:{endpoint}")
         } else {
             format!("https://{region}-aiplatform.googleapis.com/v1/projects/{project}/locations/{region}/publishers/google/models/{id}:{endpoint}")
         }
+    } else if stream {
+        format!("https://generativelanguage.googleapis.com/v1beta/models/{id}:streamGenerateContent?key={key}&alt=sse")
     } else {
-        studio_url(custom_url, internal_id, api_key, stream)?
+        format!("https://generativelanguage.googleapis.com/v1beta/models/{id}:generateContent?key={key}")
     };
 
     // `will return error if functionDeclarations is empty`
@@ -411,14 +382,9 @@ pub fn build_request(
     params::apply_additional_parameters(&mut body, &mut headers, &settings.additional_params, budget)?;
 
     let bytes = wire::stringify(&body, budget)?.ok_or(BuildError::Unsupported("undefined-body"))?;
-    let spec = HttpRequestSpec {
-        method: HttpMethod::Post,
-        url: url.clone(),
-        headers: wire_headers(&headers, ResponseKind::Sse)?,
-        body: bytes,
-        response: if stream { ResponseKind::Sse } else { ResponseKind::Buffered },
-    };
-    Ok(BuiltRequest { spec, raw_url: url, body, headers })
+    let kind = if stream { ResponseKind::Sse } else { ResponseKind::Buffered };
+    let (spec, fetch_error) = wire_spec(&url, wire_headers(&headers, ResponseKind::Sse)?, bytes, kind, budget)?;
+    Ok(BuiltRequest { spec, raw_url: url, fetch_error, body, headers })
 }
 
 fn inline_data(modal: &Multimodal) -> Result<&Text, BuildError> {

@@ -238,24 +238,26 @@ fn assert_declined(id: &str, entry: &Jv, error: BuildError, progress: Progress, 
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 145;
-const REQUEST_DECLINED: [&str; 10] = [
-    "proxy-url-userinfo-declines", "proxy-url-dot-segment-declines", "proxy-url-numeric-host-declines", "proxy-url-not-a-url-declines",
-    "proxy-url-ipv4-three-labels-declines", "proxy-url-ipv4-leading-zero-declines", "proxy-url-ipv4-trailing-dot-declines",
-    "proxy-url-ipv4-five-labels-declines", "proxy-url-ipv4-out-of-range-declines", "proxy-url-ipv4-hex-declines",
+const REQUEST_CASES: usize = 164;
+/// The URLs `fetch` rejects before any request.
+const REQUEST_REFUSED: [&str; 14] = [
+    "proxy-url-userinfo-fails", "proxy-url-userinfo-stream-throws", "proxy-url-not-a-url-fails", "proxy-url-not-a-url-stream-throws",
+    "proxy-url-relative-fails", "proxy-url-relative-stream-throws", "proxy-url-host-space-fails", "proxy-url-host-space-stream-throws",
+    "proxy-url-invalid-punycode-fails", "proxy-url-invalid-punycode-stream-throws", "proxy-url-refused-scheme-fails",
+    "proxy-url-refused-scheme-stream-throws", "proxy-url-ipv4-five-labels-fails", "proxy-url-ipv4-out-of-range-fails",
 ];
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
-    replay_requests(CASES[0], EXPECTED[0], REQUEST_CASES, &REQUEST_DECLINED, &["gpt4o-tools-with-multigen-fails"], true);
+    replay_requests(CASES[0], EXPECTED[0], REQUEST_CASES, &[], &["gpt4o-tools-with-multigen-fails"], &REQUEST_REFUSED, true);
 }
 
 #[test]
 fn nanogpt_requests_match_the_typescript_requests() {
-    replay_requests(NANOGPT_CASES[0], NANOGPT_EXPECTED[0], 33, &[], &[], false);
+    replay_requests(NANOGPT_CASES[0], NANOGPT_EXPECTED[0], 33, &[], &[], &[], false);
 }
 
-fn replay_requests(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, declines: &[&str], failures: &[&str], check_flags: bool) {
+fn replay_requests(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, declines: &[&str], failures: &[&str], refusals: &[&str], check_flags: bool) {
     let b = budget();
     let fixture = parse(cases_bytes, &b);
     let expected = parse(expected_bytes, &b);
@@ -265,7 +267,7 @@ fn replay_requests(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, decl
     assert_eq!(cases.len(), count);
     assert_eq!(observed.len(), count);
     assert_eq!(ids_of(cases, "declines"), declines, "the declined request cases changed");
-    let (mut sent, mut failed) = (0, Vec::new());
+    let (mut sent, mut failed, mut refused) = (0, Vec::new(), Vec::new());
     for (entry, record) in cases.iter().zip(observed) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -278,6 +280,23 @@ fn replay_requests(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, decl
             continue;
         }
         let requests = result.need("requests").list();
+        if let Ok(built) = &outcome {
+            if let Some(error) = built.fetch_error {
+                // `fetch` throws before any request: a buffered request fails, a streaming one throws.
+                assert!(requests.is_empty(), "{id}");
+                assert_eq!(s(&built.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
+                let streaming = built.spec.response == risunest_ir::provider::ResponseKind::Sse;
+                assert_eq!(result.need("outcome").need("type").string(), if streaming { "thrown" } else { "fail" }, "{id}: {error:?}");
+                if !streaming {
+                    let prefix = t("", &b);
+                    let context = ParseContext { flags: &prepared.flags, multi_gen: prepared.multi_gen, extract_json: prepared.extract_json.as_ref(), http_error_prefix: &prefix };
+                    let read = read_buffered(&BufferedReply::Transport { error: &t(error.error_text(), &b) }, &context, &b).unwrap();
+                    assert!(matches!(read.result, Buffered::Fail(_)) && read.failure.is_some(), "{id}");
+                }
+                refused.push(id);
+                continue;
+            }
+        }
         if requests.is_empty() {
             let Err(BuildError::Fail(text)) = outcome else { panic!("{id}: expected the same failure as TypeScript, got {outcome:?}") };
             assert_eq!(s(&text), result.need("preview").need("result").string(), "{id}");
@@ -299,7 +318,8 @@ fn replay_requests(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, decl
         sent += 1;
     }
     assert_eq!(failed, failures);
-    assert_eq!(sent + failed.len(), count - declines.len());
+    assert_eq!(refused, refusals, "the request cases `fetch` refuses changed");
+    assert_eq!(sent + failed.len() + refused.len(), count - declines.len());
     // The corpus must exercise the flags the builder branches on, not only name them.
     if !check_flags { return; }
     let seen: std::collections::HashSet<String> = observed.iter().flat_map(|record| record.need("result").need("model").need("flags").list().iter().map(Jv::string).collect::<Vec<_>>()).collect();

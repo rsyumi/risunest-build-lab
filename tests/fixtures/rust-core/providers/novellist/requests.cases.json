@@ -475,7 +475,7 @@
       ]
     },
     {
-      "id": "reverse-proxy-invalid-url-declines",
+      "id": "reverse-proxy-invalid-url-fails",
       "model": "reverse_proxy",
       "messages": [
         {
@@ -487,7 +487,6 @@
           "content": "Hello"
         }
       ],
-      "declines": "url-form",
       "db": {
         "forceReplaceUrl": "proxy"
       }

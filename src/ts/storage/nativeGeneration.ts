@@ -140,6 +140,8 @@ export interface NativeGenerationStatus {
     emotions?: string[]
     /** The `alertError` texts of the Send's tool rounds, in order. */
     toolAlerts?: string[]
+    /** The text the Send speaks if Auto Speech is on, once the reply is committed, and whether it was streamed. */
+    speech?: { text: string; streamed: boolean }
 }
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,

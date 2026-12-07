@@ -2633,7 +2633,26 @@
       ]
     },
     {
-      "id": "proxy-url-userinfo-declines",
+      "id": "proxy-url-userinfo-fails",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://user:pw@proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-url-userinfo-stream-throws",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://user:pw@proxy.example.test/v1/chat/completions",
@@ -2650,13 +2669,32 @@
           "content": "Hello"
         }
       ],
-      "declines": "url-form"
+      "stream": true
     },
     {
-      "id": "proxy-url-dot-segment-declines",
+      "id": "proxy-url-empty-userinfo",
       "model": "reverse_proxy",
       "db": {
-        "forceReplaceUrl": "https://proxy.example.test/v1/../v2/chat/completions",
+        "forceReplaceUrl": "https://@proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-url-empty-userinfo-stream",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://@proxy.example.test/v1/chat/completions",
         "customProxyRequestModel": "proxy-model",
         "proxyRequestModel": "custom"
       },
@@ -2670,10 +2708,49 @@
           "content": "Hello"
         }
       ],
-      "declines": "url-form"
+      "stream": true
     },
     {
-      "id": "proxy-url-numeric-host-declines",
+      "id": "proxy-url-dot-segment",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/../v2/./chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-url-dot-segment-stream",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/../v2/./chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "proxy-url-numeric-host",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://127.1/v1/chat/completions",
@@ -2689,11 +2766,108 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "proxy-url-not-a-url-declines",
+      "id": "proxy-url-numeric-host-stream",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "http://1.2.3/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "proxy-url-missing-slashes",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https:proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-url-missing-slashes-stream",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https:proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "proxy-url-ipv6",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "http://[2001:DB8::1]:8080/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-url-ipv6-stream",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "http://[2001:DB8::1]:8080/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "proxy-url-not-a-url-fails",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "proxy.example.test/v1",
@@ -2709,11 +2883,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "proxy-url-not-a-url-stream-keeps-raw",
+      "id": "proxy-url-not-a-url-stream-throws",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "proxy.example.test/v1",
@@ -2731,6 +2904,201 @@
         }
       ],
       "stream": true
+    },
+    {
+      "id": "proxy-url-relative-fails",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-url-relative-stream-throws",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "proxy-url-host-space-fails",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy .example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-url-host-space-stream-throws",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy .example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "proxy-url-invalid-punycode-fails",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://xn--a.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-url-invalid-punycode-stream-throws",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://xn--a.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "proxy-url-refused-scheme-fails",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "ftp://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-url-refused-scheme-stream-throws",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "ftp://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "proxy-url-data-answered",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "data:application/json;base64,eyJjaG9pY2VzIjpbeyJtZXNzYWdlIjp7InJvbGUiOiJhc3Npc3RhbnQiLCJjb250ZW50IjoiRnJvbSBkYXRhLiJ9fV19",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-flex-official-url-idna",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://ＡＰＩ.openai.com/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "openAIFlexProcessing": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
     },
     {
       "id": "proxy-url-ipv4-port",
@@ -2887,7 +3255,7 @@
       ]
     },
     {
-      "id": "proxy-url-ipv4-three-labels-declines",
+      "id": "proxy-url-ipv4-three-labels",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "http://1.2.3/v1/chat/completions",
@@ -2903,11 +3271,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "proxy-url-ipv4-leading-zero-declines",
+      "id": "proxy-url-ipv4-leading-zero",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "http://010.0.0.1/v1/chat/completions",
@@ -2923,11 +3290,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "proxy-url-ipv4-trailing-dot-declines",
+      "id": "proxy-url-ipv4-trailing-dot",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "http://127.0.0.1./v1/chat/completions",
@@ -2943,11 +3309,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "proxy-url-ipv4-five-labels-declines",
+      "id": "proxy-url-ipv4-five-labels-fails",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "http://1.2.3.4.5/v1/chat/completions",
@@ -2963,11 +3328,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "proxy-url-ipv4-out-of-range-declines",
+      "id": "proxy-url-ipv4-out-of-range-fails",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "http://256.0.0.1/v1/chat/completions",
@@ -2983,11 +3347,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
-      "id": "proxy-url-ipv4-hex-declines",
+      "id": "proxy-url-ipv4-hex",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "http://0x7f.0.0.1/v1/chat/completions",
@@ -3003,8 +3366,7 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
       "id": "proxy-params-json-object",

@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-openai-responses.oracle.test.ts",
-  "fixtureSha256": "900efcaa7927137605a8f733b04844270aae5a20b0005ad172b984675ee1f452",
+  "fixtureSha256": "f729de2831e15325325e7e541e4ee85416785534254606d16eb19df3dd270957",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "2d280c8be7499f92798cc1d1f7f6e4dae3203e55decda7eb3ce2e07d55be4d79",
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/openAI/requests.ts": "40e18f700b28880cdf4717d1554149206ea4766412797649748d77a4d42167f1",
-    "src/ts/process/request/openAI/responses.ts": "2db601bfe824571baab13d9f04dbc3b035f5de86435dae086de453bf922448a3",
+    "src/ts/process/request/openAI/requests.ts": "51c962e0f07929efb5a7eb0faaa60dda63e6ab6f5efb2dd4a8b062a407c15ea3",
+    "src/ts/process/request/openAI/responses.ts": "0ac6d423dbb8929346fa6dc421414063242429e4c704dcc3641fc6c77196a315",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf"
   },
@@ -4109,7 +4109,7 @@
       }
     },
     {
-      "id": "reverse-proxy-no-url-declines",
+      "id": "reverse-proxy-no-url-fails",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6341,7 +6341,7 @@
       }
     },
     {
-      "id": "autofill-userinfo-declines",
+      "id": "autofill-userinfo-fails",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6370,30 +6370,14 @@
           "type": "success",
           "result": "{\"url\":\"https://user:pw@proxy.example.test/api/v1/responses\",\"body\":{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
         },
-        "requests": [
-          {
-            "url": "https://user:pw@proxy.example.test/api/v1/responses",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false}"
-          }
-        ],
+        "requests": [],
         "outcome": {
-          "type": "success"
+          "type": "fail"
         }
       }
     },
     {
-      "id": "autofill-ip-host-declines",
+      "id": "autofill-ip-host",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6445,7 +6429,7 @@
       }
     },
     {
-      "id": "autofill-not-a-url-declines",
+      "id": "autofill-not-a-url-fails",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6481,7 +6465,43 @@
       }
     },
     {
-      "id": "autofill-encoded-query-name-declines",
+      "id": "autofill-relative-fails",
+      "result": {
+        "model": {
+          "id": "reverse_proxy",
+          "internalID": "gpt-4.1",
+          "format": 18,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty",
+            "repetition_penalty",
+            "min_p",
+            "top_a",
+            "top_k",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 4
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"/api/v1/responses?api-version=1\",\"body\":{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [],
+        "outcome": {
+          "type": "fail"
+        }
+      }
+    },
+    {
+      "id": "autofill-encoded-query-name",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6513,6 +6533,110 @@
         "requests": [
           {
             "url": "https://proxy.example.test/api/v1/responses?api%2Dversion=1",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-proxy"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "autofill-encoded-query-name-keeps-path",
+      "result": {
+        "model": {
+          "id": "reverse_proxy",
+          "internalID": "gpt-4.1",
+          "format": 18,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty",
+            "repetition_penalty",
+            "min_p",
+            "top_a",
+            "top_k",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 4
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://res.openai.azure.com/openai/responses/x?api%2Dversion=1\",\"body\":{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://res.openai.azure.com/openai/responses/x?api%2Dversion=1",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-proxy"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "autofill-plus-query-name-appends",
+      "result": {
+        "model": {
+          "id": "reverse_proxy",
+          "internalID": "gpt-4.1",
+          "format": 18,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty",
+            "repetition_penalty",
+            "min_p",
+            "top_a",
+            "top_k",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 4
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://res.openai.azure.com/openai/responses/x/v1/responses?api-version+=1\",\"body\":{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://res.openai.azure.com/openai/responses/x/v1/responses?api-version+=1",
             "method": "POST",
             "headers": [
               [
@@ -6689,7 +6813,7 @@
       }
     },
     {
-      "id": "custom-model-no-url-declines",
+      "id": "custom-model-no-url-fails",
       "result": {
         "model": {
           "id": "xcustom:::one",
@@ -6874,7 +6998,7 @@
       }
     },
     {
-      "id": "url-userinfo-buffered-declines",
+      "id": "url-userinfo-buffered-fails",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6903,30 +7027,14 @@
           "type": "success",
           "result": "{\"url\":\"https://user:pw@proxy.example.test/v1/responses\",\"body\":{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
         },
-        "requests": [
-          {
-            "url": "https://user:pw@proxy.example.test/v1/responses",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false}"
-          }
-        ],
+        "requests": [],
         "outcome": {
-          "type": "success"
+          "type": "fail"
         }
       }
     },
     {
-      "id": "url-userinfo-stream-is-raw",
+      "id": "url-userinfo-stream-throws",
       "result": {
         "model": {
           "id": "reverse_proxy",
@@ -6955,25 +7063,10 @@
           "type": "success",
           "result": "{\"url\":\"https://user:pw@proxy.example.test/v1/responses\",\"body\":{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-proxy\",\"Content-Type\":\"application/json\"}}"
         },
-        "requests": [
-          {
-            "url": "https://user:pw@proxy.example.test/v1/responses",
-            "method": "POST",
-            "headers": [
-              [
-                "Authorization",
-                "Bearer sk-synthetic-proxy"
-              ],
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4.1\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Hello\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":true}"
-          }
-        ],
+        "requests": [],
         "outcome": {
-          "type": "streaming"
+          "type": "thrown",
+          "error": "TypeError: Request cannot be constructed from a URL that includes credentials"
         }
       }
     },

@@ -2406,7 +2406,7 @@
       ]
     },
     {
-      "id": "proxy-empty-url-is-kept",
+      "id": "proxy-empty-url-fails",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": ""
@@ -2420,8 +2420,7 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
       "id": "proxy-empty-key-falls-back",
@@ -2582,7 +2581,7 @@
       ]
     },
     {
-      "id": "custom-model-empty-url-is-kept",
+      "id": "custom-model-empty-url-fails",
       "model": "xcustom:::one",
       "customModels": [
         {
@@ -2608,8 +2607,7 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "url-form"
+      ]
     },
     {
       "id": "custom-model-empty-key-falls-back",
@@ -2764,7 +2762,7 @@
       ]
     },
     {
-      "id": "custom-model-userinfo-url",
+      "id": "custom-model-userinfo-url-fails",
       "model": "xcustom:::one",
       "customModels": [
         {
@@ -2790,8 +2788,37 @@
           "role": "user",
           "content": "Hello"
         }
+      ]
+    },
+    {
+      "id": "custom-model-userinfo-url-stream-throws",
+      "model": "xcustom:::one",
+      "stream": true,
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-claude",
+          "url": "https://user:pw@llm.example.test/v1/messages",
+          "key": "sk-custom-synthetic",
+          "format": 2,
+          "flags": [
+            7
+          ],
+          "tokenizer": 0,
+          "params": ""
+        }
       ],
-      "declines": "url-form"
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
     }
   ]
 }

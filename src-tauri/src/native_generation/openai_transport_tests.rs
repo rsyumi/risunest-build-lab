@@ -566,6 +566,45 @@ async fn invalid_json_and_dropped_connection_show_bounded_native_diagnostics() {
 }
 
 #[tokio::test]
+async fn a_data_url_answers_with_its_body_and_a_url_fetch_refuses_fails_without_a_request() {
+    let limits = OwnerLimits::production();
+    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+    // `{"choices":[{"message":{"role":"assistant","content":"From data."}}]}`
+    let data = "data:application/json;base64,eyJjaG9pY2VzIjpbeyJtZXNzYWdlIjp7InJvbGUiOiJhc3Npc3RhbnQiLCJjb250ZW50IjoiRnJvbSBkYXRhLiJ9fV19";
+    let mut sink = Sink::default();
+    let outcome = generate(messages(&context.budget), &config(data, json!({}), &context.budget), limits.transport, &context, &mut sink).await;
+    assert!(matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
+    assert_eq!(sink.0.len(), 1);
+    assert_eq!(text_value(&sink.0[0].value), Some("From data."));
+
+    let server = serve(|_, _| vec![reply("200 OK", completion())]).await;
+    let port = server.origin.rsplit(':').next().unwrap().to_owned();
+    for url in [format!("http://user@127.0.0.1:{port}{PATH}"), format!("ftp://127.0.0.1:{port}{PATH}"), PATH.to_owned()] {
+        let mut sink = Sink::default();
+        let outcome = generate(messages(&context.budget), &config(&url, json!({}), &context.budget), limits.transport, &context, &mut sink).await;
+        let (category, status, prefix, _) = failure(&outcome);
+        assert_eq!((category, status, prefix), ("network", None, Some("httpError")), "{url}");
+        assert!(sink.0.is_empty(), "{url}");
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_streamed_data_url_answers_with_its_body_as_the_event_stream() {
+    let limits = OwnerLimits::production();
+    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+    // Two `choices[0].delta.content` events, `From ` and `data.`, then `[DONE]`.
+    let data = "data:text/event-stream;base64,ZGF0YTogeyJjaG9pY2VzIjpbeyJpbmRleCI6MCwiZGVsdGEiOnsiY29udGVudCI6IkZyb20gIn19XX0KCmRhdGE6IHsiY2hvaWNlcyI6W3siaW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQiOiJkYXRhLiJ9fV19CgpkYXRhOiBbRE9ORV0KCg==";
+    let config = config(data, json!({}), &context.budget).with_streaming(true, None);
+    let mut sink = Sink::default();
+    let (outcome, allow_retry) = generate_streamed(messages(&context.budget), &config, limits.transport, &context, &mut sink).await;
+    assert!(!allow_retry && matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
+    let terminal = sink.0.last().unwrap();
+    assert!(terminal.terminal && !terminal.buffered);
+    assert_eq!(text_value(&terminal.value), Some("From data."));
+}
+
+#[tokio::test]
 async fn a_redirect_to_a_different_loopback_port_loses_authorization() {
     let destination = serve(|_, _| vec![reply("200 OK", completion())]).await;
     let location = format!("{}/redirected", destination.origin);

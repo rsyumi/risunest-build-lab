@@ -98,6 +98,7 @@ pub(crate) struct OwnerHost {
     request_listener_notice: Option<RequestListenerNoticeSink>,
     output_listener_notice: Option<RequestListenerNoticeSink>,
     output_trigger_notice: Option<RequestListenerNoticeSink>,
+    speech: Option<owner_response::SpeechSink>,
 }
 
 impl OwnerHost {
@@ -111,11 +112,17 @@ impl OwnerHost {
         self
     }
 
+    pub(super) fn with_speech(mut self, speech: owner_response::SpeechSink) -> Self {
+        self.speech = Some(speech);
+        self
+    }
+
     pub(crate) fn new(user_agent: &str) -> StoreResult<Self> {
         if user_agent.len() > MAX_USER_AGENT_BYTES || reqwest::header::HeaderValue::from_str(user_agent).is_err() {
             return Err(invalid("user-agent"));
         }
-        Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None })
+        Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
+            speech: None })
     }
 }
 
@@ -562,6 +569,7 @@ impl std::fmt::Debug for ReadyOllama {
 impl ReadyOllama {
     pub(super) fn set_output_notice(&mut self, host: &OwnerHost) {
         self.response.set_output_notices(host.output_listener_notice.clone(), host.output_trigger_notice.clone());
+        self.response.set_speech(host.speech.clone());
     }
 
     pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyConfig, status: Status,

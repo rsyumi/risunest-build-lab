@@ -18,9 +18,8 @@ use risunest_ir::{Budget, Error, Text, Value};
 const CASES: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/providers/openai-compatible/projection.cases.json");
 const EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/providers/openai-compatible/projection.expected.json");
 
-const DECLINED: [(&str, &str); 7] = [
+const DECLINED: [(&str, &str); 5] = [
     ("aiModel-absent", "format"), ("aiModel-null", "format"),
-    ("forceReplaceUrl-absent", "url-form"), ("forceReplaceUrl-null", "url-form"),
     ("jsonSchemaEnabled-true", "schema-from-database"),
     ("customAPIFormat-mistral-declines", "format"), ("customAPIFormat-unknown-declines", "format"),
 ];
@@ -190,7 +189,7 @@ fn projected_requests_match_the_typescript_sends() {
     let base = fixture.file.need("baseRoot");
     let messages = fixture.file.need("messages").list();
     let baseline = fixture.baseline();
-    let (mut thrown, mut declined, mut classes) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut thrown, mut declined, mut classes, mut refused) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (entry, result) in fixture.cases().filter(|(entry, _)| !entry.has("emptyDatabase")) {
         let id = entry.need("id").string();
         let root = root_of(base, entry);
@@ -223,6 +222,14 @@ fn projected_requests_match_the_typescript_sends() {
         }
         let requests = observed("requests").list();
         let (projected, built) = outcome.unwrap_or_else(|error| panic!("{id}: {error:?}"));
+        if built.fetch_error.is_some() {
+            // `fetch` throws before any request, so `globalFetch` fails.
+            assert!(requests.is_empty(), "{id}");
+            assert_eq!(observed("outcome").need("type").string(), "fail", "{id}");
+            assert_eq!(s(&built.preview(&b).unwrap()), observed("preview").need("result").string(), "{id}: preview");
+            refused.push(id);
+            continue;
+        }
         assert_eq!(requests.len(), 1, "{id}");
         let request = &requests[0];
         assert_eq!(built.spec.method, HttpMethod::Post, "{id}");
@@ -244,6 +251,7 @@ fn projected_requests_match_the_typescript_sends() {
     classes.sort();
     assert_eq!(classes, DIFFERENCES);
     assert_eq!(thrown, ["separate-by-model-missing-throws"], "cases where TypeScript and native both throw");
+    assert_eq!(refused, ["forceReplaceUrl-absent", "forceReplaceUrl-null"], "cases whose URL `fetch` refuses");
 }
 
 #[test]

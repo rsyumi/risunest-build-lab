@@ -4,7 +4,7 @@
 //! user row, or the `*says nothing*` row for a blank input, in one commit fenced by the revision the WebView saved. A
 //! replay of a request id returns the reply of its first call and commits nothing more. With plugin handlers the stage
 //! takes two calls: `handlers` admits the input, declining it when a trigger runs for input, and runs the handlers
-//! through the WebView (`input_host`), and `chained` runs the trigger and the rest over their text.
+//! through the WebView (`input_host`), and `chained` runs the rest over their text.
 
 use crate::native_generation::cbs::{OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
@@ -349,8 +349,8 @@ fn input_trigger() -> TriggerRequest {
         trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope }
 }
 
-/// The decline the stored triggers call for: Lua listeners first, then for the `handlers` call any trigger that runs for
-/// input, then, when the `input` trigger `runs`, what its admission declines with no Lua, model, similarity or record
+/// The decline the stored triggers call for: Lua listeners first, then, for an input the plugin `handlers` see, any
+/// trigger that runs for input, then, when the `input` trigger `runs`, what its admission declines with no Lua, model, similarity or record
 /// host and no dialog, or a `v2Tokenize` it can reach. Nothing reads `stopSending` or `sendAIprompt` after the input
 /// stage, so those effects run without a decline.
 fn trigger_decline(input: &PromptInput, modules: &SelectedModules, runs: bool, handlers: bool, budget: &Budget)
@@ -452,7 +452,7 @@ fn run_trigger<R: Rng + Send>(records: &mut Records, host: &InputHost, rng: Shar
     let snapshot = PreparationSnapshot {
         history: StoredHistory { revision: 0, character: Value::Null, conversation: records.metadata.clone(), messages: records.rows.clone(), window },
         hypa_v3_window: None, root: Value::Null, preset: Value::Null, mode: SendMode::Ordinary, streaming: None,
-        defer_streaming_display: None, selected_preset_id: None, host: None,
+        defer_streaming_display: None, selected_preset_id: None, host: None, record_units: None,
     };
     let (plan, converted) = preparation_variables(&snapshot, &effects);
     converted.map_err(effect_error)?;
@@ -761,7 +761,8 @@ pub(crate) fn run_request<R: Rng + Send>(store: &mut PersistentStore, request: &
     };
     // The `input` trigger runs for a nonblank composer, also when the plugin handlers returned an empty text.
     let runs = !request.blank();
-    let handlers = request.phase == InputPhase::Handlers;
+    // A trigger that appears between the two calls declines the `chained` one.
+    let handlers = matches!(request.phase, InputPhase::Handlers | InputPhase::Chained);
     let decline = modules(&records.input, &budget).and_then(|modules| trigger_decline(&records.input, &modules, runs, handlers, &budget));
     match decline {
         Ok(None) => {}

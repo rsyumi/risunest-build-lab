@@ -187,12 +187,9 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(text_of(&spec.body), want.need("body").string(), "{id}: {which} body");
 }
 
-const REQUEST_CASES: usize = 175;
-const REQUEST_DECLINED: [&str; 17] = [
-    "signature-with-setting-declines", "json-schema-enabled-declines", "schema-argument-declines", "project-with-unsafe-character-declines",
-    "region-with-unsafe-character-declines", "key-with-ampersand-declines", "key-with-space-declines", "custom-model-url-with-query-declines",
-    "custom-model-url-with-fragment-declines", "custom-model-unsafe-id-declines", "reverse-proxy-url-with-query-declines",
-    "reverse-proxy-unsafe-model-declines", "reverse-proxy-no-url-key-with-ampersand-declines", "token-key-not-base64-declines",
+const REQUEST_CASES: usize = 178;
+const REQUEST_DECLINED: [&str; 7] = [
+    "signature-with-setting-declines", "json-schema-enabled-declines", "schema-argument-declines", "token-key-not-base64-declines",
     "token-key-bad-length-declines", "token-key-not-der-declines", "token-reply-number-token-declines",
 ];
 
@@ -207,7 +204,7 @@ fn requests_and_tokens_match_the_typescript_run() {
     assert_eq!(cases.len(), REQUEST_CASES);
     assert_eq!(observed.len(), REQUEST_CASES);
     assert_eq!(ids_of(cases, "declines"), REQUEST_DECLINED, "the declined request cases changed");
-    let (mut declined, mut compared) = (0, 0);
+    let (mut declined, mut compared, mut refused) = (0, 0, Vec::new());
     for (entry, record) in cases.iter().zip(observed) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -283,6 +280,15 @@ fn requests_and_tokens_match_the_typescript_run() {
         };
         assert!(decline.is_none(), "{id}: expected a decline");
         assert_eq!(want, Ended::Built, "{id}");
+        if let Some(error) = built.fetch_error {
+            // `fetchNative` throws before the request; only a token request went out.
+            assert_eq!(wire_requests.len(), usize::from(minted), "{id}: requests");
+            assert_eq!(result.need("outcome").need("type").string(), "thrown", "{id}: {error:?}");
+            assert_eq!(s(&built.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
+            refused.push(id);
+            compared += 1;
+            continue;
+        }
         let sent = wire_requests.last().expect("the request");
         assert_request(&id, "request", &built.spec, sent);
         assert_eq!(built.spec.response, if result.need("outcome").need("type").string() == "streaming" { ResponseKind::Sse } else { ResponseKind::Buffered }, "{id}: response kind");
@@ -294,6 +300,7 @@ fn requests_and_tokens_match_the_typescript_run() {
         compared += 1;
     }
     assert_eq!((declined, compared), (REQUEST_DECLINED.len(), REQUEST_CASES - REQUEST_DECLINED.len()));
+    assert_eq!(refused, ["region-with-space-throws", "custom-model-userinfo-url-throws"], "the request cases `fetch` refuses changed");
 }
 
 fn want_text(want: &Ended) -> String {

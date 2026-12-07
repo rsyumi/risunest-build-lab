@@ -861,6 +861,7 @@ dependencies = [
  "ring",
  "risunest-ir",
  "risunest-memory",
+ "risunest-url",
  "serde",
  "serde_json",
  "sha2",

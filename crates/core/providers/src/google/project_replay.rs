@@ -20,7 +20,7 @@ const REQUESTS_EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/r
 const RUN_ARGUMENTS: [&str; 8] = ["customModels", "mode", "maxTokens", "tools", "schema", "imageResponse", "decodings", "mint"];
 
 /// The selected cases the projection refuses by name before any request is built.
-const REFUSED: [(&str, &str); 14] = [
+const REFUSED: [(&str, &str); 9] = [
     ("json-schema-enabled-declines", "jsonSchema"),
     ("additional-body-key", "additionalParams"),
     ("additional-header", "additionalParams"),
@@ -28,12 +28,7 @@ const REFUSED: [(&str, &str); 14] = [
     ("additional-json", "additionalParams"),
     ("additional-model-override", "additionalParams"),
     ("additional-tools-after-undefined", "additionalParams"),
-    ("key-with-ampersand-declines", "google-key-form"),
-    ("key-with-space-declines", "google-key-form"),
     ("reverse-proxy-vertex", "model"),
-    ("reverse-proxy-url-with-query-declines", "url-form"),
-    ("reverse-proxy-unsafe-model-declines", "url-form"),
-    ("reverse-proxy-no-url-key-with-ampersand-declines", "google-key-form"),
     ("reverse-proxy-output-modality-flags", "model"),
 ];
 
@@ -159,14 +154,17 @@ fn projected_google_requests_match_oracle() {
         let kind = if result.need("outcome").need("type").string() == "streaming" { ResponseKind::Sse } else { ResponseKind::Buffered };
         assert_eq!(request.spec.response, kind, "{id}: response kind");
         assert_eq!(s(&request.preview(&b).unwrap()), want.need("result").string(), "{id}: preview");
-        if model == "reverse_proxy" { assert_eq!(s(projected.wire_key()), wire_key(sent), "{id}: wire key"); }
+        // An AI Studio URL carries the key as it is, so `a&b` reads back as two parameters.
+        if model == "reverse_proxy" && id != "reverse-proxy-no-url-key-with-ampersand" {
+            assert_eq!(s(projected.wire_key()), wire_key(sent), "{id}: wire key");
+        }
         built += 1;
     }
     refused.sort();
     let mut table: Vec<_> = REFUSED.iter().map(|(id, _)| id.to_string()).collect();
     table.sort();
     assert_eq!(refused, table, "every refusal in the table is reached");
-    assert_eq!((built, thrown, declined), (73, 3, 1), "the replayed cases changed");
+    assert_eq!((built, thrown, declined), (78, 3, 1), "the replayed cases changed");
 }
 
 /// The `key` query value of a sent AI Studio URL, decoded.

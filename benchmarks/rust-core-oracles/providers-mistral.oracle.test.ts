@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
+import { fetchTarget } from './providerFetch'
 
 // This oracle has no mounted UI. Application startup effects remain suspended.
 vi.mock('svelte/internal/client', async (original) => {
@@ -157,10 +158,12 @@ beforeEach(() => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(console, 'debug').mockImplementation(() => {})
     vi.stubGlobal('fetch', async (input: unknown, init: RequestInit = {}) => {
+        const target = await fetchTarget(input)
         if ((init.signal as AbortSignal | undefined)?.aborted) throw new DOMException('This operation was aborted', 'AbortError')
         const body = init.body
         const text = body === undefined || body === null ? null : typeof body === 'string' ? body : new TextDecoder('utf-8', { fatal: true }).decode(body as Uint8Array)
-        captured.push({ url: String(input), method: String(init.method ?? 'GET'), headers: headerPairs(init.headers), body: text })
+        captured.push({ url: target.url, method: String(init.method ?? 'GET'), headers: headerPairs(init.headers), body: text })
+        if (target.data) return target.data
         const next = replyQueue.shift()
         if (next?.throws !== undefined) throw new TypeError(next.throws)
         return makeResponse(next, text !== null && (JSON.parse(text) as { stream?: boolean }).stream === true)
