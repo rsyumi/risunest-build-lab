@@ -67,22 +67,32 @@ pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, rows: &[se
 }
 
 struct Selection<C> { selector: Option<LoreSelection<SharedText, C, JsPatternEngine, SharedRng>> }
+impl<C: TokenCounter> Selection<C> {
+    fn result(&self, result: Result<Step<LoreOutput>, StageError>) -> Result<Step<LoreOutput>, StageError> {
+        result.map_err(|error| match error {
+            StageError::Limit(ref name) if name == "cbs-draws" => StageError::Unsupported(Cow::Borrowed("cbs.random-draws")),
+            error => error,
+        })
+    }
+}
 impl<C: TokenCounter> LoreSelector for Selection<C> {
     fn apply_preparation_effect(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         if let Some(selector) = &mut self.selector { selector.apply_preparation_effect(effect, budget)?; }
         Ok(())
     }
     fn select(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError> {
-        match self.selector.as_mut() {
+        let result = match self.selector.as_mut() {
             Some(selector) => selector.select(budget),
             None => Ok(Step::Done(LoreOutput { fragments: Vec::new(), effects: Vec::new(), match_log: Vec::new() })),
-        }
+        };
+        self.result(result)
     }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<LoreOutput>, StageError> {
-        match self.selector.as_mut() {
+        let result = match self.selector.as_mut() {
             Some(selector) => selector.resume(reply, budget),
             None => Err(StageError::Invalid(Cow::Borrowed("resume"))),
-        }
+        };
+        self.result(result)
     }
     fn take_effects(&mut self) -> Vec<Effect> { self.selector.as_mut().map_or_else(Vec::new, LoreSelection::take_effects) }
 }

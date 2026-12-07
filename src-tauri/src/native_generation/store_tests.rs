@@ -2581,8 +2581,7 @@ fn receipt_count(store: &PersistentStore) -> i64 {
 }
 
 // A reservation keeps the WebView's host capture until the preparation settles. An earlier capture can still supply
-// local time, a record without a host capture prepares when it needs none, and a record that still carries the draws
-// earlier releases replayed prepares with fresh ones.
+// local time, and a record without a host capture prepares when it needs none.
 #[test]
 fn a_reservation_keeps_its_host_capture_until_preparation_and_a_record_without_it_prepares() {
     use crate::native_generation::cbs::{HostCapture, PluginCapture};
@@ -2600,14 +2599,14 @@ fn a_reservation_keeps_its_host_capture_until_preparation_and_a_record_without_i
         assert_eq!(preparation["host"]["timeZone"]["transitions"], json!([[now - 86_400_000, 0]]), "{preparation:?}");
         assert_eq!(preparation["host"]["regexExcluded"], false);
         assert_eq!(preparation["host"]["plugins"]["settled"], true);
-        if removed == "plugins" {
-            preparation.get_mut("host").unwrap().as_object_mut().unwrap().remove("plugins");
-        } else if removed == "capture" {
-            preparation.remove("host");
-        } else {
-            preparation.insert("entropy".into(), json!({"now": 1_700_000_000_000f64.to_bits(), "draws": [0.5f64.to_bits()]}));
+        if removed != "none" {
+            if removed == "plugins" {
+                preparation.get_mut("host").unwrap().as_object_mut().unwrap().remove("plugins");
+            } else {
+                preparation.remove("host");
+            }
+            write_body(&store, &serde_json::to_string(&body).unwrap());
         }
-        write_body(&store, &serde_json::to_string(&body).unwrap());
         assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }), "{removed}");
         let settled: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
         assert_eq!(settled["journal"]["records"][&key]["preparation"]["ready"], true);
@@ -3758,6 +3757,24 @@ fn interaction_conflict_retries_with_a_new_request_within_a_bound_and_counts_onc
         // Each conflicting transaction took one revision; the effect and the ID commit took one each.
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision + conflicts as i64 + 2);
     }
+}
+
+#[test]
+fn interaction_retry_counts_once_over_the_statics_a_local_commit_stored_while_it_planned() {
+    let (_directory, mut store, intent) = effects_fixture(json!({}));
+    let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+    let mut racer = store.open_native_job_store().unwrap();
+    // The effect has read its view and planned; this commit lands before the effect's admission.
+    lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |commit| {
+        assert!(commit.unit_mutations.as_ref().is_some_and(|units| units.iter().any(|unit| unit.key().as_str() == r#"["root","statics"]"#)));
+        let expected_revision = racer.revision().unwrap();
+        racer.commit(&WorkingSetCommit { expected_revision, root_mutations: Some(vec![RootMutation::Set {
+            key: "statics".into(), value: json!({"messages":9,"imports":0}) }]), ..Default::default() }).unwrap();
+    })));
+    let result = service::prepare_reserved_ollama(&mut store, &ticket);
+    lww::BEFORE_COMMIT_ADMISSION.with(|hook| hook.borrow_mut().take());
+    assert!(matches!(result.unwrap(), PreparedGeneration::Ready { .. }));
+    assert_eq!(statics(&store), json!({"messages":10,"imports":0}));
 }
 
 #[test]
@@ -5029,7 +5046,7 @@ fn preparing_failure_before_normalization_rolls_back_and_retries_without_effects
     let failed = store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Failed(&error), &PreparedVariablePlan::default()).unwrap();
     assert_eq!((failed.phase.clone(), failed.preparation_error.clone(), failed.pending_commit), (Phase::Failed, Some(error), false));
     let record = store.generation_record(&owner.ticket).unwrap();
-    assert!(record.preparation.as_ref().unwrap().host.is_none());
+    assert!(record.preparation.as_ref().unwrap().entropy.is_none() && record.preparation.as_ref().unwrap().host.is_none());
     assert!(record.execution.is_none() && record.attempt.is_none());
     assert!(store.generation_effects_evidence(&owner.ticket).unwrap().unwrap().receipts.is_empty());
     assert_eq!(store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Failed(&PreparationError::ContextLimit), &PreparedVariablePlan::default()).unwrap(), failed);
@@ -5788,14 +5805,14 @@ fn plan_budget() -> risunest_ir::Budget {
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).unwrap()
 }
 
-// The plan the owned run converts `effects` into without a failure, from a preparation with settled history IDs.
+// The plan admission's dry run accepts, from a preparation with settled history IDs.
 fn trigger_plan(store: &mut PersistentStore, intent: &OllamaIntent, effects: &dyn Fn(&risunest_ir::Budget) -> Vec<risunest_ir::stage::Effect>)
     -> (Owner, PreparedVariablePlan) {
     let owner = effects_owner(store, intent);
     store.generation_ensure_history_ids(&owner).unwrap();
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
     let budget = plan_budget();
-    let (plan, result) = crate::native_generation::preparation_effects::preparation_variables(&snapshot, &effects(&budget));
+    let (plan, result) = crate::native_generation::preparation_effects::preparation_plan(&snapshot, &effects(&budget));
     result.unwrap();
     (owner, plan)
 }
