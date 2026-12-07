@@ -649,6 +649,11 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
+    pub(super) fn set_google_count_test_origin(&mut self, origin: &str) {
+        self.response.set_count_origin(url::Url::parse(origin).unwrap());
+    }
+
+    #[cfg(test)]
     pub(super) fn set_mistral_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Mistral(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Mistral");
@@ -816,6 +821,7 @@ struct CheckpointSink {
     refusal: Option<Diagnostic>,
     after_request: bool,
     host_port: Option<Arc<HostPort>>,
+    transport: TransportLimits,
     // The row's generation metadata; stage 3 runs from the dispatch claim to each offer.
     info: OutputInfo,
     dispatched: Instant,
@@ -1021,13 +1027,16 @@ impl OutputSink for CheckpointSink {
                 AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
             }
         }).await;
-        let storage = match storage {
+        let mut storage = match storage {
             Ok(storage) => storage,
             Err(error) => return self.refuse(error),
         };
         self.follow_up = storage.follow_up;
         if self.stream.is_some() && self.cancel.is_cancelled() {
             return OfferResult::Rejected(ConsumerStop::Cancelled);
+        }
+        if let Some(count) = storage.count.take() {
+            storage.failure = super::output_count::send(count, self.transport, &self.cancel).await.err();
         }
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
@@ -1405,7 +1414,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, follow_up: None, refusal: None, after_request,
-        host_port: if after_request { host_port.clone() } else { None }, info, dispatched };
+        host_port: if after_request { host_port.clone() } else { None }, transport: limits.transport, info, dispatched };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
             if let Some(messages) = prepared.before_request.take() {

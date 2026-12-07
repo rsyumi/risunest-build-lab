@@ -52,7 +52,7 @@
     "memory-model": { "lane": "L06/L13/L17", "reason": "A memory sub-request whose mode is not memory or whose model has no native Ollama sub-request profile." },
     "message-edit": { "lane": "L10", "reason": "A message edit kind the stored conversation does not apply yet." },
     "messageIdNormalization": { "lane": "route", "reason": "A missing message ID, or a falsy or duplicate one inside the prompt, which TS replaces with a stored change." },
-    "model": { "lane": "L06/L17/L18", "reason": "This model or hosting variant has no supported native Send profile. Ordinary Send supports eligible Ollama models, Custom API Chat Completions, Anthropic Messages and Mistral, and stock direct OpenAI Chat Completions, OpenAI Responses, Anthropic Messages (current and legacy Claude models), Google AI Studio Gemini Flash models, Mistral models and Chat Completions for stock direct DeepSeek, stock DeepInfra, NanoGPT and explicitly selected OpenRouter models or openrouter/auto." },
+    "model": { "lane": "L06/L17/L18", "reason": "This model or hosting variant has no supported native Send profile. Ordinary Send supports eligible Ollama models, Custom API Chat Completions, Anthropic Messages, Mistral and Google Gemini text requests, and stock direct OpenAI Chat Completions, OpenAI Responses, Anthropic Messages (current and legacy Claude models), Google AI Studio Gemini text models, Mistral models and Chat Completions for stock direct DeepSeek, stock DeepInfra, NanoGPT and explicitly selected OpenRouter models or openrouter/auto." },
     "cipherChat": { "lane": "L16", "reason": "The TypeScript OpenAI send clears the legacy cipherChat setting before the request." },
     "multiGen": { "lane": "L16", "reason": "Direct OpenAI requests with multiple choices need the native response variant path for every choice." },
     "modelOverride": { "lane": "L17", "reason": "A separate model selected for the main request." },
@@ -98,7 +98,7 @@
     "continue.base": { "lane": "L03/L04", "reason": "The stored Continue base requires CBS outside the supported output parser proof." },
     "sendMode.reroll": { "lane": "L29", "reason": "Native output tracking requires a valid generating reroll record and a buffered Send or its automatic Continue." },
     "seperateParameters": { "lane": "L17", "reason": "The effective preset enables mode parameters and the root enables model-specific overrides on a profile that has not enabled them." },
-    "tokenizer": { "lane": "L08", "reason": "The selected tokenizer counts through a plugin, a local Hugging Face model or the Google count API, which have no native send counter; Gemini configured to count tokens through Google reaches this." },
+    "tokenizer": { "lane": "L08", "reason": "The selected tokenizer counts through a plugin or a local Hugging Face model, which have no native send counter, or Gemini counts tokens through Google with a stored API key that is not text." },
     "tokenizerModel": { "lane": "L08", "reason": "The installed model artifact for the selected tokenizer is missing or unusable." },
     "tokenizer-input-limit": { "lane": "route", "reason": "A message or name longer than 1 MiB of UTF-8, the native text counter's limit for one text." },
     "tokenizer-regex-limit": { "lane": "route", "reason": "A whitespace run longer than 900,000 code points, which the selected native encoder cannot finish." },
@@ -117,7 +117,7 @@
     "triggers": { "lane": "L10/L11", "reason": "Request triggers, streamed output triggers, a trigger led by triggercode, Lua with other effects, a lorebook, character description, persona prompt or global note write the native route cannot save yet, or another start or buffered output trigger action the native route cannot run or save, including a buffered output trigger similarity search." },
     "ttsAutoSpeech": { "lane": "L21", "reason": "Automatic speech of the response." },
     "unicode_sets": { "lane": "L04/L05", "reason": "A consumed lore regular expression uses the v flag, whose Unicode sets the native engine does not support." },
-    "url-form": { "lane": "L06", "reason": "The buffered Custom API request URL falls outside the native URL builder's supported forms." },
+    "url-form": { "lane": "L06", "reason": "The Custom API request URL falls outside the native URL builder's supported forms." },
     "useStreaming": { "lane": "L15/L17/L29", "reason": "Streaming outside ordinary Send, or a custom request override that disagrees with the reserved streaming mode." },
     "viewScreen": { "lane": "L20/L28", "reason": "Non-inlay emotion and image views may request an emotion or generate an image after the reply." }
   }
