@@ -244,7 +244,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
     let expected = parse(EXPECTED[0], &b);
-    let (mut sent, mut thrown, mut declined, mut skipped) = (0, 0, 0, 0);
+    let (mut sent, mut thrown, mut declined, mut skipped, mut refused) = (0, 0, 0, 0, 0);
     for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
         let id = entry.need("id").string();
         // Custom models are not stored settings of the main model.
@@ -267,6 +267,10 @@ fn projected_stored_settings_build_the_typescript_requests() {
                 assert!(preview.need("error").string().ends_with(&format!(": {}", s(&text))), "{id}: threw `{}`", s(&text));
                 thrown += 1;
             }
+            ("success", Ok((_, built))) if built.fetch_error.is_some() => {
+                assert!(result.need("requests").list().is_empty(), "{id}");
+                refused += 1;
+            }
             ("success", Ok((projected, built))) => {
                 assert_request(&id, &built.spec, &result.need("requests").list()[0]);
                 assert_eq!(s(&built.preview(&b).unwrap()), preview.need("result").string(), "{id}: preview");
@@ -280,7 +284,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, the projection with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, declined, skipped), (47, 4, 3, 16));
+    assert_eq!((sent, thrown, declined, skipped, refused), (45, 4, 3, 16, 2));
 }
 
 #[test]

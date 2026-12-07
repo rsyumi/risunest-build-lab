@@ -3969,8 +3969,8 @@
     {
       "path": "crates/core/providers/src/cohere/replay.rs",
       "mode": "100644",
-      "bytes": 20655,
-      "sha256": "47c1ae37b8a2c8f682578dbdfe92776e32451cc5d89312ba285e42035441c9a9"
+      "bytes": 20879,
+      "sha256": "2e182518ffe7bede91da5098100b358d3a62d7d781ec6372f119b16e7b7eab7e"
     },
     {
       "path": "crates/core/providers/src/cohere/request.rs",
