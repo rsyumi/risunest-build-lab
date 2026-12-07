@@ -429,6 +429,11 @@ fn response_features_decline_before_the_reservation() {
             "firstOutput":{"id":"message-c","offset":0},
             "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
         }}}), "autoContinue.reroll"),
+        // A Send over a prepared record that may continue automatically stays on the TS route with its Continue.
+        (json!({"root":{"autoContinueChat":true},"conversation":{"rerollRecovery":{
+            "phase":"prepared","attemptId":"synthetic-reroll","startIndex":1,"responseCount":1,
+            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],"outputs":{}
+        }}}), "autoContinue.reroll"),
         (json!({"root":{"igpPrompt":"Synthetic auxiliary prompt"}}), "igpPrompt"),
         (json!({"character":{"viewScreen":"emotion","inlayViewScreen":false}}), "viewScreen"),
         (json!({"character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
