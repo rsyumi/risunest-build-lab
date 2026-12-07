@@ -2224,6 +2224,30 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
+        { model: 'cohere-command-r' }, { model: 'cohere-command-r-plus' }, { model: 'cohere-command-r-08-2024' },
+        { model: 'cohere-command-r-03-2024' }, { model: 'cohere-command-r-plus-08-2024' }, { model: 'cohere-command-r-plus-04-2024' },
+        { model: 'reverse_proxy', format: LLMFormat.Cohere },
+    ])('routes ordinary Cohere $model for the bound preset', async ({ model, format }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
+            preset.aiModel = model
+            if (format !== undefined) preset.customAPIFormat = format
+        })
+        await h.current.database.updatePresetById(selectedPreset.id, preset => {
+            preset.aiModel = 'command-r'
+        })
+        const chat = h.current.selected().chats[0]
+        const intent = { nativeIntent: 'ordinary' as const }
+        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
+        chat.promptPresetId = bound
+        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
+        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('unavailable')
+        expect(h.reserveRequests).toEqual([])
+    })
+
+    it.each([
         { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const },
         { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null },
     ])('presents the native HTTP failure for $name without sending again', async ({ model, prefix }) => {

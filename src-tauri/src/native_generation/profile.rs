@@ -1,6 +1,7 @@
 use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     anthropic_transport::AnthropicConfig,
+    cohere_transport::CohereConfig,
     gemini_transport::GeminiConfig,
     mistral_transport::MistralConfig,
     openai_transport::{has_responses_tool_reference, OpenAiConfig},
@@ -11,6 +12,7 @@ use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
     anthropic::{project as anthropic, response::supports_literal_json_extraction},
     catalog::{self, Source},
+    cohere::project as cohere,
     google::project as gemini,
     mistral::project as mistral,
     openai_compatible::{project as openai, BuildError},
@@ -21,7 +23,7 @@ use serde_json::Value;
 use std::{sync::{atomic::AtomicBool, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral }
+pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, Cohere }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
@@ -33,6 +35,7 @@ impl Profile {
                 Some(2.0) => Ok(Self::Anthropic),
                 Some(0.0) => Ok(Self::OpenAiCompatible),
                 Some(4.0) => Ok(Self::Mistral),
+                Some(8.0) => Ok(Self::Cohere),
                 None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
                 _ => Err(unsupported("model")),
             },
@@ -47,6 +50,7 @@ impl Profile {
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
             Some(id) if catalog::is_direct_mistral(id) => Ok(Self::Mistral),
+            Some(id) if catalog::is_direct_cohere(id) => Ok(Self::Cohere),
             _ => Err(unsupported("model")),
         }
     }
@@ -64,6 +68,8 @@ impl Profile {
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         // The Mistral branch sends the buffered request whatever `useStreaming` says.
         if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
+        // So does `requestCohere`.
+        if self == Self::Cohere { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
         let streaming = reserved.unwrap_or_else(|| truth(&root["useStreaming"]));
         if mode.is_ordinary() || !streaming { Ok(streaming) } else { Err(unsupported("useStreaming")) }
     }
@@ -126,6 +132,7 @@ impl Profile {
             }
             Self::Gemini => gemini::FIELDS,
             Self::Mistral => mistral::FIELDS,
+            Self::Cohere => cohere::FIELDS,
         };
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -163,6 +170,12 @@ impl Profile {
                 let projected = mistral::project(&source, &budget).map_err(build_error)?;
                 let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
                 CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_stored_tool_ids(stored_tool_ids(snapshot))))
+            }
+            Self::Cohere => {
+                let mode = Text::from_str("model", &budget).map_err(|_| unsupported("requestBudget"))?;
+                let projected = cohere::project(&source, &mode, &budget).map_err(build_error)?;
+                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                CompatibleProvider::Cohere(Box::new(CohereConfig::new(projected, retry_count)))
             }
         };
         Ok(Some(provider))
@@ -348,6 +361,59 @@ fn mistral_routes_count_with_the_mistral_model() {
         }).collect();
     with_generation_assets(public_asset, || {
         for model in direct {
+            let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
+            for (input, tokens) in &counts {
+                let text = Text::from_str(input, &budget).unwrap();
+                assert_eq!(counter.evaluate(&text, &budget, true, true).unwrap() as usize, *tokens, "{model}: {input}");
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+const COHERE_MODELS: [&str; 6] = ["cohere-command-r", "cohere-command-r-plus", "cohere-command-r-08-2024", "cohere-command-r-03-2024",
+    "cohere-command-r-plus-08-2024", "cohere-command-r-plus-04-2024"];
+
+#[cfg(test)]
+#[test]
+fn cohere_routes_send_buffered_whatever_the_streaming_setting() {
+    for id in COHERE_MODELS {
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(Profile::Cohere)), "{id}");
+    }
+    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":8})), Ok(Profile::Cohere)));
+    for preset in [serde_json::json!({"aiModel":"command-r"}), serde_json::json!({"aiModel":"cohere-command-a"}),
+        serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":7})] {
+        assert!(Profile::select(&preset).is_err(), "{preset}");
+    }
+    let streamed = serde_json::json!({"useStreaming": true});
+    assert_eq!(Profile::Cohere.check_streaming(SendMode::Ordinary, &streamed, None), Ok(false));
+    assert_eq!(Profile::Cohere.check_streaming(SendMode::Ordinary, &streamed, Some(true)), Ok(false));
+    assert_eq!(Profile::Cohere.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, None),
+        Err(unsupported("sendMode.continue")));
+}
+
+#[cfg(test)]
+#[test]
+fn cohere_routes_count_with_the_cohere_model() {
+    use crate::native_tokenizer::tests::{public_asset, with_generation_assets};
+
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    // A direct model counts with its catalog tokenizer whatever `customTokenizer` says.
+    for model in COHERE_MODELS {
+        assert_eq!(route_tokenizer(&serde_json::json!(model), Some("tik"), &budget), Ok(TokenizerId::Cohere), "{model}");
+    }
+
+    // Token counts of the TypeScript `web-tokenizers` Cohere model.
+    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.cases.json")).unwrap();
+    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/tokenizer/web-encode.expected.json")).unwrap();
+    let counts: Vec<(&str, usize)> = ["cohere:ascii-word", "cohere:source-code", "cohere:json", "cohere:markdown", "cohere:url"]
+        .into_iter().map(|id| {
+            let input = cases["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["input"].as_str().unwrap();
+            let ids = &expected["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["result"]["ids"];
+            (input, ids.as_array().unwrap().len())
+        }).collect();
+    with_generation_assets(public_asset, || {
+        for model in COHERE_MODELS {
             let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
             for (input, tokens) in &counts {
                 let text = Text::from_str(input, &budget).unwrap();

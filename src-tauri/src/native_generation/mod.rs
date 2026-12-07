@@ -34,6 +34,7 @@ mod anthropic_keepalive;
 mod gemini_transport;
 mod mistral_transport;
 mod openai_transport;
+mod cohere_transport;
 pub(crate) mod sub_request;
 pub(crate) mod memory_http;
 pub(crate) mod memory_retrieval;

@@ -122,6 +122,12 @@
       "family": "ollama-cloud",
       "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaThinkingMode": "high" },
       "preset": { "aiModel": "ollama-cloud" }
+    },
+    {
+      "id": "cohere-direct",
+      "family": "cohere",
+      "root": { "cohereAPIKey": "synthetic-preview-cohere-key-5e8a" },
+      "preset": { "aiModel": "cohere-command-r" }
     }
   ]
 }

@@ -100,6 +100,7 @@ fn body(provider: CompatibleProvider, mut messages: Vec<PromptMessage>, before_r
         CompatibleProvider::Anthropic(config) => super::anthropic_transport::preview(messages, config, budget)?,
         CompatibleProvider::Gemini(config) => config.preview(messages, budget)?,
         CompatibleProvider::Mistral(config) => config.preview(messages, budget)?,
+        CompatibleProvider::Cohere(config) => config.preview(messages, budget)?,
     };
     text.as_unicode().map(str::to_owned).ok_or(Failure::Type { stage: Stage::Request, operation: "serialize-request" })
 }

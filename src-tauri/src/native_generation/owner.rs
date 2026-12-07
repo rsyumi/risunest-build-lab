@@ -1,5 +1,6 @@
 use super::{
     anthropic_transport::{self, AnthropicConfig},
+    cohere_transport::{self, CohereConfig},
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
@@ -456,6 +457,7 @@ pub(super) enum CompatibleProvider {
     Anthropic(Box<AnthropicConfig>),
     Gemini(Box<GeminiConfig>),
     Mistral(Box<MistralConfig>),
+    Cohere(Box<CohereConfig>),
 }
 
 impl CompatibleProvider {
@@ -465,6 +467,7 @@ impl CompatibleProvider {
             Self::Mistral(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
+            Self::Cohere(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
         }
     }
 
@@ -484,6 +487,7 @@ impl CompatibleProvider {
                 (outcome, overloaded, true)
             }
             Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
+            Self::Cohere(config) => (Box::pin(cohere_transport::generate(prompt, config, limits, context, sink)).await, false, true),
         }
     }
 }
@@ -527,6 +531,7 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Mistral(_), .. } => false,
+            Self::Compatible { provider: CompatibleProvider::Cohere(_), .. } => false,
         }
     }
 
@@ -541,6 +546,7 @@ impl ReadyConfig {
                 CompatibleProvider::Anthropic(config) => config.model_label(),
                 CompatibleProvider::Gemini(config) => config.model_label(),
                 CompatibleProvider::Mistral(config) => config.model_label(),
+                CompatibleProvider::Cohere(config) => config.model_label(),
             },
         }
     }
@@ -655,6 +661,14 @@ impl ReadyOllama {
     pub(super) fn set_mistral_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Mistral(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Mistral");
+        };
+        config.set_test_origin(origin);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_cohere_test_origin(&mut self, origin: &str) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::Cohere(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select Cohere");
         };
         config.set_test_origin(origin);
     }
